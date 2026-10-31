@@ -1,6 +1,6 @@
 ---
 name: financial-report
-description: Generate weekly/monthly financial reports with deterministic totals by category and vendor.
+description: Generate weekly/monthly financial reports with deterministic totals by category and vendor. Use only for requests to analyze or report on financial activity, not to record an expense.
 tags: [finance, documents]
 ---
 
@@ -15,6 +15,10 @@ Build financial reports from deterministic aggregation.
    with the aggregated data (layout is fixed by the template).
 
 ## Rules
+- This skill is for questions or explicit requests for financial analysis/reports.
+  Requests to «запиши», «добавь» or «учти» an expense are write requests: use
+  `secretary_record_expense` from the expenses skill instead. Do not generate a
+  report or PDF in response to a request to record an expense.
 - Never compute totals by hand when the aggregation service can do it
   deterministically.
 - Include anomalies and outstanding invoices when relevant.

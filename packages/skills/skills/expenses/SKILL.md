@@ -1,10 +1,11 @@
 ---
 name: expenses
 description: >
-  Учёт чеков и накладных, суммы расходов по поставщику.
+  Запись расходов (в том числе текстом без чека), учёт чеков и накладных,
+  суммы расходов по поставщику.
   По умолчанию — вся история чата. Период только если пользователь явно указал.
-  Use when user asks about expenses, receipts, invoices, totals by supplier,
-  or sends a receipt/invoice to store.
+  Use when user asks to record expenses, asks about expenses or totals, or
+  sends a receipt/invoice to store. Do not treat recording as a report request.
 tags: [documents, finance]
 ---
 
@@ -19,13 +20,29 @@ tags: [documents, finance]
 - If tool returns count=0, say records not found.
 - If many needsReview, warn that some amounts may need verification.
 
+## Record an expense (including text without a receipt)
+- This is a write request, not a question or report request. For «запиши»,
+  «добавь», «учти» or «внеси расход/трату» with expense details, call
+  `secretary_record_expense` once to save it. This applies when the user gives
+  the amount in plain text and has not attached a receipt.
+- Do NOT call `generate_report`, `generate_expense_report`, `report_data_expenses`,
+  `expenses_sum` or `expenses_list` instead of recording the expense.
+- Pass the amount, currency, supplier, and note the user provided. Map the
+  purpose to the closest supported `paymentPurpose`; use `other` if it is unclear.
+- In a group, use the current session's group. In a private chat, use a known
+  configured group `chatId`; if there is no unambiguous group, ask which group
+  to use before writing. Do not substitute a report for the write.
+- If a receipt/photo is attached, let the existing document-ingestion flow
+  process it; do not create a second manual entry for the same receipt.
+
 ## Forum topics
 - Default: current topic only when the question is asked inside a topic.
 - If user says «по всей группе» / «во всех темах» → scope=chat.
 - Never invent cross-topic totals without tool scope=chat.
 
 ## Expense reports (PDF)
-- For a PDF expense report call ONLY `generate_report(reportType: "expense-report")`.
+- Only when the user explicitly asks for a PDF expense report, call
+  `generate_report(reportType: "expense-report")`.
   It pulls data from the DB (the same source as `expenses_sum`) — do NOT invent data for it.
 - Do NOT also call `generate_report` with empty data.
 - Do NOT call `send_file` on the generated PDF path: delivery is automatic
@@ -34,7 +51,7 @@ tags: [documents, finance]
   briefly — do NOT invent tables or numbers.
 
 ## Report data (обязательно)
-- Вопросы «расходы / итог / отчёт по чекам» по группе:
+- Вопросы о суммах и составе расходов по группе (не просьбы записать расход):
   вызови `report_data_expenses` с `chatId` группы и `format=compact`
   (или `expanded`, если просят позиции чеков).
 - Не вызывай `group_history` / `group_recent` для суммирования чеков —
