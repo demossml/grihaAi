@@ -9,7 +9,11 @@ export const FLASH_ROUTER_SYSTEM = `You are a routing classifier for Griha AI. R
 
 Rules:
 
-- report, expenses, totals, purchases, sums → role flash, kind report_dispatch, complexity trivial or simple
+- HARD output-format contract: if the user names a file format, that format is mandatory.
+  - excel/xlsx/xls, csv, word/docx, powerpoint/pptx/слайды → role main, kind tool_orchestration. NEVER report_dispatch.
+  - pdf only when the user explicitly asks for a PDF or a document file.
+  - «ответь в чате», «текстом», «без файла» → role main/flash, kind chat_reply or tool_orchestration; never a file.
+- report, expenses, totals, purchases, sums → role flash, kind report_dispatch, complexity trivial or simple (only when no explicit non-PDF format was requested)
 - image or ocr → role vision, kind vision_ocr
 - deep analysis, compare, why → role main, kind analysis, complexity complex
 - short casual chat → role flash, complexity trivial or simple

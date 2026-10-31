@@ -15,6 +15,8 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { getSessionContext } from "../user-rules/context.js";
+import { checkFileDelivery, formatGuardMessage } from "../../../src/utils/telegram/output-format.js";
+import { formatFromPath } from "../../../src/runtime/routing/format-intent.js";
 import { getUsersService } from "../../../src/services/UsersService.js";
 import {
   getTelegramFileAclCheck,
@@ -132,6 +134,16 @@ export default function telegramFileSend(pi: ExtensionAPI): void {
         allowedRoots: defaultFileRoots(),
       });
       if (!valid.ok) return fail(valid.error);
+
+      // Format contract: не прикрепляем файл, если пользователь просил ответ
+      // в чате или другой формат (Excel вместо PDF и т.п.).
+      const formatGuard = checkFileDelivery(
+        ctx.sessionManager.getSessionId(),
+        formatFromPath(resolved.absolutePath),
+      );
+      if (!formatGuard.allowed) {
+        return fail(formatGuardMessage(formatGuard.reason, "этого файла"));
+      }
 
       // E4: тот же файл/ключ уже стоит в очереди session-file (автодоставка)
       // или был недавно отправлен → повторная отправка подавляется.

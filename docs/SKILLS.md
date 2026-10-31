@@ -3,7 +3,7 @@
 > **Это единственный живой источник правды по skills; `docs/archive/` содержит только историю, не актуальное состояние.**
 
 Источник истины по контенту каждого skill — **`packages/skills/skills/<name>/SKILL.md`**
-(27 skill-директорий на момент 2026-09-08). Этот документ не повторяет SKILL.md,
+(29 skill-директорий на момент 2026-10-31). Этот документ не повторяет SKILL.md,
 а даёт только карту: что есть, на что опирается технически, какие connector/approval
 задействованы.
 
@@ -50,7 +50,7 @@ input
    → briefing/follow-up
 ```
 
-## Каталог (27 skills)
+## Каталог (29 skills)
 
 Статус по умолчанию — READY (runtime реализован и покрыт тестами). Исключения:
 `correspondence`, `inbox-triage` — BLOCKED_BY_CONNECTOR (локальный draft есть,
@@ -79,6 +79,8 @@ input
 | transaction-categorization | `transaction_categorize` (rules → history → model → confirm) | — | — |
 | invoice-followup | `invoice_list` (draft reminder) | accounting (позже) | invoice.pay |
 | financial-report | `finance_summary` + `generate_report` | — | — |
+| expenses | `expenses_sum/list`, `report_data_expenses`, `secretary_record_expense` | — | — |
+| excel-export | `export_expenses_excel` / `export_excel` (`exceljs`, формулы SUM/COUNTIF/SUMIF) | — | — |
 | document-intake-ocr | `analyze_image` (vision) → `expense_add` | — | — |
 | document-drafting | LLM draft (письма/мемо) | — | — |
 | client-notes-crm | `contact_upsert/list/touch` + `add_client_note` | crm (позже) | — |

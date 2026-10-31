@@ -22,3 +22,6 @@ Generate a sales report using the dedicated report tool.
 - The report layout, sections and structure are **fixed by the template**.
 - You **must not** change the layout, section order, or structure — only fill in the data.
 - Do not create your own sales report by hand. Always use `generate_report`.
+- PDF only when the user explicitly asks for a PDF/document/file. If the user asks
+  for Excel/CSV/another format, do not call `generate_report` — follow the requested
+  format; if its tool is missing, say you will create or connect it and then do it.

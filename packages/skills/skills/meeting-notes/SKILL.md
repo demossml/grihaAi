@@ -17,3 +17,5 @@ Capture a meeting's content and produce minutes.
 ## Rules
 - Do not change the minutes layout/template.
 - Do not invent participants or decisions.
+- PDF only when the user explicitly asks for a PDF/document/file; otherwise follow
+  the requested format (chat text, Word/DOCX, …) and never substitute PDF.

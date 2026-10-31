@@ -15,6 +15,12 @@ Build financial reports from deterministic aggregation.
    with the aggregated data (layout is fixed by the template).
 
 ## Rules
+- Output format is mandatory: Excel/XLSX, CSV, Word/DOCX, PPTX, PDF. Never
+  substitute PDF when another format (or a chat answer) was requested.
+- A financial report document (PDF) is produced only when the user explicitly
+  asks for a PDF/document/file. Otherwise answer in the chat.
+- If the requested format has no tool, say «Сейчас создам (подключу/скачаю)
+  нужный инструмент и сделаю» and then do it — never fake or swap the format.
 - This skill is for questions or explicit requests for financial analysis/reports.
   Requests to «запиши», «добавь» or «учти» an expense are write requests: use
   `secretary_record_expense` from the expenses skill instead. Do not generate a

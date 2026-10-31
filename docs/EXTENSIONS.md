@@ -325,6 +325,19 @@ Allowlist capabilities для субагентов (untrusted): только `me
 - Валидация данных — `src/utils/reports/report-schemas.ts`; spec — `src/utils/reports/report-specs.ts`; рендер — `src/utils/reports/report-renderer.ts`; путь файла регистрируется в `src/utils/telegram/session-files.ts` через `ctx.sessionManager.getSessionId()` (для Telegram-доставки).
 - Вывод: `~/.grish-ai/reports/<uuid>.pdf|.pptx`.
 
+### `excel-export/`
+
+Файлы: `index.ts`.
+
+- **Инструменты**: `export_expenses_excel(chatId?, groupQuery?, fromDate?, toDate?)` —
+  расходы из `DocumentsRepository` (лист «Расходы» + сводки с `SUMIF`/`COUNTIF`);
+  `export_excel(title, sheets)` — произвольная таблица с авто-итогами `SUM`.
+- Сборка книги — `src/services/excel/excelWorkbook.ts` (`exceljs`, стили, frozen panes,
+  autofilter, `fullCalcOnLoad`); данные расходов — `src/services/excel/expensesExcel.ts`.
+- Формат-гард: `checkFileDelivery(sessionId, "xlsx")` — при запросе PDF/ответа в чате
+  инструмент отказывает. Файл регистрируется в session-files → доставка автоматическая.
+- Вывод: `~/.grish-ai/exports/<id>-<name>.xlsx`.
+
 ### `telegram-file-send/`
 
 Файлы: `index.ts`. Инструмент `send_file` — доступен только в Telegram-субсессиях

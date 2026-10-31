@@ -45,12 +45,29 @@ Calling Flash on every message wastes money. Obvious cases (photo, «отчёт/
 | Condition | role | kind | complexity | reason |
 |-----------|------|------|------------|--------|
 | hasImage / ocr hint | vision | vision_ocr | simple | has_image |
-| keywords report/expense/закупк/итог/сумм | flash | report_dispatch | trivial/simple | report_keywords |
 | keywords анализ/почему/сравни | main | analysis | complex | analysis_keywords |
+| explicit non-PDF format (excel/csv/word/pptx) or «ответь в чате» | main | tool_orchestration | medium | explicit_non_pdf_format / chat_only_request |
+| keywords report/expense/закупк/итог/сумм | flash | report_dispatch | trivial/simple | report_keywords |
 | text length ≤ 40 | flash | chat_reply | trivial | short_text |
 | else | null → Flash or fallback | | | |
 
-**Order matters:** analysis keywords checked before report keywords so «Почему выросли расходы?» → analysis, not report_dispatch.
+**Order matters:** analysis keywords are checked before report keywords so «Почему выросли расходы?» → analysis, not report_dispatch. The output-format guard is checked before report keywords so «сделай таблицу расходов в Excel» never becomes report_dispatch/PDF.
+
+## 4.1 Output-format contract (hard)
+
+Формат, названный пользователем, обязателен: Excel/XLSX, CSV, Word/DOCX,
+PowerPoint/PPTX, PDF. PDF-путь (`report_dispatch` → fast_report_pdf) разрешён
+только если:
+
+- пользователь явно просит PDF, либо
+- просит документ/файл/отчёт без указания другого формата.
+
+Запрещено при любом явном не-PDF формате и при «ответь в чате / текстом / без файла».
+Дополнительно `generate_report`, `generate_presentation` и `send_file` проверяют
+per-session контракт (`src/utils/telegram/output-format.ts`) и отказывают при
+подмене формата. Если инструмента для запрошенного формата нет, агент обязан
+сказать «Сейчас создам (подключу/скачаю) нужный инструмент и сделаю» и не
+подменять формат.
 
 ## 5. Flash LLM contract
 

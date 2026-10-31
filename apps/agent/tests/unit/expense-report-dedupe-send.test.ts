@@ -205,12 +205,19 @@ describe("skills: правила PDF-отчётов (E4)", () => {
     assert.match(text, /Do NOT also call `generate_report` with empty data/);
   });
 
+  it("expenses skill запрещает подмену запрошенного формата PDF-ом", () => {
+    const text = fs.readFileSync(path.join(skillsRoot, "expenses/SKILL.md"), "utf8");
+    assert.match(text, /Output format \(strict\)/);
+    assert.match(text, /never PDF instead of Excel/);
+    assert.match(text, /Сейчас создам/);
+  });
+
   it("expenses skill направляет текстовую запись расхода в write-tool, а не в отчёт", () => {
     const text = fs.readFileSync(path.join(skillsRoot, "expenses/SKILL.md"), "utf8");
     assert.match(text, /Record an expense \(including text without a receipt\)/);
     assert.match(text, /call\s+`secretary_record_expense` once to save it/);
     assert.match(text, /Do NOT call `generate_report`, `generate_expense_report`/);
-    assert.match(text, /not requests to record an expense/);
+    assert.match(text, /not a question or report request/);
   });
 
   it("financial-report skill запрещает send_file после PDF-инструмента", () => {
@@ -218,6 +225,9 @@ describe("skills: правила PDF-отчётов (E4)", () => {
     assert.match(text, /generate_report\(reportType: "expense-report"\)/);
     assert.match(text, /Do NOT call `send_file` after the PDF tool/);
     assert.match(text, /do NOT invent tables/);
-    assert.match(text, /Do not generate a report or PDF in response to a request to record an expense/);
+    assert.match(
+      text,
+      /Do not generate a\s+report or PDF in response to a request to record an expense/,
+    );
   });
 });

@@ -10,6 +10,10 @@ import {
   type RoutingDecision,
 } from "../../../src/runtime/routing/index.js";
 import {
+  detectFormatIntent,
+  type FormatIntent,
+} from "../../../src/runtime/routing/format-intent.js";
+import {
   createCallFlash,
   type CallFlashFn,
   type FlashCallDeps,
@@ -107,6 +111,8 @@ export const REPORT_DISPATCH_GUIDANCE =
   "(report_data_expenses / report_data_problems) to read real data from the DB. " +
   "Do NOT invent totals, line items or numbers — only report what the tools return. " +
   "If there is no data, say so plainly.\n" +
+  "FORMAT: do NOT create or send any file (PDF/document) unless the user explicitly " +
+  "asked for a PDF, document or file. Otherwise answer in the chat with text.\n" +
   "REPORT: call a data tool at most once, render at most once, then answer. " +
   "Do not retry the same report tool after success. " +
   "If a tool returns an error or timeout — explain briefly and stop, do not loop.";
@@ -118,4 +124,32 @@ export function applyRouteGuidance(
   if (!decision || decision.kind !== "report_dispatch") return message;
   if (message.includes("[ROUTE] report_dispatch")) return message;
   return `${REPORT_DISPATCH_GUIDANCE}\n\n${message}`;
+}
+
+/** Служебная строка контракта формата: что именно просил пользователь. */
+export function buildFormatGuidance(intent: FormatIntent): string | null {
+  if (intent.chatOnly) {
+    return (
+      "[FORMAT] user_requested=chat_only. Answer in the chat with text only. " +
+      "Do NOT create, attach or send any file (no PDF, no document, no image)."
+    );
+  }
+  if (intent.explicitFormats.length === 0) return null;
+  const formats = intent.explicitFormats.join(", ");
+  const toolHint = intent.explicitFormats.includes("xlsx")
+    ? " Use export_expenses_excel for expenses from the DB and export_excel for any other table; the tools write real Excel formulas."
+    : "";
+  return (
+    `[FORMAT] user_requested=${formats}. This format is mandatory.` +
+    toolHint +
+    " Never substitute PDF or any other format. If no tool can produce it, " +
+    "say plainly that you will create or connect the required tool and then do it — " +
+    "do not silently switch formats."
+  );
+}
+
+export function applyOutputFormatGuidance(message: string): string {
+  if (message.includes("[FORMAT]")) return message;
+  const guidance = buildFormatGuidance(detectFormatIntent(message));
+  return guidance ? `${guidance}\n\n${message}` : message;
 }

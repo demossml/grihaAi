@@ -1,3 +1,4 @@
+import { detectFormatIntent } from "./format-intent.js";
 import type { RoutingContext, RoutingDecision } from "./types.js";
 
 /**
@@ -53,7 +54,21 @@ export function tryRuleRoute(ctx: RoutingContext): RoutingDecision | null {
     };
   }
 
-  // 3) Explicit report / expenses dispatch (host or keywords)
+  // 3) Output-format contract: явно запрошен не-PDF формат или ответ в чате.
+  //    Такой ход не может уходить в report_dispatch → PDF fast-path.
+  const formatIntent = detectFormatIntent(text);
+  if (formatIntent.chatOnly || formatIntent.explicitFormats.some((f) => f !== "pdf")) {
+    return {
+      role: "main",
+      complexity: "medium",
+      kind: "tool_orchestration",
+      confidence: 0.85,
+      source: "rule",
+      reason: formatIntent.chatOnly ? "chat_only_request" : "explicit_non_pdf_format",
+    };
+  }
+
+  // 4) Explicit report / expenses dispatch (host or keywords)
   if (ctx.hostHint === "report" || hasAny(text, REPORT_WORDS)) {
     return {
       role: "flash",
@@ -65,7 +80,7 @@ export function tryRuleRoute(ctx: RoutingContext): RoutingDecision | null {
     };
   }
 
-  // 4) Very short chat
+  // 5) Very short chat
   if (text.length > 0 && text.length <= 40 && !ctx.hasImage) {
     return {
       role: "flash",

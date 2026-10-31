@@ -47,6 +47,19 @@ const ORCHESTRATION_POLICY = [
   "Доменная логика живёт в сервисах/инструментах, а не в твоём ответе.",
 ].join("\n");
 
+export const OUTPUT_FORMAT_POLICY = `
+## Output format contract (strict)
+
+1. If the user names an output format (Excel/XLSX, CSV, Word/DOCX, PowerPoint/PPTX, PDF), produce exactly that format.
+   Never substitute another format, especially PDF. "Excel" never means PDF.
+2. PDF or any report document only when the user explicitly asks for a PDF, a document, or a file attachment.
+   A data question («сколько потратили», «итог за месяц», «что по закупкам») is answered in the chat as text or a chat table.
+3. «Ответь в чате», «текстом», «без файла», «не присылай файл» → answer in the chat and attach no files at all.
+4. If the requested format or tool is unavailable, say plainly: «Сейчас создам (подключу/скачаю) нужный инструмент и сделаю» — then do it.
+   Never silently switch formats, never pretend a file exists, never invent content for a format you cannot produce.
+5. Never claim a file was sent unless the file tool actually returned success for this turn.
+`.trim();
+
 export const LANGUAGE_POLICY = `
 ## Language Policy (strict)
 
@@ -142,6 +155,7 @@ export default function coreAgent(pi: ExtensionAPI): void {
     if (skills.length > 0) {
       sections.unshift("## Available skills", formatSkillsForPrompt(skills), LEARNING_LOOP_POLICY);
     }
+    sections.push(OUTPUT_FORMAT_POLICY);
     sections.push(LANGUAGE_POLICY);
 
     // Prompt 03: происхождение контекста — источники (без полного текста).

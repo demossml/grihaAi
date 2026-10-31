@@ -22,3 +22,5 @@ Generate meeting minutes from a meeting recording or transcript.
 - The minutes layout, sections and structure are **fixed by the template**.
 - You **must not** change the layout, section order, or structure — only fill in the data.
 - Do not write meeting minutes by hand. Always use `generate_report` after transcription.
+- PDF only when the user explicitly asks for a PDF/document/file. For another format
+  (Word/DOCX, Excel, plain text, chat) follow that format and never substitute PDF.

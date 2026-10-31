@@ -28,6 +28,7 @@
     "@json-render/core": "^0.20.0",
     "@json-render/react-pdf": "^0.20.0",
     "better-sqlite3": "^13.0.3",
+    "exceljs": "^4.4.0",
     "grammy": "^1.46.0",
     "https-proxy-agent": "^7.0.6",
     "pdfjs-dist": "^6.3.289",

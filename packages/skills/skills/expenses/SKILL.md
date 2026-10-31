@@ -20,6 +20,17 @@ tags: [documents, finance]
 - If tool returns count=0, say records not found.
 - If many needsReview, warn that some amounts may need verification.
 
+## Output format (strict)
+- The user's explicitly named format is mandatory: Excel/XLSX, CSV, Word/DOCX,
+  PowerPoint/PPTX, PDF. Never deliver a different format — never PDF instead of Excel.
+- Excel/таблица в Excel → `excel-export` skill (`export_expenses_excel`), не PDF.
+- PDF/an attached document only when the user explicitly asks for a PDF, a document
+  or a file. A data question («итог», «сколько потратили») is answered in the chat.
+- «Ответь в чате», «текстом», «без файла» → answer in chat, attach nothing.
+- If a requested format has no tool, say plainly: «Сейчас создам (подключу/скачаю)
+  нужный инструмент и сделаю» — then do it. Never silently swap formats or claim
+  a file that was not produced.
+
 ## Record an expense (including text without a receipt)
 - This is a write request, not a question or report request. For «запиши»,
   «добавь», «учти» or «внеси расход/трату» with expense details, call
@@ -41,8 +52,9 @@ tags: [documents, finance]
 - Never invent cross-topic totals without tool scope=chat.
 
 ## Expense reports (PDF)
-- Only when the user explicitly asks for a PDF expense report, call
-  `generate_report(reportType: "expense-report")`.
+- Only when the user explicitly asks for a PDF expense report (or a document/file),
+  call `generate_report(reportType: "expense-report")`. If the user asked for Excel,
+  CSV or another format, do NOT call it — the format contract forbids substituting PDF.
   It pulls data from the DB (the same source as `expenses_sum`) — do NOT invent data for it.
 - Do NOT also call `generate_report` with empty data.
 - Do NOT call `send_file` on the generated PDF path: delivery is automatic

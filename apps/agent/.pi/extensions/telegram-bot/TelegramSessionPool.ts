@@ -12,6 +12,17 @@ import {
 import { getConfigDir, loadConfig } from "@griha/config";
 import { applyConfig } from "../../../src/utils/bootstrap/provider-bootstrap.js";
 import { takeSessionFileRecord, takeSessionInlineButtons, type InlineButton } from "../../../src/utils/telegram/session-files.js";
+import {
+  checkFileDelivery,
+  clearRequestedFormat,
+  formatGuardUserNote,
+  setRequestedFormat,
+} from "../../../src/utils/telegram/output-format.js";
+import {
+  detectFormatIntent,
+  formatFromPath,
+  shouldRunReportPdfFastPath,
+} from "../../../src/runtime/routing/format-intent.js";
 import coreAgent from "../core-agent/index.js";
 import multiAgent from "../multi-agent/index.js";
 import modelRouter from "../model-router/index.js";
@@ -27,6 +38,7 @@ import crmExtension from "../crm/index.js";
 import travelExtension from "../travel/index.js";
 import connector from "../connector/index.js";
 import telegramFileSend from "../telegram-file-send/index.js";
+import excelExport from "../excel-export/index.js";
 import documents from "../documents/index.js";
 import groupMemory from "../group-memory/index.js";
 import obsTools from "../obs-tools/index.js";
@@ -43,7 +55,7 @@ import { getTurnExperienceStore, recordTurnExperience, recordTurnSkillOutcomes }
 import { TraceManager, buildToolTrace, categoryForCode, codeFromTurnCode, computeTaskOutcome, getAgentVersion, getTraceStore, hashToolArgs, registerTrace, unregisterTrace, validateToolResult, type AgentTraceStatus, type FailureChainEntry } from "../../../src/runtime/observability/index.js";
 import { buildTelegramCorrelationId, logTelegramError, logTelegramEvent } from "./telegram-diagnostics.js";
 import { sanitizeDirSegment } from "./session-key.js";
-import { preparePoolRouting, applyRouteGuidance, type PoolRoutingResult } from "./pool-routing.js";
+import { preparePoolRouting, applyRouteGuidance, applyOutputFormatGuidance, type PoolRoutingResult } from "./pool-routing.js";
 import { flashDepsFromConfig } from "./pool-call-flash.js";
 import { applyBudgetToModel } from "./pool-apply-budget.js";
 import {
@@ -98,6 +110,7 @@ const SUB_SESSION_EXTENSIONS: ExtensionFactory[] = [
   travelExtension,
   connector,
   telegramFileSend,
+  excelExport,
   documents,
   groupMemory,
   obsTools,
@@ -420,6 +433,7 @@ export class TelegramSessionPool {
       }
       unsubscribe();
       clearSessionContext(sessionId);
+      clearRequestedFormat(sessionId);
       // Phase 2.3: восстановить модель после prompt (fire-and-forget).
       if (modelToRestore) {
         const restore = modelToRestore;
@@ -620,17 +634,29 @@ export class TelegramSessionPool {
       // plus inline buttons (approval-gate) queued during the turn.
       const file = takeSessionFileRecord(sessionId);
       const inlineButtons = takeSessionInlineButtons(sessionId);
+      // Format contract (последняя линия защиты): не прикрепляем файл, если
+      // пользователь просил ответ в чате или другой формат.
+      let deliverFile = file;
+      let formatNote = "";
+      if (file) {
+        const guard = checkFileDelivery(sessionId, formatFromPath(file.filePath));
+        if (!guard.allowed) {
+          deliverFile = undefined;
+          formatNote = formatGuardUserNote(sessionId) ?? "";
+        }
+      }
       logTelegramEvent({
         event: "session.prompt.completed",
         ...baseEvent,
         durationMs: Date.now() - startedAt,
         status: "ok",
-        artifactId: file?.dedupeKey,
+        artifactId: deliverFile?.dedupeKey,
       });
+      const baseText = text && text.trim() ? text : "Гриша не ответил.";
       finish({
-        text: text && text.trim() ? text : "Гриша не ответил.",
-        filePath: file?.filePath,
-        documentCaption: file?.caption,
+        text: formatNote ? `${baseText}\n\n${formatNote}` : baseText,
+        filePath: deliverFile?.filePath,
+        documentCaption: deliverFile?.caption,
         inlineButtons,
       });
     });
@@ -677,6 +703,10 @@ export class TelegramSessionPool {
     } catch {
       // fail-safe: routing никогда не роняет ход
     }
+
+    // Output-format contract: фиксируем формат запроса на весь ход, чтобы
+    // инструменты (generate_report / send_file) не могли подменить его PDF-ом.
+    setRequestedFormat(sessionId, detectFormatIntent(message));
 
     // Phase 2.3 (STRATEGY B): применить budget + flash-модель к session (setModel → restore в finish).
     const previousModel = session.model;
@@ -760,31 +790,51 @@ export class TelegramSessionPool {
 
     // report_dispatch fast-path: детерминированный PDF без свободного LLM-цикла
     // (фикс 300s hang + «только текст вместо PDF»). Один orchestrator, один send.
+    // Guard: PDF допустим только при явном запросе PDF/документа. Excel/CSV/DOCX,
+    // «ответь в чате» и generic data-вопросы сюда не попадают.
     if (routed.decision?.kind === "report_dispatch" && chatId) {
-      pathTaken = "fast_report_pdf";
-      const mode = detectReportMode(message);
-      const itemQuery = detectItemQuery(message);
-      const dispatchResult = await runExpenseReportDispatch(
-        { chatId, threadId, userId, mode, itemQuery },
-        { repo: getDocumentsRepository() },
-      );
-      if (dispatchResult.ok) {
-        finish({
-          text: `Отчёт по расходам во вложении (${dispatchResult.periodLabel}, итого ${dispatchResult.totalAmount.toLocaleString("ru-RU")}).`,
-          filePath: dispatchResult.filePath,
-          documentCaption: `Отчёт по расходам за ${dispatchResult.periodLabel}`,
+      if (!shouldRunReportPdfFastPath(routed.decision, message)) {
+        pathTaken = "format_guard_no_pdf";
+        emit({
+          level: "info",
+          component: "runtime.routing",
+          event: "routing.format_guard",
+          correlationId,
+          chatId,
+          threadId,
+          userId,
+          sessionKey: sessionId,
+          data: { kind: routed.decision.kind, blocked: "pdf_not_requested" },
         });
       } else {
-        finish({ text: dispatchResult.message });
+        pathTaken = "fast_report_pdf";
+        const mode = detectReportMode(message);
+        const itemQuery = detectItemQuery(message);
+        const dispatchResult = await runExpenseReportDispatch(
+          { chatId, threadId, userId, mode, itemQuery },
+          { repo: getDocumentsRepository() },
+        );
+        if (dispatchResult.ok) {
+          finish({
+            text: `Отчёт по расходам во вложении (${dispatchResult.periodLabel}, итого ${dispatchResult.totalAmount.toLocaleString("ru-RU")}).`,
+            filePath: dispatchResult.filePath,
+            documentCaption: `Отчёт по расходам за ${dispatchResult.periodLabel}`,
+          });
+        } else {
+          finish({ text: dispatchResult.message });
+        }
+        return reply;
       }
-      return reply;
     }
 
     try {
       // R-GR-3: rulesContext — явный per-turn префикс (не только первый ход).
       const fullMessage = rulesContext ? `${rulesContext}\n\n${message}` : message;
       // Flash contract: report_dispatch → guidance брать данные из tools/БД.
-      const promptMessage = applyRouteGuidance(fullMessage, routed.decision);
+      // Format contract: явный формат / «ответь в чате» — жёсткое ограничение.
+      const promptMessage = applyOutputFormatGuidance(
+        applyRouteGuidance(fullMessage, routed.decision),
+      );
       // Prompt 02: model step — вызов модели (без текста/токенов).
       trace.addStep({
         type: "model",

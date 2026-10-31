@@ -15,6 +15,20 @@ layout живёт в пакете (никакого дублирования в�
 | `profit-report`      | Прибыль               | KPI + breakdown                 |
 | `generic-table-report` | Произвольная таблица | columns + rows                  |
 
+## Формат ответа (строгий контракт)
+
+Формат, который назвал пользователь, обязателен. PDF/документ создаётся только
+по явному запросу PDF/документа/файла; «ответь в чате» — ответ текстом без файла.
+
+- Явный не-PDF формат (Excel/XLSX, CSV, Word/DOCX, PPTX) никогда не уходит в
+  PDF: `report_dispatch` fast-path блокируется guard'ом `shouldRunReportPdfFastPath`.
+- `generate_report` / `generate_presentation` / `send_file` проверяют per-session
+  контракт и возвращают отказ при подмене формата.
+- Нет инструмента под запрошенный формат → агент говорит, что создаст/подключит
+  инструмент, и делает; подменять формат запрещено.
+- Excel/XLSX — отдельный навык `excel-export` и инструменты `export_expenses_excel` /
+  `export_excel` (реальные формулы, см. [EXCEL_EXPORTS.md](./EXCEL_EXPORTS.md)).
+
 ## Архитектура
 
 - `packages/render-contracts` — Zod-схемы (`RenderRequestSchema`, enum template id).

@@ -12,6 +12,7 @@ import { renderPdfReport, renderPresentation } from "../../../src/utils/reports/
 import { renderViaCliOrLegacy } from "../../../src/services/render/renderViaCliOrLegacy.js";
 import type { RenderRequest } from "@griha/render-contracts";
 import { setSessionFile } from "../../../src/utils/telegram/session-files.js";
+import { checkFileDelivery, formatGuardMessage } from "../../../src/utils/telegram/output-format.js";
 import { getSessionContext } from "../user-rules/context.js";
 import { logTelegramEvent } from "../telegram-bot/telegram-diagnostics.js";
 import { emit } from "@griha/observability";
@@ -95,6 +96,13 @@ export default function reportGenerator(
       _onUpdate: unknown,
       ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ path?: string; error?: string }>> {
+      const guard = checkFileDelivery(ctx.sessionManager.getSessionId(), "pdf");
+      if (!guard.allowed) {
+        return {
+          content: [{ type: "text", text: formatGuardMessage(guard.reason, "PDF") }],
+          details: { error: "FORMAT_GUARD" },
+        };
+      }
       const schema = REPORT_SCHEMAS[params.reportType];
       if (!Check(schema, params.data)) {
         const errors = Errors(schema, params.data).map((e) => e.message).join("; ");
@@ -273,6 +281,13 @@ export default function reportGenerator(
       _onUpdate: unknown,
       ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ path?: string; error?: string }>> {
+      const guard = checkFileDelivery(ctx.sessionManager.getSessionId(), "pptx");
+      if (!guard.allowed) {
+        return {
+          content: [{ type: "text", text: formatGuardMessage(guard.reason, "PPTX") }],
+          details: { error: "FORMAT_GUARD" },
+        };
+      }
       try {
         const filePath = await renderPresentation(params.slides);
         // Register the file for the session so the Telegram layer can attach it

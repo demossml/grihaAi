@@ -43,3 +43,35 @@ test("empty/unknown long text → tryRuleRoute null", () => {
   });
   assert.equal(d, null);
 });
+
+test("«таблицу в Excel» не уходит в report_dispatch/PDF", () => {
+  const d = tryRuleRoute({
+    userText: "скинь таблицу в Excel с данными, которые мы собрали из нашей базы данных",
+  });
+  assert.ok(d);
+  assert.equal(d.role, "main");
+  assert.equal(d.kind, "tool_orchestration");
+  assert.equal(d.reason, "explicit_non_pdf_format");
+});
+
+test("«сделай таблицу расходов в Excel» — Excel сильнее report-слов", () => {
+  const d = tryRuleRoute({ userText: "сделай таблицу расходов в Excel" });
+  assert.ok(d);
+  assert.equal(d.kind, "tool_orchestration");
+  assert.notEqual(d.kind, "report_dispatch");
+});
+
+test("«ответь в чате» не уходит в report_dispatch", () => {
+  const d = tryRuleRoute({
+    userText: "ответь в чате сколько мы потратили на материалы за месяц",
+  });
+  assert.ok(d);
+  assert.equal(d.kind, "tool_orchestration");
+  assert.equal(d.reason, "chat_only_request");
+});
+
+test("явный PDF-отчёт остаётся report_dispatch", () => {
+  const d = tryRuleRoute({ userText: "сделай pdf отчёт по расходам за месяц" });
+  assert.ok(d);
+  assert.equal(d.kind, "report_dispatch");
+});
