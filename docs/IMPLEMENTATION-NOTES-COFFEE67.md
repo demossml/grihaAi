@@ -175,19 +175,24 @@ P05 (эскалация)
 
 ## P04 — Автоответ в теме (default OFF)
 
-**Статус:** не начато
+**Статус:** код и тесты готовы 2026-12-01; **на проде не включён** (правил нет).
 
 ### Факты
-- …
+- `RulePreFilterInput`/`PrepareTurnInput` получили `threadId` + `isPhoto`; `TelegramBridge` заполняет их.
+- Правила: `cleaning_threads` (csv thread id) + `auto_reply_photos=true`.
+- Исключение снимает **только** `require_mention`; `listen_only`/`secretary`/pending/ACL обрабатываются раньше и не обходятся.
+- Default OFF: ни один пресет/чат правил не содержит; включается только вручную.
+- Контракт policy-per-chat зафиксирован тестом-исключением; docs обновлены.
 
 ### Тесты
-- …
+- `cd apps/agent && GRIHA_OBS=0 npx tsx --test "tests/unit/cleaning/*.test.ts" "tests/unit/policy-per-chat-contract.test.ts" "tests/unit/group-runtime.test.ts"` → **101 pass / 0 fail**.
+- `npx tsc -p apps/agent/tsconfig.json --noEmit` → OK.
 
 ### Риски
-- …
+- Включать только после P09 и отдельной командой владельца; сейчас на боевых chat_id правил нет.
 
 ### Следующий шаг
-Только после приёмки P09; включать отдельной командой владельца.
+P08 (retention)
 
 ---
 

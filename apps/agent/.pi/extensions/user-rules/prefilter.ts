@@ -19,6 +19,10 @@ export interface RulePreFilterInput {
   repliedToBot?: boolean;
   /** Текст начинается с упоминания ДРУГОГО пользователя. */
   startsWithOtherMention?: boolean;
+  /** P04: thread id текущей темы (для cleaning_threads). */
+  threadId?: string;
+  /** P04: сообщение — фото или image-document. */
+  isPhoto?: boolean;
   /**
    * R1: false в группе → SILENT (онбординг не завершён). Для private
    * игнорируется (R6). Bridge обязан передавать boolean для group/supergroup.
@@ -99,6 +103,7 @@ function truthy(v: unknown): boolean {
 function evaluateStructuredRules(
   rules: UserRule[],
   input: RulePreFilterInput,
+  autoReplyAllowed = false,
 ): { pass: true } | { pass: false; reason: string } | null {
   const keys = new Set(rules.map((r) => r.key));
   if (keys.size === 0) return null; // structured-правил нет
@@ -125,7 +130,7 @@ function evaluateStructuredRules(
 
   const requireMention = has("require_mention") && truthy(hardValue(rules, "require_mention"));
   const replyToBot = !has("reply_to_bot") || hardValue(rules, "reply_to_bot") !== false;
-  if (input.isGroup && requireMention) {
+  if (input.isGroup && requireMention && !autoReplyAllowed) {
     const mentioned = input.botMentioned === true;
     const isReply = replyToBot && input.repliedToBot === true;
     if (!mentioned && !isReply) return { pass: false, reason: "require_mention" };
@@ -153,6 +158,25 @@ export function shouldProcessMessage(
   input: RulePreFilterInput,
 ): boolean {
   return evaluatePreFilter(hardRules, input).process;
+}
+
+
+/**
+ * P04: фото в разрешённой cleaning-теме считается обращённым к боту.
+ * Снимает ТОЛЬКО require_mention; listen_only/pending/ACL не обходятся
+ * (listen_only обрабатывается раньше и сюда не доходит).
+ */
+function autoReplyPhotoThread(rules: UserRule[], input: RulePreFilterInput): boolean {
+  if (!input.isGroup || input.isPhoto !== true) return false;
+  if (!truthy(hardValue(rules, "auto_reply_photos"))) return false;
+  const raw = hardValue(rules, "cleaning_threads");
+  const text = typeof raw === "string" ? raw : typeof raw === "number" ? String(raw) : "";
+  const threads = text
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const thread = input.threadId !== undefined ? String(input.threadId) : "";
+  return Boolean(thread && threads.includes(thread));
 }
 
 /** Полная форма решения Layer-1 (для TelegramBridge). */
@@ -223,7 +247,11 @@ export function evaluatePreFilter(
     };
   }
 
-  const structured = evaluateStructuredRules(hardRules, input);
+  const structured = evaluateStructuredRules(
+    hardRules,
+    input,
+    autoReplyPhotoThread(hardRules, input),
+  );
   if (structured?.pass === false) return blockedWithReason(structured.reason);
 
   for (const rule of hardRules) {

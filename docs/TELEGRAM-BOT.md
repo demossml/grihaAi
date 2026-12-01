@@ -421,9 +421,15 @@ owner/admin/member/finance (Griha-роли, не Telegram-админы); upsert 
 | ACL (`UsersService.isAllowed`) | per chat | без thread |
 | Роутинг ответов | per topic | ответ всегда в тему входящего сообщения (`message_thread_id`) |
 | Данные (archive/expenses/media/cron) | per topic запись | хранят `thread_id`; решения «архивировать/OCR» — из chat-policy |
+| P04 exception: `cleaning_threads` + `auto_reply_photos` | **per thread (явное исключение)** | фото в указанной теме считается обращённым к боту без @mention; снимает **только** `require_mention`; `listen_only`/`secretary`/pending/ACL не обходятся; default OFF |
 
 Изменение runtime-поведения этих пунктов = нарушение контракта; если понадобится
 policy per topic — это отдельный проект (PROMPT 8, вариант B), а не правка здесь.
+
+**Исключение P04 (coffee 67):** правила `cleaning_threads` (csv thread id) +
+`auto_reply_photos=true` разрешают агенту отвечать на **фото** в указанной теме без
+`@mention`. Это не policy-per-topic: текст по-прежнему требует mention, а
+`listen_only`/`secretary`/pending/ACL остаются chat-level и не обходятся. Default OFF.
 
 ### Hardening P0+P1 (D1–D10)
 

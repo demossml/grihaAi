@@ -26,6 +26,8 @@ export interface PrepareTurnInput {
   botMentioned?: boolean;
   repliedToBot?: boolean;
   startsWithOtherMention?: boolean;
+  /** P04: сообщение — фото/image-document (для auto_reply_photos). */
+  isPhoto?: boolean;
   /** Диагностика mentions (для gate.allow/block observability). */
   entityMention?: boolean;
   textualMention?: boolean;
@@ -132,6 +134,8 @@ export function prepareGroupTurn(input: PrepareTurnInput, deps: PrepareTurnDeps)
     botMentioned: input.botMentioned,
     repliedToBot: input.repliedToBot,
     startsWithOtherMention: input.startsWithOtherMention,
+    threadId: input.threadId,
+    isPhoto: input.isPhoto,
     fromIsBot: input.fromIsBot,
     isService: input.isService,
     listenOnly: scenario === "secretary",

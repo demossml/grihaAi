@@ -186,4 +186,30 @@ describe("policy-per-chat contract (PROMPT 9)", () => {
       "ответы — в свою тему",
     );
   });
+  it("P04 exception: снимает require_mention только для фото в cleaning_thread", () => {
+    const r = (key: string, value: string | boolean) =>
+      ({
+        id: key,
+        scope: "chat",
+        chatId: "-1005",
+        text: "",
+        kind: "hard",
+        enabled: true,
+        priority: 0,
+        createdAt: "",
+        updatedAt: "",
+        key,
+        value,
+      }) as unknown as UserRule;
+    const { deps, input } = makeTurnDeps({
+      rules: [
+        r("require_mention", true),
+        r("cleaning_threads", "2"),
+        r("auto_reply_photos", true),
+      ],
+    });
+    assert.equal(prepareGroupTurn(input("2", { isPhoto: true }), deps).process, true);
+    assert.equal(prepareGroupTurn(input("2", { isPhoto: false }), deps).process, false);
+    assert.equal(prepareGroupTurn(input("3", { isPhoto: true }), deps).process, false);
+  });
 });

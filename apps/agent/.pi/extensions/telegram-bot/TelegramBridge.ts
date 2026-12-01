@@ -149,6 +149,10 @@ export interface RulePreFilter {
     botMentioned?: boolean;
     repliedToBot?: boolean;
     startsWithOtherMention?: boolean;
+    /** P04: thread id (cleaning_threads). */
+    threadId?: string;
+    /** P04: photo/image-document (auto_reply_photos). */
+    isPhoto?: boolean;
     /** R1: false в группе → silent (pending-онбординг). private — undefined. */
     groupConfigured?: boolean;
   }):
@@ -619,6 +623,9 @@ export class TelegramBridge {
         botMentioned: msg.botMentioned,
         repliedToBot: msg.repliedToBot,
         startsWithOtherMention: msg.startsWithOtherMention,
+        isPhoto:
+          Boolean(msg.photo?.length) ||
+          Boolean(msg.document?.mime_type && /^image\//i.test(msg.document.mime_type)),
         entityMention: msg.entityMention,
         textualMention: msg.textualMention,
         botUsername: msg.botUsername,
@@ -652,6 +659,10 @@ export class TelegramBridge {
       botMentioned: msg.botMentioned,
       repliedToBot: msg.repliedToBot,
       startsWithOtherMention: msg.startsWithOtherMention,
+      threadId: msg.threadId,
+      isPhoto:
+        Boolean(msg.photo?.length) ||
+        Boolean(msg.document?.mime_type && /^image\//i.test(msg.document.mime_type)),
       // R1: pending (group/supergroup/channel) → false (silent). private → undefined.
       groupConfigured: isManaged ? (msg.groupConfigured ?? false) : undefined,
     });
