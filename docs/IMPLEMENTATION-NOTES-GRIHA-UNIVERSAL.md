@@ -313,3 +313,13 @@ U12
 - H3: полный suite **1847 pass / 0 fail** (401 suite), typecheck 23/23, eslint exit 0, cleaning/vision **115 pass / 0 fail**.
 - H5: код ядра не менялся; правки только в тестах/типах.
 - Прод не трогали: не было ssh, restart, изменения config, сообщений в рабочие чаты. Коммиты локальные, не запушены.
+
+### Offline hardening — итог прогона (2026-12-01 23:10 MSK)
+
+- HEAD при проверке: `6247184`; `origin/main` совпадал; прод не трогался (нет ssh/restart/config/сообщений в чаты).
+- `tests/**/*.test.ts`: **1847 pass / 0 fail** (401 suite).
+- `npm run typecheck`: 23/23 задачи OK.
+- eslint (workspace, moderation, tests/unit/workspace): exit 0.
+- cleaning/vision отдельно: **115 pass / 0 fail**.
+- Деплой-инварианты подтверждены: миграция в `try/catch`, extension подхватывается glob, `owner-daily-brief` discovered, live-модерации нет, `chat-setup.json`/session keys не меняются.
+- Выкат на Mac Mini описан в [HARDENING-UNIVERSAL-OFFLINE.md](HARDENING-UNIVERSAL-OFFLINE.md) §H6: `git pull --ff-only` (или `/update` при чистом дереве) + рестарт владельцем.

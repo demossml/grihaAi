@@ -50,7 +50,10 @@
 - Следствие: dry-run по умолчанию = «ничего не вызывается», потому что вызывать нечего; approve-path
   и 429-backoff появятся вместе с U06 и обязаны идти через fake executor в тестах.
 
-## H3 — Результаты оффлайн-прогона (2026-12-01)
+## H3 — Результаты оффлайн-прогона (2026-12-01 23:10 MSK)
+
+Проверено на локальном клоне (MacBook), HEAD `6247184`, ветка `main` = origin/main.
+Прод (Mac Mini) не трогался.
 
 | Команда | Результат |
 |---|---|
@@ -58,6 +61,16 @@
 | `npm run typecheck` | 23/23 задачи OK (turbo) |
 | `npx eslint apps/agent/src/services/workspace apps/agent/src/services/moderation apps/agent/tests/unit/workspace` | exit 0 |
 | Cleaning/vision отдельно: `tests/unit/cleaning/*`, `group-photo-vision`, `vision-extractor`, `vision/*` | **115 pass / 0 fail** |
+
+Деплой-инварианты (read-only проверка в том же прогоне):
+
+- `migrateChats` вызывается в `startBot` внутри `try/catch` (`workspace migration failed` в лог, старт не падает).
+- Новый `apps/agent/.pi/extensions/workspace/index.ts` подхватывается glob из `.pi/settings.json`.
+- `owner-daily-brief` и `cleaning-check` находятся `discoverSkills()`.
+- В `src/services/workspace`, `src/services/moderation`, `.pi/extensions/workspace` нет
+  `deleteMessage`/`restrictChatMember`/`banChatMember` и импортов `grammy`/`telegraf`/`node-telegram-bot-api`
+  (только упоминание в комментарии `moderation/types.ts`; тест сканирует код без комментариев).
+- `WorkspaceService.migrateChats` пишет только в `workspaces.sqlite`: session keys и `chat-setup.json` не меняются.
 
 Новые файлы тестов:
 
