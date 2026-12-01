@@ -49,6 +49,8 @@ Griha is a TypeScript monorepo agent for Telegram (and CLI): one process per com
 
 ### 2.1 Single company instance
 One Griha process serves one deployment (one bot token, one `~/.grish-ai`). A second company = second process.
+Inside one deployment several **workspaces** (firms) may coexist and own chat bindings,
+skill allow-lists and topic policies — see [WORKSPACES.md](WORKSPACES.md).
 
 ### 2.2 Code over prompt for hard rules
 Access control, group silence, mention gates, dedup, budget ceilings — enforced in TypeScript. The LLM cannot override gate/prefilter.
@@ -89,6 +91,7 @@ JSONL events with `correlationId`; no raw user text, no tokens/api keys in logs.
 | `config.json` | bot token, models, ACL (never log secrets) |
 | `chat-setup.json` | group setup status, scenario |
 | `documents.sqlite` | archive, expenses, media meta, dedup |
+| `workspaces.sqlite` | workspaces, chat bindings, skill allow-lists, topic policies (U01–U10) |
 | `group-reminders.sqlite` | reminders |
 | `group-participants.sqlite` | roles registry |
 | `obs/events-*.jsonl` | observability |
@@ -102,3 +105,4 @@ JSONL events with `correlationId`; no raw user text, no tokens/api keys in logs.
 - [GENERATION_POLICY.md](GENERATION_POLICY.md) — tokens/temperature
 - [OBSERVABILITY.md](OBSERVABILITY.md) — events
 - [SECURITY.md](SECURITY.md) — sandbox & injection
+- [WORKSPACES.md](WORKSPACES.md) — multi-workspace model, precedence, migration, rollback

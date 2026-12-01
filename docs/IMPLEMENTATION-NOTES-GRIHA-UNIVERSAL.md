@@ -145,19 +145,38 @@ U09 (U06–U08 — модерация/intake: только пакет промп
 
 ## U06 — Moderation v1
 
-**Статус:** не начато
+**Статус:** ОТЛОЖЕНО (пакет промптов есть, код не реализован).
+
+### Почему
+- Автоудаление/мьют в рабочих чатах без dry-run и human confirm — прямой риск ложных банов и конфликтов с сотрудниками; ТЗ требует «dry-run default, human confirm on ban».
+- Нет боевого чата, где владелец согласовал бы правила (links/flood/keywords), и нет audit-канала.
+- Реализация «на глазок» нарушила бы запрет «не включать жёсткую модерацию на проде без dry-run default».
+
+### Что должно быть перед реализацией
+1. Согласованные правила и пороги (владелец).
+2. Audit-канал (куда писать каждое действие).
+3. Dry-run режим по умолчанию + подтверждение человеком на ban.
+
+Инструкции: `docs/prompts/griha-universal/U06-moderation-v1.md`, `U07-moderation-safety.md`.
 
 ---
 
 ## U07 — Moderation safety
 
-**Статус:** не начато
+**Статус:** ОТЛОЖЕНО — зависит от U06. Требования (rate limit, dry-run, confirm, audit) зафиксированы в промпте и в `docs/WORKSPACES.md` (риски).
 
 ---
 
 ## U08 — Client intake
 
-**Статус:** не начато
+**Статус:** ОТЛОЖЕНО (пакет промптов есть).
+
+### Почему
+- Клиентский intake завязан на forum-topics клиентов и SLA ответа; без пилота это гадание.
+- Есть существующие `inbox-triage` / `client-notes-crm`; дублировать их новым сервисом без реального кейса нельзя.
+- Требует согласованных правил ПДн (152-ФЗ) и канала эскалации человеку.
+
+Инструкции: `docs/prompts/griha-universal/U08-client-intake.md`.
 
 ---
 
@@ -218,10 +237,66 @@ U11
 
 ## U11 — Obs/metrics
 
-**Статус:** не начато
+**Статус:** выполнено 2026-12-01 (workspace/digest-события; moderation — отложено вместе с U06).
+
+### Факты
+- События: `workspace.created`, `workspace.bound`, `workspace.unbound` (добавлено), `workspace.skill.toggled`, `topic.policy.set`, `owner.digest.sent`, `owner.digest.denied`.
+- Payload: только ids/флаги/счётчики (`workspaceId`, `skillId`, `enabled`, `threadId`, `version`, `workspaces`, `hours`). Текста сообщений, имён, токенов нет.
+- `owner.digest.denied` пишется без `data` — сам факт отказа, без содержимого сводки.
+- `moderation.action.queued/approved/rejected` не реализованы: нет модерации (U06).
+
+### Тесты
+- `cd apps/agent && GRIHA_OBS=0 npx tsx --test "tests/unit/workspace/obs-events.test.ts"` → **3 pass / 0 fail** (порядок событий, payload, запрещённые поля `text/rawText/token/apiKey/...`).
+- `npx tsc -p apps/agent/tsconfig.json --noEmit` → OK.
+
+### Следующий шаг
+U12
 
 ---
 
 ## U12 — Docs/migration/rollback
 
-**Статус:** не начато
+**Статус:** выполнено 2026-12-01.
+
+### Факты
+- `docs/WORKSPACES.md`: модель данных, precedence (чат → тема → skills → ACL), миграция, 3 варианта отката, «5 шагов добавить фирму», non-goals и таблица рисков.
+- `docs/ARCHITECTURE.md`: `workspaces.sqlite` в разделе «Data on disk», ссылка на WORKSPACES, уточнение «несколько workspace внутри одного процесса».
+- `README.md`: docs-таблица пополнена WORKSPACES, RESEARCH-GRIHA-UNIVERSAL-SECRETARY, prompts/griha-universal, IMPLEMENTATION-NOTES-GRIHA-UNIVERSAL.
+- Модель данных и precedence совпадают с кодом (`WorkspaceService`, `TopicPolicyService`, `skills.ts`, `scope.ts`, `ownerDigest.ts`, `onboarding.ts`).
+- Миграция описана честно: `migrateChats` привязывает существующие чаты к `default`; память (`memory.sqlite`) НЕ мигрирована — это non-goal.
+- Откат: backup → удаление `workspaces.sqlite` (или снятие extension) → проверка, что правила per-chat работают, cleaning не затронут.
+
+### Проверка ссылок
+- Все относительные ссылки в `docs/WORKSPACES.md` ведут на существующие файлы (`RESEARCH-…`, `prompts/griha-universal/`, `IMPLEMENTATION-NOTES-…`).
+- `docs/prompts/griha-universal/README.md` уже содержит порядок U00–U12 и non-goals.
+
+---
+
+## Итог серии
+
+| Шаг | Статус |
+|---|---|
+| U00 | выполнено (инвентаризация, отчёт) |
+| U01 | выполнено (workspaces/bindings/skills + миграция) |
+| U02 | выполнено (topic policies, merge) |
+| U03 | выполнено (scope guard) |
+| U04 | выполнено (owner-daily-brief skill) |
+| U05 | выполнено (owner_digest tool) |
+| U06 | отложено (риск, нужен dry-run/audit) |
+| U07 | отложено (зависит от U06) |
+| U08 | отложено (нет кейса/ПДн-правил) |
+| U09 | выполнено (skill allow-list) |
+| U10 | выполнено (onboarding tools) |
+| U11 | выполнено (obs без ПДн; moderation-события отложены) |
+| U12 | выполнено (docs/migration/rollback) |
+
+### Допущения, зафиксированные без вопросов владельцу
+- `ownerUserId` в прод-конфиге отсутствует → bootstrap делает владелец (иначе workspace tools возвращают deny, ничего не ломая).
+- Группы в forum не конвертировались; `6.7 Багратиона` остаётся обычной группой, темы доступны в супергруппах (например `ЦЕХ НИКОЛАЕВА`, thread 2).
+- Прод не деплоился; прод-медиа не удалялись; секреты не печатались.
+- `default OFF` для всего, что может писать в рабочие чаты (модерация/авто-ответы не включались).
+
+### Риски, которые остаются
+- Память (`memory.sqlite`) не тегирована workspaceId: изоляция сейчас через текущий chatId + ACL, не через схему памяти.
+- Дайджест опирается на архив (`chat_archive`); при выключенном архиве будут нули — это честно, но владельцу нужно знать.
+
