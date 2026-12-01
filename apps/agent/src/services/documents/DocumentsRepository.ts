@@ -666,6 +666,33 @@ export class DocumentsRepository {
     return rows.map(archiveRowToRecord);
   }
 
+  /**
+   * U05: счётчики архива по чатам за период (без текста/ПДн).
+   * messages = все записи, media = всё, кроме kind='text'.
+   */
+  summarizeArchiveSince(
+    chatIds: string[],
+    sinceIso: string,
+  ): Array<{ chatId: string; messages: number; media: number }> {
+    if (chatIds.length === 0) return [];
+    const placeholders = chatIds.map(() => "?").join(", ");
+    const rows = this.db
+      .prepare(
+        `SELECT chat_id,
+                COUNT(*) AS messages,
+                SUM(CASE WHEN kind = 'text' THEN 0 ELSE 1 END) AS media
+         FROM chat_archive
+         WHERE chat_id IN (${placeholders}) AND created_at >= ?
+         GROUP BY chat_id`,
+      )
+      .all(...chatIds, sinceIso) as Array<{ chat_id: string; messages: number; media: number }>;
+    return rows.map((r) => ({
+      chatId: r.chat_id,
+      messages: Number(r.messages) || 0,
+      media: Number(r.media) || 0,
+    }));
+  }
+
   /** Топ чатов по последней активности (для group_recent без chatId, cap 10). */
   topRecentChats(chatIds: string[], limit: number): string[] {
     if (chatIds.length === 0) return [];

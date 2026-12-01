@@ -118,7 +118,28 @@ U05
 
 ## U05 — Owner digest
 
-**Статус:** не начато
+**Статус:** выполнено 2026-12-01.
+
+### Факты
+- `apps/agent/src/services/workspace/digest.ts`: pure aggregation (`sumWorkspace`) + формат (`formatOwnerDigest`), `clampSinceHours` (default 24, max 168).
+- `apps/agent/src/services/workspace/ownerDigest.ts`: `runOwnerDigest` — ACL (`canManage` только owner/admin), сбор по workspace → чатам, obs `owner.digest.sent` / `owner.digest.denied` (без содержимого).
+- Tool `owner_digest` в `apps/agent/.pi/extensions/workspace/index.ts` (подхватывается `.pi/settings.json` glob автоматически). Параметры: `sinceHours?`, `workspaceId?`.
+- Счётчики: сообщения/медиа — новый `DocumentsRepository.summarizeArchiveSince` (SQL group by, без текста); расходы — `listExpenseRowsForReport` + фильтр по `createdAt`; уборка — `CleaningService.list` (ok/remarks/bad/unknown).
+- В ответе нет `raw_text`, имён, телефонов; названия групп — только для узнаваемости точки (обрезка 40 символов).
+- Archived workspace исключаются; нет bindings → секция не печатается; пусто → «Данных за период нет.»
+
+### Что НЕ делали
+- Автоматическую рассылку дайджеста (cron/группы) — это отдельный шаг, тут только tool по запросу владельца.
+- Не давали доступ member: `assertWorkspaceAccess`/`canManage` fail closed.
+- Не трогали `memory.sqlite`.
+
+### Тесты
+- `cd apps/agent && GRIHA_OBS=0 npx tsx --test "tests/unit/workspace/*.test.ts"` → **29 pass / 0 fail** (включая deny member, archived, пустые нули, archive-счётчики).
+- `GRIHA_OBS=0 npx tsx --test "tests/unit/group-report.test.ts"` → без регрессии (35 pass вместе с workspace).
+- `npx tsc -p apps/agent/tsconfig.json --noEmit` → OK; eslint → exit 0.
+
+### Следующий шаг
+U09 (U06–U08 — модерация/intake: только пакет промптов, см. ниже), затем U10–U12.
 
 ---
 
