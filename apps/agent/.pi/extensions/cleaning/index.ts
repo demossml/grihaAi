@@ -24,6 +24,14 @@ import {
   telegramMessageLink,
 } from "../../../src/services/cleaning/escalation.js";
 import { getCleaningNotifier } from "../../../src/services/cleaning/notify.js";
+import {
+  formatCleaningSummary,
+  mskDayLabel,
+  mskDayRange,
+  parseDayRange,
+  summarizeCleaningChecks,
+} from "../../../src/services/cleaning/summary.js";
+import { getUsersService } from "../../../src/services/UsersService.js";
 import { ModelRouter } from "../../../src/utils/routing/model-router.js";
 import { createHttpVisionCaller } from "../../../src/utils/vision/http-vision.js";
 import { downloadTelegramFileAsBase64 } from "../../../src/utils/telegram/telegram-files.js";
@@ -153,6 +161,88 @@ export default function cleaning(pi: ExtensionAPI): void {
           checkId: outcome.record?.id,
           verdict: outcome.record?.verdict ?? "unknown",
         },
+      };
+    },
+  });
+
+  const SummarySchema = Type.Object({
+    chatId: Type.Optional(Type.String({ description: "Chat id; default — текущий чат" })),
+    threadId: Type.Optional(Type.String({ description: "Тема; default — текущая тема" })),
+    from: Type.Optional(Type.String({ description: "YYYY-MM-DD или ISO (MSK)" })),
+    to: Type.Optional(Type.String({ description: "YYYY-MM-DD или ISO (MSK, включительно)" })),
+  });
+
+  pi.registerTool({
+    name: "cleaning_summary",
+    label: "Cleaning summary",
+    description:
+      "Сводка проверок уборки за смену/день: количество, вердикты, требуют внимания, зоны. " +
+      "Только из cleaning_checks; цифры не выдумываются.",
+    parameters: SummarySchema,
+    async execute(
+      _toolCallId: string,
+      params: { chatId?: string; threadId?: string; from?: string; to?: string },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<{ ok: boolean; counts?: unknown }>> {
+      const tctx = getSessionContext(ctx.sessionManager.getSessionId());
+      if (!tctx?.chatId) {
+        return {
+          content: [{ type: "text", text: "Нет контекста чата — сводка недоступна." }],
+          details: { ok: false },
+        };
+      }
+      const requestedChat = params.chatId?.trim() || tctx.chatId;
+      if (requestedChat !== tctx.chatId) {
+        const canManage = await getUsersService().canManage(tctx.userId);
+        if (!canManage) {
+          return {
+            content: [{ type: "text", text: "Нет доступа к чужой группе." }],
+            details: { ok: false },
+          };
+        }
+      }
+
+      let range = mskDayRange();
+      if (params.from || params.to) {
+        const parsed = parseDayRange(params.from, params.to);
+        if (!parsed) {
+          return {
+            content: [{ type: "text", text: "Некорректная дата. Формат: YYYY-MM-DD." }],
+            details: { ok: false },
+          };
+        }
+        range = {
+          from: parsed.from ?? range.from,
+          to: parsed.to ?? new Date().toISOString(),
+        };
+      }
+
+      const svc = getCleaningService();
+      const threadId =
+        params.threadId !== undefined
+          ? params.threadId || undefined
+          : requestedChat === tctx.chatId
+            ? tctx.threadId
+            : undefined;
+      const records = svc.list({
+        chatId: requestedChat,
+        threadId,
+        from: range.from,
+        to: range.to,
+        limit: 500,
+      });
+      const counts = summarizeCleaningChecks(records);
+      const setup = await getChatSetupService().get(requestedChat);
+      const text = formatCleaningSummary(counts, {
+        dayLabel: mskDayLabel(),
+        chatTitle: setup?.chatTitle,
+        threadId,
+      });
+      return {
+        content: [{ type: "text", text }],
+        details: { ok: true, counts },
       };
     },
   });

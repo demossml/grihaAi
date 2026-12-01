@@ -218,16 +218,20 @@ P06
 
 ## P06 — Сводка за смену/день
 
-**Статус:** не начато
+**Статус:** выполнено 2026-12-01 (tool); cron script-job — отложен.
 
 ### Факты
-- …
+- `summary.ts`: агрегация `cleaning_checks` (вердикты, needs_review, escalated, confirmed/dismissed, зоны), MSK-день (`startOfMskDay`), `parseDayRange`.
+- Tool `cleaning_summary({chatId?,threadId?,from?,to?})` в cleaning extension; чужой чат — только `canManage`.
+- Формат: 2 строки при пустом результате, 5–8 строк при данных; пустые секции не печатаются.
+- Cron script-job не добавлялся (нет расписания от владельца и script-executor не требуется): tool можно вызывать вручную/через cron-agent job.
 
 ### Тесты
-- …
+- `cd apps/agent && GRIHA_OBS=0 npx tsx --test "tests/unit/cleaning/*.test.ts"` → **68 pass / 0 fail**.
+- `npx tsc -p apps/agent/tsconfig.json --noEmit` → OK.
 
 ### Следующий шаг
-P09 / P07
+P09 (документ пилота) / P04 (код, OFF)
 
 ---
 
