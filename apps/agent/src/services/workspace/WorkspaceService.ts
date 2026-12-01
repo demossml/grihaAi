@@ -251,6 +251,14 @@ export class WorkspaceService {
     const info = this.requireDb()
       .prepare(`DELETE FROM chat_bindings WHERE chat_id = ?`)
       .run(String(chatId));
+    if (info.changes > 0) {
+      emit({
+        component: "workspace",
+        event: "workspace.unbound",
+        chatId: String(chatId),
+        ok: true,
+      });
+    }
     return info.changes > 0;
   }
 
