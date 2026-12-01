@@ -472,6 +472,7 @@ GRIHA_AGENT_RUNTIME=1 npx tsx --test "tests/unit/**/*.test.ts"  # on — 1127
 | docs/RESEARCH-GRIHA-UNIVERSAL-SECRETARY.md | Research: universal multi-workspace secretary (U00–U12) |
 | docs/prompts/griha-universal/ | Executable prompt series U00–U12 |
 | docs/IMPLEMENTATION-NOTES-GRIHA-UNIVERSAL.md | Per-step multi-workspace implementation notes |
+| docs/HARDENING-UNIVERSAL-OFFLINE.md | Offline hardening: invariants, deploy-readiness checklist |
 | docs/prompts/coffee67/ | Executable prompt series P00–P09 for the pilot |
 | docs/IMPLEMENTATION-NOTES-COFFEE67.md | Per-step pilot implementation notes |
 | STATUS.md | Current checklist |

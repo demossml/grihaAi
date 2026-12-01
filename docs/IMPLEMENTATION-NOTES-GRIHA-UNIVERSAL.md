@@ -300,3 +300,16 @@ U12
 - Память (`memory.sqlite`) не тегирована workspaceId: изоляция сейчас через текущий chatId + ACL, не через схему памяти.
 - Дайджест опирается на архив (`chat_archive`); при выключенном архиве будут нули — это честно, но владельцу нужно знать.
 
+
+---
+
+## Offline hardening (2026-12-01, без прода)
+
+Полный отчёт — [HARDENING-UNIVERSAL-OFFLINE.md](HARDENING-UNIVERSAL-OFFLINE.md).
+
+- Добавлены инварианты H1: `tests/unit/workspace/integration-invariants.test.ts` (изоляция двух workspace, topic override T1/T2/default, skill allow-list, идемпотентная миграция + unbind не трогает архив, onboarding invalid/duplicate/deny).
+- H2: `src/services/moderation/types.ts` — type-only каркас (dryRun/approval/audit/executor), runtime-кода нет; `tests/unit/workspace/no-live-moderation.test.ts` статически запрещает `deleteMessage/restrictChatMember/banChatMember` и импорт Telegram-клиентов в workspace/moderation.
+- U06–U08 остаются отложенными: live-модерация без staging, dry-run и audit-канала не пишется.
+- H3: полный suite **1847 pass / 0 fail** (401 suite), typecheck 23/23, eslint exit 0, cleaning/vision **115 pass / 0 fail**.
+- H5: код ядра не менялся; правки только в тестах/типах.
+- Прод не трогали: не было ssh, restart, изменения config, сообщений в рабочие чаты. Коммиты локальные, не запушены.
