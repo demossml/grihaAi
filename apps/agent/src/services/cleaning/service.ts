@@ -239,6 +239,17 @@ export class CleaningService {
     return row.n;
   }
 
+  /** P05: сколько эскалаций уже было сегодня (защита от спама owner). */
+  countEscalatedSince(chatId: string, sinceIso: string): number {
+    const row = this.requireDb()
+      .prepare(
+        `SELECT count(*) AS n FROM cleaning_checks
+         WHERE chat_id = ? AND status = 'escalated' AND escalated_at >= ?`,
+      )
+      .get(chatId, sinceIso) as { n: number };
+    return row.n;
+  }
+
   /** Rows older than cutoff that still have a media blob (P08 retention). */
   findOlderThan(cutoffIso: string): CleaningCheckRecord[] {
     const rows = this.requireDb()

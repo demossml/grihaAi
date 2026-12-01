@@ -138,7 +138,10 @@ export default function cleaning(pi: ExtensionAPI): void {
       );
 
       // P05: bad/unknown → owner DM (facts only, no names). Never breaks the reply.
-      if (outcome.record) {
+      // Только при успешном vision (иначе это сетевой сбой, а не вердикт) и
+      // не более 10 эскалаций на чат в сутки — защита от спама.
+      const escalatedToday = svc.countEscalatedSince(chatId, startOfMskDay());
+      if (outcome.record && outcome.ok && escalatedToday < 10) {
         try {
           const rules = [
             ...getUserRulesService().getHardRules(chatId),

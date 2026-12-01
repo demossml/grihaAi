@@ -205,6 +205,7 @@ P08 (retention)
 - `notify.ts`: process-wide notifier; telegram-bot ставит sender на старте и снимает на stop.
 - `TelegramBotController.sendNotify` расширен `inlineButtons`; `cleaningCallbackHandler` вызывается до generic ACL (guard внутри).
 - Сообщение owner: зона/вердикт/пункты/группа/ссылка, **без имён**.
+- Анти-спам: эскалация только при успешном vision (`outcome.ok`) и не более **10/чат/сутки** (`countEscalatedSince`). Сетевые сбои vision/download не эскалируются.
 - Допущение: `ownerUserId` на проде пуст → получатель = `chatSetups[chatId].addedByUserId` (для 6.7 это `5700958253`). Точные шаги владельцу — в финальном отчёте.
 
 ### Тесты
