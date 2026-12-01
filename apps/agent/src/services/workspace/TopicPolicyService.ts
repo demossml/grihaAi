@@ -5,6 +5,7 @@
  * rules, so the last value wins (topic > chat). Empty policy = 1:1 per-chat.
  */
 import Database from "better-sqlite3";
+import fs from "node:fs";
 import path from "node:path";
 import type { UserRule } from "@griha/shared-types";
 import { getConfigDir } from "@griha/config";
@@ -46,6 +47,7 @@ export class TopicPolicyService {
 
   init(): void {
     if (this.db) this.db.close();
+    fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     this.db = new Database(this.dbPath);
     this.db.pragma("journal_mode = WAL");
     this.db.exec(SCHEMA_SQL);

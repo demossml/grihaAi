@@ -71,7 +71,26 @@ U03
 
 ## U03 — Memory isolation
 
-**Статус:** не начато
+**Статус:** выполнено 2026-12-01 (guard + тесты); полная миграция памяти — backlog.
+
+### Факты
+- `apps/agent/src/services/workspace/scope.ts`: `buildScopeKey`, `scopeAllows`, `assertWorkspaceAccess`, `resolveChatScope`.
+- Workspace — жёсткая граница: разные `workspaceId` не пересекаются; chat/thread только сужают. Запись без темы не проходит запрос с темой.
+- `assertWorkspaceAccess` fail closed: пустой workspace/user → deny; `canManage` (owner/admin) → allow; иначе нужен `isMemberOfWorkspace`, без него deny.
+- `resolveChatScope` берёт binding из WorkspaceService; unbound chat → `default` (session keys не менялись).
+- `WorkspaceService.init`/`TopicPolicyService.init` теперь создают каталог БД (`mkdir -p`) — устранён падение на пустом `GRISH_AI_HOME`.
+
+### Что НЕ делали (осознанно)
+- Не меняли схему `memory.sqlite` и не добавляли workspaceId в записи памяти — это отдельная миграция (backlog U12). До неё изоляция обеспечивается тем, что memory-инструменты читают только текущий chatId, а cross-chat идут через ACL.
+- Не ослабляли `assertCanReadChat`; group tools продолжают работать как раньше (тесты `group-history-tools`, `acl-matrix` зелёные).
+- Guard применён в `owner_digest` (U05) и будет использован в workspace tools (U10).
+
+### Тесты
+- `cd apps/agent && GRIHA_OBS=0 npx tsx --test "tests/unit/workspace/*.test.ts"` → **18 pass / 0 fail**.
+- `npx tsc -p apps/agent/tsconfig.json --noEmit` → OK; eslint → exit 0.
+
+### Следующий шаг
+U04
 
 ---
 

@@ -7,6 +7,7 @@
  */
 import Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { getConfigDir } from "@griha/config";
 import { emit } from "@griha/observability";
@@ -126,6 +127,7 @@ export class WorkspaceService {
 
   init(): void {
     if (this.db) this.db.close();
+    fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     this.db = new Database(this.dbPath);
     this.db.pragma("journal_mode = WAL");
     this.db.exec(SCHEMA_SQL);
