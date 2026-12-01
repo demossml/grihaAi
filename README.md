@@ -467,6 +467,9 @@ GRIHA_AGENT_RUNTIME=1 npx tsx --test "tests/unit/**/*.test.ts"  # on — 1127
 | docs/OBSERVABILITY.md | JSONL events |
 | docs/SECURITY.md | Sandbox & injection |
 | docs/LEARNING.md | Learning loop (experience/review/route) |
+| docs/RESEARCH-COFFEE67-OPS-BOT.md | Research: coffee 67 operations bot (gaps, roadmap) |
+| docs/prompts/coffee67/ | Executable prompt series P00–P09 for the pilot |
+| docs/IMPLEMENTATION-NOTES-COFFEE67.md | Per-step pilot implementation notes |
 | STATUS.md | Current checklist |
 
 Phase `*_REPORT.md` files are historical; removed from tree — use git history.
