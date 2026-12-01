@@ -189,7 +189,30 @@ U10
 
 ## U10 — Onboarding
 
-**Статус:** не начато
+**Статус:** выполнено 2026-12-01 (tools; отдельный UI не делали — MVP).
+
+### Факты
+- `apps/agent/src/services/workspace/onboarding.ts`: `createWorkspaceHandler`, `bindChatHandler`, `listWorkspacesHandler`, `showWorkspaceHandler`, `normalizeChatId`.
+- Tools в `apps/agent/.pi/extensions/workspace/index.ts`: `workspace_create`, `workspace_bind_chat`, `workspace_list`, `workspace_show` + `workspace_topic_policy_set/get/delete` (политика тем из U02 теперь настраивается без SQL).
+- ACL: все tools только owner/admin (`canManage`), fail closed без контекста пользователя.
+- Валидация chatId: только числовой Telegram id (в т.ч. отрицательный), иначе invalid — защита от опечаток.
+- Дубликат имени workspace → invalid с указанием существующего id (без второго workspace).
+- Подсказки в ответе: «добавь бота в чат → workspace_bind_chat»; секретов/токенов в выводе нет.
+- Группы в forum не конвертируются, боты/токены не создаются, в чужие чаты ничего не пишется.
+
+### Как добавить фирму (5 шагов)
+1. Добавить бота в рабочий чат/канал.
+2. `workspace_create(name)` → получить id.
+3. `workspace_bind_chat(chatId, workspaceId, chatTitle?)`.
+4. (опц.) `workspace_skill_enable/disable` для ограничения skills.
+5. (опц.) `workspace_topic_policy_set` для правил конкретной темы.
+
+### Тесты
+- `cd apps/agent && GRIHA_OBS=0 npx tsx --test "tests/unit/workspace/*.test.ts"` → **40 pass / 0 fail** (create/bind/list/show, deny member, дубликат slug, валидация chatId).
+- `npx tsc -p apps/agent/tsconfig.json --noEmit` → OK; eslint → exit 0.
+
+### Следующий шаг
+U11
 
 ---
 
