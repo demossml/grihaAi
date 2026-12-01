@@ -72,6 +72,7 @@ import { emit } from "@griha/observability";
 import { getGroupReminderService } from "../../../src/services/reminders/GroupReminderService.js";
 import { getCleaningService } from "../../../src/services/cleaning/service.js";
 import { setCleaningNotifier } from "../../../src/services/cleaning/notify.js";
+import { getWorkspaceService } from "../../../src/services/workspace/WorkspaceService.js";
 import { handleCleaningCallback } from "../../../src/services/cleaning/callback.js";
 import { detectExplicitReminder } from "../../../src/services/reminders/detect-reminder.js";
 import { shouldUseCleaningMode } from "../../../src/services/cleaning/mode.js";
@@ -723,6 +724,18 @@ async function startBot(): Promise<boolean> {
   }
   try {
     await bootstrapUsers();
+    // U01: migrate existing chat-setup chats into the default workspace (idempotent).
+    try {
+      const chats = await getChatSetupService().list();
+      getWorkspaceService().migrateChats(
+        chats.map((c) => ({ chatId: c.chatId, title: c.chatTitle, chatType: c.chatType })),
+      );
+    } catch (err: unknown) {
+      console.error(
+        "[telegram-bot] workspace migration failed:",
+        err instanceof Error ? err.message : err,
+      );
+    }
     getController().start(token);
     wireExpenseBriefNotify(getController());
     // P05: cleaning escalation → owner DM (buttons confirm/dismiss).
