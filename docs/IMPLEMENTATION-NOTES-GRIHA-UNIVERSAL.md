@@ -163,7 +163,27 @@ U09 (U06–U08 — модерация/intake: только пакет промп
 
 ## U09 — Skill registry
 
-**Статус:** не начато
+**Статус:** выполнено 2026-12-01.
+
+### Факты
+- `apps/agent/src/services/workspace/skills.ts`: `filterSkillsForWorkspace(skills, enabled)`, `ALWAYS_ENABLED_SKILLS = ["core"]`, `getEnabledSkillsForChat(chatId)`.
+- Семантика: `enabled === undefined` → все skills (legacy 1:1); явный список (даже пустой) → фильтр + `core` всегда.
+- `core-agent` (`before_agent_start`) фильтрует `discoverSkills()` по workspace текущего чата через `getSessionContext`; ошибки чтения → все skills (fail open только на «нечего фильтровать», не на доступ).
+- Tools: `workspace_skill_list`, `workspace_skill_enable`, `workspace_skill_disable` (owner/admin через `canManage`); `core` отключить нельзя.
+- Cleaning доступен по умолчанию: пока в `workspace_skills` нет строк — ограничений нет.
+
+### Что НЕ делали
+- Не меняли формат SKILL.md и discovery/format.
+- Не делали глобальных изменений для всех чатов: настройка скоупится workspace.
+- `/skills` и `collectSkillCommands` не фильтровали (команды остаются глобальными) — осознанно, чтобы не ломать slash-команды.
+
+### Тесты
+- `cd apps/agent && GRIHA_OBS=0 npx tsx --test "tests/unit/workspace/skills.test.ts"` → **6 pass / 0 fail**.
+- Регрессия: `tests/unit/skill-catalog.test.ts` + `tests/unit/wiring-skill-commands.test.ts` + workspace → **45 pass / 0 fail**.
+- `npx tsc -p apps/agent/tsconfig.json --noEmit` → OK; eslint → exit 0.
+
+### Следующий шаг
+U10
 
 ---
 

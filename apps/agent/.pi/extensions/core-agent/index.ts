@@ -16,6 +16,11 @@ import { renderTelemetryDashboard } from "../../../src/runtime/observability/das
 import { getActiveTrace, type ContextSource, type ContextTrace } from "../../../src/runtime/observability/index.js";
 import { estimateTokens } from "../../../src/runtime/context/usage.js";
 import { collectSkillCommands } from "./skill-commands.js";
+import { getSessionContext } from "../user-rules/context.js";
+import {
+  filterSkillsForWorkspace,
+  getEnabledSkillsForChat,
+} from "../../../src/services/workspace/skills.js";
 
 const LEARNING_LOOP_POLICY = [
   "## Closed learning loop",
@@ -150,7 +155,12 @@ export default function coreAgent(pi: ExtensionAPI): void {
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
-    const skills = await discoverSkills();
+    // U09: per-workspace skill allow-list; пусто → все (1:1).
+    const tctx = ctx?.sessionManager
+      ? getSessionContext(ctx.sessionManager.getSessionId())
+      : undefined;
+    const allSkills = await discoverSkills();
+    const skills = filterSkillsForWorkspace(allSkills, getEnabledSkillsForChat(tctx?.chatId));
     const sections = [DELEGATION_POLICY, ORCHESTRATION_POLICY];
     if (skills.length > 0) {
       sections.unshift("## Available skills", formatSkillsForPrompt(skills), LEARNING_LOOP_POLICY);
