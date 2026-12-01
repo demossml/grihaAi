@@ -12,9 +12,18 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { loadConfig } from "@griha/config";
 import { getSessionContext } from "../user-rules/context.js";
+import { getUserRulesService } from "../user-rules/UserRulesService.js";
+import { getChatSetupService } from "../chat-setup/ChatSetupService.js";
+import { resolveOwnerId } from "../../../src/services/UsersService.js";
 import { getCleaningService } from "../../../src/services/cleaning/service.js";
 import { runCleaningCheck, startOfMskDay } from "../../../src/services/cleaning/run-check.js";
 import { getDocumentsRepository } from "../../../src/services/documents/index.js";
+import {
+  maybeEscalateCleaningCheck,
+  resolveEscalationPolicy,
+  telegramMessageLink,
+} from "../../../src/services/cleaning/escalation.js";
+import { getCleaningNotifier } from "../../../src/services/cleaning/notify.js";
 import { ModelRouter } from "../../../src/utils/routing/model-router.js";
 import { createHttpVisionCaller } from "../../../src/utils/vision/http-vision.js";
 import { downloadTelegramFileAsBase64 } from "../../../src/utils/telegram/telegram-files.js";
@@ -102,12 +111,40 @@ export default function cleaning(pi: ExtensionAPI): void {
           lookupMedia: (id) => {
             const media = repo.findMediaByFileId(chatId, id);
             return media
-              ? { fileUniqueId: media.fileUniqueId, storageKey: media.storageKey }
+              ? {
+                  fileUniqueId: media.fileUniqueId,
+                  storageKey: media.storageKey,
+                  messageId: media.messageId,
+                }
               : undefined;
           },
           countToday: (id) => svc.countSince(id, startOfMskDay()),
         },
       );
+
+      // P05: bad/unknown → owner DM (facts only, no names). Never breaks the reply.
+      if (outcome.record) {
+        try {
+          const rules = [
+            ...getUserRulesService().getHardRules(chatId),
+            ...getUserRulesService().getSoftRules(chatId),
+          ];
+          const setup = await getChatSetupService().get(chatId);
+          const notify = getCleaningNotifier();
+          if (notify) {
+            await maybeEscalateCleaningCheck(outcome.record, {
+              policy: resolveEscalationPolicy(rules),
+              ownerId: resolveOwnerId(cfg) ?? setup?.addedByUserId,
+              chatTitle: setup?.chatTitle,
+              messageLink: telegramMessageLink(chatId, outcome.record.messageId),
+              send: (to, text, extra) => notify(to, text, extra),
+              markEscalated: (id) => void svc.markEscalated(id),
+            });
+          }
+        } catch {
+          /* escalation is best-effort */
+        }
+      }
 
       return {
         content: [{ type: "text", text: outcome.text }],

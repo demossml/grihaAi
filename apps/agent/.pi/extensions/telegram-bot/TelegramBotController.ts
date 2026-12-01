@@ -192,6 +192,11 @@ export interface TelegramBotControllerOptions {
     data: string,
     ctx: TelegramCallbackQueryContext,
   ) => Promise<boolean>;
+  /** P05: callback cl:<checkId>:confirm|dismiss (ACL canManage — внутри handler'а). */
+  cleaningCallbackHandler?: (
+    data: string,
+    ctx: TelegramCallbackQueryContext,
+  ) => Promise<boolean>;
   /** Обработчик «бота добавили в чат» (онбординг). */
   chatMemberHandler?: (
     event: TelegramChatMemberEvent,
@@ -405,12 +410,21 @@ export class TelegramBotController {
    * per-chat очередь + retry. Plain text, без кнопок. Если бот не поднят —
    * молча пропускаем (уведомление не критично).
    */
-  async sendNotify(chatId: number, text: string, messageThreadId?: number): Promise<boolean> {
+  async sendNotify(
+    chatId: number,
+    text: string,
+    messageThreadId?: number,
+    inlineButtons?: InlineButton[][],
+  ): Promise<boolean> {
     if (!this.bot) return false;
     let ok = false;
     await this.sendQueue.enqueue(chatId, async () => {
+      const extra = {
+        ...sendNotifyExtra(messageThreadId),
+        ...(inlineButtons ? { inlineButtons } : {}),
+      };
       ok = await this.sendWithRetry(
-        () => this.bot!.api.sendMessage(chatId, text, sendNotifyExtra(messageThreadId)),
+        () => this.bot!.api.sendMessage(chatId, text, extra),
         "sendNotify",
       );
     });
@@ -631,6 +645,11 @@ export class TelegramBotController {
     // S6: карточка группы (g:...) — guard canManage внутри handler'а.
     if ((ctx.data ?? "").startsWith("g:") && this.options?.groupsCallbackHandler) {
       const handled = await this.options.groupsCallbackHandler(ctx.data as string, ctx);
+      if (handled) return;
+    }
+    // P05: cleaning confirm/dismiss — guard canManage внутри handler'а.
+    if ((ctx.data ?? "").startsWith("cl:") && this.options?.cleaningCallbackHandler) {
+      const handled = await this.options.cleaningCallbackHandler(ctx.data as string, ctx);
       if (handled) return;
     }
     const userId = ctx.from?.id;

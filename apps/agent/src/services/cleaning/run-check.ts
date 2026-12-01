@@ -36,7 +36,9 @@ export interface CleaningCheckDeps {
   /** Telegram file_id → data URL / base64. */
   downloadImage: (fileId: string) => Promise<string>;
   record: (input: CleaningCheckInsert) => CleaningCheckRecord;
-  lookupMedia?: (fileId: string) => { fileUniqueId?: string; storageKey?: string } | undefined;
+  lookupMedia?: (
+    fileId: string,
+  ) => { fileUniqueId?: string; storageKey?: string; messageId?: number } | undefined;
   countToday?: (chatId: string) => number;
   maxPerDay?: number;
   now?: () => Date;
@@ -88,7 +90,8 @@ export async function runCleaningCheck(
     const record = deps.record({
       chatId: input.chatId,
       threadId: input.threadId,
-      messageId: input.messageId,
+      messageId:
+        input.messageId ?? (media?.messageId !== undefined ? String(media.messageId) : undefined),
       zone: result.zone,
       verdict: result.verdict,
       ok: result.ok,

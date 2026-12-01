@@ -70,6 +70,9 @@ import { transcribeVoice } from "@griha/stt";
 import { logTelegramError } from "./telegram-diagnostics.js";
 import { emit } from "@griha/observability";
 import { getGroupReminderService } from "../../../src/services/reminders/GroupReminderService.js";
+import { getCleaningService } from "../../../src/services/cleaning/service.js";
+import { setCleaningNotifier } from "../../../src/services/cleaning/notify.js";
+import { handleCleaningCallback } from "../../../src/services/cleaning/callback.js";
 import { detectExplicitReminder } from "../../../src/services/reminders/detect-reminder.js";
 import { shouldUseCleaningMode } from "../../../src/services/cleaning/mode.js";
 import { isAutoRemindersEnabled } from "../user-rules/auto-reminders.js";
@@ -405,6 +408,21 @@ function getController(): TelegramBotController {
           }),
         groupsCallbackHandler: (data, ctx) =>
           handleGroupCallback(data, ctx, { setup, users }),
+        cleaningCallbackHandler: (data, ctx) => {
+          const svc = getCleaningService();
+          return handleCleaningCallback(
+            data,
+            ctx.from?.id !== undefined ? String(ctx.from.id) : undefined,
+            {
+              canManage: (id) => users.canManage(id),
+              get: (id) => svc.get(id),
+              setStatus: (id, status) => svc.setStatus(id, status),
+              answer: (text) => ctx.answerCallbackQuery(text),
+              edit: (text, opts) => ctx.editMessageText(text, opts),
+              originalText: ctx.message?.text,
+            },
+          );
+        },
         pendingGroupsHint: async (userId) => {
           // D9: только группы, добавленные этим пользователем.
           const pending = (await setup.list()).filter(
@@ -707,6 +725,10 @@ async function startBot(): Promise<boolean> {
     await bootstrapUsers();
     getController().start(token);
     wireExpenseBriefNotify(getController());
+    // P05: cleaning escalation → owner DM (buttons confirm/dismiss).
+    setCleaningNotifier(async (chatId, text, extra) =>
+      getController().sendNotify(chatId, text, undefined, extra?.inlineButtons),
+    );
     // W10 (M4): Cron → TG доставка (P02). Единственная точка изменения
     // Telegram-слоя в wiring-этапе: регистрация sendNotify-notifier.
     // M4 (thread_id): форум-топики — message_thread_id из J5-поля thread_id.
@@ -759,6 +781,7 @@ function wireExpenseBriefNotify(ctl: TelegramBotController): void {
 
 async function stopBot(): Promise<void> {
   await controller?.stop();
+  setCleaningNotifier(null);
   setCronDeliveryNotifier(null);
   stopMediaRetry();
   stopReminderTick();

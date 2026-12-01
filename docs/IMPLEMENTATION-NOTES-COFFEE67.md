@@ -193,14 +193,23 @@ P05 (эскалация)
 
 ## P05 — Эскалация владельцу
 
-**Статус:** не начато
+**Статус:** выполнено 2026-12-01.
 
 ### Факты
-- ownerUserId:
-- политика (`off|dm|confirm`):
+- `escalation.ts`: политика `off|dm|confirm` (default `dm`), `shouldEscalate` = `bad` или `unknown` с confidence < 0.5, дедуп по check id (`status=escalated`).
+- `callback.ts`: `cl:<checkId>:confirm|dismiss` с `canManage`; `confirmed|dismissed`, edit сообщения.
+- `notify.ts`: process-wide notifier; telegram-bot ставит sender на старте и снимает на stop.
+- `TelegramBotController.sendNotify` расширен `inlineButtons`; `cleaningCallbackHandler` вызывается до generic ACL (guard внутри).
+- Сообщение owner: зона/вердикт/пункты/группа/ссылка, **без имён**.
+- Допущение: `ownerUserId` на проде пуст → получатель = `chatSetups[chatId].addedByUserId` (для 6.7 это `5700958253`). Точные шаги владельцу — в финальном отчёте.
 
 ### Тесты
-- …
+- `cd apps/agent && GRIHA_OBS=0 npx tsx --test "tests/unit/cleaning/*.test.ts"` → **62 pass / 0 fail**.
+- `npx tsc -p apps/agent/tsconfig.json --noEmit` → OK.
+
+### Риски
+- Если owner не запускал бота в ЛС, DM не дойдёт (Telegram не даёт писать первым) — фиксируется как `send-failed`.
+- Эскалация unknown при сетевом сбое vision может быть частой; дедуп только по check id.
 
 ### Следующий шаг
 P06
