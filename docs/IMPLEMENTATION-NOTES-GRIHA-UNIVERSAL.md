@@ -96,7 +96,23 @@ U04
 
 ## U04 — Owner Daily Brief
 
-**Статус:** не начато
+**Статус:** выполнено 2026-12-01.
+
+### Факты
+- `packages/skills/skills/owner-daily-brief/SKILL.md`: утро (план) + вечер (сверка), Europe/Moscow, 5–8 строк, пустые секции не печатаются.
+- Опирается только на существующие tools: `commitment_add/list/complete`, `group_reminder_add/list`, `briefing_generate`. Новых tools/агентов/кронов нет.
+- Явные запреты: выдумывать задачи/сроки, менять чужие commitments, оценки и штрафы сотрудникам, выносить ПДн клиентов в дайджест.
+- `docs/SKILLS.md`: каталог обновлён (31 skill), добавлена строка `owner-daily-brief`.
+
+### Тесты
+- `cd apps/agent && GRIHA_OBS=0 npx tsx --test "tests/unit/skills/owner-daily-brief.test.ts"` → **4 pass / 0 fail** (discovery, tools, формат/MSK, запреты).
+- `npx tsc -p apps/agent/tsconfig.json --noEmit` → OK; eslint → exit 0.
+
+### Замечание
+- `parseFrontmatter` не разворачивает YAML folded (`>`) в description — skill всё равно discovered по `name` из frontmatter, но `description` в meta пустая. Это pre-existing поведение всех skills; в U04 не чинил (вне scope), тест проверяет содержимое файла.
+
+### Следующий шаг
+U05
 
 ---
 

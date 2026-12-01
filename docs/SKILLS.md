@@ -3,7 +3,7 @@
 > **Это единственный живой источник правды по skills; `docs/archive/` содержит только историю, не актуальное состояние.**
 
 Источник истины по контенту каждого skill — **`packages/skills/skills/<name>/SKILL.md`**
-(29 skill-директорий на момент 2026-10-31). Этот документ не повторяет SKILL.md,
+(31 skill-директория на момент 2026-12-01). Этот документ не повторяет SKILL.md,
 а даёт только карту: что есть, на что опирается технически, какие connector/approval
 задействованы.
 
@@ -50,7 +50,7 @@ input
    → briefing/follow-up
 ```
 
-## Каталог (29 skills)
+## Каталог (31 skill)
 
 Статус по умолчанию — READY (runtime реализован и покрыт тестами). Исключения:
 `correspondence`, `inbox-triage` — BLOCKED_BY_CONNECTOR (локальный draft есть,
@@ -66,6 +66,7 @@ input
 | privacy-data-hygiene | фильтр секретов в `memory_add` (`secret-filter`) | — | — |
 | delegation-triage | `delegate_tasks` + `adaptive-router` (`classifyComplexity`) | — | — |
 | daily-briefing | `briefing_generate` + dedupe (`briefings.sqlite`) | — | — |
+| owner-daily-brief | `commitment_list/add/complete`, `group_reminder_list/add`, `briefing_generate` (MSK, ЛС владельца) | — | — |
 | anomaly-watch | `anomaly_list/ack` + детекторы (`anomalies.sqlite`) | — | — |
 | meeting-prep | `meeting_prep` (агрегация calendar/commitments/memory) | — | — |
 | meeting-followup | `commitment_add` (draft) из meeting notes | email.send (позже) | email.send |
