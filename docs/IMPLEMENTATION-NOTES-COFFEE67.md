@@ -257,20 +257,26 @@ P09 (документ пилота) / P04 (код, OFF)
 
 ## P08 — Retention 30 дней
 
-**Статус:** не начато
+**Статус:** код и тесты готовы 2026-12-01; на проде **ничего не удалялось** (dry-run).
 
 ### Факты
-- retentionDays: 30
-- dry-run:
+- `retention.ts`: `planCleaningRetention` + `applyCleaningRetention`; default `retentionDays=30`; dry-run default.
+- Защита: если `file_unique_id` отсутствует или есть ссылки в `expense_documents`/`chat_archive` → `protect`.
+- `DocumentsRepository`: `countExpenseRefsByFileUniqueId`, `countArchiveRefsByFileUniqueId`, `deleteMediaByStorageKey`.
+- Tool `cleaning_retention({dryRun?,confirm?,retentionDays?})`, только owner/admin; удаление — `confirm=true` + `dryRun=false`.
+- `cleaning_mode` не пишет `chat_archive` (P03), поэтому cleaning-блоб не держится архивной ссылкой; чеки защищены проверкой.
 
 ### Тесты
-- …
+- `cd apps/agent && GRIHA_OBS=0 npx tsx --test "tests/unit/cleaning/*.test.ts"` → **82 pass / 0 fail**.
+- Регрессия documents-service + media-storage → **23 pass / 0 fail**.
+- `npx tsc -p apps/agent/tsconfig.json --noEmit` → OK.
 
 ### Риски
-- Общий sha256-блоб с чеками/архивом — проверять ссылки перед unlink.
+- Общий sha256-блоб: перед unlink проверяются ссылки; при отсутствии `file_unique_id` — protect.
+- На проде tool не вызывался; фактическое удаление требует владельца.
 
 ### Следующий шаг
-Dry-run → подтверждение владельца.
+P09 (документ пилота)
 
 ---
 

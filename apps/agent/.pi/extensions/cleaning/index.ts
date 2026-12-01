@@ -32,6 +32,13 @@ import {
   summarizeCleaningChecks,
 } from "../../../src/services/cleaning/summary.js";
 import { getUsersService } from "../../../src/services/UsersService.js";
+import {
+  DEFAULT_CLEANING_RETENTION_DAYS,
+  applyCleaningRetention,
+  formatRetentionPlan,
+  planCleaningRetention,
+} from "../../../src/services/cleaning/retention.js";
+import { LocalMediaStorage } from "../../../src/services/documents/media-storage.js";
 import { ModelRouter } from "../../../src/utils/routing/model-router.js";
 import { createHttpVisionCaller } from "../../../src/utils/vision/http-vision.js";
 import { downloadTelegramFileAsBase64 } from "../../../src/utils/telegram/telegram-files.js";
@@ -243,6 +250,86 @@ export default function cleaning(pi: ExtensionAPI): void {
       return {
         content: [{ type: "text", text }],
         details: { ok: true, counts },
+      };
+    },
+  });
+
+  const RetentionSchema = Type.Object({
+    dryRun: Type.Optional(
+      Type.Boolean({ description: "Default true — только показать план" }),
+    ),
+    confirm: Type.Optional(
+      Type.Boolean({ description: "true + dryRun=false → удалить (owner/admin)" }),
+    ),
+    retentionDays: Type.Optional(
+      Type.Number({ description: `Срок хранения, default ${DEFAULT_CLEANING_RETENTION_DAYS}` }),
+    ),
+  });
+
+  pi.registerTool({
+    name: "cleaning_retention",
+    label: "Cleaning retention",
+    description:
+      "Retention cleaning-медиа (default 30 дней). По умолчанию dry-run; удаление — " +
+      "только confirm=true + dryRun=false. Чеки/expenses не трогает.",
+    parameters: RetentionSchema,
+    async execute(
+      _toolCallId: string,
+      params: { dryRun?: boolean; confirm?: boolean; retentionDays?: number },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<{ ok: boolean; deleted?: number }>> {
+      const tctx = getSessionContext(ctx.sessionManager.getSessionId());
+      if (!tctx?.chatId) {
+        return {
+          content: [{ type: "text", text: "Нет контекста чата." }],
+          details: { ok: false },
+        };
+      }
+      if (!(await getUsersService().canManage(tctx.userId))) {
+        return {
+          content: [{ type: "text", text: "Только owner/admin." }],
+          details: { ok: false },
+        };
+      }
+
+      const days = Math.min(
+        Math.max(Number(params.retentionDays ?? DEFAULT_CLEANING_RETENTION_DAYS) || 0, 1),
+        3650,
+      );
+      const now = new Date();
+      const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000).toISOString();
+      const svc = getCleaningService();
+      const repo = getDocumentsRepository();
+      const records = svc.findOlderThan(cutoff);
+      const plan = planCleaningRetention({
+        records,
+        retentionDays: days,
+        now,
+        isReferenced: (r) => {
+          if (!r.fileUniqueId) return true;
+          return (
+            repo.countExpenseRefsByFileUniqueId(r.chatId, r.fileUniqueId) > 0 ||
+            repo.countArchiveRefsByFileUniqueId(r.chatId, r.fileUniqueId) > 0
+          );
+        },
+      });
+
+      const confirm = params.confirm === true && params.dryRun !== true;
+      const storage = new LocalMediaStorage();
+      const result = await applyCleaningRetention(plan, {
+        confirm,
+        deleteFile: (key) => storage.delete(key),
+        deleteMediaRow: (chatId, key) => {
+          repo.deleteMediaByStorageKey(chatId, key);
+        },
+        clearStorageKey: (id) => svc.clearStorageKey(id),
+      });
+      const text = formatRetentionPlan(plan, result, { retentionDays: days });
+      return {
+        content: [{ type: "text", text }],
+        details: { ok: true, deleted: result.deleted },
       };
     },
   });

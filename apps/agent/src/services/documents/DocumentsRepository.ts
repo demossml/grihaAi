@@ -744,6 +744,34 @@ export class DocumentsRepository {
     return row ? mediaRowToRecord(row) : null;
   }
 
+  /** P08: ссылки на файл в расходах (не удалять cleaning-блоб, если он ещё нужен). */
+  countExpenseRefsByFileUniqueId(chatId: string, fileUniqueId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT count(*) AS n FROM expense_documents WHERE chat_id = ? AND file_unique_id = ?`,
+      )
+      .get(chatId, fileUniqueId) as { n: number };
+    return row.n;
+  }
+
+  /** P08: ссылки на файл в архиве чата. */
+  countArchiveRefsByFileUniqueId(chatId: string, fileUniqueId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT count(*) AS n FROM chat_archive WHERE chat_id = ? AND file_unique_id = ?`,
+      )
+      .get(chatId, fileUniqueId) as { n: number };
+    return row.n;
+  }
+
+  /** P08: удалить media-строку по storage_key (файл удаляет caller). */
+  deleteMediaByStorageKey(chatId: string, storageKey: string): number {
+    const info = this.db
+      .prepare(`DELETE FROM telegram_media WHERE chat_id = ? AND storage_key = ?`)
+      .run(chatId, storageKey);
+    return info.changes;
+  }
+
   updateMediaStatus(id: number, status: MediaProcessingStatus, lastError?: string): void {
     this.db
       .prepare(
