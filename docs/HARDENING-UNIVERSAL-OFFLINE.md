@@ -89,3 +89,29 @@
 4. Проверка `owner_digest` на реальных данных (архив включён, есть расходы/уборка).
 5. Прогон `workspace_topic_policy_set` на тестовой теме и откат через `..._delete`.
 6. Модерация (U06–U08) — только после staging, с dry-run и audit-каналом.
+
+## H6 — Как выкатить на Mac Mini (делает владелец, не агент)
+
+Код на GitHub: ветка `main`, коммит с хардненингом — `84b9b39` (или новее).
+Новых npm-зависимостей нет — `npm ci` не обязателен.
+
+1. На Mac Mini: `cd <путь к grihaAi> && git status` — дерево должно быть чистым.
+   Если есть локальные/untracked файлы, `/update` откажется (`DIRTY`): убрать их
+   вручную (не удалять `~/.grish-ai`) или обновиться вручную.
+2. Обновление: в ЛС боту `/update` (owner) — это `git fetch` + `merge --ff-only`
+   + build + restart. Либо вручную: `git pull --ff-only origin main` и перезапуск
+   тем способом, которым сервис запущен (`GRIHA_RESTART_CMD` / systemd / launchd).
+3. Проверка после рестарта:
+   - `/update status` — sha совпадает с `84b9b39`+, ветка `main`.
+   - в логах нет `workspace migration failed` (миграция чатов в `default`);
+   - создан `~/.grish-ai/workspaces.sqlite`;
+   - бот отвечает в рабочем чате как раньше (правила per-chat, skills все);
+   - `cleaning_check` в теме уборки работает как до обновления.
+4. Первый шаг владельца в ЛС: `workspace_list` — должен показать `default`
+   с привязанными чатами. Дальше `workspace_create` / `workspace_bind_chat`
+   по мере надобности.
+5. Откат: остановить, вернуть предыдущий sha (`git checkout <old>` или откат
+   коммита), перезапустить; `workspaces.sqlite` можно оставить — без extension
+   он не читается (см. [WORKSPACES.md](WORKSPACES.md) §5).
+
+Важно: сам агент на Mac Mini ничего не запускает и не перезапускает — только владелец.
