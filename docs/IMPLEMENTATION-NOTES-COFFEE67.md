@@ -148,19 +148,28 @@ P03
 
 ## P03 — Tool `cleaning_check` + хранение + cleaning_mode
 
-**Статус:** не начато
+**Статус:** выполнено 2026-12-01.
 
 ### Факты
-- …
+- `apps/agent/src/services/cleaning/service.ts` — SQLite `~/.grish-ai/cleaning.sqlite`, таблица `cleaning_checks`, статусы `new|needs_review|escalated|confirmed|dismissed`.
+- `run-check.ts` — оркестрация с инъекциями: download → vision → validate → format → record; дневной лимит 100/чат (MSK).
+- Vision caller расширен обратно совместимо: `prompt`/`temperature` + массив изображений (альбом одним вызовом).
+- Tool `cleaning_check` в `apps/agent/.pi/extensions/cleaning/index.ts`, добавлен в `SUB_SESSION_EXTENSIONS`.
+- `cleaning_mode`/`cleaning_threads`: для фото `skipExtraction=true`, `ocrIngest=false`, `archive=false` (media сохраняется, expense не создаётся).
+- `buildAlbumAgentMessage` теперь передаёт `telegram_file_id` каждого кадра.
+- `DocumentsRepository.findMediaByFileId` — связь check → storage_key/file_unique_id (для P08).
 
 ### Тесты
-- …
+- `cd apps/agent && GRIHA_OBS=0 npx tsx --test "tests/unit/cleaning/*.test.ts"` → **44 pass / 0 fail**.
+- Регрессия: listener-media-pipeline, group-photo-vision, rule-presets, chat-policy, policy-per-chat → **106 pass / 0 fail**.
+- `npx tsc -p apps/agent/tsconfig.json --noEmit` → OK.
 
 ### Риски
-- …
+- Live vision smoke не выполнялся (нет разрешения владельца); проверено только unit-фейками.
+- Альбом: один vision-вызов на все кадры; если провайдер не принимает multi-image, вернётся unknown (не bad).
 
 ### Следующий шаг
-Пилот на @mention (P09-подготовка) или P05
+P05 (эскалация)
 
 ---
 

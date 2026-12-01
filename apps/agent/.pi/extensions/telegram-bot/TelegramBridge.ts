@@ -365,6 +365,8 @@ export function buildAlbumAgentMessage(
   }
   if (media?.expenseId) lines.push(`Документы сохранены в expenses (id последнего: ${media.expenseId})`);
   lines.push(`telegram_media_group_id: ${batch.groupId}`);
+  lines.push("Файлы (telegram_file_id):");
+  batch.items.forEach((item, i) => lines.push(`[файл ${i + 1}] ${item.fileId}`));
   return lines.join("\n");
 }
 

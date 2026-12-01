@@ -71,6 +71,7 @@ import { logTelegramError } from "./telegram-diagnostics.js";
 import { emit } from "@griha/observability";
 import { getGroupReminderService } from "../../../src/services/reminders/GroupReminderService.js";
 import { detectExplicitReminder } from "../../../src/services/reminders/detect-reminder.js";
+import { shouldUseCleaningMode } from "../../../src/services/cleaning/mode.js";
 import { isAutoRemindersEnabled } from "../user-rules/auto-reminders.js";
 import { getGroupParticipantService } from "../../../src/services/secretary/participants.js";
 
@@ -888,8 +889,16 @@ async function runMediaPipelineFor(
   const limiter = getOcrRateLimiter();
   const rateOk = limiter.allow(ctx.chatId, policy.processing.maxOcrPerHour);
 
-  const doArchive = ctx.archive || kindArchive;
-  const doOcrIngest = kindProcess || mentionIngest;
+  // P03: cleaning photos — no OCR/expense; media is stored by the pipeline,
+  // but chat_archive is skipped to keep retention (P08) clean.
+  const cleaningMode = shouldUseCleaningMode({
+    rules,
+    kind: ctx.kind,
+    threadId: overrides?.threadId ?? msg.threadId,
+    mimeType: msg.document?.mime_type,
+  });
+  const doArchive = cleaningMode ? false : ctx.archive || kindArchive;
+  const doOcrIngest = cleaningMode ? false : kindProcess || mentionIngest;
 
   try {
     const result = await getListenerMediaPipeline().process(
@@ -928,7 +937,7 @@ async function runMediaPipelineFor(
       {
         archive: doArchive,
         ocrIngest: doOcrIngest,
-        skipExtraction: !rateOk,
+        skipExtraction: !rateOk || cleaningMode,
         ocrMinBytes: policy.processing.minFileSizeBytes,
         ocrMaxBytes: policy.processing.maxFileSizeBytes,
         skipOcrIfNoHint: policy.processing.skipIfNoDocumentHint,
@@ -946,7 +955,7 @@ async function runMediaPipelineFor(
     incMetric("telegram_media_processed");
     console.log(
       `[telegram-bot] media done chat=${ctx.chatId} kind=${ctx.kind} msg_id=${msg.messageId ?? "-"} ` +
-        `status=${rateOk ? "processed" : "rate-limited"} archived=${result.archived} expense=${result.ingestedExpense} confidence=${result.confidence.toFixed(2)}`,
+        `status=${rateOk ? "processed" : "rate-limited"} cleaning=${cleaningMode} archived=${result.archived} expense=${result.ingestedExpense} confidence=${result.confidence.toFixed(2)}`,
     );
     const notify =
       result.needsReview &&

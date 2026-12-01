@@ -40,6 +40,7 @@ import connector from "../connector/index.js";
 import telegramFileSend from "../telegram-file-send/index.js";
 import excelExport from "../excel-export/index.js";
 import documents from "../documents/index.js";
+import cleaning from "../cleaning/index.js";
 import groupMemory from "../group-memory/index.js";
 import obsTools from "../obs-tools/index.js";
 import systemUpdate from "../system-update/index.js";
@@ -112,6 +113,7 @@ const SUB_SESSION_EXTENSIONS: ExtensionFactory[] = [
   telegramFileSend,
   excelExport,
   documents,
+  cleaning,
   groupMemory,
   obsTools,
   systemUpdate,

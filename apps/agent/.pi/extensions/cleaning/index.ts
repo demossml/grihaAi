@@ -1,0 +1,122 @@
+/**
+ * cleaning — P03 tool `cleaning_check`.
+ *
+ * Один tool: file_id(s) → vision (cleaning prompt) → validate → 5 строк →
+ * запись в `~/.grish-ai/cleaning.sqlite`. Никаких расходов/отчётов.
+ */
+import { Type } from "typebox";
+import type {
+  AgentToolResult,
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
+import { loadConfig } from "@griha/config";
+import { getSessionContext } from "../user-rules/context.js";
+import { getCleaningService } from "../../../src/services/cleaning/service.js";
+import { runCleaningCheck, startOfMskDay } from "../../../src/services/cleaning/run-check.js";
+import { getDocumentsRepository } from "../../../src/services/documents/index.js";
+import { ModelRouter } from "../../../src/utils/routing/model-router.js";
+import { createHttpVisionCaller } from "../../../src/utils/vision/http-vision.js";
+import { downloadTelegramFileAsBase64 } from "../../../src/utils/telegram/telegram-files.js";
+
+const realVision = createHttpVisionCaller();
+
+const CheckSchema = Type.Object({
+  fileId: Type.Optional(Type.String({ description: "Telegram file_id одного фото" })),
+  fileIds: Type.Optional(
+    Type.Array(Type.String(), { description: "Несколько file_id (альбом)" }),
+  ),
+  zone: Type.Optional(Type.String({ description: "Зона из подписи (приоритетнее модели)" })),
+  caption: Type.Optional(Type.String({ description: "Подпись к фото (без имён в ответе)" })),
+  messageId: Type.Optional(Type.String({ description: "Telegram message_id (для аудита)" })),
+});
+
+export default function cleaning(pi: ExtensionAPI): void {
+  pi.registerTool({
+    name: "cleaning_check",
+    label: "Cleaning check",
+    description:
+      "Проверить уборку по фото: вердикт ok|remarks|bad|unknown, ровно 5 строк, без имён. " +
+      "Не использовать для чеков/расходов.",
+    parameters: CheckSchema,
+    async execute(
+      _toolCallId: string,
+      params: {
+        fileId?: string;
+        fileIds?: string[];
+        zone?: string;
+        caption?: string;
+        messageId?: string;
+      },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<{ ok: boolean; checkId?: string; verdict?: string }>> {
+      const sessionId = ctx.sessionManager.getSessionId();
+      const tctx = getSessionContext(sessionId);
+      if (!tctx?.chatId) {
+        return {
+          content: [{ type: "text", text: "Нет контекста чата — проверка недоступна." }],
+          details: { ok: false },
+        };
+      }
+
+      const cfg = loadConfig();
+      const botToken = cfg?.telegram?.botToken;
+      if (!cfg || !botToken) {
+        return {
+          content: [{ type: "text", text: "Telegram не настроен — проверка недоступна." }],
+          details: { ok: false },
+        };
+      }
+
+      let visionConfig: ReturnType<ModelRouter["getConfig"]> | null = null;
+      try {
+        visionConfig = new ModelRouter(cfg).getConfig("vision");
+      } catch {
+        visionConfig = null;
+      }
+
+      const svc = getCleaningService();
+      const repo = getDocumentsRepository();
+      const chatId = tctx.chatId;
+      const fileIds = params.fileIds?.length
+        ? params.fileIds
+        : params.fileId
+          ? [params.fileId]
+          : [];
+
+      const outcome = await runCleaningCheck(
+        {
+          chatId,
+          threadId: tctx.threadId,
+          messageId: params.messageId,
+          caption: params.caption,
+          zone: params.zone,
+          fileIds,
+        },
+        {
+          getVision: () => (visionConfig ? { config: visionConfig, caller: realVision } : null),
+          downloadImage: (id) => downloadTelegramFileAsBase64(botToken, id),
+          record: (input) => svc.record(input),
+          lookupMedia: (id) => {
+            const media = repo.findMediaByFileId(chatId, id);
+            return media
+              ? { fileUniqueId: media.fileUniqueId, storageKey: media.storageKey }
+              : undefined;
+          },
+          countToday: (id) => svc.countSince(id, startOfMskDay()),
+        },
+      );
+
+      return {
+        content: [{ type: "text", text: outcome.text }],
+        details: {
+          ok: outcome.ok,
+          checkId: outcome.record?.id,
+          verdict: outcome.record?.verdict ?? "unknown",
+        },
+      };
+    },
+  });
+}

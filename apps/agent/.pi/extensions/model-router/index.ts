@@ -12,8 +12,11 @@ import { registerModelProvider } from "../../../src/utils/bootstrap/provider-boo
 import { ModelRouter } from "../../../src/utils/routing/model-router.js";
 
 /** Emulated vision caller kept for offline/time-free unit tests. */
-export const emulatedVision: VisionCaller = async (_vision, image, task, languageHint) =>
-  `[vision] ${task}${languageHint ? ` (${languageHint})` : ""}: ${image.source}:${image.value.slice(0, 80)}`;
+export const emulatedVision: VisionCaller = async (_vision, image, task, languageHint) => {
+  const first = Array.isArray(image) ? image[0] : image;
+  const label = first ? `${first.source}:${first.value.slice(0, 80)}` : "no-image";
+  return `[vision] ${task}${languageHint ? ` (${languageHint})` : ""}: ${label}`;
+};
 
 /** Real vision caller: OpenAI-compatible /chat/completions to models.vision. */
 const realVision = createHttpVisionCaller();

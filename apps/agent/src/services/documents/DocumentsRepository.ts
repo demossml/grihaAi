@@ -725,6 +725,17 @@ export class DocumentsRepository {
     return row ? mediaRowToRecord(row) : null;
   }
 
+  /** P03: lookup by Telegram file_id (cleaning checks store it, not file_unique_id). */
+  findMediaByFileId(chatId: string, telegramFileId: string): TelegramMediaRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM telegram_media WHERE chat_id = ? AND telegram_file_id = ?
+         ORDER BY updated_at DESC LIMIT 1`,
+      )
+      .get(chatId, telegramFileId) as MediaRow | undefined;
+    return row ? mediaRowToRecord(row) : null;
+  }
+
   /** G2: отправить сохранённый файл по storage_key (только своего чата). */
   findMediaByStorageKey(chatId: string, storageKey: string): TelegramMediaRecord | null {
     const row = this.db

@@ -1,6 +1,11 @@
 import type { ModelConfig } from "@griha/shared-types";
 import { CUSTOM_BASE_URL_DEFAULT, DEEPSEEK_BASE_URL } from "../bootstrap/provider-bootstrap.js";
-import type { AnalyzeImageTask, ImageInput, VisionCaller } from "./image-analyzer.js";
+import type {
+  AnalyzeImageTask,
+  ImageInput,
+  VisionCaller,
+  VisionCallOptions,
+} from "./image-analyzer.js";
 
 export interface HttpVisionOptions {
   /** Injectable fetch for tests; defaults to the global fetch. */
@@ -65,13 +70,15 @@ function contentToText(content: unknown): string {
  * from `process.env`, which pi only snapshots at startup.
  */
 export function createHttpVisionCaller(options: HttpVisionOptions = {}): VisionCaller {
-  return async (vision, image, task, languageHint) => {
+  return async (vision, image, task, languageHint, callOptions: VisionCallOptions = {}) => {
     if (!vision.apiKey) {
       throw new Error(`Vision provider "${vision.provider}" has no API key configured`);
     }
 
     const fetchFn = options.fetchFn ?? fetch;
     const base = resolveVisionBaseUrl(vision);
+    const images = Array.isArray(image) ? image : [image];
+    const prompt = callOptions.prompt ?? buildPrompt(task, languageHint);
 
     const response = await fetchFn(`${base}/chat/completions`, {
       method: "POST",
@@ -81,12 +88,15 @@ export function createHttpVisionCaller(options: HttpVisionOptions = {}): VisionC
       },
       body: JSON.stringify({
         model: vision.model,
+        ...(callOptions.temperature !== undefined
+          ? { temperature: callOptions.temperature }
+          : {}),
         messages: [
           {
             role: "user",
             content: [
-              { type: "text", text: buildPrompt(task, languageHint) },
-              imageToContent(image),
+              { type: "text", text: prompt },
+              ...images.map((img) => imageToContent(img)),
             ],
           },
         ],

@@ -49,8 +49,10 @@ describe("model router", () => {
 });
 
 describe("analyze image", () => {
-  const mockVision: VisionCaller = async (_vision, image, task, languageHint) =>
-    `${task}:${image.source}:${image.value}${languageHint ? `:${languageHint}` : ""}`;
+  const mockVision: VisionCaller = async (_vision, image, task, languageHint) => {
+    const first = Array.isArray(image) ? image[0] : image;
+    return `${task}:${first?.source}:${first?.value}${languageHint ? `:${languageHint}` : ""}`;
+  };
 
   it("returns text with a mock vision model", async () => {
     const cfg = baseConfig({

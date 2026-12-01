@@ -59,6 +59,61 @@ describe("http vision caller", () => {
     assert.equal(content[1].image_url?.url, "data:image/jpeg;base64,aGVsbG8=");
   });
 
+  it("custom prompt overrides task prompt and passes temperature", async () => {
+    let body: {
+      temperature?: number;
+      messages: Array<{ content: Array<{ type: string; text?: string; image_url?: { url: string } }> }>;
+    } = { messages: [] };
+    const caller = createHttpVisionCaller({
+      fetchFn: (async (_url: string, init: RequestInit) => {
+        body = JSON.parse(String(init.body));
+        return {
+          ok: true,
+          status: 200,
+          text: async () => "",
+          json: async () => ({ choices: [{ message: { content: "{}" } }] }),
+        };
+      }) as unknown as typeof fetch,
+    });
+
+    await caller(vision, { source: "base64", value: "x" }, "describe", undefined, {
+      prompt: "CLEANING CHECKLIST",
+      temperature: 0.1,
+    });
+
+    assert.equal(body.temperature, 0.1);
+    assert.equal(body.messages[0].content[0].text, "CLEANING CHECKLIST");
+  });
+
+  it("accepts several images in one call (album)", async () => {
+    let body: {
+      messages: Array<{ content: Array<{ type: string; image_url?: { url: string } }> }>;
+    } = { messages: [] };
+    const caller = createHttpVisionCaller({
+      fetchFn: (async (_url: string, init: RequestInit) => {
+        body = JSON.parse(String(init.body));
+        return {
+          ok: true,
+          status: 200,
+          text: async () => "",
+          json: async () => ({ choices: [{ message: { content: "ok" } }] }),
+        };
+      }) as unknown as typeof fetch,
+    });
+
+    await caller(
+      vision,
+      [
+        { source: "base64", value: "a" },
+        { source: "base64", value: "b" },
+      ],
+      "describe",
+    );
+
+    const images = body.messages[0].content.filter((c) => c.type === "image_url");
+    assert.equal(images.length, 2);
+  });
+
   it("passes a url image through as image_url", async () => {
     let body: unknown;
     const caller = createHttpVisionCaller({

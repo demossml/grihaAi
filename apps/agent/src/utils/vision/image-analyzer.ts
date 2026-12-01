@@ -16,12 +16,20 @@ export type ImageInput =
   | { source: "base64"; value: string }
   | { source: "file"; value: string };
 
+/** Optional per-call overrides (backward compatible for existing callers). */
+export interface VisionCallOptions {
+  /** Replace the built-in task prompt entirely (e.g. cleaning checklist). */
+  prompt?: string;
+  temperature?: number;
+}
+
 export interface VisionCaller {
   (
     vision: ModelConfig,
-    image: ImageInput,
+    image: ImageInput | ImageInput[],
     task: AnalyzeImageTask,
     languageHint?: string,
+    options?: VisionCallOptions,
   ): Promise<string>;
 }
 
