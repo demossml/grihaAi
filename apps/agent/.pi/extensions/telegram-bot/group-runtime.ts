@@ -59,8 +59,8 @@ export interface PrepareTurnResult {
 
 export interface PrepareTurnDeps {
   isGroupConfigured: (chatId: string) => boolean;
-  getHardRules: (chatId: string) => UserRule[];
-  getSoftRules: (chatId: string) => UserRule[];
+  getHardRules: (chatId: string, threadId?: string) => UserRule[];
+  getSoftRules: (chatId: string, threadId?: string) => UserRule[];
   /** Полная форма prefilter (process + suppressReply + archive). */
   evaluate: typeof evaluatePreFilter;
   formatRules: (hard: UserRule[], soft: UserRule[]) => string;
@@ -113,8 +113,8 @@ export function prepareGroupTurn(input: PrepareTurnInput, deps: PrepareTurnDeps)
   }
 
   // 3) R-GR-3: правила чата загружаются ДО вызова агента.
-  const hard = deps.getHardRules(input.chatId);
-  const soft = deps.getSoftRules(input.chatId);
+  const hard = deps.getHardRules(input.chatId, input.threadId);
+  const soft = deps.getSoftRules(input.chatId, input.threadId);
   const baseContext = deps.formatRules(hard, soft);
   // O1: групповой profile-override — persona-секция профиля чата (за флагом).
   const profileSection = deps.profileSection ? deps.profileSection(hard, soft) : "";

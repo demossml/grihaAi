@@ -44,7 +44,28 @@ U02
 
 ## U02 — Topic policy
 
-**Статус:** не начато
+**Статус:** выполнено 2026-12-01.
+
+### Факты
+- `apps/agent/src/services/workspace/TopicPolicyService.ts`: SQLite `~/.grish-ai/workspaces.sqlite`, таблица `topic_policies` (PK `chat_id + thread_id`), версия политики инкрементится при `set`.
+- Правила темы синтезируются в `UserRule[]` с `source: "topic-policy"`, `priority: 200`, `scope: "chat"` — совместимы с prefilter без нового резолвера.
+- `prepareGroupTurn` принимает `threadId?` в `getHardRules`/`getSoftRules` и передаёт `input.threadId` (в т.ч. в prefilter).
+- В `telegram-bot/index.ts` merge: правила чата → правила темы (последнее значение выигрывает). Soft/hard разделяются по `kind`. Нет политики темы → поведение 1:1 с per-chat contract (default не меняется).
+- Значения `key/value` переиспользуют существующие ключи пресетов (`require_mention`, `listen_only`, `auto_reply_photos`, `cleaning_threads`, …) — новых ключей не вводили.
+- Obs: `topic.policy.set`.
+
+### Что НЕ делали
+- Не меняли схему chat-setup.json и формат существующих правил.
+- Не добавляли UI/команды управления политикой тем (это U10).
+- Не включали никаких правил на боевых chat_id.
+
+### Тесты
+- `cd apps/agent && GRIHA_OBS=0 npx tsx --test "tests/unit/workspace/*.test.ts"` → **12 pass / 0 fail**.
+- `npx tsc -p apps/agent/tsconfig.json --noEmit` → OK.
+- `npx eslint apps/agent/src/services/workspace apps/agent/tests/unit/workspace apps/agent/.pi/extensions/telegram-bot/group-runtime.ts apps/agent/.pi/extensions/telegram-bot/index.ts` → exit 0.
+
+### Следующий шаг
+U03
 
 ---
 

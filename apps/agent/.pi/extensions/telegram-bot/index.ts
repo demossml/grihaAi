@@ -73,6 +73,7 @@ import { getGroupReminderService } from "../../../src/services/reminders/GroupRe
 import { getCleaningService } from "../../../src/services/cleaning/service.js";
 import { setCleaningNotifier } from "../../../src/services/cleaning/notify.js";
 import { getWorkspaceService } from "../../../src/services/workspace/WorkspaceService.js";
+import { getTopicPolicyService } from "../../../src/services/workspace/TopicPolicyService.js";
 import { handleCleaningCallback } from "../../../src/services/cleaning/callback.js";
 import { detectExplicitReminder } from "../../../src/services/reminders/detect-reminder.js";
 import { shouldUseCleaningMode } from "../../../src/services/cleaning/mode.js";
@@ -317,8 +318,16 @@ function getController(): TelegramBotController {
         prepareTurn: (input) =>
           prepareGroupTurn(input, {
             isGroupConfigured: (chatId) => setup.isConfiguredSync(chatId),
-            getHardRules: (chatId) => getUserRulesService().getHardRules(chatId),
-            getSoftRules: (chatId) => getUserRulesService().getSoftRules(chatId),
+            getHardRules: (chatId, threadId) => [
+              ...getUserRulesService().getHardRules(chatId),
+              ...getTopicPolicyService().get(chatId, threadId),
+            ],
+            getSoftRules: (chatId, threadId) => [
+              ...getUserRulesService().getSoftRules(chatId),
+              ...getTopicPolicyService()
+                .get(chatId, threadId)
+                .filter((r) => r.kind === "soft"),
+            ],
             evaluate: (rules, prefilterInput) => evaluatePreFilter(rules, prefilterInput),
             formatRules: (hard, soft) => formatRulesContext(hard, soft),
             // O1 (§29): групповой profile-override за флагом (правило agent_profile).
