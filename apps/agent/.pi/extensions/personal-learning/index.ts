@@ -6,6 +6,9 @@ import { loadConfig } from "@griha/config";
 import { getSkillsRoot } from "@griha/skills";
 import { UserProfileService } from "../sqlite-rag-memory/UserProfileService.js";
 import { ClientNotesService } from "../sqlite-rag-memory/ClientNotesService.js";
+import { getSessionContext } from "../user-rules/context.js";
+import { getUsersService } from "../../../src/services/UsersService.js";
+import { deleteOwnerNote } from "../../../src/services/learning/notes-access.js";
 import {
   applyLearning,
   extractLearning,
@@ -256,6 +259,35 @@ export default function personalLearning(pi: ExtensionAPI): void {
       const text =
         list.length === 0 ? "No notes." : list.map((n) => `- [${n.category}] ${n.content}`).join("\n");
       return { content: [{ type: "text", text }], details: { notes: list } };
+    },
+  });
+
+  pi.registerTool({
+    name: "delete_client_note",
+    label: "Delete client note",
+    description:
+      "Удалить устаревшую заметку по id (owner/admin). Заметки попадают в каждый ответ — этим убирается «залипший» контекст.",
+    parameters: Type.Object({ id: Type.String({ description: "id или префикс id заметки" }) }),
+    async execute(
+      _id: string,
+      params: { id: string },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<{ ok: boolean; reason?: string }>> {
+      const tctx = getSessionContext(ctx.sessionManager.getSessionId());
+      const res = await deleteOwnerNote(
+        { userId: tctx?.userId, noteId: params.id },
+        {
+          canManage: (id) => getUsersService().canManage(id),
+          listOwnerNotes: async () => (await getNotes()).listNotes(OWNER_ID),
+          deleteNote: async (id) => (await getNotes()).deleteNote(id),
+        },
+      );
+      return {
+        content: [{ type: "text", text: res.text }],
+        details: { ok: res.ok, reason: res.reason },
+      };
     },
   });
 

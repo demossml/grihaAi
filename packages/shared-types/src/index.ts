@@ -168,4 +168,10 @@ export interface SttOptions {
   scriptPath?: string;
   language?: string;
   timeoutMs?: number;
+  /**
+   * Интерпретатор Python (venv). Приоритет: этот параметр → env
+   * `GRIHA_STT_PYTHON` → `python3` из PATH. Нужен, когда зависимости
+   * (`faster-whisper`) стоят в venv, а системный python их не видит.
+   */
+  pythonPath?: string;
 }

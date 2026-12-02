@@ -374,6 +374,7 @@ Allowlist capabilities для субагентов (untrusted): только `me
 Файлы: `index.ts`.
 
 - **Инструмент**: `transcribe_voice(filePath | fileId)` — обёртка над `@griha/stt` (`transcribeVoice` → faster-whisper) + `assessTranscriptConfidence` (переспрос при неоднозначности).
+- **Python-интерпретатор**: `GRIHA_STT_PYTHON` (venv), иначе `python3`; установка — [VOICE-STT-SETUP.md](VOICE-STT-SETUP.md).
 - Telegram `fileId` скачивается через `src/utils/telegram/telegram-files.ts` (`downloadTelegramFileToDisk`).
 
 ### `proactive-assistant/`

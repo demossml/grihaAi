@@ -16,6 +16,7 @@ import { renderTelemetryDashboard } from "../../../src/runtime/observability/das
 import { getActiveTrace, type ContextSource, type ContextTrace } from "../../../src/runtime/observability/index.js";
 import { estimateTokens } from "../../../src/runtime/context/usage.js";
 import { collectSkillCommands } from "./skill-commands.js";
+import { IDENTITY_POLICY } from "./identity-policy.js";
 import { getSessionContext } from "../user-rules/context.js";
 import {
   filterSkillsForWorkspace,
@@ -165,6 +166,7 @@ export default function coreAgent(pi: ExtensionAPI): void {
     if (skills.length > 0) {
       sections.unshift("## Available skills", formatSkillsForPrompt(skills), LEARNING_LOOP_POLICY);
     }
+    sections.push(IDENTITY_POLICY);
     sections.push(OUTPUT_FORMAT_POLICY);
     sections.push(LANGUAGE_POLICY);
 

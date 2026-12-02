@@ -474,6 +474,8 @@ GRIHA_AGENT_RUNTIME=1 npx tsx --test "tests/unit/**/*.test.ts"  # on — 1127
 | docs/IMPLEMENTATION-NOTES-GRIHA-UNIVERSAL.md | Per-step multi-workspace implementation notes |
 | docs/HARDENING-UNIVERSAL-OFFLINE.md | Offline hardening: invariants, deploy-readiness checklist |
 | docs/PILOT-WORKSPACE-3DAYS.md | 3-day pilot for workspace mode (owner checklist, metrics, rollback) |
+| docs/VOICE-STT-SETUP.md | Local voice transcription (faster-whisper) install and troubleshooting |
+| docs/TROUBLESHOOTING-PERSONA.md | Bot stuck on one topic, /new, rules, notes, profile |
 | docs/prompts/coffee67/ | Executable prompt series P00–P09 for the pilot |
 | docs/IMPLEMENTATION-NOTES-COFFEE67.md | Per-step pilot implementation notes |
 | STATUS.md | Current checklist |

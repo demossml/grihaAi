@@ -323,3 +323,30 @@ U12
 - cleaning/vision отдельно: **115 pass / 0 fail**.
 - Деплой-инварианты подтверждены: миграция в `try/catch`, extension подхватывается glob, `owner-daily-brief` discovered, live-модерации нет, `chat-setup.json`/session keys не меняются.
 - Выкат на Mac Mini описан в [HARDENING-UNIVERSAL-OFFLINE.md](HARDENING-UNIVERSAL-OFFLINE.md) §H6: `git pull --ff-only` (или `/update` при чистом дереве) + рестарт владельцем.
+
+---
+
+## Deploy follow-up: голос и «залипание» на теме (2026-12-02)
+
+После выката на Mac Mini выяснились два продуктовых разрыва, не связанных с workspace-моделью.
+
+### 1. Голосовой ввод (STT)
+- `faster-whisper` не был установлен → голосовые не транскрибировались.
+- Код: `@griha/stt` теперь выбирает интерпретатор `options.pythonPath` → env `GRIHA_STT_PYTHON` → `python3`;
+  при `ENOENT` ошибка содержит подсказку про `GRIHA_STT_PYTHON` (`packages/stt/src/index.ts`).
+- `SttOptions.pythonPath` добавлен в `packages/shared-types`.
+- Тесты: 3 новых в `packages/stt/src/index.test.ts` (pythonPath, env fallback, понятная ошибка) → пакет **9 pass**.
+- Доки: [VOICE-STT-SETUP.md](VOICE-STT-SETUP.md) (venv, env, systemd/launchd, ошибки, пересборка `npm run build -w @griha/stt`).
+
+### 2. Бот «залип» на прошлой теме (ремонт)
+- Причина — закреплённый контекст (сессия чата/темы, правила `/rules`, личные заметки/профиль, `config.profile`), а не workspace-код.
+- Добавлена `IDENTITY_POLICY` (`core-agent/identity-policy.ts`): универсальный помощник, текущая задача важнее прошлого контекста,
+  объясняет «многофункциональный помощник» 3–5 примерами, предлагает `/new` при устаревшем контексте. Вставлена в `before_agent_start`.
+- Добавлен tool `delete_client_note` (owner/admin) — удаление «залипших» заметок: `src/services/learning/notes-access.ts` + guard-тесты.
+- Доки: [TROUBLESHOOTING-PERSONA.md](TROUBLESHOOTING-PERSONA.md) (`/new`, `/rules list|off|delete`, `/notes`, `/profile`, `config.profile`, `workspace_skill_list`).
+
+### Проверки
+- `tests/**/*.test.ts` (agent): **1856 pass / 0 fail** (403 suite).
+- `npm test -w @griha/stt`: **9 pass / 0 fail**.
+- `npm run typecheck`: 23/23; eslint по затронутым путям: exit 0.
+- Прод не трогался; на Mac Mini после `git pull` требуется `npm run build -w @griha/stt` (изменён пакет) и рестарт.

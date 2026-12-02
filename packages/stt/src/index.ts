@@ -13,6 +13,8 @@ export async function transcribeVoice(
   options: SttOptions = {},
 ): Promise<TranscribeResult> {
   const script = options.scriptPath ?? path.join(process.cwd(), "scripts", "stt_local.py");
+  const python =
+    options.pythonPath?.trim() || process.env.GRIHA_STT_PYTHON?.trim() || "python3";
 
   if (!existsSync(script)) {
     return { ok: false, text: "", error: `STT script not found: ${script}` };
@@ -26,7 +28,7 @@ export async function transcribeVoice(
     if (options.language) {
       args.push("--language", options.language);
     }
-    const child = spawn("python3", args, {
+    const child = spawn(python, args, {
       timeout: options.timeoutMs,
     });
 
@@ -40,7 +42,11 @@ export async function transcribeVoice(
       stderr += chunk.toString();
     });
     child.on("error", (error) => {
-      resolve({ ok: false, text: "", error: error.message });
+      const hint =
+        (error as NodeJS.ErrnoException).code === "ENOENT"
+          ? ` (python не найден: ${python}; задай GRIHA_STT_PYTHON)`
+          : "";
+      resolve({ ok: false, text: "", error: `${error.message}${hint}` });
     });
     child.on("close", (code) => {
       if (code !== 0) {
