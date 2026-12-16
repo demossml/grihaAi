@@ -48,6 +48,7 @@ import { telegramRulesHandler } from "../user-rules/index.js";
 import { applyApprovalDecision } from "../approval-gate/index.js";
 import { getUsersService, resolveOwnerId } from "../../../src/services/UsersService.js";
 import { SystemUpdateService } from "../../../src/services/update/SystemUpdateService.js";
+import { defaultUpdateSnapshot } from "../../../src/services/update/snapshot.js";
 import { isOwnerUserId } from "../../../src/services/update/owner.js";
 import { formatExpenseBrief } from "../../../src/services/documents/groupHistoryTools.js";
 import { handleUsersCommand } from "../../../src/services/users-command.js";
@@ -65,6 +66,7 @@ import {
 import { handleGroupCallback, runGroupsCommand } from "../chat-setup/groups.js";
 import { presetRulesWithActor, presetMarkerKey, type PresetId } from "../chat-setup/RulePresets.js";
 import { mapChatMemberStatus } from "./chat-auth.js";
+import { QuotaStore } from "../../../src/runtime/providers/quota-store.js";
 import { setTelegramFileAclCheck } from "./file-send-bridge.js";
 import { transcribeVoice } from "@griha/stt";
 import { logTelegramError } from "./telegram-diagnostics.js";
@@ -378,6 +380,26 @@ function getController(): TelegramBotController {
           users,
         }),
         resetHandler: (sessionKey) => pool?.reset(sessionKey),
+        cancelHandler: async (sessionKey) => {
+          if (!pool) return "Гриша временно недоступен.";
+          const cancelled = await pool.cancel(sessionKey);
+          return cancelled ? "Текущий ход отменён." : "Нет активного хода для отмены.";
+        },
+        usageHandler: async () => {
+          const store = new QuotaStore();
+          try {
+            const rows = store.report();
+            if (rows.length === 0) return "Расход токенов пока не зафиксирован.";
+            const lines = rows.map(
+              (r) =>
+                `• ${r.providerId}/${r.model}: ${r.calls} вызовов, ` +
+                `${r.inputTokens + r.outputTokens} токенов, $${r.costUsd.toFixed(4)}`,
+            );
+            return `Использование провайдеров:\n${lines.join("\n")}`;
+          } finally {
+            store.close();
+          }
+        },
         approvalHandler: (action, id, actorId) =>
           applyApprovalDecision(action, id, actorId).message,
         aclCheck: (userId, chatId) => users.isAllowed(userId, chatId),
@@ -567,6 +589,7 @@ function getController(): TelegramBotController {
           const svc = new SystemUpdateService({
             repoDir: process.cwd(),
             assertOwner: (u) => isOwnerUserId(u),
+            snapshot: defaultUpdateSnapshot,
           });
           const wantStatus = args === "status";
           const result = wantStatus

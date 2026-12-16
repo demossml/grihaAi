@@ -4,6 +4,7 @@
 
 - Griha 3.0 foundation: durable orchestration (`GRIHA_ORCHESTRATION`), provider adapters, durable learning pipeline v2 (`GRIHA_LEARNING_PIPELINE`), golden eval (`npm run eval -w @griha/agent`), capability scopes + approval action binding, pre-update SQLite snapshots/restore, `/api` control-plane endpoints, Containerfile + Quadlet template (see docs/ORCHESTRATION.md).
 - Griha 3.0 quality wave: EffectWorker leases/heartbeat/start-stop/steer/event cursor; environment identity + pairing/scoped tokens + SSE events + MCP JSON-RPC; offline model manifest + durable quota/usage; live approved-proposal processor + regression rollback; approval consume-once; update trial/startup rollback; Control plane reads real SQLite state + `/api/usage`.
+- Griha 3.0 completion wave: cron runs through durable outbox EffectWorker (`cron.tick`); system_update and destructive cleaning_retention require consumed approval; Telegram `/cancel` + `/usage` commands; owner `/panel`; OAuth metadata + `/api/auth/oauth/token`; peer-link fencing + notification policy; `/update` snapshot wiring.
 - Learning: audit done (L0 call graph — docs/LEARNING_AUDIT_REPORT.md).
 - Learning: L1 experience wire (turn_end + pool finish → TurnExperienceStore, idempotent).
 - Learning: L2 quality wire (SkillQualityTracker.recordOutcome success/fail).

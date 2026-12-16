@@ -23,6 +23,7 @@ Invariants:
 - `EventSink` commits events, turn projection, outbox rows and command receipt in one SQLite transaction.
 - `EffectWorker` runs effects after commit with exponential backoff and per-aggregate ordering; one aggregate never runs two effects concurrently. It supports `start()`/`stop()` background drain, lease heartbeat, reclaim of expired leases and dead-letter after `maxAttempts`.
 - `steer_turn` appends a durable `turn.steered` event for an active turn.
+- `enqueueEffect(kind, aggregateId, payload, idempotencyKey?)` enqueues standalone effects; cron runs through `cron.tick` effects handled by a durable worker (`GRIHA_ORCHESTRATION=1`).
 - On startup/recovery `EffectWorker.recover()` retires interrupted `running` effects and fails their unfinished turns with `errorCode=interrupted` (no blind replay of provider prompts).
 - Telegram pool integration: when the flag is on, `runPrompt` enqueues/starts the turn, marks the inline `provider.prompt` effect done, and finalizes/timeouts durably. Fail-safe: orchestration errors never break the reply.
 
@@ -68,7 +69,9 @@ Evaluation & regression:
 
 - `runtime/security/capabilities.ts`: scopes (`chat:read`, `chat:send`, `docs:ingest`, `report:render`, `learning:approve`, `system:update`, `fleet:operate`, `mcp:call`, `tools:read/write/exec`); `narrowScopes`/`clampToMode` only narrow; gateway checks session scopes when set.
 - `runtime/security/approval-binding.ts`: canonical `approvalActionHash(action, args, target)`; `verifyApprovalForAction` rejects pending/expired/args-mismatch.
-- `ApprovalService` stores `action_hash` and exposes `verifyAction(id, expected)` for re-check before side effects.
+- `ApprovalService` stores `action_hash` and exposes `verifyAction(id, expected)` / `consumeAction(id, expected)` for re-check and one-time consumption before side effects. `system_update` (run) and destructive `cleaning_retention` enforce consumed approval.
+- Peer links: `runtime/security/peer-links.ts` narrows scopes and fences non-full links to their `linkOrigin`; settings/projects remain full-access only.
+- Notification policy: `runtime/notifications/policy.ts` defaults to needs-input-only events (approvals/questions/errors/update).
 
 ## Safe update, trial & rollback
 
@@ -95,6 +98,9 @@ Before restart on `/update` (CLI and `system_update` tool inject `defaultUpdateS
   - `GET /api/environment`, `GET /api/events?since=N` (JSON or SSE with `Accept: text/event-stream`)
   - `GET /api/status|turns|approvals|backups|learning/proposals`, `POST /api/learning/proposals/:id/approve|reject`
   - `POST /mcp` JSON-RPC (`initialize`, `tools/list`, `tools/call` for status/turns/proposals/approve-proposal) with scope enforcement.
+  - OAuth metadata: `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`; `POST /api/auth/oauth/token` exchanges a pairing code for a bearer token.
+  - Owner panel: `GET /panel` (static UI; token kept in memory, calls scoped `/api` endpoints).
+- Telegram: `/cancel` closes the active session turn; `/usage` reports provider usage; `/update` uses the pre-update snapshot + startup trial/rollback.
 - Default control provider reads real `orchestration.sqlite`, `approvals.sqlite`, proposals and backups (read-only).
 
 - Existing key-protected `/admin/*` + new `/api/*`:

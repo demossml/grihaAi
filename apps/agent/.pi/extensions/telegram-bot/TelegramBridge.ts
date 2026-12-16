@@ -420,6 +420,10 @@ export class TelegramBridge {
       rulesGetChatMember?: (chatId: number, userId: number) => Promise<{ status: string }>;
       resetHandler?: TelegramResetHandler;
       approvalHandler?: TelegramApprovalHandler;
+      /** `/cancel` — abort/close the active turn for the chat session. */
+      cancelHandler?: (sessionKey: string, userId: number, chatId: string) => string | Promise<string>;
+      /** `/usage` — provider usage summary. */
+      usageHandler?: (userId: string) => string | Promise<string>;
       /** Fired right before the agent is asked to reply (chat action signal). */
       beforeAgent?: (chatId: number) => void;
       /** S2: тихий детект явных напоминаний (без LLM). Не пишет в чат. */
@@ -881,6 +885,25 @@ export class TelegramBridge {
       });
       await this.options?.resetHandler?.(sessionKey, userId, String(chatId));
       await send(chatId, "Новая сессия начата.");
+      return { handled: true };
+    }
+    if (text === "/cancel" || text.startsWith("/cancel ")) {
+      const sessionKey = buildTelegramSessionKey({
+        userId,
+        chatId,
+        threadId: msg.threadId,
+      });
+      const handler = this.options?.cancelHandler;
+      const reply = handler
+        ? await handler(sessionKey, userId, String(chatId))
+        : "Отмена недоступна.";
+      await send(chatId, reply);
+      return { handled: true };
+    }
+    if (text === "/usage" || text.startsWith("/usage ")) {
+      const handler = this.options?.usageHandler;
+      const reply = handler ? await handler(String(userId)) : "Статистика недоступна.";
+      await send(chatId, reply);
       return { handled: true };
     }
     if (text === "/status") {

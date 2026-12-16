@@ -11,11 +11,19 @@ import { createSandboxProvider } from "../../../src/sandbox/index.js";
 import { runScriptSandboxed } from "../../../src/sandbox/script-executor.js";
 import { runscAvailable } from "../../../src/runtime/mcp/runsc-spawn.js";
 import { deliverCronResult } from "./delivery-wiring.js";
+import {
+  getOrchestrationService,
+  isOrchestrationEnabled,
+  type EffectWorker,
+  type OrchestrationService,
+} from "../../../src/runtime/orchestration/index.js";
 
 const DB_PATH = path.join(homedir(), ".grish-ai", "memory.sqlite");
 
 let service: CronService | null = null;
 let ticker: ReturnType<typeof setInterval> | null = null;
+let cronWorker: EffectWorker | null = null;
+let orchestration: OrchestrationService | null = null;
 
 /** Emulated runner kept for offline/time-free unit tests. */
 const emulatedRunner: CronRunner = async (job, prompt) => ({
@@ -56,10 +64,35 @@ async function getService(): Promise<CronService> {
 
 export default function cron(pi: ExtensionAPI): void {
   pi.on("session_start", async () => {
-    await getService();
+    const svc = await getService();
+    if (isOrchestrationEnabled()) {
+      try {
+        orchestration = getOrchestrationService();
+        cronWorker = orchestration.createEffectWorker({ workerId: "cron-worker" });
+        cronWorker.register("cron.tick", async () => {
+          await svc.tick();
+          return { ok: true };
+        });
+        cronWorker.start();
+      } catch {
+        cronWorker = null;
+        orchestration = null;
+      }
+    }
     if (!ticker) {
       ticker = setInterval(() => {
-        void getService().then((s) => s.tick());
+        if (orchestration) {
+          // Durable outbox path: each minute is one idempotent cron.tick effect.
+          const minute = Math.floor(Date.now() / 60_000);
+          orchestration.enqueueEffect(
+            "cron.tick",
+            "cron",
+            {},
+            `cron.tick:${minute}`,
+          );
+        } else {
+          void getService().then((s) => s.tick());
+        }
       }, 60_000);
     }
   });
@@ -69,6 +102,11 @@ export default function cron(pi: ExtensionAPI): void {
       clearInterval(ticker);
       ticker = null;
     }
+    if (cronWorker) {
+      void cronWorker.stop().catch(() => {});
+      cronWorker = null;
+    }
+    orchestration = null;
   });
 
   pi.registerTool({

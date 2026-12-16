@@ -10,6 +10,35 @@ import type { AuthStore } from "../auth-store.js";
 export function authRoutes(apiKey: string | undefined, authStore: AuthStore): Hono {
   const app = new Hono();
 
+  // OAuth-style token endpoint for MCP clients: exchange a one-time pairing
+  // code for a bearer token. Accepts JSON or form-urlencoded.
+  app.post("/oauth/token", async (c) => {
+    const contentType = c.req.header("Content-Type") ?? "";
+    let code: string | undefined;
+    let device: string | undefined;
+    if (contentType.includes("application/x-www-form-urlencoded")) {
+      const body = await c.req.parseBody();
+      code = typeof body.code === "string" ? body.code : undefined;
+      device = typeof body.device === "string" ? body.device : undefined;
+    } else {
+      const body = (await c.req.json().catch(() => ({}))) as { code?: string; device?: string };
+      code = body.code;
+      device = body.device;
+    }
+    if (!code) return c.json({ error: "invalid_request", error_description: "code is required" }, 400);
+    const result = authStore.claimPairingCode(code, { device });
+    if (!result.ok) {
+      return c.json({ error: "invalid_grant", error_description: result.error ?? "invalid code" }, 400);
+    }
+    return c.json({
+      access_token: result.token,
+      token_type: "Bearer",
+      expires_in: 30 * 24 * 60 * 60,
+      scope: result.scopes?.join(" "),
+      session_id: result.sessionId,
+    });
+  });
+
   // Public: claim a one-time pairing code.
   app.post("/pairing/claim", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { code?: string; device?: string };

@@ -7,6 +7,7 @@ import { control } from "./routes/control.js";
 import { authRoutes } from "./routes/auth.js";
 import { eventsRoutes } from "./routes/events.js";
 import { mcpRoutes } from "./routes/mcp.js";
+import { panelRoutes } from "./routes/panel.js";
 import { AuthStore } from "./auth-store.js";
 import { createDefaultControlProvider } from "./control.js";
 import type { CreateAppOptions } from "./types.js";
@@ -28,6 +29,27 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   app.route("/api", eventsRoutes(controlProvider, apiKey, authStore, options.environment));
   app.route("/mcp", mcpRoutes(controlProvider, apiKey, authStore));
   app.route("/api", control(controlProvider, apiKey, authStore));
+  app.route("/panel", panelRoutes());
+  app.get("/.well-known/oauth-protected-resource", (c) => {
+    const origin = new URL(c.req.url).origin;
+    return c.json({
+      resource: `${origin}/mcp`,
+      authorization_servers: [origin],
+      scopes_supported: ["read", "learning:approve", "mcp:call", "supervised", "full"],
+    });
+  });
+  app.get("/.well-known/oauth-authorization-server", (c) => {
+    const origin = new URL(c.req.url).origin;
+    return c.json({
+      issuer: origin,
+      authorization_endpoint: `${origin}/panel`,
+      token_endpoint: `${origin}/api/auth/oauth/token`,
+      grant_types_supported: ["pairing_code"],
+      response_types_supported: ["code"],
+      token_endpoint_auth_methods_supported: ["none"],
+      scopes_supported: ["read", "learning:approve", "mcp:call", "supervised", "full"],
+    });
+  });
   return app;
 }
 

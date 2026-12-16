@@ -265,6 +265,24 @@ export class TelegramSessionPool {
     return [...this.sessions.keys()];
   }
 
+  /** Cancel the active turn for a session key (`/cancel`). Best-effort abort. */
+  async cancel(sessionKey: string): Promise<boolean> {
+    const entry = this.sessions.get(sessionKey);
+    if (!entry) return false;
+    this.sessions.delete(sessionKey);
+    const session = await entry.sessionPromise.catch(() => null);
+    if (!session) return false;
+    clearSessionTrust(session.sessionId);
+    clearSessionScopes(session.sessionId);
+    clearSessionContext(session.sessionId);
+    try {
+      session.dispose();
+    } catch {
+      // already disposed
+    }
+    return true;
+  }
+
   /**
    * Reset сессии по ключу (`/new` в конкретном чате/теме).
    *

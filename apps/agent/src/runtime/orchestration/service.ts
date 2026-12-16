@@ -88,6 +88,45 @@ export class OrchestrationService {
     return this.store.listEventsSince(sinceSeq, limit);
   }
 
+  /**
+   * Enqueue a standalone durable effect (cron tick, media, report, …).
+   * Idempotent when `idempotencyKey` is supplied: an existing effect is returned.
+   */
+  enqueueEffect(
+    kind: string,
+    aggregateId: string,
+    payload: Record<string, unknown> = {},
+    idempotencyKey?: string,
+  ) {
+    const id = idempotencyKey ?? `${kind}:${aggregateId}:${this.idFactory()}`;
+    return this.store.transaction(() => {
+      const existing = this.store.getEffect(id);
+      if (existing) return existing;
+      const now = new Date().toISOString();
+      const effect = {
+        id,
+        kind,
+        aggregateId,
+        status: "pending" as const,
+        attempts: 0,
+        availableAt: now,
+        payload,
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.store.insertEffect(effect);
+      this.store.appendEvent({
+        id: `effect-enqueued:${id}`,
+        type: "effect.enqueued",
+        aggregateType: "effect",
+        aggregateId,
+        payload: { effectId: id, kind },
+        createdAt: now,
+      });
+      return this.store.getEffect(id) ?? effect;
+    });
+  }
+
   failTurn(turnId: string, errorCode: string, commandId?: string): CommitResult {
     return this.apply("fail_turn", turnId, { errorCode }, commandId);
   }

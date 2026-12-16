@@ -10,7 +10,9 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { loadConfig } from "@griha/config";
+import path from "node:path";
+import { getConfigDir, loadConfig } from "@griha/config";
+import { ApprovalService } from "../approval-gate/ApprovalService.js";
 import { getSessionContext } from "../user-rules/context.js";
 import { getUserRulesService } from "../user-rules/UserRulesService.js";
 import { getChatSetupService } from "../chat-setup/ChatSetupService.js";
@@ -267,6 +269,12 @@ export default function cleaning(pi: ExtensionAPI): void {
     retentionDays: Type.Optional(
       Type.Number({ description: `Срок хранения, default ${DEFAULT_CLEANING_RETENTION_DAYS}` }),
     ),
+    approvalId: Type.Optional(
+      Type.String({
+        description:
+          "Required for destructive confirm=true + dryRun=false: approved approval_required(action='cleaning_retention', arguments={confirm:true,dryRun:false}) id.",
+      }),
+    ),
   });
 
   pi.registerTool({
@@ -278,7 +286,12 @@ export default function cleaning(pi: ExtensionAPI): void {
     parameters: RetentionSchema,
     async execute(
       _toolCallId: string,
-      params: { dryRun?: boolean; confirm?: boolean; retentionDays?: number },
+      params: {
+        dryRun?: boolean;
+        confirm?: boolean;
+        retentionDays?: number;
+        approvalId?: string;
+      },
       _signal: unknown,
       _onUpdate: unknown,
       ctx: ExtensionContext,
@@ -320,6 +333,39 @@ export default function cleaning(pi: ExtensionAPI): void {
       });
 
       const confirm = params.confirm === true && params.dryRun !== true;
+      if (confirm) {
+        if (!params.approvalId) {
+          const text = JSON.stringify({
+            ok: false,
+            code: "APPROVAL_REQUIRED",
+            message:
+              "Для удаления сначала запросите approval_required(action='cleaning_retention', arguments={dryRun:false, confirm:true}) и передайте approvalId.",
+          });
+          return { content: [{ type: "text", text }], details: { ok: false } };
+        }
+        const approvals = new ApprovalService(path.join(getConfigDir(), "approvals.sqlite"));
+        approvals.init();
+        try {
+          const check = approvals.consumeAction(params.approvalId, {
+            action: "cleaning_retention",
+            args: {
+              dryRun: false,
+              confirm: true,
+              retentionDays: params.retentionDays,
+            },
+          });
+          if (!check.ok) {
+            const text = JSON.stringify({
+              ok: false,
+              code: "APPROVAL_INVALID",
+              message: `Approval not valid: ${check.code ?? "unknown"}`,
+            });
+            return { content: [{ type: "text", text }], details: { ok: false } };
+          }
+        } finally {
+          approvals.close();
+        }
+      }
       const storage = new LocalMediaStorage();
       const result = await applyCleaningRetention(plan, {
         confirm,

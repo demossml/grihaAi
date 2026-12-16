@@ -50,6 +50,17 @@ function headers(key = KEY): Record<string, string> {
   return { "Content-Type": "application/json", "X-API-Key": key };
 }
 
+describe("owner panel", () => {
+  it("serves the static owner panel", async () => {
+    const app = createApp({ apiKey: KEY });
+    const res = await app.request("/panel");
+    assert.equal(res.status, 200);
+    const html = await res.text();
+    assert.match(html, /Griha Control Panel/);
+    assert.match(html, /\/api\/learning\/proposals/);
+  });
+});
+
 describe("environment identity", () => {
   it("initializes once and stays stable across reloads", () => {
     const dir = tempDir();
@@ -165,6 +176,40 @@ describe("pairing, scoped tokens and remote streams", () => {
     const events = (await eventsRes.json()) as { cursor: number; events: Array<{ seq: number }> };
     assert.equal(events.cursor, 5);
     assert.equal(events.events[0].seq, 5);
+  });
+
+  it("publishes OAuth metadata and exchanges a pairing code at /oauth/token", async () => {
+    const dir = tempDir();
+    const authStore = new AuthStore({ filePath: path.join(dir, "auth.json") });
+    const app = createApp({ apiKey: KEY, authStore, controlProvider: provider() });
+
+    const metadata = await app.request("/.well-known/oauth-authorization-server");
+    assert.equal(metadata.status, 200);
+    const meta = (await metadata.json()) as {
+      token_endpoint: string;
+      grant_types_supported: string[];
+    };
+    assert.match(meta.token_endpoint, /\/api\/auth\/oauth\/token$/);
+    assert.ok(meta.grant_types_supported.includes("pairing_code"));
+
+    const protectedRes = await app.request("/.well-known/oauth-protected-resource");
+    const protectedMeta = (await protectedRes.json()) as { resource: string };
+    assert.match(protectedMeta.resource, /\/mcp$/);
+
+    const pairing = await authStore.createPairingCode({ scopes: ["read"] });
+    const form = new URLSearchParams({ grant_type: "pairing_code", code: pairing.code });
+    const tokenRes = await app.request("/api/auth/oauth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+    });
+    assert.equal(tokenRes.status, 200);
+    const token = (await tokenRes.json()) as { access_token: string; token_type: string };
+    assert.equal(token.token_type, "Bearer");
+    const status = await app.request("/api/status", {
+      headers: { Authorization: `Bearer ${token.access_token}` },
+    });
+    assert.equal(status.status, 200);
   });
 
   it("exposes MCP JSON-RPC tools with scope checks", async () => {

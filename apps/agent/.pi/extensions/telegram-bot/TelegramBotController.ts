@@ -128,6 +128,8 @@ export interface TelegramBotFactory {
 export const DEFAULT_TELEGRAM_COMMANDS: Array<{ command: string; description: string }> = [
   { command: "start", description: "Приветствие" },
   { command: "new", description: "Начать новую сессию" },
+  { command: "cancel", description: "Отменить текущий ход" },
+  { command: "usage", description: "Расход токенов по провайдерам" },
   { command: "status", description: "Статус бота" },
   { command: "rules", description: "Управление правилами пользователя" },
   { command: "groups", description: "Управление группами (DM)" },
@@ -141,6 +143,10 @@ export interface TelegramBotControllerOptions {
   /** server-side getChatMember для авторизации мутаций /rules (PROMPT 08). */
   rulesGetChatMember?: (chatId: number, userId: number) => Promise<{ status: string }>;
   resetHandler?: TelegramResetHandler;
+  /** `/cancel` — отменить активный ход сессии. */
+  cancelHandler?: (sessionKey: string, userId: number, chatId: string) => string | Promise<string>;
+  /** `/usage` — сводка использования провайдеров. */
+  usageHandler?: (userId: string) => string | Promise<string>;
   /** Shared approve/deny logic (approval-gate) — used by both /approve|/deny text and callback buttons. */
   approvalHandler?: TelegramApprovalHandler;
   /** Early ACL-проверка (UsersService) — ДО prefilter и агента. */
@@ -464,6 +470,8 @@ export class TelegramBotController {
           rulesHandler: this.options?.rulesHandler,
           rulesGetChatMember: (chatId, userId) => bot.api.getChatMember(chatId, userId),
           resetHandler: this.options?.resetHandler,
+          cancelHandler: this.options?.cancelHandler,
+          usageHandler: this.options?.usageHandler,
           approvalHandler: this.options?.approvalHandler,
           // Индикатор «печатает…» перед тем, как агент начнёт отвечать.
           beforeAgent: (chatId) => {
