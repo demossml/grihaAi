@@ -5,6 +5,7 @@
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { SystemUpdateService } from "../../../src/services/update/SystemUpdateService.js";
+import { defaultUpdateSnapshot } from "../../../src/services/update/snapshot.js";
 import { isOwnerUserId } from "../../../src/services/update/owner.js";
 import { getSessionContext } from "../user-rules/context.js";
 
@@ -35,6 +36,7 @@ export default function systemUpdate(pi: ExtensionAPI): void {
       const svc = new SystemUpdateService({
         repoDir: process.cwd(),
         assertOwner: (u) => isOwnerUserId(u),
+        snapshot: defaultUpdateSnapshot,
       });
       const result =
         params.action === "run" ? await svc.run({ userId, fromCli: false }) : await svc.status();

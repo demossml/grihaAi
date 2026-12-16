@@ -8,6 +8,11 @@ import type {
   ApprovalStatus,
   FinancialApprovalPolicy,
 } from "../../../src/types/index.js";
+import {
+  approvalActionHash,
+  verifyApprovalForAction,
+  type ApprovalVerification,
+} from "../../../src/runtime/security/approval-binding.js";
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS approval_policies (
@@ -34,7 +39,8 @@ CREATE TABLE IF NOT EXISTS approval_requests (
   created_at   TEXT NOT NULL,
   resolved_at  TEXT,
   authorized_approver_ids TEXT,
-  allow_self_approve INTEGER NOT NULL DEFAULT 1
+  allow_self_approve INTEGER NOT NULL DEFAULT 1,
+  action_hash TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_approval_policies_user ON approval_policies(user_id);
@@ -66,6 +72,7 @@ interface RequestRow {
   resolved_at: string | null;
   authorized_approver_ids: string | null;
   allow_self_approve: number;
+  action_hash: string | null;
 }
 
 export interface SetPolicyInput {
@@ -129,6 +136,7 @@ function rowToRequest(row: RequestRow): ApprovalRequestRecord {
       ? (JSON.parse(row.authorized_approver_ids) as string[])
       : undefined,
     allowSelfApprove: row.allow_self_approve !== 0,
+    actionHash: row.action_hash ?? undefined,
   };
 }
 
@@ -183,6 +191,9 @@ export class ApprovalService {
     if (!columns.has("allow_self_approve")) {
       db.exec(`ALTER TABLE approval_requests ADD COLUMN allow_self_approve INTEGER NOT NULL DEFAULT 1`);
     }
+    if (!columns.has("action_hash")) {
+      db.exec(`ALTER TABLE approval_requests ADD COLUMN action_hash TEXT`);
+    }
   }
 
   close(): void {
@@ -235,6 +246,11 @@ export class ApprovalService {
     const db = this.requireDb();
     const authorizedApproverIds = input.authorizedApproverIds ?? [input.userId];
     const allowSelfApprove = input.allowSelfApprove ?? true;
+    const actionHash = approvalActionHash({
+      action: input.action,
+      args: input.args,
+      target: input.target,
+    });
     const record: ApprovalRequestRecord = {
       id: randomUUID(),
       userId: input.userId,
@@ -249,11 +265,12 @@ export class ApprovalService {
       createdAt: new Date().toISOString(),
       authorizedApproverIds,
       allowSelfApprove,
+      actionHash,
     };
     db.prepare(
       `INSERT INTO approval_requests
-       (id, user_id, session_id, action, action_class, target, args_json, scope, status, expires_at, created_at, authorized_approver_ids, allow_self_approve)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, user_id, session_id, action, action_class, target, args_json, scope, status, expires_at, created_at, authorized_approver_ids, allow_self_approve, action_hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       record.id,
       record.userId,
@@ -268,6 +285,7 @@ export class ApprovalService {
       record.createdAt,
       JSON.stringify(authorizedApproverIds),
       allowSelfApprove ? 1 : 0,
+      actionHash,
     );
     return record;
   }
@@ -277,6 +295,31 @@ export class ApprovalService {
       | RequestRow
       | undefined;
     return row ? rowToRequest(row) : undefined;
+  }
+
+  /**
+   * Verify that an approved request covers exactly this action/args/target.
+   * Callers re-check right before executing a side effect.
+   */
+  verifyAction(
+    id: string,
+    expected: { action: string; args?: Record<string, unknown>; target?: string },
+    now: Date = new Date(),
+  ): ApprovalVerification {
+    const req = this.get(id);
+    const expectedHash = approvalActionHash(expected);
+    const verification = verifyApprovalForAction(req, expectedHash, now);
+    if (!verification.ok && verification.code === "ARGS_MISMATCH" && req) {
+      const recomputed = approvalActionHash({
+        action: req.action,
+        args: req.args,
+        target: req.target,
+      });
+      if (!req.actionHash) {
+        return verifyApprovalForAction({ ...req, actionHash: recomputed }, expectedHash, now);
+      }
+    }
+    return verification;
   }
 
   listPending(userId: string): ApprovalRequestRecord[] {

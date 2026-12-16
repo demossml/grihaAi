@@ -307,6 +307,8 @@ export interface ApprovalRequestRecord {
   authorizedApproverIds?: string[];
   /** Whether the requester may approve their own request. */
   allowSelfApprove?: boolean;
+  /** Canonical hash of action + args + target; verified before execution. */
+  actionHash?: string;
 }
 
 export type CommitmentStatus = "open" | "due_soon" | "overdue" | "completed" | "cancelled";

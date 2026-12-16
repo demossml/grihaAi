@@ -16,6 +16,8 @@ export interface SessionChatContext {
   updateId?: number;
   /** P4: correlation id текущего хода (tg.{chatId}.{updateId}). */
   correlationId?: string;
+  /** Skills actually invoked during this turn (for quality outcomes). */
+  usedSkills?: string[];
 }
 
 const registry = new Map<string, SessionChatContext>();
@@ -24,12 +26,27 @@ export function setSessionContext(
   sessionId: string,
   context: SessionChatContext | undefined,
 ): void {
-  if (context) registry.set(sessionId, context);
+  if (context) registry.set(sessionId, { ...context, usedSkills: [] });
   else registry.delete(sessionId);
 }
 
 export function getSessionContext(sessionId: string): SessionChatContext | undefined {
   return registry.get(sessionId);
+}
+
+/** Record an explicitly invoked skill (slash command or skill dispatch). */
+export function recordSessionSkillUsed(sessionId: string, skillId: string): void {
+  const trimmed = skillId.trim();
+  if (!trimmed) return;
+  const ctx = registry.get(sessionId);
+  if (!ctx) return;
+  const list = ctx.usedSkills ?? [];
+  if (!list.includes(trimmed)) list.push(trimmed);
+  ctx.usedSkills = list;
+}
+
+export function getSessionUsedSkills(sessionId: string): string[] {
+  return [...(registry.get(sessionId)?.usedSkills ?? [])];
 }
 
 export function clearSessionContext(sessionId: string): void {

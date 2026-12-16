@@ -3,11 +3,16 @@
  * allowLocalCli = true (локальный админ на машине, owner не обязателен).
  */
 import { SystemUpdateService } from "./SystemUpdateService.js";
+import { defaultUpdateSnapshot } from "./snapshot.js";
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const wantStatus = args.includes("--status");
-  const svc = new SystemUpdateService({ repoDir: process.cwd(), allowLocalCli: true });
+  const svc = new SystemUpdateService({
+    repoDir: process.cwd(),
+    allowLocalCli: true,
+    snapshot: defaultUpdateSnapshot,
+  });
 
   const result = wantStatus ? await svc.status() : await svc.run({ fromCli: true });
 

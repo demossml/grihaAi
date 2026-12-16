@@ -44,7 +44,7 @@ import cleaning from "../cleaning/index.js";
 import groupMemory from "../group-memory/index.js";
 import obsTools from "../obs-tools/index.js";
 import systemUpdate from "../system-update/index.js";
-import { clearSessionContext, setSessionContext } from "../user-rules/context.js";
+import { clearSessionContext, getSessionUsedSkills, setSessionContext } from "../user-rules/context.js";
 import { clearSessionTrust, setSessionTrust } from "../../../src/sandbox/gateway-context.js";
 import {
   runExpenseReportDispatch,
@@ -53,6 +53,7 @@ import {
 } from "../../../src/services/documents/expense-report-dispatch.js";
 import { getDocumentsRepository } from "../../../src/services/documents/index.js";
 import { getTurnExperienceStore, recordTurnExperience, recordTurnSkillOutcomes } from "../../../src/runtime/learning/index.js";
+import { getOrchestrationService, isOrchestrationEnabled, type OrchestrationService } from "../../../src/runtime/orchestration/index.js";
 import { TraceManager, buildToolTrace, categoryForCode, codeFromTurnCode, computeTaskOutcome, getAgentVersion, getTraceStore, hashToolArgs, registerTrace, unregisterTrace, validateToolResult, type AgentTraceStatus, type FailureChainEntry } from "../../../src/runtime/observability/index.js";
 import { buildTelegramCorrelationId, logTelegramError, logTelegramEvent } from "./telegram-diagnostics.js";
 import { sanitizeDirSegment } from "./session-key.js";
@@ -187,6 +188,7 @@ export class TelegramSessionPool {
   private readonly promptTimeoutMs: number;
   /** P4: fallback-последовательность correlation id (когда нет update_id). */
   private turnCounter = 0;
+  private orchestrationRecovered = false;
 
   constructor(options: TelegramSessionPoolOptions = {}) {
     this.cwd = options.cwd ?? process.cwd();
@@ -403,6 +405,36 @@ export class TelegramSessionPool {
       updateId,
       ++this.turnCounter,
     );
+    // Durable turn projection (GRIHA_ORCHESTRATION=1). Fail-safe: orchestration
+    // must never break the user reply; disabled flag keeps legacy behavior 1:1.
+    let orchestrator: OrchestrationService | null = null;
+    if (isOrchestrationEnabled()) {
+      try {
+        orchestrator = getOrchestrationService();
+        if (!this.orchestrationRecovered) {
+          this.orchestrationRecovered = true;
+          orchestrator.createEffectWorker().recover();
+        }
+        orchestrator.enqueueTurn(
+          correlationId,
+          {
+            sessionKey,
+            chatId,
+            userId,
+            threadId,
+            updateId,
+            message,
+          },
+          `enqueue:${correlationId}`,
+        );
+        orchestrator.startTurn(correlationId, `start:${correlationId}`);
+        // provider.prompt executes inline inside this pool; mark its outbox
+        // effect done so a worker never replays the prompt.
+        orchestrator.completeInlineEffects(correlationId, "provider.prompt");
+      } catch {
+        orchestrator = null;
+      }
+    }
     const startedAt = Date.now();
     const baseEvent = { correlationId, chatId, threadId, updateId, userId, sessionId } as const;
     // P5: per-tool duration_ms (toolCallId → время старта).
@@ -433,9 +465,27 @@ export class TelegramSessionPool {
         clearTimeout(timer);
         timer = null;
       }
+      const usedSkills = getSessionUsedSkills(sessionId);
       unsubscribe();
       clearSessionContext(sessionId);
       clearRequestedFormat(sessionId);
+      if (orchestrator) {
+        try {
+          if (turnCode === "timeout") {
+            orchestrator.timeoutTurn(correlationId, `timeout:${correlationId}`);
+          } else {
+            orchestrator.completeTurn(correlationId, {
+              ok: turnOk,
+              reply: value,
+              errorCode: turnOk ? undefined : turnCode,
+            });
+          }
+          orchestrator.completeInlineEffects(correlationId, "turn.finalize");
+          orchestrator.completeInlineEffects(correlationId, "provider.prompt");
+        } catch {
+          // orchestration is best-effort until fully adopted
+        }
+      }
       // Phase 2.3: восстановить модель после prompt (fire-and-forget).
       if (modelToRestore) {
         const restore = modelToRestore;
@@ -478,9 +528,10 @@ export class TelegramSessionPool {
           error: turnCode === "timeout" || turnCode === "prompt_error" ? turnCode : undefined,
           userId,
           sessionKey: sessionId,
+          skillId: usedSkills[0],
         });
-        // L2: skill quality outcomes — skillId на turn пока не известен (пустой список).
-        recordTurnSkillOutcomes([], turnOk);
+        // L2: skill quality outcomes — реально использованные skills хода.
+        recordTurnSkillOutcomes(usedSkills, turnOk);
       } catch {
         // learning никогда не ломает ход.
       }

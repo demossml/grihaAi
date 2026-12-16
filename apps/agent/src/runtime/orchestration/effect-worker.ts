@@ -1,0 +1,152 @@
+/**
+ * Outbox EffectWorker.
+ *
+ * Effects run after the committing transaction. Failures are retried with
+ * bounded exponential backoff; an aggregate's effects run in order and never
+ * concurrently. Effects left `running` by a lost process are retired on
+ * recovery rather than blindly replayed.
+ */
+import { emit } from "@griha/observability";
+import type { OrchestrationStore } from "./store.js";
+import type { OutboxEffect } from "./types.js";
+
+export type EffectHandler = (effect: OutboxEffect) => Promise<Record<string, unknown> | void>;
+
+export interface EffectWorkerOptions {
+  workerId?: string;
+  maxAttempts?: number;
+  baseBackoffMs?: number;
+  maxBackoffMs?: number;
+  now?: () => Date;
+}
+
+export class EffectWorker {
+  private readonly handlers = new Map<string, EffectHandler>();
+  private readonly workerId: string;
+  private readonly maxAttempts: number;
+  private readonly baseBackoffMs: number;
+  private readonly maxBackoffMs: number;
+  private readonly now: () => Date;
+
+  constructor(
+    private readonly store: OrchestrationStore,
+    options: EffectWorkerOptions = {},
+  ) {
+    this.workerId = options.workerId ?? `worker-${process.pid}`;
+    this.maxAttempts = options.maxAttempts ?? 3;
+    this.baseBackoffMs = options.baseBackoffMs ?? 5000;
+    this.maxBackoffMs = options.maxBackoffMs ?? 5 * 60_000;
+    this.now = options.now ?? (() => new Date());
+  }
+
+  register(kind: string, handler: EffectHandler): void {
+    this.handlers.set(kind, handler);
+  }
+
+  /** Retire effects from a previous process and fail their unfinished turns. */
+  recover(): OutboxEffect[] {
+    const now = this.now();
+    const retired = this.store.retireInterruptedEffects(now.toISOString());
+    for (const effect of retired) {
+      const turn = this.store.getTurn(effect.aggregateId);
+      if (
+        turn &&
+        (turn.status === "running" || turn.status === "provider_done" || turn.status === "finalizing")
+      ) {
+        this.store.saveTurn({
+          ...turn,
+          status: "failed",
+          errorCode: "interrupted",
+          updatedAt: now.toISOString(),
+        });
+        this.store.appendEvent({
+          id: `recover-${effect.id}`,
+          type: "turn.recovered_failed",
+          aggregateType: "turn",
+          aggregateId: effect.aggregateId,
+          payload: { effectId: effect.id, reason: "interrupted" },
+          createdAt: now.toISOString(),
+        });
+      }
+      emit({
+        component: "orchestration",
+        event: "effect.retired",
+        ok: false,
+        code: "interrupted",
+        data: { effectId: effect.id, kind: effect.kind },
+      });
+    }
+    return retired;
+  }
+
+  async runOnce(limit = 16): Promise<{ processed: number; failed: number }> {
+    const now = this.now();
+    const claimed = this.store.claimDueEffects(this.workerId, now.toISOString(), limit);
+    let processed = 0;
+    let failed = 0;
+    for (const effect of claimed) {
+      const handler = this.handlers.get(effect.kind);
+      if (!handler) {
+        this.fail(effect, `no handler for effect kind "${effect.kind}"`);
+        failed++;
+        continue;
+      }
+      try {
+        const result = await handler(effect);
+        this.store.completeEffect(effect.id, this.now().toISOString(), result ?? undefined);
+        this.store.appendEvent({
+          id: `effect-${effect.id}-done`,
+          type: "effect.completed",
+          aggregateType: "turn",
+          aggregateId: effect.aggregateId,
+          payload: { effectId: effect.id, kind: effect.kind },
+          createdAt: this.now().toISOString(),
+        });
+        emit({
+          component: "orchestration",
+          event: "effect.completed",
+          ok: true,
+          durationMs: this.now().getTime() - new Date(effect.createdAt).getTime(),
+          data: { effectId: effect.id, kind: effect.kind },
+        });
+        processed++;
+      } catch (err) {
+        this.fail(effect, err instanceof Error ? err.message : String(err));
+        failed++;
+      }
+    }
+    return { processed, failed };
+  }
+
+  private fail(effect: OutboxEffect, message: string): void {
+    const now = this.now();
+    const attempts = effect.attempts + 1;
+    const backoff = Math.min(
+      this.maxBackoffMs,
+      this.baseBackoffMs * Math.pow(2, Math.max(0, attempts - 1)),
+    );
+    const nextAvailable = new Date(now.getTime() + backoff).toISOString();
+    const status = this.store.failEffect(
+      effect.id,
+      now.toISOString(),
+      message,
+      nextAvailable,
+      this.maxAttempts,
+    );
+    this.store.appendEvent({
+      id: `effect-${effect.id}-failed-${attempts}`,
+      type: "effect.failed",
+      aggregateType: "turn",
+      aggregateId: effect.aggregateId,
+      payload: { effectId: effect.id, kind: effect.kind, error: message.slice(0, 500), status },
+      createdAt: now.toISOString(),
+    });
+    emit({
+      component: "orchestration",
+      event: "effect.failed",
+      ok: false,
+      code: status,
+      data: { effectId: effect.id, kind: effect.kind, attempts },
+    });
+  }
+}

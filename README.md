@@ -144,6 +144,10 @@ LLM/OCR/PDF. Agent-tools: `report_data_expenses`, `report_data_problems`, `docum
 отказ, build упал → без restart, данные `~/.grish-ai` не трогаются. Подробнее —
 [docs/SYSTEM_UPDATE.md](docs/SYSTEM_UPDATE.md).
 
+ ## Griha 3.0 foundation
+
+Новые подсистемы (все за флагами, default OFF): durable orchestration (`GRIHA_ORCHESTRATION`) с events/receipts/outbox и turn state machine, provider adapters, durable learning pipeline (`GRIHA_LEARNING_PIPELINE`), golden eval (`npm run eval -w @griha/agent`), capability scopes + approval action binding, pre-update SQLite snapshots, `/api` control plane, Containerfile + Quadlet. Подробно — [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md).
+
 ## Generation Policy
 
 Детерминированные бюджеты генерации (`apps/agent/src/runtime/generation/`, без LLM):

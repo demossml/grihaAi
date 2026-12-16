@@ -1,0 +1,17 @@
+[
+  {
+    "name": "simple_receipt",
+    "rawText": "ООО \"Ромашка\"\nКассовый чек\n01.02.2026\nХлеб 1 x 50.00 = 50.00\nИТОГО 150.00",
+    "expect": { "total": 150, "supplier": "Ромашка", "docDate": "2026-02-01", "needsReview": false }
+  },
+  {
+    "name": "magnit_without_date",
+    "rawText": "МАГНИТ\nКассовый чек\nИТОГО 1 234,50",
+    "expect": { "total": 1234.5, "supplier": "Магнит", "needsReview": true }
+  },
+  {
+    "name": "sum_fallback",
+    "rawText": "ООО Ромашка\nКассовый чек\nСумма: 999,00",
+    "expect": { "total": 999, "supplier": "Ромашка", "needsReview": true }
+  }
+]

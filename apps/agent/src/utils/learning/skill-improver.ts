@@ -5,8 +5,9 @@ import { getConfigDir } from "@griha/config";
 import type { LearningLlm } from "./learning-extractor.js";
 import { isAgentRuntimeEnabled } from "../../runtime/index.js";
 import { SkillVersionStore } from "../../runtime/skill/index.js";
-import { evaluateCandidate } from "../../runtime/learning/skill-evaluation.js";
+import { evaluateCandidate, evaluateCandidateAgainstBaseline } from "../../runtime/learning/skill-evaluation.js";
 import type { SkillQualityTracker } from "../../runtime/learning/quality.js";
+import { emitLearning } from "../../runtime/learning/telemetry.js";
 
 export type SkillProposalKind = "core-edit" | "new-skill";
 export type SkillProposalStatus = "pending" | "applied" | "rejected";
@@ -239,6 +240,11 @@ export function createPendingSkillProposal(draft: {
     const store = new SkillProposalStore();
     // best-effort durability: fire-and-forget, pending уже в памяти вызова.
     void store.save(proposal);
+    emitLearning("proposal_created", {
+      proposalId: proposal.id,
+      skillId: proposal.affectedSkillId,
+      ok: true,
+    });
     return { id: proposal.id };
   } catch {
     return null;
@@ -300,6 +306,16 @@ export async function applySkillProposal(
       await fs.mkdir(versionsDir, { recursive: true });
       const versionFile = path.join(versionsDir, `v${version.version}.md`);
       await fs.writeFile(versionFile, nextContent, "utf8");
+      await writeVersionState(skillsRoot, "core", {
+        activeVersion: (await readActiveVersion(skillsRoot)) ?? 1,
+        lastProposedVersion: version.version,
+        updatedAt: new Date().toISOString(),
+      });
+      emitLearning("skill_version_created", {
+        skillId: "core",
+        version: version.version,
+        ok: true,
+      });
       return versionFile;
     }
     await fs.writeFile(target, nextContent, "utf8");
@@ -345,7 +361,12 @@ async function writeActiveVersion(skillsRoot: string, version: number): Promise<
 export async function activateSkillProposal(
   proposal: SkillProposal,
   skillsRoot: string,
-  options: { env?: NodeJS.ProcessEnv; qualityScore?: number; qualityTracker?: SkillQualityTracker } = {},
+  options: {
+    env?: NodeJS.ProcessEnv;
+    qualityScore?: number;
+    qualityTracker?: SkillQualityTracker;
+    baselineRate?: number | null;
+  } = {},
 ): Promise<string> {
   if (!isAgentRuntimeEnabled(options.env ?? process.env)) {
     return applySkillProposal(proposal, skillsRoot, options);
@@ -387,8 +408,12 @@ export async function activateSkillProposal(
   const proposed = store.propose(candidateContent, "skills-approve");
   // L5: детерминированная оценка по реальным outcome (не placeholder score).
   if (options.qualityTracker) {
-    const evaluation = evaluateCandidate("core", options.qualityTracker);
+    const evaluation =
+      options.baselineRate !== undefined
+        ? evaluateCandidateAgainstBaseline("core", options.qualityTracker, options.baselineRate)
+        : evaluateCandidate("core", options.qualityTracker);
     if (!evaluation.pass) {
+      emitLearning("error", { skillId: "core", code: "evaluation_failed", ok: false });
       throw new Error(`skill activation failed: evaluation not passed (${evaluation.reason})`);
     }
     store.evaluate(proposed.version, evaluation.successRate ?? 0.5, 0.5);
@@ -403,6 +428,17 @@ export async function activateSkillProposal(
   const activeContent = store.content();
   await fs.writeFile(target, activeContent, "utf8");
   await writeActiveVersion(skillsRoot, proposed.version);
+  await writeVersionState(skillsRoot, "core", {
+    activeVersion: proposed.version,
+    rollbackVersion: proposed.rollbackVersion ?? undefined,
+    evaluation: proposed.evaluation ?? undefined,
+    updatedAt: new Date().toISOString(),
+  });
+  emitLearning("skill_version_activated", {
+    skillId: "core",
+    version: proposed.version,
+    ok: true,
+  });
   return target;
 }
 
@@ -428,6 +464,11 @@ export async function rollbackSkillVersion(
   }
   await fs.writeFile(target, previousContent, "utf8");
   await writeActiveVersion(skillsRoot, previous);
+  await writeVersionState(skillsRoot, "core", {
+    activeVersion: previous,
+    updatedAt: new Date().toISOString(),
+  });
+  emitLearning("rollback", { skillId: "core", version: previous, ok: true });
   return { ok: true, message: `rolled back to v${previous}` };
 }
 
@@ -481,5 +522,31 @@ export async function rollbackSkill(
   const versionsDir = versionsDirFor(skillsRoot, skillId);
   await fs.mkdir(versionsDir, { recursive: true });
   await fs.writeFile(path.join(versionsDir, "active.txt"), String(toVersion), "utf8");
+  await writeVersionState(skillsRoot, skillId, {
+    activeVersion: toVersion,
+    updatedAt: new Date().toISOString(),
+  });
+  emitLearning("rollback", { skillId, version: toVersion, ok: true });
   return { ok: true, message: `rolled back ${skillId} to v${toVersion}` };
+}
+
+/** Durable version metadata next to `.versions/vN.md` files. */
+async function writeVersionState(
+  skillsRoot: string,
+  skillId: string,
+  state: {
+    activeVersion: number;
+    lastProposedVersion?: number;
+    rollbackVersion?: number;
+    evaluation?: unknown;
+    updatedAt: string;
+  },
+): Promise<void> {
+  try {
+    const dir = versionsDirFor(skillsRoot, skillId);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ version: 1, ...state }, null, 2), "utf8");
+  } catch {
+    // metadata persistence is best-effort; active.txt/SKILL.md remain canonical
+  }
 }

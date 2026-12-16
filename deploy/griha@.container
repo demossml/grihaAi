@@ -1,0 +1,37 @@
+# Podman Quadlet template: one isolated Griha instance per client.
+# Install:
+#   cp griha@.container ~/.config/containers/systemd/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now griha@client001
+#
+# Each instance gets:
+#   - its own data volume /var/lib/griha/clients/%i -> /data
+#   - its own optional env file /etc/griha/%i.env
+#   - resource limits and restart policy
+[Unit]
+Description=Griha AI instance %i
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=localhost/griha-ai:latest
+ContainerName=griha-%i
+EnvironmentFile=/etc/griha/%i.env
+Environment=GRISH_AI_HOME=/data
+Volume=/var/lib/griha/clients/%i:/data:Z
+PublishPort=0
+AutoUpdate=registry
+HealthCmd=node -e "fetch('http://127.0.0.1:8787/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=60
+
+[Install]
+WantedBy=default.target

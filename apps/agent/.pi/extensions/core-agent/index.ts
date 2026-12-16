@@ -10,14 +10,27 @@ import { runExecuteCode } from "./execute-code.js";
 import { pruneAgentToolResults } from "./tool-result-prune.js";
 import { maybeBackgroundReview } from "./background-review.js";
 import { isAgentRuntimeEnabled } from "../../../src/runtime/index.js";
-import { getSkillCandidateStore, getTurnExperienceStore, maybeProposeFromCandidates, recordTurnExperience, recordTurnSkillOutcomes, routeBackgroundLessons } from "../../../src/runtime/learning/index.js";
+import {
+  getSkillCandidateStore,
+  getTurnExperienceStore,
+  isLearningPipelineEnabled,
+  maybeProposeFromCandidates,
+  recordTurnExperience,
+  recordTurnSkillOutcomes,
+  routeBackgroundLessons,
+  runLearningPipeline,
+} from "../../../src/runtime/learning/index.js";
 import { createPendingSkillProposal, isProtectedSkillName } from "../../../src/utils/learning/skill-improver.js";
 import { renderTelemetryDashboard } from "../../../src/runtime/observability/dashboard.js";
 import { getActiveTrace, type ContextSource, type ContextTrace } from "../../../src/runtime/observability/index.js";
 import { estimateTokens } from "../../../src/runtime/context/usage.js";
 import { collectSkillCommands } from "./skill-commands.js";
 import { IDENTITY_POLICY } from "./identity-policy.js";
-import { getSessionContext } from "../user-rules/context.js";
+import {
+  getSessionContext,
+  getSessionUsedSkills,
+  recordSessionSkillUsed,
+} from "../user-rules/context.js";
 import {
   filterSkillsForWorkspace,
   getEnabledSkillsForChat,
@@ -116,6 +129,40 @@ export default function coreAgent(pi: ExtensionAPI): void {
     const hadError = event.toolResults.some((t) =>
       /error|ошибк|failed|exception/i.test(JSON.stringify(t.content ?? "")),
     );
+    const sessionId = ctx.sessionManager.getSessionId();
+    const activeSkills = getSessionUsedSkills(sessionId);
+
+    if (isLearningPipelineEnabled(process.env)) {
+      const config = loadConfig();
+      void runLearningPipeline(
+        {
+          turnId: `${sessionId}:${event.turnIndex}`,
+          task: "(unknown)",
+          assistantResponse: extractMessageText(event.message),
+          success: !hadError,
+          error: hadError ? "tool error" : undefined,
+          toolsUsed: event.toolResults.map((t) => t.toolName),
+          activeSkills,
+          sessionKey: sessionId,
+          turnIndex: event.turnIndex,
+          usedTools,
+          hadError,
+        },
+        {
+          experienceStore: getTurnExperienceStore(),
+          review: async (turnInfo) => {
+            const result = await maybeBackgroundReview(turnInfo, { config });
+            if (result) runtimeObservability.backgroundReview(result.turnIndex, result.lessons.length);
+            return result;
+          },
+          proposalDeps: {
+            createPendingProposal: createPendingSkillProposal,
+            isProtectedSkill: isProtectedSkillName,
+          },
+        },
+      );
+      return;
+    }
 
     void maybeBackgroundReview(
       { turnIndex: event.turnIndex, usedTools, hadError },
@@ -139,7 +186,6 @@ export default function coreAgent(pi: ExtensionAPI): void {
 
     // L1: запись experience на завершении хода (без LLM, идемпотентно).
     try {
-      const sessionId = ctx.sessionManager.getSessionId();
       recordTurnExperience(getTurnExperienceStore(), {
         turnId: `${sessionId}:${event.turnIndex}`,
         task: "(unknown)",
@@ -147,9 +193,10 @@ export default function coreAgent(pi: ExtensionAPI): void {
         success: !hadError,
         error: hadError ? "tool error" : undefined,
         toolsUsed: event.toolResults.map((t) => t.toolName),
+        skillId: activeSkills[0],
       });
-      // L2: skill quality outcomes — skillId на turn пока не известен (пустой список).
-      recordTurnSkillOutcomes([], !hadError);
+      // L2: skill quality outcomes — только реально использованные skills.
+      recordTurnSkillOutcomes(activeSkills, !hadError);
     } catch {
       // learning никогда не ломает ход.
     }
@@ -157,9 +204,12 @@ export default function coreAgent(pi: ExtensionAPI): void {
 
   pi.on("before_agent_start", async (event, ctx) => {
     // U09: per-workspace skill allow-list; пусто → все (1:1).
-    const tctx = ctx?.sessionManager
-      ? getSessionContext(ctx.sessionManager.getSessionId())
-      : undefined;
+    const sessionId = ctx?.sessionManager?.getSessionId();
+    const tctx = sessionId ? getSessionContext(sessionId) : undefined;
+    const skillPrompt = /Use the "([^"]+)" skill/.exec(event.prompt ?? "");
+    if (skillPrompt && sessionId) {
+      recordSessionSkillUsed(sessionId, skillPrompt[1]);
+    }
     const allSkills = await discoverSkills();
     const skills = filterSkillsForWorkspace(allSkills, getEnabledSkillsForChat(tctx?.chatId));
     const sections = [DELEGATION_POLICY, ORCHESTRATION_POLICY];

@@ -1,0 +1,7 @@
+[
+  { "name": "report_request", "input": { "userText": "сделай отчёт по расходам за месяц", "chatType": "group" }, "expect": { "kind": "report_dispatch", "role": "flash" } },
+  { "name": "analysis_before_report", "input": { "userText": "почему выросли расходы?", "chatType": "private" }, "expect": { "kind": "analysis", "role": "main" } },
+  { "name": "excel_not_pdf", "input": { "userText": "сделай таблицу расходов в Excel", "chatType": "group" }, "expect": { "kind": "tool_orchestration", "role": "main" } },
+  { "name": "photo_ocr", "input": { "userText": "что на фото?", "hasImage": true, "chatType": "private" }, "expect": { "kind": "vision_ocr", "role": "vision" } },
+  { "name": "short_ack", "input": { "userText": "ок", "chatType": "private" }, "expect": { "kind": "chat_reply", "role": "flash" } }
+]

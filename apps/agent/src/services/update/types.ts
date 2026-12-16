@@ -24,6 +24,7 @@ export type UpdateResult =
         | "DIRTY"
         | "GIT"
         | "BUILD"
+        | "SNAPSHOT"
         | "RESTART"
         | "INTERNAL";
       message: string;
@@ -53,4 +54,6 @@ export interface SystemUpdateDeps {
   /** default: npm install && npx turbo run build */
   runBuild?: (repoDir: string, log: string[]) => Promise<{ ok: boolean; message?: string }>;
   exec?: ExecFn;
+  /** Pre-update snapshot hook (production callers pass defaultUpdateSnapshot). */
+  snapshot?: (info: { repoDir: string; beforeSha?: string; afterSha: string }) => Promise<{ ok: boolean; dir?: string; message?: string }> | { ok: boolean; dir?: string; message?: string };
 }

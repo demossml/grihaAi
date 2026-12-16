@@ -1,6 +1,10 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { evaluateToolCall } from "../../../src/utils/security/gateway-policy.js";
 import { getSessionTrust } from "../../../src/sandbox/gateway-context.js";
+import {
+  evaluateToolCapability,
+  getSessionScopes,
+} from "../../../src/runtime/security/capabilities.js";
 
 /**
  * Gateway layer — the single chokepoint for side-effect tool calls.
@@ -12,7 +16,15 @@ import { getSessionTrust } from "../../../src/sandbox/gateway-context.js";
  */
 export default function gateway(pi: ExtensionAPI): void {
   pi.on("tool_call", (event, ctx) => {
-    const trust = getSessionTrust(ctx.sessionManager.getSessionId());
+    const sessionId = ctx.sessionManager.getSessionId();
+    const scopes = getSessionScopes(sessionId);
+    if (scopes) {
+      const capDecision = evaluateToolCapability(event.toolName, scopes);
+      if (!capDecision.allow) {
+        return { block: true, reason: capDecision.reason };
+      }
+    }
+    const trust = getSessionTrust(sessionId);
     const decision = evaluateToolCall(event.toolName, trust);
     if (!decision.allow) {
       return { block: true, reason: decision.reason };

@@ -10,11 +10,20 @@
  * накапливает candidate evidence (proposal/gate — в L4).
  *
  * Ни один handler не бросает наружу: ошибки → "error", unknown/drop → "drop".
+ *
+ * Durability: SkillCandidateStore/UserModelStore/SqliteMemoryEngine persist
+ * under `~/.grish-ai/learning/` + `memory.sqlite` when the learning pipeline
+ * flag is on. Flag off keeps the legacy in-memory singletons (1:1).
  */
+import fs from "node:fs";
+import path from "node:path";
+import { getConfigDir } from "@griha/config";
 import { InMemoryMemoryStore } from "../memory/store.js";
+import { SqliteMemoryEngine } from "../memory/sqlite-store.js";
 import type { MemoryEngine } from "../memory/types.js";
 import { UserModelStore } from "./user-model.js";
 import { routeLesson } from "./routing.js";
+import { isLearningPipelineEnabled } from "./flag.js";
 
 export type LessonTarget = "memory" | "skill" | "user-model" | "drop";
 
@@ -31,19 +40,70 @@ export interface SkillCandidateEvidence {
   skillId?: string;
 }
 
+export interface SkillCandidateStoreOptions {
+  now?: () => string;
+  /** Optional durable JSON file; atomic write on mutation, load on start. */
+  filePath?: string;
+}
+
 /** L3: candidate evidence только; threshold + proposal — в L4. */
 export class SkillCandidateStore {
   private readonly items: SkillCandidateEvidence[] = [];
-  constructor(private readonly now: () => string = () => new Date().toISOString()) {}
+  private readonly now: () => string;
+  private readonly filePath?: string;
+
+  constructor(options: (() => string) | SkillCandidateStoreOptions = {}) {
+    if (typeof options === "function") {
+      this.now = options;
+    } else {
+      this.now = options.now ?? (() => new Date().toISOString());
+      this.filePath = options.filePath;
+    }
+    this.load();
+  }
+
+  private load(): void {
+    if (!this.filePath) return;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item && typeof item === "object" && typeof (item as SkillCandidateEvidence).content === "string") {
+            this.items.push(item as SkillCandidateEvidence);
+          }
+        }
+      }
+    } catch {
+      // missing or corrupt file — start empty
+    }
+  }
+
+  private persist(): void {
+    if (!this.filePath) return;
+    try {
+      fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+      const tmp = `${this.filePath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.items, null, 2), "utf8");
+      fs.renameSync(tmp, this.filePath);
+    } catch {
+      // best-effort: in-memory state remains authoritative
+    }
+  }
 
   add(content: string, source: string, skillId?: string): SkillCandidateEvidence {
+    const normalized = content.trim();
+    const duplicate = this.items.find(
+      (e) => e.content.trim() === normalized && (e.skillId ?? undefined) === (skillId ?? undefined),
+    );
+    if (duplicate) return { ...duplicate };
     const evidence: SkillCandidateEvidence = {
-      content,
+      content: normalized,
       source,
       createdAt: this.now(),
       skillId,
     };
     this.items.push(evidence);
+    this.persist();
     return evidence;
   }
 
@@ -103,8 +163,6 @@ async function memoryHandler(lesson: RoutedLesson, ctx: LessonRouteCtx): Promise
 
 async function userModelHandler(lesson: RoutedLesson, ctx: LessonRouteCtx): Promise<"ok" | "error"> {
   try {
-    // candidate preference (delta 0.5 ≥ candidateThreshold 0.3, < confirmThreshold 0.7)
-    // — не «жёстко» форсим, просто накапливаем evidence.
     ctx.userModel.observe("preference", lesson.content, lesson.source ?? "background-review", 0.5);
     return "ok";
   } catch {
@@ -124,15 +182,38 @@ async function skillCandidateHandler(
   }
 }
 
-let memorySingleton: InMemoryMemoryStore | null = null;
+let memorySingleton: MemoryEngine | null = null;
 let userModelSingleton: UserModelStore | null = null;
 let skillCandidateSingleton: SkillCandidateStore | null = null;
 
-/** Process-wide ctx (in-memory stores; durable-слой — вне scope L3). */
+export function learningDataDir(): string {
+  return path.join(getConfigDir(), "learning");
+}
+
+export function defaultUserModelPath(): string {
+  return path.join(learningDataDir(), "user-model.json");
+}
+
+export function defaultSkillCandidatesPath(): string {
+  return path.join(learningDataDir(), "skill-candidates.json");
+}
+
+/** Process-wide ctx; durable when GRIHA_LEARNING_PIPELINE=1, legacy in-memory otherwise. */
 export function getLessonRouteCtx(userId?: string, turnId?: string): LessonRouteCtx {
-  if (!memorySingleton) memorySingleton = new InMemoryMemoryStore();
-  if (!userModelSingleton) userModelSingleton = new UserModelStore();
-  if (!skillCandidateSingleton) skillCandidateSingleton = new SkillCandidateStore();
+  const durable = isLearningPipelineEnabled();
+  if (!memorySingleton) {
+    memorySingleton = durable ? new SqliteMemoryEngine() : new InMemoryMemoryStore();
+  }
+  if (!userModelSingleton) {
+    userModelSingleton = new UserModelStore(
+      durable ? { filePath: defaultUserModelPath() } : {},
+    );
+  }
+  if (!skillCandidateSingleton) {
+    skillCandidateSingleton = new SkillCandidateStore(
+      durable ? { filePath: defaultSkillCandidatesPath() } : {},
+    );
+  }
   return {
     userId,
     turnId,
@@ -144,8 +225,20 @@ export function getLessonRouteCtx(userId?: string, turnId?: string): LessonRoute
 
 /** Process-wide store накопленного procedural-evidence (L4 гейт). */
 export function getSkillCandidateStore(): SkillCandidateStore {
-  if (!skillCandidateSingleton) skillCandidateSingleton = new SkillCandidateStore();
+  if (!skillCandidateSingleton) {
+    skillCandidateSingleton = new SkillCandidateStore(
+      isLearningPipelineEnabled() ? { filePath: defaultSkillCandidatesPath() } : {},
+    );
+  }
   return skillCandidateSingleton;
+}
+
+/** Reset process-wide learning stores (tests, after changing GRISH_AI_HOME). */
+export function resetLessonRouteStoresForTests(): void {
+  if (memorySingleton instanceof SqliteMemoryEngine) memorySingleton.close();
+  memorySingleton = null;
+  userModelSingleton = null;
+  skillCandidateSingleton = null;
 }
 
 export interface RouteLessonsOutcome {

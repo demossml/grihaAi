@@ -246,7 +246,7 @@ export function parseSupplierFromText(text: string): string | undefined {
 
   // 1) Явный паттерн «чек/накладная/счёт из/от X».
   const m =
-    /(?:чек|накладн[а-яё]*|счёт|счет|invoice|receipt|waybill)\s+(?:из|от|с|по|from)\s*[:\-—]?\s*([А-Яа-яЁёA-Za-z0-9«»"' ]{2,40})/i.exec(
+    /(?:чек|накладн[а-яё]*|счёт|счет|invoice|receipt|waybill)[ \t]+(?:из|от|с|по|from)[ \t:\-—]+([А-Яа-яЁёA-Za-z0-9«»"' ]{2,40})/i.exec(
       text,
     );
   if (m) {

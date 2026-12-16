@@ -3,6 +3,8 @@ import { loadConfig } from "@griha/config";
 import { health } from "./routes/health.js";
 import { transcribe } from "./routes/transcribe.js";
 import { admin } from "./routes/admin.js";
+import { control } from "./routes/control.js";
+import { createDefaultControlProvider } from "./control.js";
 import type { CreateAppOptions } from "./types.js";
 
 export { type AgentStatusProvider, type CreateAppOptions } from "./types.js";
@@ -16,6 +18,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   app.route("/health", health);
   app.route("/transcribe", transcribe(options.transcribe, apiKey));
   app.route("/admin", admin(options.statusProvider, apiKey));
+  app.route("/api", control(options.controlProvider ?? createDefaultControlProvider(), apiKey));
   return app;
 }
 

@@ -1,0 +1,123 @@
+/**
+ * Capability-scoped session authorization (Griha 3.0).
+ *
+ * Delegation only narrows scopes; it can never widen a grant. Tool handlers
+ * check scopes in the executor (hiding a tool from listings is not auth).
+ */
+export const CAPABILITIES = [
+  "chat:read",
+  "chat:send",
+  "docs:ingest",
+  "report:render",
+  "learning:approve",
+  "system:update",
+  "fleet:operate",
+  "mcp:call",
+  "tools:read",
+  "tools:write",
+  "tools:exec",
+] as const;
+
+export type Capability = (typeof CAPABILITIES)[number];
+
+export type RuntimeMode = "untrusted" | "standard" | "full";
+
+const MODE_SCOPES: Readonly<Record<RuntimeMode, readonly Capability[]>> = {
+  untrusted: ["chat:read", "tools:read"],
+  standard: [
+    "chat:read",
+    "chat:send",
+    "docs:ingest",
+    "report:render",
+    "tools:read",
+    "tools:write",
+    "mcp:call",
+  ],
+  full: [...CAPABILITIES],
+};
+
+export function scopesForMode(mode: RuntimeMode): Capability[] {
+  return [...MODE_SCOPES[mode]];
+}
+
+/** Intersection of a grant with requested scopes (narrowing only). */
+export function narrowScopes(granted: readonly Capability[], requested: readonly Capability[]): Capability[] {
+  const set = new Set(granted);
+  return requested.filter((scope) => set.has(scope));
+}
+
+/** Intersection with a mode ceiling (never widens). */
+export function clampToMode(granted: readonly Capability[], ceiling: RuntimeMode): Capability[] {
+  const allowed = new Set(MODE_SCOPES[ceiling]);
+  return granted.filter((scope) => allowed.has(scope));
+}
+
+export function hasScope(granted: readonly Capability[], required: Capability): boolean {
+  return granted.includes(required);
+}
+
+export interface ToolCapabilityRequirement {
+  capability: Capability;
+  write?: boolean;
+}
+
+const TOOL_CAPABILITY: Readonly<Record<string, Capability>> = {
+  bash: "tools:exec",
+  powershell: "tools:exec",
+  execute_code: "tools:exec",
+  edit: "tools:write",
+  write: "tools:write",
+  read: "tools:read",
+  grep: "tools:read",
+  find: "tools:read",
+  ls: "tools:read",
+  send_file: "chat:send",
+  generate_report: "report:render",
+  generate_presentation: "report:render",
+  export_expenses_excel: "report:render",
+  export_excel: "report:render",
+  system_update: "system:update",
+  cleaning_check: "docs:ingest",
+  cleaning_retention: "docs:ingest",
+  approve_skill_proposal: "learning:approve",
+  reject_skill_proposal: "learning:approve",
+  rollback_skill: "learning:approve",
+};
+
+/** Capability required by a tool; unknown tools default to tools:read. */
+export function capabilityForTool(toolName: string): Capability {
+  return TOOL_CAPABILITY[toolName] ?? "tools:read";
+}
+
+const sessionScopes = new Map<string, Capability[]>();
+
+export function setSessionScopes(sessionId: string, scopes: readonly Capability[]): void {
+  sessionScopes.set(sessionId, [...scopes]);
+}
+
+export function getSessionScopes(sessionId: string): Capability[] | undefined {
+  const scopes = sessionScopes.get(sessionId);
+  return scopes ? [...scopes] : undefined;
+}
+
+export function clearSessionScopes(sessionId: string): void {
+  sessionScopes.delete(sessionId);
+}
+
+export interface CapabilityDecision {
+  allow: boolean;
+  reason?: string;
+}
+
+/** Enforce a session's scopes for a tool call. */
+export function evaluateToolCapability(
+  toolName: string,
+  scopes: readonly Capability[],
+): CapabilityDecision {
+  const required = capabilityForTool(toolName);
+  if (hasScope(scopes, required)) return { allow: true };
+  return {
+    allow: false,
+    reason: `missing capability ${required} for tool ${toolName}`,
+  };
+}

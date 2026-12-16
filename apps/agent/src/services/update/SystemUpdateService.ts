@@ -215,6 +215,29 @@ export class SystemUpdateService {
         };
       }
 
+      // Snapshot durable state before stopping/restarting (production callers
+      // inject defaultUpdateSnapshot; tests can inject a fake or omit it).
+      if (this.deps.snapshot) {
+        try {
+          const snap = await this.deps.snapshot({ repoDir: root, beforeSha, afterSha });
+          if (!snap.ok) {
+            return {
+              ok: false,
+              action,
+              code: "SNAPSHOT",
+              message: snap.message ?? "snapshot failed",
+              beforeSha,
+              afterSha,
+              log,
+            };
+          }
+          log.push(`snapshot: ${snap.dir ?? "ok"}`);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          return { ok: false, action, code: "SNAPSHOT", message, beforeSha, afterSha, log };
+        }
+      }
+
       // Restart.
       const restartCmd = this.resolveRestartCommand();
       try {

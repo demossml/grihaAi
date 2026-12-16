@@ -58,8 +58,35 @@ export {
 } from "./skill-proposal-gate.js";
 export {
   evaluateCandidate,
+  evaluateCandidateAgainstBaseline,
+  detectRegression,
   type CandidateEvaluation,
 } from "./skill-evaluation.js";
+export {
+  maybeRollbackOnRegression,
+  type MaybeRollbackInput,
+  type RegressionDecision,
+  type RollbackResult,
+} from "./regression.js";
+export {
+  runLearningPipeline,
+  type LearningPipelineDeps,
+  type LearningPipelineInput,
+  type LearningPipelineOutcome,
+} from "./pipeline.js";
+export {
+  emitLearning,
+  type LearningTelemetryEvent,
+} from "./telemetry.js";
+export { isLearningPipelineEnabled } from "./flag.js";
+export {
+  resetLessonRouteStoresForTests,
+  learningDataDir,
+  defaultUserModelPath,
+  defaultSkillCandidatesPath,
+} from "./apply-lesson-route.js";
+export { statementsConflict } from "./user-model.js";
+export { SqliteMemoryEngine } from "../memory/sqlite-store.js";
 export {
   UserModelStore,
   type UserInsight,
