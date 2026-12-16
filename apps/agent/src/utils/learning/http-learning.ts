@@ -3,6 +3,10 @@ import type { LearningLlm } from "./learning-extractor.js";
 import { resolveModelBaseUrl } from "../bootstrap/provider-bootstrap.js";
 import { isAgentRuntimeEnabled } from "../../runtime/index.js";
 import { resolveModelConfig } from "../../runtime/model/select.js";
+import {
+  HttpProviderAdapter,
+  isProviderAdapterEnabled,
+} from "../../runtime/providers/index.js";
 
 export interface HttpLearningOptions {
   /** Injectable fetch for tests; defaults to the global fetch. */
@@ -53,6 +57,28 @@ export function createHttpLearningLlm(
     }
 
     const fetchFn = options.fetchFn ?? fetch;
+    if (isProviderAdapterEnabled(options.env ?? process.env)) {
+      const adapter = new HttpProviderAdapter({
+        id: `http:${model.provider}:${model.model}`,
+        baseUrl: base.replace(/\/+$/, ""),
+        apiKey: model.apiKey,
+        fetchFn,
+      });
+      try {
+        const result = await adapter.prompt({
+          model: model.model,
+          messages: [{ role: "user", content: prompt }],
+        });
+        return result.text;
+      } catch (err) {
+        const status = (err as { status?: number } | null)?.status;
+        const message = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `Learning LLM error ${status ?? ""}${message ? `: ${message}` : ""}`,
+          { cause: err },
+        );
+      }
+    }
     const response = await fetchFn(`${base}/chat/completions`, {
       method: "POST",
       headers: {

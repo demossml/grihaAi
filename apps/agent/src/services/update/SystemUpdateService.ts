@@ -45,6 +45,16 @@ export class SystemUpdateService {
     return this.exec("git", args, { cwd, timeout: DEFAULT_GIT_TIMEOUT });
   }
 
+  /** Rollback code to a previous sha (used by trial rollback hooks). */
+  async rollbackCode(repoDir: string, toSha: string): Promise<{ ok: boolean; message?: string }> {
+    try {
+      await this.git(["reset", "--hard", toSha], repoDir);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   private async gitRoot(cwd: string): Promise<string> {
     const { stdout } = await this.git(["rev-parse", "--show-toplevel"], cwd);
     return stdout.trim();
@@ -217,6 +227,7 @@ export class SystemUpdateService {
 
       // Snapshot durable state before stopping/restarting (production callers
       // inject defaultUpdateSnapshot; tests can inject a fake or omit it).
+      let snapshotDir: string | undefined;
       if (this.deps.snapshot) {
         try {
           const snap = await this.deps.snapshot({ repoDir: root, beforeSha, afterSha });
@@ -231,6 +242,7 @@ export class SystemUpdateService {
               log,
             };
           }
+          snapshotDir = snap.dir;
           log.push(`snapshot: ${snap.dir ?? "ok"}`);
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
@@ -246,6 +258,32 @@ export class SystemUpdateService {
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         return { ok: false, action, code: "RESTART", message, beforeSha, afterSha, log };
+      }
+
+      if (this.deps.runTrial) {
+        try {
+          const trial = await this.deps.runTrial({
+            repoDir: root,
+            beforeSha,
+            afterSha,
+            backupDir: snapshotDir,
+          });
+          log.push(`trial: ${trial.ok ? "ok" : trial.message ?? "failed"}`);
+          if (!trial.ok) {
+            return {
+              ok: false,
+              action,
+              code: "TRIAL",
+              message: trial.message ?? "post-restart trial failed; rolled back",
+              beforeSha,
+              afterSha,
+              log,
+            };
+          }
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          return { ok: false, action, code: "TRIAL", message, beforeSha, afterSha, log };
+        }
       }
 
       emit({ component: "system_update", event: "system_update.end", ok: true, data: { action, beforeSha, afterSha } });

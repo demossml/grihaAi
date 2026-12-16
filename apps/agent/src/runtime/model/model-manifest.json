@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-17",
+  "models": [
+    {
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "contextWindow": 128000,
+      "capabilities": { "tools": true, "vision": false, "streaming": false }
+    },
+    {
+      "provider": "deepseek",
+      "model": "deepseek-v4-flash",
+      "contextWindow": 128000,
+      "capabilities": { "tools": true, "vision": false, "streaming": false }
+    },
+    {
+      "provider": "deepseek",
+      "model": "deepseek-v4-flash-vision-exp",
+      "contextWindow": 128000,
+      "capabilities": { "tools": true, "vision": true, "streaming": false }
+    }
+  ]
+}

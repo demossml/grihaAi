@@ -17,6 +17,9 @@ export interface EffectWorkerOptions {
   maxAttempts?: number;
   baseBackoffMs?: number;
   maxBackoffMs?: number;
+  leaseMs?: number;
+  heartbeatMs?: number;
+  pollMs?: number;
   now?: () => Date;
 }
 
@@ -26,7 +29,12 @@ export class EffectWorker {
   private readonly maxAttempts: number;
   private readonly baseBackoffMs: number;
   private readonly maxBackoffMs: number;
+  private readonly leaseMs: number;
+  private readonly heartbeatMs: number;
+  private readonly pollMs: number;
   private readonly now: () => Date;
+  private running = false;
+  private loopPromise: Promise<void> | null = null;
 
   constructor(
     private readonly store: OrchestrationStore,
@@ -36,7 +44,50 @@ export class EffectWorker {
     this.maxAttempts = options.maxAttempts ?? 3;
     this.baseBackoffMs = options.baseBackoffMs ?? 5000;
     this.maxBackoffMs = options.maxBackoffMs ?? 5 * 60_000;
+    this.leaseMs = options.leaseMs ?? 60_000;
+    this.heartbeatMs = options.heartbeatMs ?? Math.max(1000, Math.floor(this.leaseMs / 3));
+    this.pollMs = options.pollMs ?? 1000;
     this.now = options.now ?? (() => new Date());
+  }
+
+  /** Start the background drain loop (idempotent). */
+  start(): void {
+    if (this.running) return;
+    this.running = true;
+    const sleep = (ms: number): Promise<void> =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, ms);
+      });
+    this.loopPromise = (async () => {
+      while (this.running) {
+        try {
+          const result = await this.runOnce();
+          if (result.processed === 0 && result.failed === 0) {
+            await sleep(this.pollMs);
+          }
+        } catch (err) {
+          emit({
+            component: "orchestration",
+            event: "worker.loop_error",
+            ok: false,
+            code: "worker_loop",
+            data: { error: err instanceof Error ? err.message.slice(0, 300) : String(err) },
+          });
+          await sleep(this.pollMs);
+        }
+      }
+    })();
+  }
+
+  /** Stop accepting new batches and wait for the current one. */
+  async stop(): Promise<void> {
+    this.running = false;
+    await this.loopPromise;
+    this.loopPromise = null;
+  }
+
+  isStarted(): boolean {
+    return this.running;
   }
 
   register(kind: string, handler: EffectHandler): void {
@@ -81,7 +132,7 @@ export class EffectWorker {
 
   async runOnce(limit = 16): Promise<{ processed: number; failed: number }> {
     const now = this.now();
-    const claimed = this.store.claimDueEffects(this.workerId, now.toISOString(), limit);
+    const claimed = this.store.claimDueEffects(this.workerId, now.toISOString(), limit, this.leaseMs);
     let processed = 0;
     let failed = 0;
     for (const effect of claimed) {
@@ -91,8 +142,20 @@ export class EffectWorker {
         failed++;
         continue;
       }
+      const heartbeat = setInterval(() => {
+        try {
+          this.store.renewEffectLease(
+            effect.id,
+            this.workerId,
+            new Date(this.now().getTime() + this.leaseMs).toISOString(),
+          );
+        } catch {
+          // lease renewal is best-effort; the claim will be reclaimed on expiry
+        }
+      }, this.heartbeatMs);
       try {
         const result = await handler(effect);
+        clearInterval(heartbeat);
         this.store.completeEffect(effect.id, this.now().toISOString(), result ?? undefined);
         this.store.appendEvent({
           id: `effect-${effect.id}-done`,
@@ -111,6 +174,7 @@ export class EffectWorker {
         });
         processed++;
       } catch (err) {
+        clearInterval(heartbeat);
         this.fail(effect, err instanceof Error ? err.message : String(err));
         failed++;
       }

@@ -1,9 +1,23 @@
 import type { MiddlewareHandler } from "hono";
+import type { GrihaSessionScope } from "@griha/shared-types";
+import type { AuthStore, ValidatedToken } from "./auth-store.js";
+
+export interface AuthPrincipal {
+  kind: "admin" | "session";
+  scopes: GrihaSessionScope[];
+  sessionId?: string;
+  mode?: string;
+}
+
+declare module "hono" {
+  interface ContextVariableMap {
+    authPrincipal?: AuthPrincipal;
+  }
+}
 
 /**
- * Minimal API-key guard. Accepts `Authorization: Bearer <key>` or
- * `X-API-Key: <key>`. When no key is configured, protected endpoints deny by
- * default (fail-closed).
+ * API-key guard (legacy routes). Accepts `Authorization: Bearer <key>` or
+ * `X-API-Key: <key>`. Fail-closed when no key is configured.
  */
 export function requireAuth(apiKey?: string): MiddlewareHandler {
   return async (c, next) => {
@@ -19,3 +33,65 @@ export function requireAuth(apiKey?: string): MiddlewareHandler {
     await next();
   };
 }
+
+/**
+ * Auth for control-plane routes: admin API key OR a scoped bearer session
+ * token. The caller is stored in `c.var.authPrincipal` for scope checks.
+ */
+export function requireAnyAuth(apiKey: string | undefined, authStore?: AuthStore): MiddlewareHandler {
+  return async (c, next) => {
+    const auth = c.req.header("Authorization") ?? "";
+    const bearer = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : undefined;
+    if (apiKey && bearer === apiKey) {
+      c.set("authPrincipal", { kind: "admin", scopes: ["full"] });
+      await next();
+      return;
+    }
+    const headerKey = c.req.header("X-API-Key");
+    if (apiKey && headerKey === apiKey) {
+      c.set("authPrincipal", { kind: "admin", scopes: ["full"] });
+      await next();
+      return;
+    }
+    if (authStore && bearer) {
+      const validated: ValidatedToken | null = authStore.validateToken(bearer);
+      if (validated) {
+        c.set("authPrincipal", {
+          kind: "session",
+          scopes: validated.scopes,
+          sessionId: validated.sessionId,
+          mode: validated.mode,
+        });
+        await next();
+        return;
+      }
+    }
+    return c.json({ ok: false, error: "Unauthorized" }, 401);
+  };
+}
+
+/**
+ * Per-RPC scope guard. Admin key bypasses; a session token must hold at least
+ * one of the accepted scopes. `full` is a wildcard, `read` covers GET reads.
+ */
+export function requireScope(...accepted: GrihaSessionScope[]): MiddlewareHandler {
+  return async (c, next) => {
+    const principal = c.get("authPrincipal") as AuthPrincipal | undefined;
+    if (!principal) {
+      return c.json({ ok: false, error: "Unauthorized" }, 401);
+    }
+    if (principal.kind === "admin" || principal.scopes.includes("full")) {
+      await next();
+      return;
+    }
+    const ok = principal.scopes.some((scope) => accepted.includes(scope));
+    if (!ok) {
+      return c.json(
+        { ok: false, error: "Forbidden", requiredScope: accepted.join("|") },
+        403,
+      );
+    }
+    await next();
+  };
+}
+

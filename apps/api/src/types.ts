@@ -1,4 +1,6 @@
 import type { transcribeVoice } from "@griha/stt";
+import type { GrihaEnvironmentDescriptor, GrihaStreamEventContract } from "@griha/shared-types";
+import type { AuthStore } from "./auth-store.js";
 
 /**
  * Data source for the admin endpoints. The fields map 1:1 onto what the agent
@@ -46,6 +48,17 @@ export interface ApprovalSummary {
   createdAt: string;
 }
 
+export interface UsageSummary {
+  providerId: string;
+  model: string;
+  account?: string;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  updatedAt: string;
+}
+
 export interface ControlPlaneProvider {
   getControlStatus(): Promise<Record<string, unknown>>;
   listTurns(): Promise<TurnSummary[]>;
@@ -53,6 +66,10 @@ export interface ControlPlaneProvider {
   decideLearningProposal(id: string, action: "approve" | "reject"): Promise<{ ok: boolean; error?: string }>;
   listApprovals(): Promise<ApprovalSummary[]>;
   listBackups(): Promise<Array<{ name: string; createdAt?: string }>>;
+  /** Durable orchestration events after a cursor (for reconnect/resync/SSE). */
+  listEvents?(sinceSeq: number, limit?: number): Promise<GrihaStreamEventContract[]>;
+  /** Provider usage aggregates from providers.sqlite. */
+  listUsage?(): Promise<UsageSummary[]>;
 }
 
 export interface CreateAppOptions {
@@ -64,4 +81,8 @@ export interface CreateAppOptions {
   statusProvider?: AgentStatusProvider;
   /** Injectable control-plane source (file-backed default when absent). */
   controlProvider?: ControlPlaneProvider;
+  /** Pairing/session token store. Defaults to `<configDir>/auth.json`. */
+  authStore?: AuthStore;
+  /** Override environment descriptor (tests). */
+  environment?: GrihaEnvironmentDescriptor;
 }

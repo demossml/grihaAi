@@ -32,6 +32,7 @@ export interface SnapshotOptions {
   backupDir?: string;
   now?: () => Date;
   pendingSha?: string;
+  previousSha?: string;
 }
 
 const JSON_STATE_FILES = ["config.json", "users.json", "chat-setup.json"];
@@ -98,7 +99,17 @@ export function snapshotDataDir(options: SnapshotOptions = {}): SnapshotManifest
   if (options.pendingSha) {
     fs.writeFileSync(
       path.join(configDir, "pending-update.json"),
-      JSON.stringify({ version: 1, sha: options.pendingSha, backupDir, createdAt: manifest.createdAt }, null, 2),
+      JSON.stringify(
+        {
+          version: 1,
+          sha: options.pendingSha,
+          previousSha: options.previousSha,
+          backupDir,
+          createdAt: manifest.createdAt,
+        },
+        null,
+        2,
+      ),
       "utf8",
     );
   }
@@ -121,6 +132,15 @@ export function restoreSnapshot(backupDir: string, configDir?: string): RestoreR
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as SnapshotManifest;
     const targetDir = configDir ?? manifest.configDir;
     const restored: string[] = [];
+    const manifestNames = new Set(manifest.files.map((f) => f.name));
+    for (const name of listSqliteFiles(targetDir)) {
+      if (!manifestNames.has(name)) {
+        const extra = path.join(targetDir, name);
+        for (const suffix of ["", "-wal", "-shm"]) {
+          if (fs.existsSync(`${extra}${suffix}`)) fs.unlinkSync(`${extra}${suffix}`);
+        }
+      }
+    }
     for (const file of manifest.files) {
       const dest = path.join(targetDir, file.name);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -140,6 +160,7 @@ export function restoreSnapshot(backupDir: string, configDir?: string): RestoreR
 export interface PendingUpdate {
   version: 1;
   sha: string;
+  previousSha?: string;
   backupDir: string;
   createdAt: string;
 }
@@ -166,7 +187,10 @@ export function defaultUpdateSnapshot(info: {
   afterSha: string;
 }): { ok: boolean; dir?: string; message?: string } {
   try {
-    const manifest = snapshotDataDir({ pendingSha: info.afterSha });
+    const manifest = snapshotDataDir({
+      pendingSha: info.afterSha,
+      previousSha: info.beforeSha,
+    });
     const dir = path.dirname(path.join(manifest.files[0]?.snapshot ?? path.join(manifest.configDir, "backups")));
     return { ok: true, dir };
   } catch (err) {

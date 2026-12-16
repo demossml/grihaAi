@@ -13,6 +13,8 @@
  * - unknown             → стоп (неизвестная ошибка не переключается).
  */
 import type { ModelConfig } from "@griha/shared-types";
+import { classifyProviderError } from "../providers/types.js";
+import { resolveContextWindow } from "./context-window.js";
 
 export type ErrorCategory =
   | "auth"
@@ -30,10 +32,20 @@ const NETWORK_PATTERN = /ECONN|ENOTFOUND|EAI_AGAIN|socket|network|fetch failed/i
 
 /** Определяет категорию ошибки (приоритет: статус → контент → сеть). */
 export function classifyError(err: unknown): ErrorCategory {
-  const status = readStatus(err);
-  if (status === 401 || status === 403) return "auth";
-  if (status === 429) return "rate-limit";
-  if (typeof status === "number" && status >= 500) return "server";
+  const providerClass = classifyProviderError(err);
+  if (providerClass === "auth") return "auth";
+  if (providerClass === "usage_limit") return "rate-limit";
+  if (providerClass === "context_overflow") return "context-overflow";
+  if (providerClass === "transient") {
+    const status = readStatus(err);
+    if (typeof status === "number" && status >= 500) return "server";
+    const message = err instanceof Error ? err.message : String(err ?? "");
+    if (TIMEOUT_PATTERN.test(message)) return "timeout";
+    if (NETWORK_PATTERN.test(message)) return "network";
+    return "server";
+  }
+  // Defensive: keep the historical patterns for errors the shared classifier
+  // intentionally leaves as unknown (e.g. plain token-limit wording).
   const message = err instanceof Error ? err.message : String(err ?? "");
   if (CONTEXT_OVERFLOW_PATTERN.test(message)) return "context-overflow";
   if (TIMEOUT_PATTERN.test(message)) return "timeout";
@@ -66,9 +78,11 @@ export class FallbackChain {
     return this.candidates.length;
   }
 
-  /** Конфиг кандидата по индексу попытки. */
+  /** Конфиг кандидата по индексу попытки (окно контекста из manifest). */
   pick(attemptIndex: number): ModelConfig | undefined {
-    return this.candidates[attemptIndex];
+    const candidate = this.candidates[attemptIndex];
+    if (!candidate) return undefined;
+    return { ...candidate, contextWindow: resolveContextWindow(candidate) };
   }
 
   /**

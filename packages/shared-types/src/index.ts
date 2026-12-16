@@ -175,3 +175,130 @@ export interface SttOptions {
    */
   pythonPath?: string;
 }
+
+// --- Griha 3.0 shared contracts (orchestration, auth, provider, approval, update) ---
+
+export type GrihaTurnStatus =
+  | "queued"
+  | "running"
+  | "provider_done"
+  | "finalizing"
+  | "completed"
+  | "failed"
+  | "timeout"
+  | "cancelled";
+
+export type GrihaOutboxStatus = "pending" | "running" | "done" | "failed" | "retired";
+
+export interface GrihaOutboxEffectContract {
+  id: string;
+  kind: string;
+  aggregateId: string;
+  status: GrihaOutboxStatus;
+  attempts: number;
+  availableAt: string;
+  /** Absolute lease deadline for a running effect (ISO). */
+  leaseUntil?: string;
+  lockedBy?: string;
+  payload: Record<string, unknown>;
+  lastError?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GrihaStreamEventContract {
+  seq: number;
+  id: string;
+  type: string;
+  aggregateType: string;
+  aggregateId: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface GrihaStreamCursor {
+  environmentId: string;
+  seq: number;
+}
+
+export type GrihaSessionScope =
+  | "read"
+  | "supervised"
+  | "full"
+  | "chat:read"
+  | "chat:send"
+  | "docs:ingest"
+  | "report:render"
+  | "learning:approve"
+  | "system:update"
+  | "fleet:operate"
+  | "mcp:call"
+  | "tools:read"
+  | "tools:write"
+  | "tools:exec";
+
+export type GrihaRuntimeMode = "untrusted" | "standard" | "full";
+
+export interface GrihaEnvironmentDescriptor {
+  environmentId: string;
+  name?: string;
+  version: string;
+  capabilities: string[];
+  updatedAt: string;
+}
+
+export interface GrihaPairingCode {
+  code: string;
+  createdAt: string;
+  expiresAt: string;
+  scopes: GrihaSessionScope[];
+  mode: GrihaRuntimeMode;
+  claimedAt?: string;
+}
+
+export interface GrihaAuthSession {
+  id: string;
+  tokenHash: string;
+  scopes: GrihaSessionScope[];
+  mode: GrihaRuntimeMode;
+  createdAt: string;
+  expiresAt: string;
+  revokedAt?: string;
+  device?: string;
+}
+
+export type GrihaProviderErrorClass =
+  | "usage_limit"
+  | "auth"
+  | "context_overflow"
+  | "transient"
+  | "unknown";
+
+export interface GrihaQuotaSnapshot {
+  providerId: string;
+  account?: string;
+  remaining?: number;
+  limit?: number;
+  resetAt?: string;
+  cooldownUntil?: string;
+  updatedAt: string;
+}
+
+export interface GrihaModelManifestEntry {
+  provider: string;
+  model: string;
+  contextWindow: number;
+  capabilities?: Record<string, boolean | number>;
+  updatedAt?: string;
+}
+
+export interface GrihaUpdateState {
+  state: "idle" | "snapshotting" | "trial" | "active" | "failed" | "rolled_back";
+  sha?: string;
+  previousSha?: string;
+  backupDir?: string;
+  attempt: number;
+  startedAt?: string;
+  updatedAt: string;
+  error?: string;
+}

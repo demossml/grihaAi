@@ -46,6 +46,7 @@ export type TurnCommandType =
   | "finalize_turn"
   | "timeout_turn"
   | "cancel_turn"
+  | "steer_turn"
   | "fail_turn";
 
 export interface OrchestrationCommand {
@@ -77,6 +78,8 @@ export interface OutboxEffect {
   status: OutboxStatus;
   attempts: number;
   availableAt: string;
+  /** Absolute lease deadline while status=running. */
+  leaseUntil?: string;
   lockedBy?: string;
   payload: Record<string, unknown>;
   lastError?: string;
@@ -111,4 +114,14 @@ export interface CommitResult {
   effects: OutboxEffect[];
   receipt: Record<string, unknown>;
   error?: string;
+}
+
+export interface StoredEvent {
+  seq: number;
+  id: string;
+  type: string;
+  aggregateType: string;
+  aggregateId: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
 }

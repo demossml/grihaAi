@@ -169,6 +169,28 @@ export class TurnOrchestrator {
           receipt: { ok: true, turnId: current.id, status: next.status },
         };
       }
+      case "steer_turn": {
+        if (!current) return noop("turn_not_found");
+        if (current.status !== "running" && current.status !== "queued") {
+          return noop(`invalid_transition:${current.status}->steered`);
+        }
+        const message = typeof payload.message === "string" ? payload.message : "";
+        if (!message.trim()) return noop("empty_steer_message");
+        const next = this.withTurn(current, {}, at);
+        return {
+          events: [
+            makeEvent(
+              command,
+              "turn.steered",
+              { turnId: current.id, message, sessionKey: current.sessionKey },
+              at,
+              this.idFactory,
+            ),
+          ],
+          turn: next,
+          receipt: { ok: true, turnId: current.id, status: current.status },
+        };
+      }
       case "cancel_turn": {
         if (!current) return noop("turn_not_found");
         if (current.status === "completed" || current.status === "failed" || current.status === "cancelled") {

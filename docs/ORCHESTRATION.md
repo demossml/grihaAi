@@ -15,16 +15,23 @@ Tables:
 - `events` — append-only domain events (`turn.enqueued`, `turn.started`, `turn.provider_done`, `turn.finalized`, `turn.timed_out`, `turn.cancelled`, `turn.failed`, `effect.completed`, `effect.failed`, `turn.recovered_failed`).
 - `command_receipts` — idempotency boundary: the same command id never applies twice.
 - `turns` — projection (`queued → running → provider_done → completed|failed|timeout|cancelled`).
-- `outbox` — durable side-effect intents (`provider.prompt`, `turn.finalize`) with `pending|running|done|failed|retired`.
+- `outbox` — durable side-effect intents (`provider.prompt`, `turn.finalize`) with `pending|running|done|failed|retired`, lease deadline (`lease_until`) and attempts.
+- `events` cursor — `listEventsSince(seq)` for reconnect/resync/SSE consumers.
 
 Invariants:
 - `TurnOrchestrator` is pure: commands → events/next projection/effects/receipt, no I/O.
 - `EventSink` commits events, turn projection, outbox rows and command receipt in one SQLite transaction.
-- `EffectWorker` runs effects after commit with exponential backoff and per-aggregate ordering; one aggregate never runs two effects concurrently.
+- `EffectWorker` runs effects after commit with exponential backoff and per-aggregate ordering; one aggregate never runs two effects concurrently. It supports `start()`/`stop()` background drain, lease heartbeat, reclaim of expired leases and dead-letter after `maxAttempts`.
+- `steer_turn` appends a durable `turn.steered` event for an active turn.
 - On startup/recovery `EffectWorker.recover()` retires interrupted `running` effects and fails their unfinished turns with `errorCode=interrupted` (no blind replay of provider prompts).
 - Telegram pool integration: when the flag is on, `runPrompt` enqueues/starts the turn, marks the inline `provider.prompt` effect done, and finalizes/timeouts durably. Fail-safe: orchestration errors never break the reply.
 
-## Provider adapters
+## Provider adapters, manifest and quotas
+
+- `HttpProviderAdapter` is wired into learning LLM calls when `GRIHA_PROVIDER_ADAPTER=1` (legacy path 1:1 when off).
+- `runtime/model/model-manifest.json` + `manifest.ts` provide an offline capability/context manifest (`resolveContextWindow` consults it).
+- `QuotaStore` (`providers.sqlite`) records per-provider/model usage and durable quota/cooldown/reset state; `report()` returns usage aggregates.
+- `classifyError` in fallback-chain delegates to the shared provider error classifier (`usage_limit`/`auth`/`context_overflow`/`transient`) while preserving legacy categories.
 
 Code: `apps/agent/src/runtime/providers/`.
 
@@ -52,6 +59,9 @@ Telemetry (`component=learning`): `learning.started`, `experience_recorded`, `re
 Evaluation & regression:
 - `evaluateCandidateAgainstBaseline()` rejects a candidate below baseline.
 - `detectRegression()` and `maybeRollbackOnRegression()` mark unhealthy and roll back to previous version via injected rollback.
+- Control-plane approve sets proposal status `approved`; `processApprovedProposals()` (run on `session_start` behind `GRIHA_LEARNING_PIPELINE`) applies it through the evaluation gate and marks `applied`/`failed`.
+- `maybeRegressionRollback()` checks the active core skill after turns and rolls back on regression when evidence exists.
+- `ApprovalService.consumeAction()` verifies and consumes an approval once; replay/mutation is rejected.
 - Golden eval: `npm run eval -w @griha/agent` (`apps/agent/evals/`).
 
 ## Capability scopes & approval binding
@@ -60,7 +70,12 @@ Evaluation & regression:
 - `runtime/security/approval-binding.ts`: canonical `approvalActionHash(action, args, target)`; `verifyApprovalForAction` rejects pending/expired/args-mismatch.
 - `ApprovalService` stores `action_hash` and exposes `verifyAction(id, expected)` for re-check before side effects.
 
-## Safe update & snapshots
+## Safe update, trial & rollback
+
+- `snapshot.ts` writes `pending-update.json` with `previousSha`; `restoreSnapshot()` removes SQLite files created after the snapshot.
+- `trial.ts` implements `runUpdateTrial()`: health/migration gate → `active` + clear pending, or restore snapshot + rollback/restart hooks → `rolled_back`.
+- `bot.ts` runs `runStartupTrial()` before opening sessions after an update restart; on failure it restores state, resets code to `previousSha` and exits so the supervisor restarts the previous version.
+- `SystemUpdateService` accepts an optional `runTrial` hook and returns code `TRIAL` on failure.
 
 Code: `apps/agent/src/services/update/snapshot.ts`.
 
@@ -70,13 +85,23 @@ Before restart on `/update` (CLI and `system_update` tool inject `defaultUpdateS
 - `restoreSnapshot()` copies files back and removes stale `-wal`/`-shm`.
 - `SystemUpdateService` returns `SNAPSHOT` and does not restart if snapshot fails.
 
-## Control plane API
+## Control plane API, pairing and MCP
+
+- Environment identity: `environment.json` with atomic initialization (`loadEnvironment`/`initializeEnvironment`), stable across restarts.
+- Auth: file-backed pairing codes + scoped bearer tokens (`auth-store.ts`), 30-day TTL, revoke/revoke-all, no token hashes in read models.
+- Scope checks per route: `read`, `learning:approve`, `supervised`, `full`; admin API key bypasses.
+- Endpoints:
+  - `POST /api/auth/pairing-code` (admin/full), `POST /api/auth/pairing/claim` (public, one-time code), `GET /api/auth/sessions`, `POST /api/auth/revoke/:id`, `POST /api/auth/revoke-all`
+  - `GET /api/environment`, `GET /api/events?since=N` (JSON or SSE with `Accept: text/event-stream`)
+  - `GET /api/status|turns|approvals|backups|learning/proposals`, `POST /api/learning/proposals/:id/approve|reject`
+  - `POST /mcp` JSON-RPC (`initialize`, `tools/list`, `tools/call` for status/turns/proposals/approve-proposal) with scope enforcement.
+- Default control provider reads real `orchestration.sqlite`, `approvals.sqlite`, proposals and backups (read-only).
 
 - Existing key-protected `/admin/*` + new `/api/*`:
   - `GET /api/status`, `/api/turns`, `/api/approvals`, `/api/backups`
   - `GET /api/learning/proposals`
   - `POST /api/learning/proposals/:id/approve|reject`
-- File-backed default provider reads `~/.grish-ai/skill-proposals` and `backups`; agent-process provider can be injected for turns/approvals. All routes require the admin API key.
+- File-backed default provider reads real durable state; agent-process provider can be injected for turns/approvals. All routes require the admin API key or a scoped bearer token.
 
 ## Deployment / fleet
 

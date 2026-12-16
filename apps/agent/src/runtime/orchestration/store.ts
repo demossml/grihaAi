@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS outbox (
   attempts INTEGER NOT NULL DEFAULT 0,
   available_at TEXT NOT NULL,
   locked_by TEXT,
+  lease_until TEXT,
   payload_json TEXT NOT NULL,
   last_error TEXT,
   created_at TEXT NOT NULL,
@@ -93,6 +94,7 @@ interface OutboxRow {
   attempts: number;
   available_at: string;
   locked_by: string | null;
+  lease_until: string | null;
   payload_json: string;
   last_error: string | null;
   created_at: string;
@@ -129,6 +131,7 @@ function rowToEffect(row: OutboxRow): OutboxEffect {
     attempts: row.attempts,
     availableAt: row.available_at,
     lockedBy: row.locked_by ?? undefined,
+    leaseUntil: row.lease_until ?? undefined,
     payload: JSON.parse(row.payload_json) as Record<string, unknown>,
     lastError: row.last_error ?? undefined,
     createdAt: row.created_at,
@@ -146,6 +149,15 @@ export class OrchestrationStore {
     this.db = new Database(filePath);
     this.db.pragma("journal_mode = WAL");
     this.db.exec(SCHEMA_SQL);
+    this.ensureColumn("outbox", "lease_until", "TEXT");
+  }
+
+  /** Forward-only additive migration for databases created before a column existed. */
+  private ensureColumn(table: string, column: string, definition: string): void {
+    const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!columns.some((c) => c.name === column)) {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
   }
 
   close(): void {
@@ -258,6 +270,30 @@ export class OrchestrationStore {
     }));
   }
 
+  /** Events after a cursor for client resync / SSE streaming. */
+  listEventsSince(sinceSeq: number, limit = 500): Array<{
+    seq: number;
+    id: string;
+    type: string;
+    aggregateType: string;
+    aggregateId: string;
+    payload: Record<string, unknown>;
+    createdAt: string;
+  }> {
+    const rows = this.db
+      .prepare(`SELECT * FROM events WHERE seq > ? ORDER BY seq ASC LIMIT ?`)
+      .all(sinceSeq, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      seq: Number(r.seq),
+      id: String(r.id),
+      type: String(r.type),
+      aggregateType: String(r.aggregate_type),
+      aggregateId: String(r.aggregate_id),
+      payload: JSON.parse(String(r.payload_json)) as Record<string, unknown>,
+      createdAt: String(r.created_at),
+    }));
+  }
+
   getReceipt(commandId: string): Record<string, unknown> | null {
     const row = this.db
       .prepare(`SELECT result_json FROM command_receipts WHERE command_id = ?`)
@@ -277,8 +313,8 @@ export class OrchestrationStore {
   insertEffect(effect: OutboxEffect): void {
     this.db
       .prepare(
-        `INSERT INTO outbox (id, kind, aggregate_id, status, attempts, available_at, locked_by, payload_json, last_error, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO outbox (id, kind, aggregate_id, status, attempts, available_at, locked_by, lease_until, payload_json, last_error, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         effect.id,
@@ -288,6 +324,7 @@ export class OrchestrationStore {
         effect.attempts,
         effect.availableAt,
         effect.lockedBy ?? null,
+        effect.leaseUntil ?? null,
         JSON.stringify(effect.payload),
         effect.lastError ?? null,
         effect.createdAt,
@@ -320,8 +357,16 @@ export class OrchestrationStore {
    * Claim due effects for a worker. An aggregate never runs two effects at
    * once, and effects of one aggregate run in creation order across lanes.
    */
-  claimDueEffects(workerId: string, nowIso: string, limit = 16): OutboxEffect[] {
+  claimDueEffects(workerId: string, nowIso: string, limit = 16, leaseMs = 60_000): OutboxEffect[] {
     return this.transaction(() => {
+      // Expired leases are reclaimable: a dead worker must not strand effects.
+      this.db
+        .prepare(
+          `UPDATE outbox SET status = 'pending', locked_by = NULL, lease_until = NULL, updated_at = ?
+           WHERE status = 'running' AND lease_until IS NOT NULL AND lease_until <= ?`,
+        )
+        .run(nowIso, nowIso);
+      const leaseUntil = new Date(new Date(nowIso).getTime() + leaseMs).toISOString();
       const rows = this.db
         .prepare(
           `SELECT * FROM outbox
@@ -353,12 +398,18 @@ export class OrchestrationStore {
         if (earlier) continue;
         const result = this.db
           .prepare(
-            `UPDATE outbox SET status = 'running', locked_by = ?, updated_at = ?
+            `UPDATE outbox SET status = 'running', locked_by = ?, lease_until = ?, updated_at = ?
              WHERE id = ? AND status = 'pending'`,
           )
-          .run(workerId, nowIso, row.id);
+          .run(workerId, leaseUntil, nowIso, row.id);
         if (result.changes > 0) {
-          claimed.push({ ...rowToEffect(row), status: "running", lockedBy: workerId, updatedAt: nowIso });
+          claimed.push({
+            ...rowToEffect(row),
+            status: "running",
+            lockedBy: workerId,
+            leaseUntil,
+            updatedAt: nowIso,
+          });
           seenPending.add(aggregate);
         }
       }
@@ -369,10 +420,20 @@ export class OrchestrationStore {
   completeEffect(id: string, nowIso: string, resultPayload?: Record<string, unknown>): void {
     this.db
       .prepare(
-        `UPDATE outbox SET status = 'done', locked_by = NULL, last_error = NULL, updated_at = ?, payload_json = COALESCE(?, payload_json)
+        `UPDATE outbox SET status = 'done', locked_by = NULL, lease_until = NULL, last_error = NULL, updated_at = ?, payload_json = COALESCE(?, payload_json)
          WHERE id = ?`,
       )
       .run(nowIso, resultPayload ? JSON.stringify(resultPayload) : null, id);
+  }
+
+  /** Heartbeat: extend the lease of a running effect owned by this worker. */
+  renewEffectLease(id: string, workerId: string, leaseUntil: string): boolean {
+    const res = this.db
+      .prepare(
+        `UPDATE outbox SET lease_until = ? WHERE id = ? AND status = 'running' AND locked_by = ?`,
+      )
+      .run(leaseUntil, id, workerId);
+    return res.changes > 0;
   }
 
   failEffect(id: string, nowIso: string, error: string, nextAvailableAt: string, maxAttempts: number): OutboxEffect["status"] {
@@ -382,7 +443,7 @@ export class OrchestrationStore {
     const status: OutboxEffect["status"] = attempts >= maxAttempts ? "failed" : "pending";
     this.db
       .prepare(
-        `UPDATE outbox SET status = ?, attempts = ?, locked_by = NULL, last_error = ?, available_at = ?, updated_at = ?
+        `UPDATE outbox SET status = ?, attempts = ?, locked_by = NULL, lease_until = NULL, last_error = ?, available_at = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(status, attempts, error.slice(0, 1000), nextAvailableAt, nowIso, id);
@@ -396,7 +457,7 @@ export class OrchestrationStore {
       for (const row of rows) {
         this.db
           .prepare(
-            `UPDATE outbox SET status = 'retired', locked_by = NULL, last_error = 'interrupted', updated_at = ?
+            `UPDATE outbox SET status = 'retired', locked_by = NULL, lease_until = NULL, last_error = 'interrupted', updated_at = ?
              WHERE id = ? AND status = 'running'`,
           )
           .run(nowIso, row.id);

@@ -7,10 +7,13 @@ import { isAgentRuntimeEnabled } from "../../runtime/index.js";
 import { SkillVersionStore } from "../../runtime/skill/index.js";
 import { evaluateCandidate, evaluateCandidateAgainstBaseline } from "../../runtime/learning/skill-evaluation.js";
 import type { SkillQualityTracker } from "../../runtime/learning/quality.js";
+import { getQualityTracker } from "../../runtime/learning/quality-wire.js";
+import { maybeRollbackOnRegression } from "../../runtime/learning/regression.js";
 import { emitLearning } from "../../runtime/learning/telemetry.js";
+import { getSkillsRoot } from "@griha/skills";
 
 export type SkillProposalKind = "core-edit" | "new-skill";
-export type SkillProposalStatus = "pending" | "applied" | "rejected";
+export type SkillProposalStatus = "pending" | "approved" | "applied" | "rejected" | "failed";
 
 export interface SkillProposal {
   id: string;
@@ -102,6 +105,82 @@ export class SkillProposalStore {
     await this.save(updated);
     return updated;
   }
+}
+
+export interface ApprovedProposalResult {
+  id: string;
+  ok: boolean;
+  error?: string;
+}
+
+/**
+ * Apply proposals approved through the control plane/API. Each proposal goes
+ * through the evaluation gate before activation; failures are marked `failed`
+ * and reported as learning telemetry instead of throwing.
+ */
+export async function processApprovedProposals(options: {
+  skillsRoot?: string;
+  store?: SkillProposalStore;
+  tracker?: SkillQualityTracker;
+  env?: NodeJS.ProcessEnv;
+} = {}): Promise<ApprovedProposalResult[]> {
+  const skillsRoot = options.skillsRoot ?? getSkillsRoot();
+  const store = options.store ?? new SkillProposalStore();
+  const tracker = options.tracker ?? getQualityTracker();
+  const results: ApprovedProposalResult[] = [];
+  const proposals = await store.list();
+  for (const proposal of proposals) {
+    if (proposal.status !== "approved") continue;
+    try {
+      const hasData = tracker.successRate("core", 20) !== null;
+      await activateSkillProposal(
+        proposal,
+        skillsRoot,
+        hasData
+          ? { env: options.env ?? process.env, qualityTracker: tracker }
+          : { env: options.env ?? process.env, qualityScore: 1 },
+      );
+      await store.updateStatus(proposal.id, "applied");
+      emitLearning("proposal_approved", {
+        proposalId: proposal.id,
+        skillId: proposal.affectedSkillId ?? "core",
+        ok: true,
+      });
+      results.push({ id: proposal.id, ok: true });
+    } catch (err) {
+      await store.updateStatus(proposal.id, "failed");
+      emitLearning("error", {
+        proposalId: proposal.id,
+        code: "proposal_apply_failed",
+        ok: false,
+      });
+      results.push({
+        id: proposal.id,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  return results;
+}
+
+/** Detect and roll back a regression of the active core skill in the live loop. */
+export async function maybeRegressionRollback(options: {
+  skillsRoot?: string;
+  tracker?: SkillQualityTracker;
+} = {}): Promise<{ regressed: boolean; rolledBack: boolean }> {
+  const skillsRoot = options.skillsRoot ?? getSkillsRoot();
+  const tracker = options.tracker ?? getQualityTracker();
+  const active = await getActiveSkillVersion("core", skillsRoot);
+  if (!active || active <= 1) return { regressed: false, rolledBack: false };
+  const result = await maybeRollbackOnRegression({
+    skillId: "core",
+    tracker,
+    baselineRate: 0.5,
+    activeVersion: active,
+    rollback: async (_skillId, toVersion) => rollbackSkill("core", toVersion, skillsRoot),
+  });
+  return { regressed: result.regressed, rolledBack: result.rolledBack };
 }
 
 function buildSkillProposalPrompt(notes: string[]): string {

@@ -20,7 +20,12 @@ import {
   routeBackgroundLessons,
   runLearningPipeline,
 } from "../../../src/runtime/learning/index.js";
-import { createPendingSkillProposal, isProtectedSkillName } from "../../../src/utils/learning/skill-improver.js";
+import {
+  createPendingSkillProposal,
+  isProtectedSkillName,
+  maybeRegressionRollback,
+  processApprovedProposals,
+} from "../../../src/utils/learning/skill-improver.js";
 import { renderTelemetryDashboard } from "../../../src/runtime/observability/dashboard.js";
 import { getActiveTrace, type ContextSource, type ContextTrace } from "../../../src/runtime/observability/index.js";
 import { estimateTokens } from "../../../src/runtime/context/usage.js";
@@ -122,6 +127,15 @@ export default function coreAgent(pi: ExtensionAPI): void {
     return pruned ? { messages: pruned } : undefined;
   });
 
+  // Control-plane approvals: apply proposals approved via API. Fire-and-forget;
+  // activation still passes through the evaluation gate in skill-improver.
+  pi.on("session_start", () => {
+    if (!isLearningPipelineEnabled(process.env)) return;
+    void processApprovedProposals().catch(() => {
+      // learning actions never break session startup
+    });
+  });
+
   // G1: фоновый review хода дешёвой моделью (models.learning) за флагом.
   // Fire-and-forget: результат не блокирует turn, ошибки глушатся внутри.
   pi.on("turn_end", (event, ctx) => {
@@ -161,6 +175,9 @@ export default function coreAgent(pi: ExtensionAPI): void {
           },
         },
       );
+      void maybeRegressionRollback().catch(() => {
+        // live regression check is best-effort
+      });
       return;
     }
 

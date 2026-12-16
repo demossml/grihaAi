@@ -322,6 +322,27 @@ export class ApprovalService {
     return verification;
   }
 
+  /**
+   * Verify and consume an approval right before executing a side effect.
+   * A consumed/replayed/mutated/expired approval is rejected.
+   */
+  consumeAction(
+    id: string,
+    expected: { action: string; args?: Record<string, unknown>; target?: string },
+    now: Date = new Date(),
+  ): ApprovalVerification {
+    const verification = this.verifyAction(id, expected, now);
+    if (!verification.ok) return verification;
+    const result = this.requireDb()
+      .prepare(
+        `UPDATE approval_requests SET status = 'consumed', resolved_at = ?
+         WHERE id = ? AND status = 'approved'`,
+      )
+      .run(now.toISOString(), id);
+    if (result.changes === 0) return { ok: false, code: "NOT_APPROVED" };
+    return { ok: true };
+  }
+
   listPending(userId: string): ApprovalRequestRecord[] {
     const rows = this.requireDb()
       .prepare(`SELECT * FROM approval_requests WHERE user_id = ? AND status = 'pending' ORDER BY created_at ASC`)

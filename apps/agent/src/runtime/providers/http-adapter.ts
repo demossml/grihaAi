@@ -54,7 +54,7 @@ export class HttpProviderAdapter implements ProviderAdapter {
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     const signal = request.signal ?? controller.signal;
     try {
-      const res = await this.fetchFn(`${this.baseUrl}/v1/chat/completions`, {
+      const res = await this.fetchFn(`${this.baseUrl}/chat/completions`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -70,7 +70,8 @@ export class HttpProviderAdapter implements ProviderAdapter {
       });
       if (!res.ok) {
         const body = await res.text().catch(() => "");
-        const resetHeader = res.headers.get("x-ratelimit-reset-requests");
+        const resetHeader =
+          typeof res.headers?.get === "function" ? res.headers.get("x-ratelimit-reset-requests") : null;
         throw new ProviderError(
           `provider http ${res.status}: ${body.slice(0, 200)}`,
           classifyProviderError({ status: res.status, message: body }),

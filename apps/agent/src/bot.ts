@@ -15,12 +15,41 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { getConfigDir } from "@griha/config";
 import { initObs, emit } from "@griha/observability";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { readPendingUpdate } from "./services/update/snapshot.js";
+import { runStartupTrial } from "./services/update/trial.js";
 
 const AGENT_CWD = process.cwd();
 
 async function main(): Promise<void> {
   initObs();
   emit({ component: "bot", event: "process.start", data: { pid: process.pid } });
+
+  // Post-update trial: verify durable state before opening sessions. On failure
+  // restore the pre-update snapshot, reset code to previousSha and exit so the
+  // supervisor starts the previous version.
+  if (readPendingUpdate(getConfigDir())) {
+    const trial = await runStartupTrial({
+      rollbackCode: async (previousSha) => {
+        await promisify(execFile)("git", ["reset", "--hard", previousSha], {
+          cwd: AGENT_CWD,
+          timeout: 60_000,
+        });
+      },
+    });
+    emit({
+      component: "system_update",
+      event: "update.trial",
+      ok: trial.ok,
+      code: trial.ok ? "ok" : "rolled_back",
+      data: { state: trial.state.state, restored: trial.restored?.length ?? 0 },
+    });
+    if (!trial.ok) {
+      console.error(`[bot] update trial failed: ${trial.message ?? trial.state.error ?? "unknown"}; rolled back`);
+      process.exit(1);
+    }
+  }
 
   const agentDir = getAgentDir();
   const loader = new DefaultResourceLoader({ cwd: AGENT_CWD, agentDir });

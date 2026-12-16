@@ -7,6 +7,10 @@
  * (wiring — следующая фаза за флагом).
  */
 import type { ModelConfig } from "@griha/shared-types";
+import { manifestContextWindows, loadModelManifest } from "./manifest.js";
+
+const MANIFEST_CONTEXT_WINDOW: Readonly<Record<string, number>> =
+  manifestContextWindows(loadModelManifest());
 
 /** Известные модели → размер окна. Пополняется по каталогу провайдера. */
 export const MODEL_CONTEXT_WINDOW_CATALOG: Readonly<Record<string, number>> = {
@@ -36,6 +40,8 @@ export function resolveContextWindow(
   }
   const fromCatalog = catalog[cfg.model];
   if (typeof fromCatalog === "number" && fromCatalog > 0) return fromCatalog;
+  const fromManifest = MANIFEST_CONTEXT_WINDOW[cfg.model];
+  if (typeof fromManifest === "number" && fromManifest > 0) return fromManifest;
   const fromProvider = PROVIDER_DEFAULT_CONTEXT_WINDOW[cfg.provider];
   return typeof fromProvider === "number" && fromProvider > 0
     ? fromProvider

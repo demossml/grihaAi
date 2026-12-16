@@ -78,6 +78,16 @@ export class OrchestrationService {
     return this.apply("cancel_turn", turnId, {}, commandId);
   }
 
+  /** Append a mid-turn user clarification to an active turn (durable event). */
+  steerTurn(turnId: string, message: string, commandId?: string): CommitResult {
+    return this.apply("steer_turn", turnId, { message }, commandId);
+  }
+
+  /** Events after a cursor for reconnect/resync/SSE consumers. */
+  listEventsSince(sinceSeq: number, limit = 500) {
+    return this.store.listEventsSince(sinceSeq, limit);
+  }
+
   failTurn(turnId: string, errorCode: string, commandId?: string): CommitResult {
     return this.apply("fail_turn", turnId, { errorCode }, commandId);
   }
@@ -115,8 +125,17 @@ export class OrchestrationService {
     return completed;
   }
 
-  createEffectWorker(): EffectWorker {
-    return new EffectWorker(this.store);
+  createEffectWorker(options: {
+    workerId?: string;
+    maxAttempts?: number;
+    baseBackoffMs?: number;
+    maxBackoffMs?: number;
+    leaseMs?: number;
+    heartbeatMs?: number;
+    pollMs?: number;
+    now?: () => Date;
+  } = {}): EffectWorker {
+    return new EffectWorker(this.store, options);
   }
 
   close(): void {

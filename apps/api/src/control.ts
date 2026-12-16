@@ -1,13 +1,16 @@
 /**
  * Default file-backed control-plane provider for standalone API.
- * Reads skill proposals and update backups from `~/.grish-ai`. Turns and
- * approvals are supplied by the in-process agent provider when wired; the
- * standalone server reports empty lists instead of inventing data.
+ * Reads orchestration/approvals/proposals/backups from `~/.grish-ai`.
+ * Read models never include secrets or raw tokens.
  */
 import fs from "node:fs";
 import path from "node:path";
+import Database from "better-sqlite3";
 import { getConfigDir } from "@griha/config";
+import type { GrihaStreamEventContract } from "@griha/shared-types";
+import { loadEnvironment } from "./environment.js";
 import type {
+  ApprovalSummary,
   ControlPlaneProvider,
   LearningProposalSummary,
   TurnSummary,
@@ -17,7 +20,18 @@ function proposalsDir(): string {
   return path.join(getConfigDir(), "skill-proposals");
 }
 
-function readProposal(file: string): (LearningProposalSummary & { content?: string; name?: string; description?: string }) | null {
+function openReadOnly(file: string): Database.Database | null {
+  if (!fs.existsSync(file)) return null;
+  try {
+    return new Database(file, { readonly: true, fileMustExist: true });
+  } catch {
+    return null;
+  }
+}
+
+function readProposal(
+  file: string,
+): (LearningProposalSummary & { content?: string; name?: string; description?: string }) | null {
   try {
     const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
     if (typeof raw.id !== "string" || typeof raw.status !== "string") return null;
@@ -42,6 +56,7 @@ function readProposal(file: string): (LearningProposalSummary & { content?: stri
 export function createDefaultControlProvider(): ControlPlaneProvider {
   return {
     async getControlStatus() {
+      const environment = loadEnvironment();
       const pendingUpdate = path.join(getConfigDir(), "pending-update.json");
       let update: unknown = null;
       try {
@@ -50,15 +65,59 @@ export function createDefaultControlProvider(): ControlPlaneProvider {
         update = null;
       }
       return {
-        environment: "local",
+        environment,
         configDir: getConfigDir(),
         pendingUpdate: update,
-        backends: { turns: "agent-process", approvals: "agent-process" },
+        backends: { turns: "sqlite", approvals: "sqlite", proposals: "files" },
       };
     },
 
     async listTurns(): Promise<TurnSummary[]> {
-      return [];
+      const db = openReadOnly(path.join(getConfigDir(), "orchestration.sqlite"));
+      if (!db) return [];
+      try {
+        const rows = db
+          .prepare(
+            `SELECT id, session_key, status, chat_id, created_at, updated_at
+             FROM turns ORDER BY created_at DESC LIMIT 200`,
+          )
+          .all() as Array<Record<string, unknown>>;
+        return rows.map((r) => ({
+          id: String(r.id),
+          sessionKey: String(r.session_key),
+          status: String(r.status),
+          chatId: r.chat_id ? String(r.chat_id) : undefined,
+          createdAt: String(r.created_at),
+          updatedAt: String(r.updated_at),
+        }));
+      } catch {
+        return [];
+      } finally {
+        db.close();
+      }
+    },
+
+    async listEvents(sinceSeq: number, limit = 500): Promise<GrihaStreamEventContract[]> {
+      const db = openReadOnly(path.join(getConfigDir(), "orchestration.sqlite"));
+      if (!db) return [];
+      try {
+        const rows = db
+          .prepare(`SELECT * FROM events WHERE seq > ? ORDER BY seq ASC LIMIT ?`)
+          .all(sinceSeq, limit) as Array<Record<string, unknown>>;
+        return rows.map((r) => ({
+          seq: Number(r.seq),
+          id: String(r.id),
+          type: String(r.type),
+          aggregateType: String(r.aggregate_type),
+          aggregateId: String(r.aggregate_id),
+          payload: JSON.parse(String(r.payload_json)) as Record<string, unknown>,
+          createdAt: String(r.created_at),
+        }));
+      } catch {
+        return [];
+      } finally {
+        db.close();
+      }
     },
 
     async listLearningProposals(): Promise<LearningProposalSummary[]> {
@@ -81,14 +140,38 @@ export function createDefaultControlProvider(): ControlPlaneProvider {
       if (!proposal) return { ok: false, error: "not found" };
       if (proposal.status !== "pending") return { ok: false, error: "already decided" };
       const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
-      raw.status = action === "approve" ? "applied" : "rejected";
-      if (action === "approve") raw.appliedAt = new Date().toISOString();
+      // `approved` is a command for the agent's learning worker; it activates
+      // only after evaluation. Rejected is terminal.
+      raw.status = action === "approve" ? "approved" : "rejected";
+      raw.decidedAt = new Date().toISOString();
       fs.writeFileSync(file, JSON.stringify(raw, null, 2), "utf8");
       return { ok: true };
     },
 
-    async listApprovals() {
-      return [];
+    async listApprovals(): Promise<ApprovalSummary[]> {
+      const db = openReadOnly(path.join(getConfigDir(), "approvals.sqlite"));
+      if (!db) return [];
+      try {
+        const rows = db
+          .prepare(
+            `SELECT id, action, status, target, user_id, action_hash, created_at
+             FROM approval_requests ORDER BY created_at DESC LIMIT 200`,
+          )
+          .all() as Array<Record<string, unknown>>;
+        return rows.map((r) => ({
+          id: String(r.id),
+          action: String(r.action),
+          status: String(r.status),
+          target: r.target ? String(r.target) : undefined,
+          userId: String(r.user_id),
+          actionHash: r.action_hash ? String(r.action_hash) : undefined,
+          createdAt: String(r.created_at),
+        }));
+      } catch {
+        return [];
+      } finally {
+        db.close();
+      }
     },
 
     async listBackups() {
@@ -97,7 +180,37 @@ export function createDefaultControlProvider(): ControlPlaneProvider {
       return fs
         .readdirSync(dir)
         .filter((name) => fs.statSync(path.join(dir, name)).isDirectory())
-        .map((name) => ({ name }));
+        .map((name) => ({
+          name,
+          createdAt: fs.statSync(path.join(dir, name)).mtime.toISOString(),
+        }));
+    },
+
+    async listUsage() {
+      const db = openReadOnly(path.join(getConfigDir(), "providers.sqlite"));
+      if (!db) return [];
+      try {
+        const rows = db
+          .prepare(
+            `SELECT provider_id, model, account, calls, input_tokens, output_tokens, cost_usd, updated_at
+             FROM provider_usage ORDER BY provider_id, model, account`,
+          )
+          .all() as Array<Record<string, unknown>>;
+        return rows.map((r) => ({
+          providerId: String(r.provider_id),
+          model: String(r.model),
+          account: r.account ? String(r.account) : undefined,
+          calls: Number(r.calls),
+          inputTokens: Number(r.input_tokens),
+          outputTokens: Number(r.output_tokens),
+          costUsd: Number(r.cost_usd),
+          updatedAt: String(r.updated_at),
+        }));
+      } catch {
+        return [];
+      } finally {
+        db.close();
+      }
     },
   };
 }

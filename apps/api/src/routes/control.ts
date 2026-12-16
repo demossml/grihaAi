@@ -1,26 +1,37 @@
 import { Hono } from "hono";
-import { requireAuth } from "../auth.js";
+import { requireAnyAuth, requireScope } from "../auth.js";
 import type { ControlPlaneProvider } from "../types.js";
+import type { AuthStore } from "../auth-store.js";
 
 /**
  * Owner control-plane endpoints: status, durable turns, learning proposals
- * (approve/reject), approvals and update backups. All routes require the
- * admin API key. Secrets are never returned.
+ * (approve/reject), approvals, backups, environment and events.
+ *
+ * Auth: admin API key OR a scoped bearer session token. Each route declares
+ * the scope it needs; `read` covers GETs, approve/reject requires
+ * `learning:approve` (or supervised/full).
  */
-export function control(provider: ControlPlaneProvider, apiKey?: string): Hono {
+export function control(
+  provider: ControlPlaneProvider,
+  apiKey?: string,
+  authStore?: AuthStore,
+): Hono {
   const app = new Hono();
-  app.use("*", requireAuth(apiKey));
+  app.use("*", requireAnyAuth(apiKey, authStore));
 
-  app.get("/status", async (c) => c.json(await provider.getControlStatus()));
-  app.get("/turns", async (c) => c.json({ turns: await provider.listTurns() }));
-  app.get("/approvals", async (c) => c.json({ approvals: await provider.listApprovals() }));
-  app.get("/backups", async (c) => c.json({ backups: await provider.listBackups() }));
+  app.get("/status", requireScope("read"), async (c) => c.json(await provider.getControlStatus()));
+  app.get("/turns", requireScope("read"), async (c) => c.json({ turns: await provider.listTurns() }));
+  app.get("/approvals", requireScope("read"), async (c) => c.json({ approvals: await provider.listApprovals() }));
+  app.get("/backups", requireScope("read"), async (c) => c.json({ backups: await provider.listBackups() }));
+  app.get("/usage", requireScope("read"), async (c) =>
+    c.json({ usage: provider.listUsage ? await provider.listUsage() : [] }),
+  );
 
-  app.get("/learning/proposals", async (c) =>
+  app.get("/learning/proposals", requireScope("read"), async (c) =>
     c.json({ proposals: await provider.listLearningProposals() }),
   );
 
-  app.post("/learning/proposals/:id/:action", async (c) => {
+  app.post("/learning/proposals/:id/:action", requireScope("learning:approve", "supervised"), async (c) => {
     const action = c.req.param("action");
     if (action !== "approve" && action !== "reject") {
       return c.json({ ok: false, error: "action must be approve or reject" }, 400);

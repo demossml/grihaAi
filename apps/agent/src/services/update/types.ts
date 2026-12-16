@@ -26,6 +26,7 @@ export type UpdateResult =
         | "BUILD"
         | "SNAPSHOT"
         | "RESTART"
+        | "TRIAL"
         | "INTERNAL";
       message: string;
       beforeSha?: string;
@@ -56,4 +57,6 @@ export interface SystemUpdateDeps {
   exec?: ExecFn;
   /** Pre-update snapshot hook (production callers pass defaultUpdateSnapshot). */
   snapshot?: (info: { repoDir: string; beforeSha?: string; afterSha: string }) => Promise<{ ok: boolean; dir?: string; message?: string }> | { ok: boolean; dir?: string; message?: string };
+  /** Post-restart trial gate; returning ok=false triggers rollback. */
+  runTrial?: (info: { repoDir: string; beforeSha: string; afterSha: string; backupDir?: string }) => Promise<{ ok: boolean; message?: string }>;
 }

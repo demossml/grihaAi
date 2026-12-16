@@ -24,3 +24,10 @@ export {
   PROVIDER_DEFAULT_CONTEXT_WINDOW,
   resolveContextWindow,
 } from "./context-window.js";
+export {
+  loadModelManifest,
+  loadModelManifestFile,
+  manifestContextWindows,
+  bundledManifestPath,
+  type ModelManifest,
+} from "./manifest.js";
