@@ -38,7 +38,7 @@ Code: `apps/agent/src/runtime/providers/`.
 - `ProviderAdapter` declares `capabilities` (`streaming/tools/vision/steer/cancel/rollback/maxContextTokens`), `prompt()`, optional `cancel()`, and passive `healthCheck()`.
 - `ProviderError` + `classifyProviderError()` classify `usage_limit`, `auth`, `context_overflow`, `transient`, `unknown`.
 - `ProviderRegistry.select(required)` picks by capabilities, not provider names.
-- `HttpProviderAdapter` implements OpenAI-compatible HTTP with 429 `resetAt` header; `PiProviderAdapter` wraps a pi session/call function.
+- `HttpProviderAdapter` implements OpenAI-compatible HTTP with 429 `resetAt` header; `PiProviderAdapter` wraps a pi session/call function; `CliHarnessAdapter` wraps an external coding-harness CLI (prompt on stdin, stdout text, passive health check).
 
 ## Learning loop v2
 

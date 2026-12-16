@@ -5,6 +5,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  CliHarnessAdapter,
   HttpProviderAdapter,
   PiProviderAdapter,
   ProviderError,
@@ -96,6 +97,41 @@ describe("runtime providers", () => {
     const health = await pi.healthCheck();
     assert.deepEqual(health, { ok: true, status: "configured", passive: true });
     assert.equal(prompted, false);
+  });
+
+  it("CliHarnessAdapter runs external harness contract and fails on non-zero exit", async () => {
+    let seen = "";
+    const adapter = new CliHarnessAdapter({
+      id: "harness:fake",
+      kind: "cli",
+      command: "fake-cli",
+      configured: true,
+      runFn: async (input) => {
+        seen = input.input;
+        return { stdout: "done", stderr: "", code: 0 };
+      },
+    });
+    const res = await adapter.prompt({ model: "m", messages: [{ role: "user", content: "hi" }] });
+    assert.equal(res.text, "done");
+    assert.match(seen, /hi/);
+    const failing = new CliHarnessAdapter({
+      id: "harness:bad",
+      kind: "cli",
+      command: "fake-cli",
+      configured: true,
+      runFn: async () => ({ stdout: "", stderr: "boom", code: 2 }),
+    });
+    await assert.rejects(
+      () => failing.prompt({ model: "m", messages: [] }),
+      /exited with code 2/,
+    );
+    const unconfigured = new CliHarnessAdapter({
+      id: "harness:none",
+      kind: "cli",
+      command: "fake-cli",
+      configured: false,
+    });
+    assert.equal((await unconfigured.healthCheck()).ok, false);
   });
 
   it("registry selects by declared capabilities, not provider names", () => {

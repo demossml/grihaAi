@@ -7,6 +7,14 @@ export { PiProviderAdapter, createPiProviderAdapter, type PiProviderAdapterOptio
 export { HttpProviderAdapter, createHttpProviderAdapter, type HttpProviderAdapterOptions } from "./http-adapter.js";
 export { ProviderRegistry } from "./registry.js";
 export {
+  CliHarnessAdapter,
+  createCliHarnessAdapter,
+  type CliHarnessAdapterOptions,
+  type HarnessRunFn,
+  type HarnessRunInput,
+  type HarnessRunResult,
+} from "./harness-adapter.js";
+export {
   QuotaStore,
   defaultQuotaDbPath,
   type ProviderUsageInput,
