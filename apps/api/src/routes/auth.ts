@@ -10,23 +10,37 @@ import type { AuthStore } from "../auth-store.js";
 export function authRoutes(apiKey: string | undefined, authStore: AuthStore): Hono {
   const app = new Hono();
 
-  // OAuth-style token endpoint for MCP clients: exchange a one-time pairing
-  // code for a bearer token. Accepts JSON or form-urlencoded.
+  // OAuth-style token endpoint: supports PKCE authorization_code and the
+  // one-time pairing_code exchange. Accepts JSON or form-urlencoded.
   app.post("/oauth/token", async (c) => {
     const contentType = c.req.header("Content-Type") ?? "";
     let code: string | undefined;
     let device: string | undefined;
+    let grantType: string | undefined;
+    let codeVerifier: string | undefined;
     if (contentType.includes("application/x-www-form-urlencoded")) {
       const body = await c.req.parseBody();
       code = typeof body.code === "string" ? body.code : undefined;
       device = typeof body.device === "string" ? body.device : undefined;
+      grantType = typeof body.grant_type === "string" ? body.grant_type : undefined;
+      codeVerifier = typeof body.code_verifier === "string" ? body.code_verifier : undefined;
     } else {
-      const body = (await c.req.json().catch(() => ({}))) as { code?: string; device?: string };
+      const body = (await c.req.json().catch(() => ({}))) as {
+        code?: string;
+        device?: string;
+        grant_type?: string;
+        code_verifier?: string;
+      };
       code = body.code;
       device = body.device;
+      grantType = body.grant_type;
+      codeVerifier = body.code_verifier;
     }
     if (!code) return c.json({ error: "invalid_request", error_description: "code is required" }, 400);
-    const result = authStore.claimPairingCode(code, { device });
+    const result =
+      grantType === "authorization_code" || codeVerifier !== undefined
+        ? authStore.claimAuthorizationCode(code, codeVerifier ?? "", { device })
+        : authStore.claimPairingCode(code, { device });
     if (!result.ok) {
       return c.json({ error: "invalid_grant", error_description: result.error ?? "invalid code" }, 400);
     }
@@ -52,6 +66,39 @@ export function authRoutes(apiKey: string | undefined, authStore: AuthStore): Ho
 
   const protectedApp = new Hono();
   protectedApp.use("*", requireAnyAuth(apiKey, authStore));
+
+  protectedApp.post("/oauth/authorize", requireScope("full"), async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      code_challenge?: string;
+      code_challenge_method?: "S256";
+      scopes?: GrihaSessionScope[];
+      mode?: GrihaRuntimeMode;
+      redirect_uri?: string;
+    };
+    if (!body.code_challenge) {
+      return c.json({ error: "invalid_request", error_description: "code_challenge is required" }, 400);
+    }
+    try {
+      const record = authStore.createAuthorizationCode({
+        codeChallenge: body.code_challenge,
+        codeChallengeMethod: body.code_challenge_method,
+        scopes: body.scopes,
+        mode: body.mode,
+        redirectUri: body.redirect_uri,
+      });
+      return c.json({
+        code: record.code,
+        expires_at: record.expiresAt,
+        redirect_uri: record.redirectUri,
+        code_challenge_method: record.codeChallengeMethod,
+      });
+    } catch (err) {
+      return c.json(
+        { error: "invalid_request", error_description: err instanceof Error ? err.message : String(err) },
+        400,
+      );
+    }
+  });
 
   protectedApp.post("/pairing-code", requireScope("full"), async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {

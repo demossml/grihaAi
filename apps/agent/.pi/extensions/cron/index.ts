@@ -68,7 +68,10 @@ export default function cron(pi: ExtensionAPI): void {
     if (isOrchestrationEnabled()) {
       try {
         orchestration = getOrchestrationService();
-        cronWorker = orchestration.createEffectWorker({ workerId: "cron-worker" });
+        cronWorker = orchestration.createEffectWorker({
+          workerId: "cron-worker",
+          onlyRegisteredKinds: true,
+        });
         cronWorker.register("cron.tick", async () => {
           await svc.tick();
           return { ok: true };

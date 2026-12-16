@@ -23,6 +23,8 @@ import {
   type MediaRetryJob,
 } from "../../../src/services/documents/media-retry.js";
 import { getOcrRateLimiter } from "../../../src/services/documents/ocr-limiter.js";
+import { runExpenseReportDispatch } from "../../../src/services/documents/expense-report-dispatch.js";
+import { getOrchestrationService, isOrchestrationEnabled } from "../../../src/runtime/orchestration/index.js";
 import type { ListenerMediaResult } from "../../../src/services/documents/ListenerMediaPipeline.js";
 import { downloadTelegramFileToDisk } from "../../../src/utils/telegram/telegram-files.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -559,7 +561,7 @@ function getController(): TelegramBotController {
         // OCR/STT → archive → expense. Одна точка для allowed-ходов (OCR до
         // агента) и фоновых путей (listener / archive_ocr_ingest).
         processMedia: async (msg, ctx) => {
-          const res = await runMediaPipelineFor(msg, {
+          const res = await runMediaPipelineDurable(msg, {
             chatId: ctx.chatId,
             userId: ctx.userId,
             kind: ctx.kind,
@@ -575,7 +577,7 @@ function getController(): TelegramBotController {
         processMediaAlbum: async (batch, ctx) => {
           const results: ProcessMediaResult[] = [];
           for (const item of batch.items) {
-            const res = await runMediaPipelineFor(
+            const res = await runMediaPipelineDurable(
               item as unknown as TgMessage,
               {
                 chatId: ctx.chatId,
@@ -952,6 +954,39 @@ function mediaFileOf(
  * с policy-решениями и G3-рейт-лимитом. Используется и одиночными media-updates,
  * и элементами альбома (G1).
  */
+/**
+ * Durable wrapper: media OCR/ingest runs as a durable `media.ocr` effect when
+ * orchestration is enabled; falls back to the inline path on any failure.
+ */
+async function runMediaPipelineDurable(
+  msg: TgMessage,
+  ctx: {
+    chatId: string;
+    userId: string;
+    kind: "photo" | "document" | "voice" | "video" | "video_note" | "audio";
+    allowed: boolean;
+    archive: boolean;
+  },
+  overrides?: { caption?: string; threadId?: string; messageId?: number },
+): Promise<ProcessMediaResult | null> {
+  if (!isOrchestrationEnabled()) return runMediaPipelineFor(msg, ctx, overrides);
+  try {
+    const orchestration = getOrchestrationService();
+    const file = mediaFileOf(msg);
+    const key = `media.ocr:${ctx.chatId}:${overrides?.messageId ?? msg.messageId ?? "-"}:${file?.fileUniqueId ?? file?.fileId ?? "unknown"}`;
+    const result = await orchestration.runEffect(
+      "media.ocr",
+      key,
+      { msg, ctx, overrides } as unknown as Record<string, unknown>,
+      undefined,
+      key,
+    );
+    return (result?.result ?? null) as ProcessMediaResult | null;
+  } catch {
+    return runMediaPipelineFor(msg, ctx, overrides);
+  }
+}
+
 async function runMediaPipelineFor(
   msg: TgMessage,
   ctx: {
@@ -1109,10 +1144,80 @@ async function runMediaPipelineFor(
 }
 
 export default function telegramBot(pi: ExtensionAPI): void {
-  pool = new TelegramSessionPool();
+  pool = new TelegramSessionPool({ durableQueue: isOrchestrationEnabled() });
 
   pi.on("session_start", () => {
-    void startBot();
+    if (isOrchestrationEnabled()) {
+      try {
+        const orchestration = getOrchestrationService();
+        orchestration.registerEffectHandler("media.ocr", async (effect) => {
+          const payload = effect.payload as unknown as {
+            msg: TgMessage;
+            ctx: {
+              chatId: string;
+              userId: string;
+              kind: "photo" | "document" | "voice" | "video" | "video_note" | "audio";
+              allowed: boolean;
+              archive: boolean;
+            };
+            overrides?: { caption?: string; threadId?: string; messageId?: number };
+          };
+          const result = await runMediaPipelineFor(payload.msg, payload.ctx, payload.overrides);
+          return { result };
+        });
+        orchestration.registerEffectHandler("report.render", async (effect) => {
+          const payload = effect.payload as unknown as {
+            chatId: string;
+            threadId?: string;
+            userId?: string;
+            mode: "summary" | "detailed" | "item_search";
+            itemQuery?: string;
+          };
+          const result = await runExpenseReportDispatch(
+            {
+              chatId: payload.chatId,
+              threadId: payload.threadId,
+              userId: payload.userId,
+              mode: payload.mode,
+              itemQuery: payload.itemQuery,
+            },
+            { repo: getDocumentsRepository() },
+          );
+          return { ...result };
+        });
+      } catch {
+        // orchestration effects are optional; inline fallback remains
+      }
+    }
+    void startBot().then(async (started) => {
+      if (!started || !pool || !isOrchestrationEnabled()) return;
+      try {
+        await pool.restoreDurableQueue(async (row, reply) => {
+          const chatId = Number(row.meta.chatId);
+          if (!Number.isFinite(chatId)) return;
+          const threadId = typeof row.meta.threadId === "string" ? Number(row.meta.threadId) : undefined;
+          const ctl = getController();
+          if (reply.filePath) {
+            await ctl.sendFileToChat({
+              chatId,
+              filePath: reply.filePath,
+              caption: reply.documentCaption,
+              threadId: Number.isFinite(threadId) ? threadId : undefined,
+            });
+          }
+          if (reply.text.trim()) {
+            await ctl.sendNotify(
+              chatId,
+              reply.text,
+              Number.isFinite(threadId) ? threadId : undefined,
+              reply.inlineButtons,
+            );
+          }
+        });
+      } catch (err: unknown) {
+        logTelegramError({ operation: "restore_durable_queue", error: err });
+      }
+    });
   });
 
   pi.on("session_shutdown", async () => {

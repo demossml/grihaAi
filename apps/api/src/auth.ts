@@ -9,6 +9,61 @@ export interface AuthPrincipal {
   mode?: string;
 }
 
+const MODE_SCOPES: Readonly<Record<string, readonly GrihaSessionScope[]>> = {
+  untrusted: ["read", "chat:read", "tools:read"],
+  read: ["read", "chat:read", "tools:read"],
+  standard: [
+    "read",
+    "chat:read",
+    "chat:send",
+    "docs:ingest",
+    "report:render",
+    "mcp:call",
+    "tools:read",
+    "tools:write",
+  ],
+  supervised: [
+    "read",
+    "supervised",
+    "chat:read",
+    "chat:send",
+    "docs:ingest",
+    "report:render",
+    "learning:approve",
+    "mcp:call",
+    "tools:read",
+    "tools:write",
+  ],
+  full: [
+    "read",
+    "supervised",
+    "full",
+    "chat:read",
+    "chat:send",
+    "docs:ingest",
+    "report:render",
+    "learning:approve",
+    "system:update",
+    "fleet:operate",
+    "mcp:call",
+    "tools:read",
+    "tools:write",
+    "tools:exec",
+  ],
+};
+
+/** A peer forward can only narrow session scopes via X-Griha-Mode-Limit. */
+export function clampScopesForModeHeader(
+  scopes: GrihaSessionScope[],
+  headerMode: string | undefined,
+): GrihaSessionScope[] {
+  if (!headerMode) return scopes;
+  const allowed = MODE_SCOPES[headerMode.trim().toLowerCase()];
+  if (!allowed) return scopes;
+  const expanded: GrihaSessionScope[] = scopes.includes("full") ? [...allowed] : scopes;
+  return expanded.filter((scope) => allowed.includes(scope));
+}
+
 declare module "hono" {
   interface ContextVariableMap {
     authPrincipal?: AuthPrincipal;
@@ -58,7 +113,10 @@ export function requireAnyAuth(apiKey: string | undefined, authStore?: AuthStore
       if (validated) {
         c.set("authPrincipal", {
           kind: "session",
-          scopes: validated.scopes,
+          scopes: clampScopesForModeHeader(
+            validated.scopes,
+            c.req.header("X-Griha-Mode-Limit"),
+          ),
           sessionId: validated.sessionId,
           mode: validated.mode,
         });

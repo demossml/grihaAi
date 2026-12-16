@@ -237,7 +237,7 @@ export type GrihaSessionScope =
   | "tools:write"
   | "tools:exec";
 
-export type GrihaRuntimeMode = "untrusted" | "standard" | "full";
+export type GrihaRuntimeMode = "untrusted" | "read" | "standard" | "supervised" | "full";
 
 export interface GrihaEnvironmentDescriptor {
   environmentId: string;

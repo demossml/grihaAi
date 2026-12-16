@@ -12,6 +12,12 @@ import type { OutboxEffect } from "./types.js";
 
 export type EffectHandler = (effect: OutboxEffect) => Promise<Record<string, unknown> | void>;
 
+export interface EffectSettlement {
+  status: "done" | "failed" | "retired";
+  result?: Record<string, unknown>;
+  error?: string;
+}
+
 export interface EffectWorkerOptions {
   workerId?: string;
   maxAttempts?: number;
@@ -20,6 +26,9 @@ export interface EffectWorkerOptions {
   leaseMs?: number;
   heartbeatMs?: number;
   pollMs?: number;
+  /** When true, only claim kinds with a registered handler (no "no handler" failures). */
+  onlyRegisteredKinds?: boolean;
+  onEffectSettled?: (effect: OutboxEffect, settlement: EffectSettlement) => void;
   now?: () => Date;
 }
 
@@ -32,6 +41,8 @@ export class EffectWorker {
   private readonly leaseMs: number;
   private readonly heartbeatMs: number;
   private readonly pollMs: number;
+  private readonly onlyRegisteredKinds: boolean;
+  private readonly onEffectSettled?: (effect: OutboxEffect, settlement: EffectSettlement) => void;
   private readonly now: () => Date;
   private running = false;
   private loopPromise: Promise<void> | null = null;
@@ -47,6 +58,8 @@ export class EffectWorker {
     this.leaseMs = options.leaseMs ?? 60_000;
     this.heartbeatMs = options.heartbeatMs ?? Math.max(1000, Math.floor(this.leaseMs / 3));
     this.pollMs = options.pollMs ?? 1000;
+    this.onlyRegisteredKinds = options.onlyRegisteredKinds ?? false;
+    this.onEffectSettled = options.onEffectSettled;
     this.now = options.now ?? (() => new Date());
   }
 
@@ -99,6 +112,7 @@ export class EffectWorker {
     const now = this.now();
     const retired = this.store.retireInterruptedEffects(now.toISOString());
     for (const effect of retired) {
+      this.onEffectSettled?.(effect, { status: "retired", error: "interrupted" });
       const turn = this.store.getTurn(effect.aggregateId);
       if (
         turn &&
@@ -132,7 +146,17 @@ export class EffectWorker {
 
   async runOnce(limit = 16): Promise<{ processed: number; failed: number }> {
     const now = this.now();
-    const claimed = this.store.claimDueEffects(this.workerId, now.toISOString(), limit, this.leaseMs);
+    const kinds = this.onlyRegisteredKinds ? [...this.handlers.keys()] : undefined;
+    if (this.onlyRegisteredKinds && (!kinds || kinds.length === 0)) {
+      return { processed: 0, failed: 0 };
+    }
+    const claimed = this.store.claimDueEffects(
+      this.workerId,
+      now.toISOString(),
+      limit,
+      this.leaseMs,
+      kinds,
+    );
     let processed = 0;
     let failed = 0;
     for (const effect of claimed) {
@@ -156,7 +180,9 @@ export class EffectWorker {
       try {
         const result = await handler(effect);
         clearInterval(heartbeat);
-        this.store.completeEffect(effect.id, this.now().toISOString(), result ?? undefined);
+        const settledResult = result ?? undefined;
+        this.store.completeEffect(effect.id, this.now().toISOString(), settledResult);
+        this.onEffectSettled?.(effect, { status: "done", result: settledResult });
         this.store.appendEvent({
           id: `effect-${effect.id}-done`,
           type: "effect.completed",
@@ -175,14 +201,18 @@ export class EffectWorker {
         processed++;
       } catch (err) {
         clearInterval(heartbeat);
-        this.fail(effect, err instanceof Error ? err.message : String(err));
+        const message = err instanceof Error ? err.message : String(err);
+        const status = this.fail(effect, message);
+        if (status === "failed") {
+          this.onEffectSettled?.(effect, { status: "failed", error: message });
+        }
         failed++;
       }
     }
     return { processed, failed };
   }
 
-  private fail(effect: OutboxEffect, message: string): void {
+  private fail(effect: OutboxEffect, message: string): OutboxEffect["status"] {
     const now = this.now();
     const attempts = effect.attempts + 1;
     const backoff = Math.min(
@@ -212,5 +242,6 @@ export class EffectWorker {
       code: status,
       data: { effectId: effect.id, kind: effect.kind, attempts },
     });
+    return status;
   }
 }

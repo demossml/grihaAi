@@ -131,6 +131,15 @@ describe("telegram progress", () => {
     await flush();
     assert.equal(events[0], "⏳ Обрабатываю запрос…");
     session.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", delta: "Привет, " },
+    });
+    session.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", delta: "мир" },
+    });
+    assert.ok(events.some((e) => e === "💬 Привет, мир"));
+    session.emit({
       type: "tool_execution_start",
       toolCallId: "t1",
       toolName: "read_file",

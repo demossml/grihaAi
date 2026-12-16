@@ -10,6 +10,7 @@
     "bot": "tsx src/bot.ts",
     "dev": "echo \"run pi from this directory: ../../node_modules/.bin/pi\"",
     "eval": "tsx scripts/eval.ts",
+    "load-test": "tsx scripts/load-test.ts",
     "system-update": "tsx src/services/update/cli.ts",
     "system-update:status": "tsx src/services/update/cli.ts --status",
     "reparse:expenses": "tsx scripts/reparse-expenses.ts"

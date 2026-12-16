@@ -23,7 +23,8 @@ Invariants:
 - `EventSink` commits events, turn projection, outbox rows and command receipt in one SQLite transaction.
 - `EffectWorker` runs effects after commit with exponential backoff and per-aggregate ordering; one aggregate never runs two effects concurrently. It supports `start()`/`stop()` background drain, lease heartbeat, reclaim of expired leases and dead-letter after `maxAttempts`.
 - `steer_turn` appends a durable `turn.steered` event for an active turn.
-- Telegram pool queue: one running turn per session, pending turns listed/reorderable/cancellable via `/queue`; progress events (`⏳`, `🛠`, `✅`) flow through throttled `TelegramProgressReporter`.
+- Telegram pool queue: one running turn per session, pending turns listed/reorderable/cancellable via `/queue`; queued turns persist in `turn-queue.sqlite` (`TurnQueueStore`) and are restored after restart (`restoreDurableQueue`), while interrupted running rows are discarded; progress events (`⏳`, `🛠`, `✅`, `💬` token deltas) flow through throttled `TelegramProgressReporter`.
+- `runEffect(kind, aggregateId, payload, handler?, idempotencyKey?)` enqueues and awaits an effect result; `media.ocr` and `report.render` run as durable effects with inline fallback. Result payloads are stored in `outbox.result_json`.
 - `enqueueEffect(kind, aggregateId, payload, idempotencyKey?)` enqueues standalone effects; cron runs through `cron.tick` effects handled by a durable worker (`GRIHA_ORCHESTRATION=1`).
 - On startup/recovery `EffectWorker.recover()` retires interrupted `running` effects and fails their unfinished turns with `errorCode=interrupted` (no blind replay of provider prompts).
 - Telegram pool integration: when the flag is on, `runPrompt` enqueues/starts the turn, marks the inline `provider.prompt` effect done, and finalizes/timeouts durably. Fail-safe: orchestration errors never break the reply.
@@ -99,8 +100,11 @@ Before restart on `/update` (CLI and `system_update` tool inject `defaultUpdateS
   - `GET /api/environment`, `GET /api/events?since=N` (JSON or SSE with `Accept: text/event-stream`)
   - `GET /api/status|turns|approvals|backups|learning/proposals`, `POST /api/learning/proposals/:id/approve|reject`
   - `POST /mcp` JSON-RPC (`initialize`, `tools/list`, `tools/call` for status/turns/proposals/approve-proposal) with scope enforcement.
-  - OAuth metadata: `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`; `POST /api/auth/oauth/token` exchanges a pairing code for a bearer token.
+  - OAuth metadata: `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`; `POST /api/auth/oauth/authorize` starts PKCE S256, `POST /api/auth/oauth/token` exchanges `authorization_code` + `code_verifier` or a pairing code.
   - Owner panel: `GET /panel` (static UI; token kept in memory, calls scoped `/api` endpoints).
+- Linked environments: `PeerLinkStore` / `PeerRelay` (`peer-links.ts`), API `/api/peers` (create/list/revoke) and `/api/peers/:id/events|mcp` relay; every forwarded call carries `X-Griha-Mode-Limit` which narrows session scopes on the receiver.
+- Coding-workspace backend: `CodeWorkspaceService` (confined file listing/read, git status/diff, git worktree list/create/remove) with path-traversal and binary guards.
+- Operations: `docs/SLO.md`, `docs/RUNBOOK.md`, SLO evaluator (`runtime/observability/slo.ts`) and `npm run load-test -w @griha/agent`.
 - Telegram: `/cancel` closes the active session turn; `/usage` reports provider usage; `/queue [list|move <from> <to>|cancel <n>]` manages per-session queued turns; progress messages are throttled/edited and deleted on final reply; `/update` uses the pre-update snapshot + startup trial/rollback.
 - Default control provider reads real `orchestration.sqlite`, `approvals.sqlite`, proposals and backups (read-only).
 

@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS outbox (
   locked_by TEXT,
   lease_until TEXT,
   payload_json TEXT NOT NULL,
+  result_json TEXT,
   last_error TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -96,6 +97,7 @@ interface OutboxRow {
   locked_by: string | null;
   lease_until: string | null;
   payload_json: string;
+  result_json: string | null;
   last_error: string | null;
   created_at: string;
   updated_at: string;
@@ -133,6 +135,7 @@ function rowToEffect(row: OutboxRow): OutboxEffect {
     lockedBy: row.locked_by ?? undefined,
     leaseUntil: row.lease_until ?? undefined,
     payload: JSON.parse(row.payload_json) as Record<string, unknown>,
+    result: row.result_json ? (JSON.parse(row.result_json) as Record<string, unknown>) : undefined,
     lastError: row.last_error ?? undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -150,6 +153,7 @@ export class OrchestrationStore {
     this.db.pragma("journal_mode = WAL");
     this.db.exec(SCHEMA_SQL);
     this.ensureColumn("outbox", "lease_until", "TEXT");
+    this.ensureColumn("outbox", "result_json", "TEXT");
   }
 
   /** Forward-only additive migration for databases created before a column existed. */
@@ -313,8 +317,8 @@ export class OrchestrationStore {
   insertEffect(effect: OutboxEffect): void {
     this.db
       .prepare(
-        `INSERT INTO outbox (id, kind, aggregate_id, status, attempts, available_at, locked_by, lease_until, payload_json, last_error, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO outbox (id, kind, aggregate_id, status, attempts, available_at, locked_by, lease_until, payload_json, result_json, last_error, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         effect.id,
@@ -326,6 +330,7 @@ export class OrchestrationStore {
         effect.lockedBy ?? null,
         effect.leaseUntil ?? null,
         JSON.stringify(effect.payload),
+        effect.result ? JSON.stringify(effect.result) : null,
         effect.lastError ?? null,
         effect.createdAt,
         effect.updatedAt,
@@ -357,23 +362,32 @@ export class OrchestrationStore {
    * Claim due effects for a worker. An aggregate never runs two effects at
    * once, and effects of one aggregate run in creation order across lanes.
    */
-  claimDueEffects(workerId: string, nowIso: string, limit = 16, leaseMs = 60_000): OutboxEffect[] {
+  claimDueEffects(
+    workerId: string,
+    nowIso: string,
+    limit = 16,
+    leaseMs = 60_000,
+    kinds?: string[],
+  ): OutboxEffect[] {
     return this.transaction(() => {
+      const kindFilter =
+        kinds && kinds.length > 0 ? `AND kind IN (${kinds.map(() => "?").join(", ")})` : "";
+      const kindParams = kinds && kinds.length > 0 ? kinds : [];
       // Expired leases are reclaimable: a dead worker must not strand effects.
       this.db
         .prepare(
           `UPDATE outbox SET status = 'pending', locked_by = NULL, lease_until = NULL, updated_at = ?
-           WHERE status = 'running' AND lease_until IS NOT NULL AND lease_until <= ?`,
+           WHERE status = 'running' AND lease_until IS NOT NULL AND lease_until <= ? ${kindFilter}`,
         )
-        .run(nowIso, nowIso);
+        .run(nowIso, nowIso, ...kindParams);
       const leaseUntil = new Date(new Date(nowIso).getTime() + leaseMs).toISOString();
       const rows = this.db
         .prepare(
           `SELECT * FROM outbox
-           WHERE status = 'pending' AND available_at <= ?
+           WHERE status = 'pending' AND available_at <= ? ${kindFilter}
            ORDER BY created_at ASC, id ASC`,
         )
-        .all(nowIso) as OutboxRow[];
+        .all(nowIso, ...kindParams) as OutboxRow[];
       const runningAggregates = new Set(
         (this.db.prepare(`SELECT aggregate_id FROM outbox WHERE status = 'running'`).all() as Array<{ aggregate_id: string }>).map(
           (r) => r.aggregate_id,
@@ -420,7 +434,7 @@ export class OrchestrationStore {
   completeEffect(id: string, nowIso: string, resultPayload?: Record<string, unknown>): void {
     this.db
       .prepare(
-        `UPDATE outbox SET status = 'done', locked_by = NULL, lease_until = NULL, last_error = NULL, updated_at = ?, payload_json = COALESCE(?, payload_json)
+        `UPDATE outbox SET status = 'done', locked_by = NULL, lease_until = NULL, last_error = NULL, updated_at = ?, result_json = COALESCE(?, result_json)
          WHERE id = ?`,
       )
       .run(nowIso, resultPayload ? JSON.stringify(resultPayload) : null, id);

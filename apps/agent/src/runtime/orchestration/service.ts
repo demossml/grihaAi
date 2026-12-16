@@ -3,13 +3,14 @@
  */
 import { randomUUID } from "node:crypto";
 import { EventSink } from "./event-sink.js";
-import { EffectWorker } from "./effect-worker.js";
+import { EffectWorker, type EffectHandler, type EffectSettlement } from "./effect-worker.js";
 import { TurnOrchestrator } from "./orchestrator.js";
 import { OrchestrationStore } from "./store.js";
 import type {
   CommitResult,
   EnqueueTurnPayload,
   OrchestrationCommand,
+  OutboxEffect,
   TurnRecord,
   TurnReply,
 } from "./types.js";
@@ -19,6 +20,8 @@ export interface OrchestrationServiceOptions {
   orchestrator?: TurnOrchestrator;
   idFactory?: () => string;
   now?: () => string;
+  /** Poll interval for the internal effect worker (tests use a small value). */
+  workerPollMs?: number;
 }
 
 export class OrchestrationService {
@@ -26,10 +29,18 @@ export class OrchestrationService {
   readonly sink: EventSink;
   readonly orchestrator: TurnOrchestrator;
   private readonly idFactory: () => string;
+  private readonly workerPollMs: number;
+  private readonly effectHandlers = new Map<string, EffectHandler>();
+  private readonly effectWaiters = new Map<
+    string,
+    { resolve: (result: Record<string, unknown> | undefined) => void; reject: (err: Error) => void }
+  >();
+  private internalWorker: EffectWorker | null = null;
 
   constructor(options: OrchestrationServiceOptions = {}) {
     this.store = options.store ?? new OrchestrationStore();
     this.idFactory = options.idFactory ?? (() => randomUUID());
+    this.workerPollMs = options.workerPollMs ?? 1000;
     this.orchestrator =
       options.orchestrator ??
       new TurnOrchestrator({ idFactory: this.idFactory, now: options.now });
@@ -164,6 +175,77 @@ export class OrchestrationService {
     return completed;
   }
 
+  /** Register a durable effect handler used by the service worker. */
+  registerEffectHandler(kind: string, handler: EffectHandler): void {
+    this.effectHandlers.set(kind, handler);
+    if (this.internalWorker) {
+      this.internalWorker.register(kind, handler);
+    }
+  }
+
+  private ensureInternalWorker(): void {
+    if (this.internalWorker) return;
+    this.internalWorker = new EffectWorker(this.store, {
+      workerId: `service-${process.pid}`,
+      onlyRegisteredKinds: true,
+      pollMs: this.workerPollMs,
+      onEffectSettled: (effect, settlement) => this.settleEffectWaiter(effect.id, settlement),
+    });
+    for (const [kind, handler] of this.effectHandlers) {
+      this.internalWorker.register(kind, handler);
+    }
+    this.internalWorker.start();
+  }
+
+  private settleEffectWaiter(effectId: string, settlement: EffectSettlement): void {
+    const waiter = this.effectWaiters.get(effectId);
+    if (!waiter) return;
+    this.effectWaiters.delete(effectId);
+    if (settlement.status === "done") {
+      waiter.resolve(settlement.result);
+    } else {
+      waiter.reject(new Error(settlement.error ?? `effect ${settlement.status}`));
+    }
+  }
+
+  /**
+   * Enqueue an effect and await its result from the durable worker. The
+   * handler is registered process-wide so a restarted worker can still run a
+   * pending effect of the same kind. Idempotent when `idempotencyKey` is set.
+   */
+  runEffect(
+    kind: string,
+    aggregateId: string,
+    payload: Record<string, unknown>,
+    handler?: EffectHandler,
+    idempotencyKey?: string,
+  ): Promise<Record<string, unknown> | undefined> {
+    if (handler) this.registerEffectHandler(kind, handler);
+    if (!this.effectHandlers.has(kind)) {
+      return Promise.reject(new Error(`no handler for effect kind "${kind}"`));
+    }
+    const queued = this.enqueueEffect(kind, aggregateId, payload, idempotencyKey);
+    const current = this.store.getEffect(queued.id) ?? queued;
+    if (current.status === "done") return Promise.resolve(current.result);
+    if (current.status === "failed" || current.status === "retired") {
+      return Promise.reject(new Error(current.lastError ?? `effect ${current.status}`));
+    }
+    const promise = new Promise<Record<string, unknown> | undefined>((resolve, reject) => {
+      this.effectWaiters.set(queued.id, { resolve, reject });
+    });
+    const afterRegister = this.store.getEffect(queued.id);
+    if (afterRegister?.status === "done") {
+      this.effectWaiters.delete(queued.id);
+      return Promise.resolve(afterRegister.result);
+    }
+    if (afterRegister?.status === "failed" || afterRegister?.status === "retired") {
+      this.effectWaiters.delete(queued.id);
+      return Promise.reject(new Error(afterRegister.lastError ?? `effect ${afterRegister.status}`));
+    }
+    this.ensureInternalWorker();
+    return promise;
+  }
+
   createEffectWorker(options: {
     workerId?: string;
     maxAttempts?: number;
@@ -172,12 +254,18 @@ export class OrchestrationService {
     leaseMs?: number;
     heartbeatMs?: number;
     pollMs?: number;
+    onlyRegisteredKinds?: boolean;
+    onEffectSettled?: (effect: OutboxEffect, settlement: EffectSettlement) => void;
     now?: () => Date;
   } = {}): EffectWorker {
     return new EffectWorker(this.store, options);
   }
 
   close(): void {
+    if (this.internalWorker) {
+      void this.internalWorker.stop().catch(() => {});
+      this.internalWorker = null;
+    }
     this.store.close();
   }
 }

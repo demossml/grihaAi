@@ -82,6 +82,8 @@ export interface OutboxEffect {
   leaseUntil?: string;
   lockedBy?: string;
   payload: Record<string, unknown>;
+  /** Result returned by the effect handler (stored on completion). */
+  result?: Record<string, unknown>;
   lastError?: string;
   createdAt: string;
   updatedAt: string;

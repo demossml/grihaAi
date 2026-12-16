@@ -8,6 +8,7 @@ import { authRoutes } from "./routes/auth.js";
 import { eventsRoutes } from "./routes/events.js";
 import { mcpRoutes } from "./routes/mcp.js";
 import { panelRoutes } from "./routes/panel.js";
+import { peerRoutes } from "./routes/peers.js";
 import { AuthStore } from "./auth-store.js";
 import { createDefaultControlProvider } from "./control.js";
 import type { CreateAppOptions } from "./types.js";
@@ -28,6 +29,12 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   app.route("/api/auth", authRoutes(apiKey, authStore));
   app.route("/api", eventsRoutes(controlProvider, apiKey, authStore, options.environment));
   app.route("/mcp", mcpRoutes(controlProvider, apiKey, authStore));
+  app.route("/api/peers", peerRoutes({
+    apiKey,
+    authStore,
+    store: options.peerStore,
+    relay: options.peerRelay,
+  }));
   app.route("/api", control(controlProvider, apiKey, authStore));
   app.route("/panel", panelRoutes());
   app.get("/.well-known/oauth-protected-resource", (c) => {

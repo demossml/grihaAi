@@ -20,15 +20,27 @@ export const CAPABILITIES = [
 
 export type Capability = (typeof CAPABILITIES)[number];
 
-export type RuntimeMode = "untrusted" | "standard" | "full";
+export type RuntimeMode = "untrusted" | "read" | "standard" | "supervised" | "full";
 
 const MODE_SCOPES: Readonly<Record<RuntimeMode, readonly Capability[]>> = {
   untrusted: ["chat:read", "tools:read"],
+  read: ["chat:read", "tools:read"],
   standard: [
     "chat:read",
     "chat:send",
     "docs:ingest",
     "report:render",
+    "system:update",
+    "tools:read",
+    "tools:write",
+    "mcp:call",
+  ],
+  supervised: [
+    "chat:read",
+    "chat:send",
+    "docs:ingest",
+    "report:render",
+    "learning:approve",
     "system:update",
     "tools:read",
     "tools:write",

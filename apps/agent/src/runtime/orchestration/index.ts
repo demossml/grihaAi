@@ -8,6 +8,11 @@ export * from "./types.js";
 export { TurnOrchestrator, type OrchestratorOptions } from "./orchestrator.js";
 export { OrchestrationStore, defaultOrchestrationDbPath, type OrchestrationStoreOptions } from "./store.js";
 export { EventSink } from "./event-sink.js";
+export {
+  TurnQueueStore,
+  defaultQueueDbPath,
+  type DurableQueueRow,
+} from "./queue-store.js";
 export { EffectWorker, type EffectHandler, type EffectWorkerOptions } from "./effect-worker.js";
 export {
   OrchestrationService,

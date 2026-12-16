@@ -55,10 +55,17 @@ import {
   runExpenseReportDispatch,
   detectReportMode,
   detectItemQuery,
+  type ReportDispatchResult,
 } from "../../../src/services/documents/expense-report-dispatch.js";
 import { getDocumentsRepository } from "../../../src/services/documents/index.js";
 import { getTurnExperienceStore, recordTurnExperience, recordTurnSkillOutcomes } from "../../../src/runtime/learning/index.js";
-import { getOrchestrationService, isOrchestrationEnabled, type OrchestrationService } from "../../../src/runtime/orchestration/index.js";
+import {
+  getOrchestrationService,
+  isOrchestrationEnabled,
+  TurnQueueStore,
+  type DurableQueueRow,
+  type OrchestrationService,
+} from "../../../src/runtime/orchestration/index.js";
 import { TraceManager, buildToolTrace, categoryForCode, codeFromTurnCode, computeTaskOutcome, getAgentVersion, getTraceStore, hashToolArgs, registerTrace, unregisterTrace, validateToolResult, type AgentTraceStatus, type FailureChainEntry } from "../../../src/runtime/observability/index.js";
 import { buildTelegramCorrelationId, logTelegramError, logTelegramEvent } from "./telegram-diagnostics.js";
 import { sanitizeDirSegment } from "./session-key.js";
@@ -159,6 +166,10 @@ export interface TelegramSessionPoolOptions {
    * поэтому дефолт больше воркерных таймаутов проекта (delegation 120s, MCP 30s).
    */
   promptTimeoutMs?: number;
+  /** Durable queue store (production: enabled with orchestration flag). */
+  queueStore?: TurnQueueStore;
+  /** Create the default SQLite queue store when true. */
+  durableQueue?: boolean;
 }
 
 /** PROMPT 2: watchdog хода агента (5 минут). Больше воркерных таймаутов проекта. */
@@ -171,6 +182,18 @@ export const PROMPT_TIMEOUT_MESSAGE =
 function previewText(message: string): string {
   const compact = message.replace(/\s+/g, " ").trim();
   return compact.length > 60 ? `${compact.slice(0, 57)}…` : compact;
+}
+
+function persistableMeta(meta: TelegramSessionMeta): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (meta.chatId !== undefined) out.chatId = meta.chatId;
+  if (meta.threadId !== undefined) out.threadId = meta.threadId;
+  if (meta.updateId !== undefined) out.updateId = meta.updateId;
+  if (meta.rulesContext !== undefined) out.rulesContext = meta.rulesContext;
+  if (meta.hasImage !== undefined) out.hasImage = meta.hasImage;
+  if (meta.hasVoice !== undefined) out.hasVoice = meta.hasVoice;
+  if (meta.chatType !== undefined) out.chatType = meta.chatType;
+  return out;
 }
 
 interface QueuedTurn {
@@ -212,6 +235,7 @@ export class TelegramSessionPool {
   private readonly sessionFactory: TelegramSessionFactory;
   private readonly cwd: string;
   private readonly promptTimeoutMs: number;
+  private readonly queueStore?: TurnQueueStore;
   /** P4: fallback-последовательность correlation id (когда нет update_id). */
   private turnCounter = 0;
   private queueSeq = 0;
@@ -220,6 +244,8 @@ export class TelegramSessionPool {
   constructor(options: TelegramSessionPoolOptions = {}) {
     this.cwd = options.cwd ?? process.cwd();
     this.promptTimeoutMs = options.promptTimeoutMs ?? DEFAULT_PROMPT_TIMEOUT_MS;
+    this.queueStore =
+      options.queueStore ?? (options.durableQueue ? new TurnQueueStore() : undefined);
     this.sessionFactory =
       options.sessionFactory ??
       ((sessionKey, userId, meta) => this.createSession(sessionKey, userId, meta));
@@ -297,6 +323,7 @@ export class TelegramSessionPool {
     // Pending turns are accepted work; settle them explicitly so callers
     // (and /cancel) never hang.
     for (const pending of entry.pending.splice(0)) {
+      this.queueStore?.remove(pending.id);
       pending.resolve({ text: "Ход отменён." });
     }
     const session = await entry.sessionPromise.catch(() => null);
@@ -343,6 +370,10 @@ export class TelegramSessionPool {
     if (from === to) return true;
     const [item] = entry.pending.splice(from, 1);
     entry.pending.splice(to, 0, item);
+    this.queueStore?.reorder(
+      sessionKey,
+      entry.pending.map((turn) => turn.id),
+    );
     return true;
   }
 
@@ -353,6 +384,7 @@ export class TelegramSessionPool {
     const idx = index - 1;
     if (idx < 0 || idx >= entry.pending.length) return false;
     const [item] = entry.pending.splice(idx, 1);
+    this.queueStore?.remove(item.id);
     item.resolve({ text: "Ход отменён." });
     return true;
   }
@@ -411,6 +443,17 @@ export class TelegramSessionPool {
     message: string,
     meta: TelegramSessionMeta = {},
   ): Promise<TelegramReply> {
+    return this.enqueueTurn(sessionKey, userId, message, meta, `q-${++this.queueSeq}`, true);
+  }
+
+  private enqueueTurn(
+    sessionKey: string,
+    userId: number,
+    message: string,
+    meta: TelegramSessionMeta,
+    id: string,
+    persist: boolean,
+  ): Promise<TelegramReply> {
     const entry = this.getOrCreate(sessionKey, userId, meta);
     let resolveTurn!: (value: TelegramReply) => void;
     let rejectTurn!: (reason: unknown) => void;
@@ -419,7 +462,7 @@ export class TelegramSessionPool {
       rejectTurn = reject;
     });
     const turn: QueuedTurn = {
-      id: `q-${++this.queueSeq}`,
+      id,
       message,
       status: "queued",
       run: async (): Promise<TelegramReply> => {
@@ -447,9 +490,56 @@ export class TelegramSessionPool {
       reject: rejectTurn,
       promise,
     };
+    if (persist) {
+      try {
+        this.queueStore?.enqueue({
+          id,
+          sessionKey,
+          userId,
+          message,
+          meta: persistableMeta(meta),
+          status: "queued",
+        });
+      } catch {
+        // queue persistence is best-effort; in-memory processing continues
+      }
+    }
     entry.pending.push(turn);
     this.pumpQueue(sessionKey, entry);
     return turn.promise;
+  }
+
+  /**
+   * Replay queued turns persisted before a restart. Interrupted running rows
+   * are discarded (the orchestration turn recovery marks them failed); queued
+   * rows are re-enqueued in their saved order. `onReply` delivers the result
+   * to Telegram because the original HTTP caller no longer exists.
+   */
+  async restoreDurableQueue(
+    onReply: (row: DurableQueueRow, reply: TelegramReply) => Promise<void> | void,
+  ): Promise<number> {
+    if (!this.queueStore) return 0;
+    const rows = this.queueStore.recoverInterrupted();
+    for (const row of rows) {
+      const numeric = Number(row.id.replace(/^q-/, ""));
+      if (Number.isInteger(numeric) && numeric > this.queueSeq) this.queueSeq = numeric;
+      const meta: TelegramSessionMeta = {
+        chatId: typeof row.meta.chatId === "string" ? row.meta.chatId : undefined,
+        threadId: typeof row.meta.threadId === "string" ? row.meta.threadId : undefined,
+        updateId: typeof row.meta.updateId === "number" ? row.meta.updateId : undefined,
+        rulesContext: typeof row.meta.rulesContext === "string" ? row.meta.rulesContext : undefined,
+        hasImage: row.meta.hasImage === true,
+        hasVoice: row.meta.hasVoice === true,
+        chatType: typeof row.meta.chatType === "string" ? row.meta.chatType : undefined,
+      };
+      const promise = this.enqueueTurn(row.sessionKey, row.userId, row.message, meta, row.id, false);
+      void promise
+        .then((reply) => onReply(row, reply))
+        .catch(() => {
+          // recovered turn failure is already logged by runPrompt
+        });
+    }
+    return rows.length;
   }
 
   /** Serialize one pending turn at a time; reordering only affects pending. */
@@ -466,6 +556,11 @@ export class TelegramSessionPool {
     }
     entry.running = next;
     next.status = "running";
+    try {
+      this.queueStore?.updateStatus(next.id, "running");
+    } catch {
+      // best-effort persistence
+    }
     void (async () => {
       try {
         next.resolve(await next.run());
@@ -473,6 +568,11 @@ export class TelegramSessionPool {
         entry.idleError = entry.idleError ?? err;
         next.reject(err);
       } finally {
+        try {
+          this.queueStore?.remove(next.id);
+        } catch {
+          // best-effort persistence
+        }
         entry.running = null;
         this.pumpQueue(sessionKey, entry);
       }
@@ -770,7 +870,22 @@ export class TelegramSessionPool {
       },
     });
 
+    let streamedText = "";
     unsubscribe = session.subscribe((event) => {
+      if (event.type === "message_update") {
+        const assistantEvent = (event as {
+          assistantMessageEvent?: { type?: string; delta?: string };
+        }).assistantMessageEvent;
+        if (
+          assistantEvent?.type === "text_delta" &&
+          typeof assistantEvent.delta === "string" &&
+          assistantEvent.delta.length > 0
+        ) {
+          streamedText += assistantEvent.delta;
+          onProgress?.(`💬 ${streamedText.slice(-3800)}`);
+        }
+        return;
+      }
       // P5: per-tool duration_ms. args/result НЕ логируются (содержимое).
       if (event.type === "tool_execution_start") {
         toolStartedAt.set(event.toolCallId, Date.now());
@@ -1033,10 +1148,30 @@ export class TelegramSessionPool {
         pathTaken = "fast_report_pdf";
         const mode = detectReportMode(message);
         const itemQuery = detectItemQuery(message);
-        const dispatchResult = await runExpenseReportDispatch(
-          { chatId, threadId, userId, mode, itemQuery },
-          { repo: getDocumentsRepository() },
-        );
+        let dispatchResult: ReportDispatchResult;
+        if (isOrchestrationEnabled()) {
+          try {
+            const orch = getOrchestrationService();
+            const result = await orch.runEffect(
+              "report.render",
+              `turn:${correlationId}`,
+              { chatId, threadId, userId, mode, itemQuery },
+              undefined,
+              `report.render:${correlationId}`,
+            );
+            dispatchResult = result as unknown as ReportDispatchResult;
+          } catch {
+            dispatchResult = await runExpenseReportDispatch(
+              { chatId, threadId, userId, mode, itemQuery },
+              { repo: getDocumentsRepository() },
+            );
+          }
+        } else {
+          dispatchResult = await runExpenseReportDispatch(
+            { chatId, threadId, userId, mode, itemQuery },
+            { repo: getDocumentsRepository() },
+          );
+        }
         if (dispatchResult.ok) {
           finish({
             text: `Отчёт по расходам во вложении (${dispatchResult.periodLabel}, итого ${dispatchResult.totalAmount.toLocaleString("ru-RU")}).`,

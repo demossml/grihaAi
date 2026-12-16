@@ -18,11 +18,25 @@ import type {
 
 const DEFAULT_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_PAIRING_TTL_MS = 10 * 60 * 1000;
+const DEFAULT_AUTH_CODE_TTL_MS = 5 * 60 * 1000;
+
+export interface OAuthCodeRecord {
+  code: string;
+  codeChallenge: string;
+  codeChallengeMethod: "S256";
+  scopes: GrihaSessionScope[];
+  mode: GrihaRuntimeMode;
+  redirectUri?: string;
+  createdAt: string;
+  expiresAt: string;
+  claimedAt?: string;
+}
 
 interface AuthFile {
   version: 1;
   pairingCodes: GrihaPairingCode[];
   sessions: GrihaAuthSession[];
+  authorizationCodes?: OAuthCodeRecord[];
 }
 
 export interface AuthStoreOptions {
@@ -71,9 +85,10 @@ export class AuthStore {
         version: 1,
         pairingCodes: Array.isArray(raw.pairingCodes) ? raw.pairingCodes : [],
         sessions: Array.isArray(raw.sessions) ? raw.sessions : [],
+        authorizationCodes: Array.isArray(raw.authorizationCodes) ? raw.authorizationCodes : [],
       };
     } catch {
-      return { version: 1, pairingCodes: [], sessions: [] };
+      return { version: 1, pairingCodes: [], sessions: [], authorizationCodes: [] };
     }
   }
 
@@ -92,6 +107,102 @@ export class AuthStore {
     data.sessions = data.sessions.filter(
       (s) => !s.revokedAt && new Date(s.expiresAt).getTime() > now,
     );
+    data.authorizationCodes = (data.authorizationCodes ?? []).filter(
+      (c) => !c.claimedAt && new Date(c.expiresAt).getTime() > now,
+    );
+  }
+
+  private issueSession(
+    data: AuthFile,
+    options: {
+      scopes: GrihaSessionScope[];
+      mode: GrihaRuntimeMode;
+      device?: string;
+      ttlMs?: number;
+    },
+  ): Omit<PairingClaimResult, "ok"> & { token: string } {
+    const token = `griha_${randomBytes(32).toString("base64url")}`;
+    const session: GrihaAuthSession = {
+      id: `sess_${randomUUID()}`,
+      tokenHash: hashToken(token),
+      scopes: options.scopes,
+      mode: options.mode,
+      createdAt: this.now().toISOString(),
+      expiresAt: new Date(
+        this.now().getTime() + (options.ttlMs ?? DEFAULT_TOKEN_TTL_MS),
+      ).toISOString(),
+      device: options.device,
+    };
+    data.sessions.push(session);
+    return {
+      token,
+      sessionId: session.id,
+      scopes: session.scopes,
+      mode: session.mode,
+      expiresAt: session.expiresAt,
+    };
+  }
+
+  /** Start an OAuth 2.1 authorization-code + PKCE flow. */
+  createAuthorizationCode(options: {
+    codeChallenge: string;
+    codeChallengeMethod?: "S256";
+    scopes?: GrihaSessionScope[];
+    mode?: GrihaRuntimeMode;
+    redirectUri?: string;
+    ttlMs?: number;
+  }): OAuthCodeRecord {
+    if (!options.codeChallenge || options.codeChallenge.length < 43) {
+      throw new Error("PKCE code_challenge must be at least 43 characters");
+    }
+    if (options.codeChallengeMethod && options.codeChallengeMethod !== "S256") {
+      throw new Error("only PKCE S256 is supported");
+    }
+    const data = this.read();
+    this.prune(data);
+    const createdAt = this.now();
+    const record: OAuthCodeRecord = {
+      code: randomBytes(24).toString("base64url"),
+      codeChallenge: options.codeChallenge,
+      codeChallengeMethod: "S256",
+      scopes: options.scopes ?? ["read"],
+      mode: options.mode ?? "standard",
+      redirectUri: options.redirectUri,
+      createdAt: createdAt.toISOString(),
+      expiresAt: new Date(
+        createdAt.getTime() + (options.ttlMs ?? DEFAULT_AUTH_CODE_TTL_MS),
+      ).toISOString(),
+    };
+    data.authorizationCodes = [...(data.authorizationCodes ?? []), record];
+    this.write(data);
+    return record;
+  }
+
+  /** Exchange an OAuth authorization code after verifying PKCE S256. */
+  claimAuthorizationCode(
+    code: string,
+    codeVerifier: string,
+    options: { device?: string; ttlMs?: number } = {},
+  ): PairingClaimResult {
+    const data = this.read();
+    this.prune(data);
+    const record = (data.authorizationCodes ?? []).find(
+      (c) => c.code === code && !c.claimedAt,
+    );
+    if (!record) return { ok: false, error: "authorization code not found or expired" };
+    const expected = createHash("sha256").update(codeVerifier).digest("base64url");
+    if (expected !== record.codeChallenge) {
+      return { ok: false, error: "PKCE code_verifier mismatch" };
+    }
+    record.claimedAt = this.now().toISOString();
+    const issued = this.issueSession(data, {
+      scopes: record.scopes,
+      mode: record.mode,
+      device: options.device,
+      ttlMs: options.ttlMs,
+    });
+    this.write(data);
+    return { ok: true, ...issued };
   }
 
   createPairingCode(options: {
@@ -124,28 +235,14 @@ export class AuthStore {
     const record = data.pairingCodes.find((p) => p.code === normalized && !p.claimedAt);
     if (!record) return { ok: false, error: "pairing code not found or expired" };
     record.claimedAt = this.now().toISOString();
-    const token = `griha_${randomBytes(32).toString("base64url")}`;
-    const session: GrihaAuthSession = {
-      id: `sess_${randomUUID()}`,
-      tokenHash: hashToken(token),
+    const issued = this.issueSession(data, {
       scopes: record.scopes,
       mode: record.mode,
-      createdAt: this.now().toISOString(),
-      expiresAt: new Date(
-        this.now().getTime() + (options.ttlMs ?? DEFAULT_TOKEN_TTL_MS),
-      ).toISOString(),
       device: options.device,
-    };
-    data.sessions.push(session);
+      ttlMs: options.ttlMs,
+    });
     this.write(data);
-    return {
-      ok: true,
-      sessionId: session.id,
-      token,
-      scopes: session.scopes,
-      mode: session.mode,
-      expiresAt: session.expiresAt,
-    };
+    return { ok: true, ...issued };
   }
 
   validateToken(token: string): ValidatedToken | null {

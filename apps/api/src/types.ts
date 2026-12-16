@@ -1,6 +1,7 @@
 import type { transcribeVoice } from "@griha/stt";
 import type { GrihaEnvironmentDescriptor, GrihaStreamEventContract } from "@griha/shared-types";
 import type { AuthStore } from "./auth-store.js";
+import type { PeerLinkStore, PeerRelay } from "./peer-links.js";
 
 /**
  * Data source for the admin endpoints. The fields map 1:1 onto what the agent
@@ -85,4 +86,8 @@ export interface CreateAppOptions {
   authStore?: AuthStore;
   /** Override environment descriptor (tests). */
   environment?: GrihaEnvironmentDescriptor;
+  /** Linked-environment registry (tests). */
+  peerStore?: PeerLinkStore;
+  /** Linked-environment relay client (tests). */
+  peerRelay?: PeerRelay;
 }
