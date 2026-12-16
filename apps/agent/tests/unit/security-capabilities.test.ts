@@ -30,7 +30,7 @@ describe("capabilities & approval binding", () => {
     const child = narrowScopes(parent, ["chat:read", "system:update", "tools:exec"]);
     assert.deepEqual(child, ["chat:read", "system:update", "tools:exec"]);
     const clamped = clampToMode(child, "standard");
-    assert.deepEqual(clamped, ["chat:read"]);
+    assert.deepEqual(clamped, ["chat:read", "system:update"]);
   });
 
   it("tool capability enforcement blocks missing scope and session registry round-trips", () => {

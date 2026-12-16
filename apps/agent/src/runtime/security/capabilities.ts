@@ -29,6 +29,7 @@ const MODE_SCOPES: Readonly<Record<RuntimeMode, readonly Capability[]>> = {
     "chat:send",
     "docs:ingest",
     "report:render",
+    "system:update",
     "tools:read",
     "tools:write",
     "mcp:call",

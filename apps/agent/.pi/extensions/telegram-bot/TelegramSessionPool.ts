@@ -47,6 +47,11 @@ import systemUpdate from "../system-update/index.js";
 import { clearSessionContext, getSessionUsedSkills, setSessionContext } from "../user-rules/context.js";
 import { clearSessionTrust, setSessionTrust } from "../../../src/sandbox/gateway-context.js";
 import {
+  clearSessionScopes,
+  scopesForMode,
+  setSessionScopes,
+} from "../../../src/runtime/security/capabilities.js";
+import {
   runExpenseReportDispatch,
   detectReportMode,
   detectItemQuery,
@@ -467,6 +472,7 @@ export class TelegramSessionPool {
       }
       const usedSkills = getSessionUsedSkills(sessionId);
       unsubscribe();
+      clearSessionScopes(sessionId);
       clearSessionContext(sessionId);
       clearRequestedFormat(sessionId);
       if (orchestrator) {
@@ -578,6 +584,9 @@ export class TelegramSessionPool {
     };
 
     setSessionContext(sessionId, chatId ? { chatId, userId, threadId, updateId, correlationId } : undefined);
+    // Capability-scoped session: standard Telegram capabilities only; tools
+    // outside the grant are blocked in the gateway executor.
+    setSessionScopes(sessionId, scopesForMode("standard"));
 
     logTelegramEvent({ event: "session.prompt.started", ...baseEvent });
 
