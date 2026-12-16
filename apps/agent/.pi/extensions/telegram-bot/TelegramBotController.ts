@@ -36,6 +36,7 @@ import {
 } from "./file-send-bridge.js";
 import { setTelegramPinApi } from "./pin-bridge.js";
 import { logTelegramError } from "./telegram-diagnostics.js";
+import { TelegramProgressReporter } from "./telegram-progress.js";
 import { emit } from "@griha/observability";
 
 /** Minimal callback-query context surface (grammy `callback_query:data`). */
@@ -93,6 +94,13 @@ export interface TelegramBotLike {
         messageThreadId?: number;
       },
     ): Promise<unknown>;
+    editMessageText?(
+      chatId: number,
+      messageId: number,
+      text: string,
+      extra?: { parseMode?: "HTML"; messageThreadId?: number },
+    ): Promise<unknown>;
+    deleteMessage?(chatId: number, messageId: number): Promise<unknown>;
     sendDocument(
       chatId: number,
       filePath: string,
@@ -129,6 +137,7 @@ export const DEFAULT_TELEGRAM_COMMANDS: Array<{ command: string; description: st
   { command: "start", description: "Приветствие" },
   { command: "new", description: "Начать новую сессию" },
   { command: "cancel", description: "Отменить текущий ход" },
+  { command: "queue", description: "Очередь сообщений: list / move / cancel" },
   { command: "usage", description: "Расход токенов по провайдерам" },
   { command: "status", description: "Статус бота" },
   { command: "rules", description: "Управление правилами пользователя" },
@@ -147,6 +156,13 @@ export interface TelegramBotControllerOptions {
   cancelHandler?: (sessionKey: string, userId: number, chatId: string) => string | Promise<string>;
   /** `/usage` — сводка использования провайдеров. */
   usageHandler?: (userId: string) => string | Promise<string>;
+  /** `/queue [list|move <from> <to>|cancel <n>]` — управление очередью хода. */
+  queueHandler?: (
+    args: string,
+    ctx: { sessionKey: string; userId: number; chatId: string },
+  ) => string | Promise<string>;
+  /** Streaming/progress messages in Telegram (default true; false disables). */
+  streamingProgress?: boolean;
   /** Shared approve/deny logic (approval-gate) — used by both /approve|/deny text and callback buttons. */
   approvalHandler?: TelegramApprovalHandler;
   /** Early ACL-проверка (UsersService) — ДО prefilter и агента. */
@@ -388,6 +404,28 @@ export class TelegramBotController {
   private running = false;
   /** Per-chat очередь исходящих sendMessage/sendDocument (не глобальная). */
   private readonly sendQueue = new ChatSendQueue();
+  /** Throttled progress message per chat/thread; uses this.bot at call time. */
+  private readonly progressReporter = new TelegramProgressReporter({
+    send: async (chatId, text, threadId) => {
+      if (!this.bot) return undefined;
+      const msg = await this.bot.api.sendMessage(
+        chatId,
+        text,
+        threadId !== undefined ? { messageThreadId: Number(threadId) } : undefined,
+      );
+      if (msg && typeof msg === "object" && "message_id" in msg) {
+        const messageId = Number((msg as { message_id?: unknown }).message_id);
+        return Number.isFinite(messageId) ? messageId : undefined;
+      }
+      return undefined;
+    },
+    edit: async (chatId, messageId, text) => {
+      await this.bot?.api.editMessageText?.(chatId, messageId, text);
+    },
+    delete: async (chatId, messageId) => {
+      await this.bot?.api.deleteMessage?.(chatId, messageId);
+    },
+  });
 
   constructor(
     private readonly agent: GrishaAgent,
@@ -472,6 +510,11 @@ export class TelegramBotController {
           resetHandler: this.options?.resetHandler,
           cancelHandler: this.options?.cancelHandler,
           usageHandler: this.options?.usageHandler,
+          queueHandler: this.options?.queueHandler,
+          progressHandler: ({ chatId, threadId, text }) => {
+            if (this.options?.streamingProgress === false) return;
+            void this.progressReporter.update(chatId, threadId, text);
+          },
           approvalHandler: this.options?.approvalHandler,
           // Индикатор «печатает…» перед тем, как агент начнёт отвечать.
           beforeAgent: (chatId) => {
@@ -824,6 +867,7 @@ export class TelegramBotController {
         data: { bytes },
       });
     }
+    await this.progressReporter.finish(chatId, extra?.threadId);
     if (textOk && docOk) {
       console.log(
         `[telegram-bot] reply sent to chat ${chatId}${filePath ? " (with document)" : ""}`,

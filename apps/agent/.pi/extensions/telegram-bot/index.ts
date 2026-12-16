@@ -208,6 +208,12 @@ const realBotFactory: TelegramBotFactory = (token) => {
               }
             : {}),
         }),
+      editMessageText: (chatId, messageId, text, extra) =>
+        bot.api.editMessageText(chatId, messageId, text, {
+          ...(extra?.parseMode ? { parse_mode: extra.parseMode } : {}),
+          ...(extra?.messageThreadId ? { message_thread_id: extra.messageThreadId } : {}),
+        }),
+      deleteMessage: (chatId, messageId) => bot.api.deleteMessage(chatId, messageId),
       sendDocument: (chatId, filePath, extra) =>
         bot.api.sendDocument(chatId, new InputFile(filePath), {
           ...(extra?.caption ? { caption: extra.caption } : {}),
@@ -271,6 +277,7 @@ function grishaAgent(): GrishaAgent {
       hasImage: input.hasImage,
       hasVoice: input.hasVoice,
       chatType: input.chatType,
+      onProgress: input.onProgress,
     });
   };
 }
@@ -399,6 +406,43 @@ function getController(): TelegramBotController {
           } finally {
             store.close();
           }
+        },
+        queueHandler: async (args, ctx) => {
+          if (!pool) return "Гриша временно недоступен.";
+          const [sub, ...rest] = args.trim().split(/\s+/).filter(Boolean);
+          const snapshot = pool.getQueueSnapshot(ctx.sessionKey);
+          if (!sub || sub === "list") {
+            const lines: string[] = [];
+            if (snapshot.running) {
+              lines.push(`Сейчас выполняется: ${snapshot.running.preview}`);
+            }
+            if (snapshot.pending.length === 0) {
+              lines.push("Очередь пуста.");
+            } else {
+              lines.push("Очередь:");
+              for (const item of snapshot.pending) {
+                lines.push(`${item.index}. ${item.preview}`);
+              }
+              lines.push("Управление: /queue move <from> <to>, /queue cancel <n>");
+            }
+            return lines.join("\n");
+          }
+          if (sub === "move") {
+            const from = Number(rest[0]);
+            const to = Number(rest[1]);
+            if (!Number.isInteger(from) || !Number.isInteger(to)) {
+              return "Формат: /queue move <from> <to>";
+            }
+            const ok = pool.moveQueued(ctx.sessionKey, from, to);
+            return ok ? `Перемещено: ${from} → ${to}.` : "Неверный индекс очереди.";
+          }
+          if (sub === "cancel") {
+            const index = Number(rest[0]);
+            if (!Number.isInteger(index)) return "Формат: /queue cancel <n>";
+            const ok = pool.cancelQueued(ctx.sessionKey, index);
+            return ok ? `Отменён элемент очереди ${index}.` : "Неверный индекс очереди.";
+          }
+          return "Формат: /queue [list|move <from> <to>|cancel <n>]";
         },
         approvalHandler: (action, id, actorId) =>
           applyApprovalDecision(action, id, actorId).message,

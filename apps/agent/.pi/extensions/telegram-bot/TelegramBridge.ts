@@ -119,6 +119,8 @@ export interface ProcessMediaResult {
 export interface GrishaAgent {
   (input: {
     message: string;
+    /** Streaming/progress callback for the current turn. */
+    onProgress?: (text: string) => void;
     userId: number;
     platform: "telegram";
     sessionKey: string;
@@ -424,6 +426,17 @@ export class TelegramBridge {
       cancelHandler?: (sessionKey: string, userId: number, chatId: string) => string | Promise<string>;
       /** `/usage` — provider usage summary. */
       usageHandler?: (userId: string) => string | Promise<string>;
+      /** `/queue [list|move <from> <to>|cancel <n>]` — per-session queue control. */
+      queueHandler?: (
+        args: string,
+        ctx: { sessionKey: string; userId: number; chatId: string },
+      ) => string | Promise<string>;
+      /** Progress update sink (throttled/edited by the controller). */
+      progressHandler?: (input: {
+        chatId: number;
+        threadId?: string;
+        text: string;
+      }) => void;
       /** Fired right before the agent is asked to reply (chat action signal). */
       beforeAgent?: (chatId: number) => void;
       /** S2: тихий детект явных напоминаний (без LLM). Не пишет в чат. */
@@ -557,7 +570,23 @@ export class TelegramBridge {
     this.agent = async (input) => {
       this.options?.onMetric?.("telegram_agent_invocations");
       this.agentInvocationCount++;
-      return rawAgent(input);
+      const progressHandler = this.options?.progressHandler;
+      const forwarded: typeof input =
+        progressHandler && input.chatId
+          ? {
+              ...input,
+              onProgress:
+                input.onProgress ??
+                ((text) => {
+                  progressHandler({
+                    chatId: Number(input.chatId),
+                    threadId: input.threadId,
+                    text,
+                  });
+                }),
+            }
+          : input;
+      return rawAgent(forwarded);
     };
   }
 
@@ -903,6 +932,23 @@ export class TelegramBridge {
     if (text === "/usage" || text.startsWith("/usage ")) {
       const handler = this.options?.usageHandler;
       const reply = handler ? await handler(String(userId)) : "Статистика недоступна.";
+      await send(chatId, reply);
+      return { handled: true };
+    }
+    if (text === "/queue" || text.startsWith("/queue ")) {
+      const sessionKey = buildTelegramSessionKey({
+        userId,
+        chatId,
+        threadId: msg.threadId,
+      });
+      const handler = this.options?.queueHandler;
+      const reply = handler
+        ? await handler(text.slice("/queue".length).trim(), {
+            sessionKey,
+            userId,
+            chatId: String(chatId),
+          })
+        : "Очередь недоступна.";
       await send(chatId, reply);
       return { handled: true };
     }

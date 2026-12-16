@@ -23,6 +23,7 @@ Invariants:
 - `EventSink` commits events, turn projection, outbox rows and command receipt in one SQLite transaction.
 - `EffectWorker` runs effects after commit with exponential backoff and per-aggregate ordering; one aggregate never runs two effects concurrently. It supports `start()`/`stop()` background drain, lease heartbeat, reclaim of expired leases and dead-letter after `maxAttempts`.
 - `steer_turn` appends a durable `turn.steered` event for an active turn.
+- Telegram pool queue: one running turn per session, pending turns listed/reorderable/cancellable via `/queue`; progress events (`⏳`, `🛠`, `✅`) flow through throttled `TelegramProgressReporter`.
 - `enqueueEffect(kind, aggregateId, payload, idempotencyKey?)` enqueues standalone effects; cron runs through `cron.tick` effects handled by a durable worker (`GRIHA_ORCHESTRATION=1`).
 - On startup/recovery `EffectWorker.recover()` retires interrupted `running` effects and fails their unfinished turns with `errorCode=interrupted` (no blind replay of provider prompts).
 - Telegram pool integration: when the flag is on, `runPrompt` enqueues/starts the turn, marks the inline `provider.prompt` effect done, and finalizes/timeouts durably. Fail-safe: orchestration errors never break the reply.
@@ -100,7 +101,7 @@ Before restart on `/update` (CLI and `system_update` tool inject `defaultUpdateS
   - `POST /mcp` JSON-RPC (`initialize`, `tools/list`, `tools/call` for status/turns/proposals/approve-proposal) with scope enforcement.
   - OAuth metadata: `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`; `POST /api/auth/oauth/token` exchanges a pairing code for a bearer token.
   - Owner panel: `GET /panel` (static UI; token kept in memory, calls scoped `/api` endpoints).
-- Telegram: `/cancel` closes the active session turn; `/usage` reports provider usage; `/update` uses the pre-update snapshot + startup trial/rollback.
+- Telegram: `/cancel` closes the active session turn; `/usage` reports provider usage; `/queue [list|move <from> <to>|cancel <n>]` manages per-session queued turns; progress messages are throttled/edited and deleted on final reply; `/update` uses the pre-update snapshot + startup trial/rollback.
 - Default control provider reads real `orchestration.sqlite`, `approvals.sqlite`, proposals and backups (read-only).
 
 - Existing key-protected `/admin/*` + new `/api/*`:

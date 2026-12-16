@@ -137,6 +137,8 @@ export type TelegramSessionFactory = (
 export interface TelegramSessionMeta {
   chatId?: string;
   threadId?: string;
+  /** Streaming/progress callback for the Telegram UI (throttled by caller). */
+  onProgress?: (text: string) => void;
   /** P4: update_id входящего сообщения (для correlation id). */
   updateId?: number;
   /** R-GR-3: контекст правил чата, передаётся в prompt на КАЖДЫЙ ход. */
@@ -166,9 +168,28 @@ export const DEFAULT_PROMPT_TIMEOUT_MS = 300_000;
 export const PROMPT_TIMEOUT_MESSAGE =
   "Гриша слишком долго отвечал. Попробуйте отправить сообщение ещё раз.";
 
+function previewText(message: string): string {
+  const compact = message.replace(/\s+/g, " ").trim();
+  return compact.length > 60 ? `${compact.slice(0, 57)}…` : compact;
+}
+
+interface QueuedTurn {
+  id: string;
+  message: string;
+  status: "queued" | "running";
+  run: () => Promise<TelegramReply>;
+  resolve: (value: TelegramReply) => void;
+  reject: (reason: unknown) => void;
+  promise: Promise<TelegramReply>;
+}
+
 interface SessionEntry {
   sessionPromise: Promise<AgentSession>;
-  queue: Promise<TelegramReply>;
+  pending: QueuedTurn[];
+  running: QueuedTurn | null;
+  idleResolvers: Array<{ resolve: () => void; reject: (reason: unknown) => void }>;
+  /** First rejected turn (e.g. session factory failure) surfaced to reset(). */
+  idleError?: unknown;
 }
 
 /** Agent reply: text plus an optional generated file and inline keyboard. */
@@ -193,6 +214,7 @@ export class TelegramSessionPool {
   private readonly promptTimeoutMs: number;
   /** P4: fallback-последовательность correlation id (когда нет update_id). */
   private turnCounter = 0;
+  private queueSeq = 0;
   private orchestrationRecovered = false;
 
   constructor(options: TelegramSessionPoolOptions = {}) {
@@ -248,7 +270,9 @@ export class TelegramSessionPool {
     if (!entry) {
       entry = {
         sessionPromise: this.sessionFactory(sessionKey, userId, meta),
-        queue: Promise.resolve({ text: "" }),
+        pending: [],
+        running: null,
+        idleResolvers: [],
       };
       this.sessions.set(sessionKey, entry);
     }
@@ -270,6 +294,11 @@ export class TelegramSessionPool {
     const entry = this.sessions.get(sessionKey);
     if (!entry) return false;
     this.sessions.delete(sessionKey);
+    // Pending turns are accepted work; settle them explicitly so callers
+    // (and /cancel) never hang.
+    for (const pending of entry.pending.splice(0)) {
+      pending.resolve({ text: "Ход отменён." });
+    }
     const session = await entry.sessionPromise.catch(() => null);
     if (!session) return false;
     clearSessionTrust(session.sessionId);
@@ -280,6 +309,51 @@ export class TelegramSessionPool {
     } catch {
       // already disposed
     }
+    return true;
+  }
+
+  /** Snapshot of the per-session queue for `/queue` and operators. */
+  getQueueSnapshot(sessionKey: string): {
+    running?: { id: string; preview: string };
+    pending: Array<{ index: number; id: string; preview: string }>;
+  } {
+    const entry = this.sessions.get(sessionKey);
+    if (!entry) return { pending: [] };
+    return {
+      running: entry.running
+        ? { id: entry.running.id, preview: previewText(entry.running.message) }
+        : undefined,
+      pending: entry.pending.map((turn, i) => ({
+        index: i + 1,
+        id: turn.id,
+        preview: previewText(turn.message),
+      })),
+    };
+  }
+
+  /** Reorder a pending turn (1-based indices among queued, not running). */
+  moveQueued(sessionKey: string, fromIndex: number, toIndex: number): boolean {
+    const entry = this.sessions.get(sessionKey);
+    if (!entry) return false;
+    const from = fromIndex - 1;
+    const to = toIndex - 1;
+    if (from < 0 || to < 0 || from >= entry.pending.length || to >= entry.pending.length) {
+      return false;
+    }
+    if (from === to) return true;
+    const [item] = entry.pending.splice(from, 1);
+    entry.pending.splice(to, 0, item);
+    return true;
+  }
+
+  /** Cancel one pending turn by its 1-based queue index. */
+  cancelQueued(sessionKey: string, index: number): boolean {
+    const entry = this.sessions.get(sessionKey);
+    if (!entry) return false;
+    const idx = index - 1;
+    if (idx < 0 || idx >= entry.pending.length) return false;
+    const [item] = entry.pending.splice(idx, 1);
+    item.resolve({ text: "Ход отменён." });
     return true;
   }
 
@@ -304,9 +378,8 @@ export class TelegramSessionPool {
     if (!entry) return;
     // 1) Отцепляем entry от пула до любого await (4: новая session независимо).
     this.sessions.delete(sessionKey);
-    // 2) Terminal state всех принятых операций (2, 7). Chain не отвергается
-    //    в штатном режиме; на случай сбоя factory — не роняем /new.
-    await entry.queue.catch((err: unknown) => {
+    // 2) Terminal state всех принятых операций (2, 7).
+    await this.waitForIdle(entry).catch((err: unknown) => {
       // PROMPT 4: rejection очереди (сбой factory/хода) не теряется.
       logTelegramError({
         operation: "reset",
@@ -339,16 +412,82 @@ export class TelegramSessionPool {
     meta: TelegramSessionMeta = {},
   ): Promise<TelegramReply> {
     const entry = this.getOrCreate(sessionKey, userId, meta);
-    const run = async (): Promise<TelegramReply> => {
-      // PROMPT 7: re-resolve live entry на момент выполнения. Если предыдущий
-      // ход завис и watchdog recycle'нул entry (dispose + удаление из пула),
-      // следующий queued-ход не должен трогать disposed-сессию.
-      const live = this.sessions.get(sessionKey) ?? entry;
-      const session = await live.sessionPromise;
-      return this.runPrompt(sessionKey, session, meta.chatId, String(userId), message, meta.threadId, meta.updateId, meta.rulesContext, meta.hasImage, meta.hasVoice, meta.chatType);
+    let resolveTurn!: (value: TelegramReply) => void;
+    let rejectTurn!: (reason: unknown) => void;
+    const promise = new Promise<TelegramReply>((resolve, reject) => {
+      resolveTurn = resolve;
+      rejectTurn = reject;
+    });
+    const turn: QueuedTurn = {
+      id: `q-${++this.queueSeq}`,
+      message,
+      status: "queued",
+      run: async (): Promise<TelegramReply> => {
+        // PROMPT 7: re-resolve live entry на момент выполнения. Если предыдущий
+        // ход завис и watchdog recycle'нул entry (dispose + удаление из пула),
+        // следующий queued-ход не должен трогать disposed-сессию.
+        const live = this.sessions.get(sessionKey) ?? entry;
+        const session = await live.sessionPromise;
+        return this.runPrompt(
+          sessionKey,
+          session,
+          meta.chatId,
+          String(userId),
+          message,
+          meta.threadId,
+          meta.updateId,
+          meta.rulesContext,
+          meta.hasImage,
+          meta.hasVoice,
+          meta.chatType,
+          meta.onProgress,
+        );
+      },
+      resolve: resolveTurn,
+      reject: rejectTurn,
+      promise,
     };
-    entry.queue = entry.queue.then(run, run);
-    return entry.queue;
+    entry.pending.push(turn);
+    this.pumpQueue(sessionKey, entry);
+    return turn.promise;
+  }
+
+  /** Serialize one pending turn at a time; reordering only affects pending. */
+  private pumpQueue(sessionKey: string, entry: SessionEntry): void {
+    if (entry.running) return;
+    const next = entry.pending.shift();
+    if (!next) {
+      const error = entry.idleError;
+      for (const waiter of entry.idleResolvers.splice(0)) {
+        if (error !== undefined) waiter.reject(error);
+        else waiter.resolve();
+      }
+      return;
+    }
+    entry.running = next;
+    next.status = "running";
+    void (async () => {
+      try {
+        next.resolve(await next.run());
+      } catch (err) {
+        entry.idleError = entry.idleError ?? err;
+        next.reject(err);
+      } finally {
+        entry.running = null;
+        this.pumpQueue(sessionKey, entry);
+      }
+    })();
+  }
+
+  private waitForIdle(entry: SessionEntry): Promise<void> {
+    if (!entry.running && entry.pending.length === 0) {
+      return entry.idleError !== undefined
+        ? Promise.reject(entry.idleError)
+        : Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      entry.idleResolvers.push({ resolve, reject });
+    });
   }
 
   /**
@@ -402,6 +541,7 @@ export class TelegramSessionPool {
     hasImage?: boolean,
     hasVoice?: boolean,
     chatType?: string,
+    onProgress?: (text: string) => void,
   ): Promise<TelegramReply> {
     let settled = false;
     let resolveReply!: (value: TelegramReply) => void;
@@ -605,6 +745,7 @@ export class TelegramSessionPool {
     // Capability-scoped session: standard Telegram capabilities only; tools
     // outside the grant are blocked in the gateway executor.
     setSessionScopes(sessionId, scopesForMode("standard"));
+    onProgress?.("⏳ Обрабатываю запрос…");
 
     logTelegramEvent({ event: "session.prompt.started", ...baseEvent });
 
@@ -634,6 +775,7 @@ export class TelegramSessionPool {
       if (event.type === "tool_execution_start") {
         toolStartedAt.set(event.toolCallId, Date.now());
         toolArgsHash.set(event.toolCallId, hashToolArgs(event.args));
+        onProgress?.(`🛠 ${event.toolName}…`);
         // P0: tool.start — только имена ключей аргументов, не значения.
         emit({
           component: "tool",
@@ -657,6 +799,7 @@ export class TelegramSessionPool {
         toolStartedAt.delete(event.toolCallId);
         toolArgsHash.delete(event.toolCallId);
         const toolDuration = toolStart !== undefined ? Date.now() - toolStart : undefined;
+        onProgress?.(event.isError ? `⚠️ ${event.toolName}` : `✅ ${event.toolName}`);
         logTelegramEvent({
           event: "tool.execution.completed",
           ...baseEvent,
