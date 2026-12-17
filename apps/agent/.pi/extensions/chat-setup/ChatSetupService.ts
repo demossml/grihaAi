@@ -67,6 +67,7 @@ function fromRegistry(rec: TelegramChatRecord): ChatSetupRecord {
 
 export class ChatSetupService {
   private cache: ChatSetupRecord[] | null = null;
+  private cacheMtimeMs: number | null = null;
 
   constructor(
     private readonly filePath: string,
@@ -114,6 +115,15 @@ export class ChatSetupService {
     fs.chmodSync(tmp, 0o600);
     fs.renameSync(tmp, this.filePath);
     this.cache = deduped.map((c) => ({ ...c }));
+    this.cacheMtimeMs = this.fileMtimeMs();
+  }
+
+  private fileMtimeMs(): number {
+    try {
+      return fs.statSync(this.filePath).mtimeMs;
+    } catch {
+      return 0;
+    }
   }
 
   async list(): Promise<ChatSetupRecord[]> {
@@ -122,11 +132,13 @@ export class ChatSetupService {
     return this.cache!.map((c) => ({ ...c }));
   }
 
-  /** D8: force=false — hydrate если пуст; force=true — перечитать диск. */
+  /** D8: force=false — hydrate если пуст/файл изменён; force=true — перечитать диск. */
   loadSync(force = false): void {
     if (this.registry) return;
-    if (force || !this.cache) {
+    const mtime = this.fileMtimeMs();
+    if (force || !this.cache || mtime !== this.cacheMtimeMs) {
       this.cache = this.readStore().chats;
+      this.cacheMtimeMs = mtime;
     }
   }
 

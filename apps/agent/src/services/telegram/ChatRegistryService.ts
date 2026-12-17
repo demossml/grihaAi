@@ -281,6 +281,7 @@ function hashPairingCode(code: string): string {
 export class ChatRegistryService {
   private readonly db: Database.Database;
   private cache = new Map<string, TelegramChatRecord>();
+  private dataVersion: number | null = null;
   private readonly lastSeenThrottle = new Map<string, number>();
   static readonly LAST_SEEN_THROTTLE_MS = 60_000;
 
@@ -297,6 +298,27 @@ export class ChatRegistryService {
   reload(): void {
     const rows = this.db.prepare("SELECT * FROM chats ORDER BY created_at ASC").all() as ChatRow[];
     this.cache = new Map(rows.map((row) => [row.chat_id, rowToRecord(row)]));
+    this.dataVersion = this.currentDataVersion();
+  }
+
+  private currentDataVersion(): number {
+    const row = this.db.prepare("PRAGMA data_version").get() as
+      | { data_version?: number }
+      | undefined;
+    return Number(row?.data_version ?? 0);
+  }
+
+  /**
+   * Mini App API updates visibility/status/preset through another SQLite
+   * connection. Refresh the in-memory chat cache when that connection commits.
+   */
+  private refreshIfExternalChanged(): void {
+    const version = this.currentDataVersion();
+    if (this.dataVersion === null) {
+      this.dataVersion = version;
+      return;
+    }
+    if (version !== this.dataVersion) this.reload();
   }
 
   list(): TelegramChatRecord[] {
@@ -309,6 +331,7 @@ export class ChatRegistryService {
   }
 
   get(chatId: string): TelegramChatRecord | null {
+    this.refreshIfExternalChanged();
     if (!this.cache.has(chatId)) this.reload();
     const rec = this.cache.get(chatId);
     return rec ? { ...rec } : null;

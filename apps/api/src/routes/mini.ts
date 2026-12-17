@@ -203,10 +203,12 @@ export function createMiniRoutes(options: MiniRoutesOptions): Hono {
       const changes = Array.isArray(body.changes)
         ? (body.changes as Array<{ id: string; value?: unknown; reset?: boolean }>)
         : [];
+      const ownerUserId = c.get("miniMe")?.userId;
       const result = await provider.updateChatSettings(c.req.param("chatId"), {
         ...(typeof body.revision === "string" ? { revision: body.revision } : {}),
         changes,
         actor: actorOf(c),
+        ...(ownerUserId ? { ownerUserId } : {}),
       });
       return c.json(result);
     } catch (error) {
@@ -230,7 +232,8 @@ export function createMiniRoutes(options: MiniRoutesOptions): Hono {
     try {
       const body = await readJsonBody(c);
       const presetId = typeof body.presetId === "string" ? body.presetId : "";
-      const result = await provider.previewPreset(c.req.param("chatId"), presetId, actorOf(c));
+      const ownerUserId = c.get("miniMe")?.userId;
+      const result = await provider.previewPreset(c.req.param("chatId"), presetId, actorOf(c), ownerUserId);
       return c.json({ ok: true, ...result });
     } catch (error) {
       return errorResponse(c, error);
@@ -241,10 +244,12 @@ export function createMiniRoutes(options: MiniRoutesOptions): Hono {
     try {
       const body = await readJsonBody(c);
       const presetId = typeof body.presetId === "string" ? body.presetId : "";
+      const ownerUserId = c.get("miniMe")?.userId;
       const result = await provider.applyPreset(c.req.param("chatId"), {
         presetId,
         ...(typeof body.revision === "string" ? { revision: body.revision } : {}),
         actor: actorOf(c),
+        ...(ownerUserId ? { ownerUserId } : {}),
       });
       return c.json(result);
     } catch (error) {

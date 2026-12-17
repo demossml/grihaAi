@@ -109,6 +109,7 @@ export interface RuleListFilter {
 export class UserRulesService {
   private db: Database.Database | null = null;
   private cache = new Map<string, UserRule[]>();
+  private dataVersion: number | null = null;
 
   constructor(private readonly dbPath: string) {}
 
@@ -157,6 +158,7 @@ export class UserRulesService {
     if (this.db) {
       this.db.close();
       this.db = null;
+      this.dataVersion = null;
     }
   }
 
@@ -179,9 +181,34 @@ export class UserRulesService {
       map.set(key, list);
     }
     this.cache = map;
+    this.dataVersion = this.currentDataVersion();
+  }
+
+  private currentDataVersion(): number {
+    const row = this.requireDb().prepare("PRAGMA data_version").get() as
+      | { data_version?: number }
+      | undefined;
+    return Number(row?.data_version ?? 0);
+  }
+
+  /**
+   * The Mini App API writes rules through a separate SQLite connection.
+   * `PRAGMA data_version` changes when another connection commits, so cached
+   * hard/soft rules are refreshed without restarting the bot.
+   */
+  private refreshIfExternalChanged(): void {
+    const version = this.currentDataVersion();
+    if (this.dataVersion === null) {
+      this.dataVersion = version;
+      return;
+    }
+    if (version !== this.dataVersion) {
+      this.rebuildCache();
+    }
   }
 
   private rulesFor(chatId?: string): UserRule[] {
+    this.refreshIfExternalChanged();
     const global = this.cache.get(GLOBAL_KEY) ?? [];
     const chat = chatId ? (this.cache.get(chatId) ?? []) : [];
     return [...global, ...chat];

@@ -140,6 +140,22 @@ function writeConfig(): void {
   const proposals = path.join(dir, "skill-proposals");
   fs.mkdirSync(proposals, { recursive: true });
   fs.writeFileSync(path.join(proposals, "p1.json"), JSON.stringify({ id: "p1", title: "Улучшить отчёты", status: "pending", createdAt: "2026-12-17T10:00:00Z", summary: "Формат отчёта" }));
+
+  // Keep event timestamps inside the 24h/7d insights windows regardless of when tests run.
+  const recent = new Date(Date.now() - 60_000).toISOString();
+  for (const [file, statements] of [
+    ["group-memory.sqlite", ["UPDATE group_memory_items SET created_at=?, updated_at=?"]],
+    ["moderation.sqlite", ["UPDATE moderation_decisions SET created_at=?"]],
+    ["handoffs.sqlite", ["UPDATE handoffs SET created_at=?, updated_at=?"]],
+    ["approvals.sqlite", ["UPDATE approval_requests SET created_at=?"]],
+  ] as const) {
+    const db = new Database(path.join(dir, file));
+    for (const sql of statements) {
+      const placeholders = (sql.match(/\?/g) ?? []).length;
+      db.prepare(sql).run(...Array.from({ length: placeholders }, () => recent));
+    }
+    db.close();
+  }
 }
 
 before(() => {
@@ -185,7 +201,7 @@ describe("Mini App auth", () => {
     params.set("signature", "third-party-signature");
     params.set("user", JSON.stringify({ id: Number(OWNER_ID), first_name: "Owner" }));
     const check = [...params.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([k, v]) => `${k}=${v}`)
       .join("\n");
     const secret = createHmac("sha256", "WebAppData").update(BOT_TOKEN).digest();
@@ -262,6 +278,64 @@ describe("Mini App chats, settings and simulator", () => {
       body: JSON.stringify({ revision: ((await reset.json()) as { detail: { revision: string } }).detail.revision, changes: [{ id: "moderationMode", value: "auto" }] }),
     });
     assert.equal(auto.status, 409);
+  });
+
+  it("restores preset baseline on reset and binds only-owner mode to the real owner id", async () => {
+    const first = await authed("/api/mini/chats/-1001");
+    const detail = (await first.json()) as { detail: { revision: string } };
+    const override = await authed("/api/mini/chats/-1001/settings", {
+      method: "PATCH",
+      body: JSON.stringify({ revision: detail.detail.revision, changes: [{ id: "require_mention", value: false }] }),
+    });
+    assert.equal(override.status, 200);
+    const overridden = (await override.json()) as { detail: { revision: string } };
+    const reset = await authed("/api/mini/chats/-1001/settings", {
+      method: "PATCH",
+      body: JSON.stringify({ revision: overridden.detail.revision, changes: [{ id: "require_mention", reset: true }] }),
+    });
+    assert.equal(reset.status, 200);
+    const afterReset = (await reset.json()) as { detail: { revision: string; settings: Array<{ id: string; value: unknown; source: string }> } };
+    const requireMention = afterReset.detail.settings.find((s) => s.id === "require_mention");
+    assert.equal(requireMention?.value, true);
+    assert.equal(requireMention?.source, "preset");
+    const db = new Database(path.join(dir, "telegram.sqlite"), { readonly: true });
+    try {
+      const row = db.prepare(`SELECT rule_value, source FROM user_rules WHERE chat_id = ? AND rule_key = 'require_mention'`).get("-1001") as { rule_value: string; source: string } | undefined;
+      assert.equal(row?.rule_value, "true");
+      assert.equal(row?.source, "preset:secretary");
+    } finally {
+      db.close();
+    }
+
+    const onlyOwner = await authed("/api/mini/chats/-1001/settings", {
+      method: "PATCH",
+      body: JSON.stringify({ revision: afterReset.detail.revision, changes: [{ id: "only_my_messages", value: true }] }),
+    });
+    assert.equal(onlyOwner.status, 200);
+    const db2 = new Database(path.join(dir, "telegram.sqlite"), { readonly: true });
+    try {
+      const row = db2.prepare(`SELECT rule_value FROM user_rules WHERE chat_id = ? AND rule_key = 'only_my_messages_user_id'`).get("-1001") as { rule_value: string } | undefined;
+      assert.equal(row?.rule_value, JSON.stringify(OWNER_ID));
+    } finally {
+      db2.close();
+    }
+  });
+
+  it("applies only_me with the raw Telegram owner id", async () => {
+    const first = await authed("/api/mini/chats/-1003");
+    const detail = (await first.json()) as { detail: { revision: string } };
+    const applied = await authed("/api/mini/chats/-1003/preset", {
+      method: "POST",
+      body: JSON.stringify({ presetId: "only_me", revision: detail.detail.revision }),
+    });
+    assert.equal(applied.status, 200);
+    const db = new Database(path.join(dir, "telegram.sqlite"), { readonly: true });
+    try {
+      const row = db.prepare(`SELECT rule_value FROM user_rules WHERE chat_id = ? AND rule_key = 'only_my_messages_user_id'`).get("-1003") as { rule_value: string } | undefined;
+      assert.equal(row?.rule_value, JSON.stringify(OWNER_ID));
+    } finally {
+      db.close();
+    }
   });
 
   it("simulates mention rule and blocks shared_group without rights", async () => {
@@ -363,6 +437,19 @@ describe("Mini App assistant, inbox, memory and diagnostics", () => {
     assert.equal(stale.status, 409);
   });
 
+  it("does not partially update style when an extended enum is invalid", async () => {
+    const first = await authed("/api/mini/assistant");
+    const current = (await first.json()) as { assistant: { revision: string; settings: { style: { tone: string } } } };
+    const bad = await authed("/api/mini/assistant", {
+      method: "PATCH",
+      body: JSON.stringify({ revision: current.assistant.revision, patch: { style: { tone: "business" }, memoryDefault: "invalid" } }),
+    });
+    assert.equal(bad.status, 400);
+    const after = await authed("/api/mini/assistant");
+    const body = (await after.json()) as { assistant: { settings: { style: { tone: string } } } };
+    assert.equal(body.assistant.settings.style.tone, current.assistant.settings.style.tone);
+  });
+
   it("lists and decides approvals, moderation, learning and handoffs", async () => {
     const inboxRes = await authed("/api/mini/inbox");
     assert.equal(inboxRes.status, 200);
@@ -444,5 +531,61 @@ describe("Mini App assistant, inbox, memory and diagnostics", () => {
     assert.match(html.headers.get("content-type") ?? "", /text\/html/);
     const css = await app.request("/mini/styles.css");
     assert.equal(css.status, 200);
+  });
+});
+
+describe("legacy rules storage fallback", () => {
+  it("reads user_rules from rules.sqlite when telegram.sqlite exists without the table", async () => {
+    const previousHome = process.env.GRISH_AI_HOME;
+    const legacyHome = fs.mkdtempSync(path.join(os.tmpdir(), "griha-mini-legacy-"));
+    try {
+      process.env.GRISH_AI_HOME = legacyHome;
+      const legacyDir = path.join(legacyHome, ".grish-ai");
+      fs.mkdirSync(legacyDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(legacyDir, "config.json"),
+        JSON.stringify({
+          version: 1,
+          provider: "deepseek",
+          model: "deepseek-chat",
+          apiKey: "sk-test-secret",
+          ownerUserId: OWNER_ID,
+          aclMode: "closed",
+          telegram: { botToken: BOT_TOKEN },
+        }),
+      );
+      const tgDb = new Database(path.join(legacyDir, "telegram.sqlite"));
+      tgDb.exec(`CREATE TABLE chats (chat_id TEXT PRIMARY KEY, chat_type TEXT, chat_title TEXT, status TEXT, visibility_mode TEXT, preset_id TEXT, capabilities_json TEXT, created_at TEXT, updated_at TEXT);`);
+      tgDb.prepare(`INSERT INTO chats VALUES (?,?,?,?,?,?,?,?,?)`).run("-2001", "supergroup", "Legacy rules chat", "active", "mentions_only", "secretary", JSON.stringify({ botIsAdmin: true, botCanReadAll: true }), "2026-12-17T10:00:00Z", "2026-12-17T10:00:00Z");
+      tgDb.close();
+      const rulesDb = new Database(path.join(legacyDir, "rules.sqlite"));
+      rulesDb.exec(`CREATE TABLE user_rules (id TEXT PRIMARY KEY, scope TEXT NOT NULL, chat_id TEXT, owner_user_id TEXT, text TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'soft', rule_class TEXT, rule_key TEXT, rule_value TEXT, source TEXT, created_by TEXT, priority INTEGER NOT NULL DEFAULT 100, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);`);
+      rulesDb.prepare(`INSERT INTO user_rules (id, scope, chat_id, text, kind, rule_class, rule_key, rule_value, source, created_by, priority, enabled, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run("legacy-1", "chat", "-2001", "require_mention = true", "hard", "restriction", "require_mention", "true", "preset:secretary", "owner", 100, 1, "2026-12-17T10:00:00Z", "2026-12-17T10:00:00Z");
+      rulesDb.close();
+
+      const legacyApp = createApp({
+        apiKey: KEY,
+        miniApp: { auth: { botToken: BOT_TOKEN, ownerUserId: OWNER_ID } },
+      });
+      const authRes = await legacyApp.request("/api/mini/auth/telegram", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ initData: initDataFor(OWNER_ID) }),
+      });
+      assert.equal(authRes.status, 200);
+      const token = ((await authRes.json()) as { token: string }).token;
+      const detailRes = await legacyApp.request("/api/mini/chats/-2001", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(detailRes.status, 200);
+      const detail = (await detailRes.json()) as { detail: { settings: Array<{ id: string; value: unknown; source: string }> } };
+      const requireMention = detail.detail.settings.find((s) => s.id === "require_mention");
+      assert.equal(requireMention?.value, true);
+      assert.equal(requireMention?.source, "preset");
+    } finally {
+      if (previousHome === undefined) delete process.env.GRISH_AI_HOME;
+      else process.env.GRISH_AI_HOME = previousHome;
+      fs.rmSync(legacyHome, { recursive: true, force: true });
+    }
   });
 });

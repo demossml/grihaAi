@@ -92,7 +92,7 @@ export function validateTelegramInitData(
     if (key === "hash") continue;
     entries.push([key, value]);
   }
-  entries.sort(([a], [b]) => a.localeCompare(b));
+  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const dataCheckString = entries.map(([k, v]) => `${k}=${v}`).join("\n");
   const secretKey = createHmac("sha256", "WebAppData").update(options.botToken).digest();
   const expected = createHmac("sha256", secretKey).update(dataCheckString).digest("hex");
@@ -176,7 +176,7 @@ export function buildSignedInitData(input: {
   params.set("auth_date", String(input.authDate ?? Math.floor(Date.now() / 1000)));
   params.set("query_id", "AAHdF6IQAAAAAN0XohDhrOrc");
   params.set("user", JSON.stringify(input.user));
-  const entries = [...params.entries()].sort(([a], [b]) => a.localeCompare(b));
+  const entries = [...params.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const dataCheckString = entries.map(([k, v]) => `${k}=${v}`).join("\n");
   const secretKey = createHmac("sha256", "WebAppData").update(input.botToken).digest();
   const hash = createHmac("sha256", secretKey).update(dataCheckString).digest("hex");

@@ -253,15 +253,15 @@ export interface MiniAppProvider {
   getChat(chatId: string): Promise<MiniChatDetail>;
   updateChatSettings(
     chatId: string,
-    input: { revision?: string; changes: Array<{ id: string; value?: unknown; reset?: boolean }>; actor?: string },
+    input: { revision?: string; changes: Array<{ id: string; value?: unknown; reset?: boolean }>; actor?: string; ownerUserId?: string },
   ): Promise<{ ok: true; changed: string[]; undoToken: string; detail: MiniChatDetail }>;
   undo(token: string, actor?: string): Promise<{ ok: true; chatId: string; detail: MiniChatDetail }>;
-  previewPreset(chatId: string, presetId: string, actor?: string): Promise<{
+  previewPreset(chatId: string, presetId: string, actor?: string, ownerUserId?: string): Promise<{
     preset: { id: PresetId; title: string; description: string };
     changes: Array<{ id: string; label: string; from: boolean | string; to: boolean | string }>;
     replacesOverrides: number;
   }>;
-  applyPreset(chatId: string, input: { presetId: string; revision?: string; actor?: string }): Promise<{ ok: true; detail: MiniChatDetail }>;
+  applyPreset(chatId: string, input: { presetId: string; revision?: string; actor?: string; ownerUserId?: string }): Promise<{ ok: true; detail: MiniChatDetail }>;
   simulate(chatId: string, input: SimulationInput): Promise<SimulationResult>;
   addCustomRule(chatId: string, input: { text: string; kind?: string }, actor?: string): Promise<MiniCustomRule>;
   updateCustomRule(chatId: string, id: string, input: { text?: string; enabled?: boolean; kind?: string }, actor?: string): Promise<MiniCustomRule>;
@@ -502,9 +502,11 @@ function rulesDbPath(): string {
     } finally {
       db?.close();
     }
-    return tg;
   }
+  // V2 telegram.sqlite without user_rules must not shadow a legacy rules.sqlite.
   if (fs.existsSync(legacy)) return legacy;
+  if (fs.existsSync(tg)) return tg;
+  // Fresh install without V2: match the agent's legacy path.
   return legacy;
 }
 
@@ -1084,6 +1086,40 @@ export function createDefaultMiniProvider(deps: DefaultMiniProviderDeps): MiniAp
     }
   }
 
+  function insertStructuredRules(
+    chatId: string,
+    rules: Array<{ key: string; value: string | boolean; kind: "hard" | "soft" }>,
+    source: string,
+    actor: string,
+  ): void {
+    if (rules.length === 0) return;
+    const db = ensureRulesDb();
+    try {
+      const ts = nowIso(now);
+      const insert = db.prepare(
+        `INSERT INTO user_rules (id, scope, chat_id, owner_user_id, text, kind, rule_class, rule_key, rule_value, source, created_by, priority, enabled, created_at, updated_at)
+         VALUES (?, 'chat', ?, NULL, ?, ?, ?, ?, ?, ?, ?, 100, 1, ?, ?)`,
+      );
+      for (const rule of rules) {
+        insert.run(
+          randomUUID(),
+          chatId,
+          `${rule.key} = ${String(rule.value)}`,
+          rule.kind,
+          rule.kind === "hard" ? "restriction" : "preference",
+          rule.key,
+          JSON.stringify(rule.value),
+          source,
+          actor,
+          ts,
+          ts,
+        );
+      }
+    } finally {
+      db.close();
+    }
+  }
+
   function upsertStructuredRule(chatId: string, key: string, value: string | boolean, actor: string): void {
     const db = ensureRulesDb();
     try {
@@ -1169,9 +1205,17 @@ export function createDefaultMiniProvider(deps: DefaultMiniProviderDeps): MiniAp
             writeModerationMode(chatId, undefined);
             undoFns.push(() => writeModerationMode(chatId, beforeMode.explicit ? beforeMode.mode : undefined));
           } else if (RULE_SETTING_IDS.has(id)) {
-            const oldRows = readRawRuleRows(chatId, id);
-            restoreStructuredRows(chatId, id, []);
-            undoFns.push(() => restoreStructuredRows(chatId, id, oldRows));
+            const ownerId = input.ownerUserId ?? actor;
+            const keys = id === "only_my_messages" ? [id, "only_my_messages_user_id"] : [id];
+            const previousRows = keys.map((key) => ({ key, rows: readRawRuleRows(chatId, key) }));
+            for (const key of keys) restoreStructuredRows(chatId, key, []);
+            if (chat.presetId) {
+              const presetRows = presetRulesWithActor(chat.presetId, ownerId).filter((rule) => keys.includes(rule.key));
+              insertStructuredRules(chatId, presetRows, `preset:${chat.presetId}`, actor);
+            }
+            undoFns.push(() => {
+              for (const entry of previousRows) restoreStructuredRows(chatId, entry.key, entry.rows);
+            });
           } else {
             throw new MiniAppError(400, "unknown_setting");
           }
@@ -1203,9 +1247,21 @@ export function createDefaultMiniProvider(deps: DefaultMiniProviderDeps): MiniAp
           undoFns.push(() => writeModerationMode(chatId, beforeMode.explicit ? beforeMode.mode : undefined));
         } else if (RULE_SETTING_IDS.has(id)) {
           const value = validatedSetting(id, change.value);
-          const oldRows = readRawRuleRows(chatId, id);
-          upsertStructuredRule(chatId, id, value, actor);
-          undoFns.push(() => restoreStructuredRows(chatId, id, oldRows));
+          if (id === "only_my_messages" && value === true) {
+            const ownerId = input.ownerUserId ?? actor;
+            const oldRows = readRawRuleRows(chatId, id);
+            const oldUserIdRows = readRawRuleRows(chatId, "only_my_messages_user_id");
+            upsertStructuredRule(chatId, id, true, actor);
+            upsertStructuredRule(chatId, "only_my_messages_user_id", ownerId, actor);
+            undoFns.push(() => {
+              restoreStructuredRows(chatId, "only_my_messages_user_id", oldUserIdRows);
+              restoreStructuredRows(chatId, id, oldRows);
+            });
+          } else {
+            const oldRows = readRawRuleRows(chatId, id);
+            upsertStructuredRule(chatId, id, value, actor);
+            undoFns.push(() => restoreStructuredRows(chatId, id, oldRows));
+          }
         } else {
           throw new MiniAppError(400, "unknown_setting");
         }
@@ -1255,11 +1311,11 @@ export function createDefaultMiniProvider(deps: DefaultMiniProviderDeps): MiniAp
       return { ok: true, chatId: entry.chatId, detail: chatDetail(entry.chatId) };
     },
 
-    async previewPreset(chatId, presetId, actor = "owner") {
+    async previewPreset(chatId, presetId, actor = "owner", ownerUserId) {
       if (!isPresetId(presetId)) throw new MiniAppError(400, "preset_invalid");
       const detail = chatDetail(chatId);
       const chat = readChat(chatId)!;
-      const changes = diffPreset(chat, detail.settings, presetId, actor);
+      const changes = diffPreset(chat, detail.settings, presetId, ownerUserId ?? actor);
       const replacesOverrides = detail.settings.filter((s) => RULE_SETTING_IDS.has(s.id) && s.overridden).length;
       return {
         preset: { id: presetId, title: PRESETS[presetId].title, description: PRESETS[presetId].description },
@@ -1270,6 +1326,7 @@ export function createDefaultMiniProvider(deps: DefaultMiniProviderDeps): MiniAp
 
     async applyPreset(chatId, input) {
       const actor = input.actor ?? "owner";
+      const ownerId = input.ownerUserId ?? actor;
       if (!isPresetId(input.presetId)) throw new MiniAppError(400, "preset_invalid");
       const before = chatDetail(chatId);
       if (input.revision && input.revision !== before.revision) {
@@ -1278,7 +1335,7 @@ export function createDefaultMiniProvider(deps: DefaultMiniProviderDeps): MiniAp
       const chat = readChat(chatId);
       if (!chat) throw new MiniAppError(404, "chat_not_found");
       const preset = PRESETS[input.presetId];
-      const rules = presetRulesWithActor(input.presetId, actor);
+      const rules = presetRulesWithActor(input.presetId, ownerId);
       const db = ensureRulesDb();
       try {
         const placeholders = MANAGED_RULE_KEYS.map(() => "?").join(",");
@@ -1286,29 +1343,10 @@ export function createDefaultMiniProvider(deps: DefaultMiniProviderDeps): MiniAp
           `DELETE FROM user_rules WHERE scope = 'chat' AND chat_id = ?
            AND rule_key IN (${placeholders})`,
         ).run(chatId, ...MANAGED_RULE_KEYS);
-        const ts = nowIso(now);
-        const insert = db.prepare(
-          `INSERT INTO user_rules (id, scope, chat_id, owner_user_id, text, kind, rule_class, rule_key, rule_value, source, created_by, priority, enabled, created_at, updated_at)
-           VALUES (?, 'chat', ?, NULL, ?, ?, ?, ?, ?, ?, ?, 100, 1, ?, ?)`,
-        );
-        for (const rule of rules) {
-          insert.run(
-            randomUUID(),
-            chatId,
-            `${rule.key} = ${String(rule.value)}`,
-            rule.kind,
-            rule.kind === "hard" ? "restriction" : "preference",
-            rule.key,
-            JSON.stringify(rule.value),
-            `preset:${input.presetId}`,
-            actor,
-            ts,
-            ts,
-          );
-        }
       } finally {
         db.close();
       }
+      insertStructuredRules(chatId, rules, `preset:${input.presetId}`, actor);
       const nextStatus = chat.status === "pending" ? "active" : chat.status;
       updateChatRecord(chat, {
         preset_id: input.presetId,
@@ -1555,18 +1593,29 @@ export function createDefaultMiniProvider(deps: DefaultMiniProviderDeps): MiniAp
     },
 
     async getInsights(chatId, period = "24h") {
+      const periodMs = period === "30d" ? 30 * 86_400_000 : period === "7d" ? 7 * 86_400_000 : 86_400_000;
+      const cutoff = now().getTime() - periodMs;
+      const within = (iso?: string): boolean => {
+        if (!iso) return false;
+        const t = Date.parse(iso);
+        return Number.isFinite(t) && t >= cutoff;
+      };
       const chats = readChats();
       const selected = chatId ? chats.filter((c) => c.chatId === chatId) : chats;
-      const memory = readMemoryItems(chatId);
-      const moderation = readModerationDecisions().filter((m) => !chatId || m.chatId === chatId);
-      const handoffs = readHandoffs().filter((h) => !chatId || h.chatId === chatId);
-      const approvals = readApprovals().filter((a) => !chatId || a.chatId === chatId);
+      const allMemory = readMemoryItems().filter((item) => within(item.updatedAt));
+      const allModeration = readModerationDecisions().filter((item) => within(item.createdAt));
+      const allHandoffs = readHandoffs().filter((item) => within(item.createdAt));
+      const allApprovals = readApprovals().filter((item) => within(item.createdAt));
+      const memory = chatId ? allMemory.filter((item) => item.chatId === chatId) : allMemory;
+      const moderation = chatId ? allModeration.filter((item) => item.chatId === chatId) : allModeration;
+      const handoffs = chatId ? allHandoffs.filter((item) => item.chatId === chatId) : allHandoffs;
+      const approvals = chatId ? allApprovals.filter((item) => item.chatId === chatId) : allApprovals;
       const byChat = selected.map((chat) => ({
         chatId: chat.chatId,
         title: chat.title,
-        memory: readMemoryItems(chat.chatId).length,
-        moderation: readModerationDecisions().filter((m) => m.chatId === chat.chatId).length,
-        handoffs: readHandoffs().filter((h) => h.chatId === chat.chatId).length,
+        memory: allMemory.filter((item) => item.chatId === chat.chatId).length,
+        moderation: allModeration.filter((item) => item.chatId === chat.chatId).length,
+        handoffs: allHandoffs.filter((item) => item.chatId === chat.chatId).length,
       }));
       return {
         period,
@@ -1604,6 +1653,14 @@ export function createDefaultMiniProvider(deps: DefaultMiniProviderDeps): MiniAp
         throw new MiniAppError(409, "revision_conflict", { currentRevision: before.revision });
       }
       const patch = (input.patch && typeof input.patch === "object" ? input.patch : input) as Record<string, unknown>;
+      // Validate extended enums before writing config.json, otherwise a mixed
+      // request could persist style/provider changes and then fail validation.
+      if (patch.memoryDefault !== undefined && !["off", "decisions_only", "full"].includes(String(patch.memoryDefault))) {
+        throw new MiniAppError(400, "memoryDefault_invalid");
+      }
+      if (patch.approvalsThreshold !== undefined && !["medium", "high", "critical"].includes(String(patch.approvalsThreshold))) {
+        throw new MiniAppError(400, "approvalsThreshold_invalid");
+      }
       const existingPatch: Record<string, unknown> = {};
       const stylePatch: Record<string, string> = {};
       if (patch.style && typeof patch.style === "object") {

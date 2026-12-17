@@ -357,6 +357,8 @@ function initDataAvailable(): string {
 
 async function bootAuth(): Promise<void> {
   applyTheme();
+  tg?.ready?.();
+  tg?.expand?.();
   state.loading = true;
   state.authError = null;
   render();
@@ -383,8 +385,6 @@ async function bootAuth(): Promise<void> {
       return;
     }
     try {
-      tg?.ready?.();
-      tg?.expand?.();
       const res = await authWithTelegram(initData);
       setApiToken(res.token);
       sessionStorage.setItem("griha_mini_token", res.token);
@@ -1081,7 +1081,7 @@ function inboxModerationHtml(m: InboxResponse["moderation"][number]): string {
     <div class="row between"><span class="chip warn">Модерация · ${m.dryRun ? "dry-run" : "live"}</span><span class="tiny">${esc(fmtRelative(m.createdAt))}</span></div>
     <h3 class="card-title" style="margin-top:8px">${esc(m.reason)}</h3>
     <div class="muted">${m.chatTitle ? `Чат: ${esc(m.chatTitle)} · ` : ""}${esc(m.userId)} · действие: ${esc(m.action)}</div>
-    <div class="tiny" style="margin-top:6px">${m.dryRun ? "Сообщение не будет изменено: действие в режиме dry-run." : "Решение будет применено после подтверждения."}</div>
+    <div class="tiny" style="margin-top:6px">${m.dryRun ? "Сообщение не будет изменено: действие в режиме dry-run." : "Решение будет сохранено как одобренное. Live-исполнение ограничено правом бота и настройкой исполнителя."}</div>
     <div class="btn-row">
       <button class="btn small" data-action="moderation-decision" data-id="${esc(m.id)}" data-decision="approve">Одобрить</button>
       <button class="btn small sec" data-action="moderation-decision" data-id="${esc(m.id)}" data-decision="reject">Отклонить</button>
@@ -1714,7 +1714,13 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         const res = await api.moderationDecision(id, decision);
         await refreshInbox();
         void refreshOverview();
-        showToast(res.dryRun ? "Решение сохранено (dry-run, сообщение не изменено)" : decision === "approve" ? "Решение применено" : "Отклонено");
+        showToast(
+          decision === "reject"
+            ? "Отклонено"
+            : res.dryRun
+              ? "Решение сохранено (dry-run, сообщение не изменено)"
+              : "Решение одобрено; live-исполнение не выполнено в этом запросе",
+        );
       } catch (error) {
         await handleError(error);
       }
