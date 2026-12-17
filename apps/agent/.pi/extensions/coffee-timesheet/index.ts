@@ -1,0 +1,461 @@
+/**
+ * coffee-timesheet — 6.7 Coffee agent API integration for Griha.
+ *
+ * Reads: me/stores/timesheet/periods/rates/export/proposals.
+ * Writes: only proposals (never direct timesheet mutation); every write is
+ * owner/admin-only and consumes a bound approval_required request.
+ *
+ * Configuration (process env, never committed):
+ *   GRIHA_COFFEE_TOKEN=agt_...
+ *   GRIHA_COFFEE_STORE_UUID=<uuid>          (optional; one store)
+ *   GRIHA_COFFEE_STORE_UUIDS=<uuid,uuid>    (optional; several)
+ *   GRIHA_COFFEE_BASE_URL=...               (optional override)
+ */
+import path from "node:path";
+import { Type } from "typebox";
+import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getConfigDir } from "@griha/config";
+import { ApprovalService } from "../approval-gate/ApprovalService.js";
+import { getSessionContext } from "../user-rules/context.js";
+import { getUsersService } from "../../../src/services/UsersService.js";
+import {
+  CoffeeTimesheetApiError,
+  CoffeeTimesheetClient,
+  type CoffeeStore,
+} from "../../../src/services/coffee-timesheet/CoffeeTimesheetClient.js";
+
+const APPROVALS_DB = path.join(getConfigDir(), "approvals.sqlite");
+
+interface ToolFailure {
+  ok: false;
+  code: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+function failure(err: unknown): AgentToolResult<{ result: string }> {
+  let payload: ToolFailure;
+  if (err instanceof CoffeeTimesheetApiError) {
+    payload = {
+      ok: false,
+      code: err.code,
+      message: err.message,
+      ...(err.details ? { details: err.details } : {}),
+    };
+  } else {
+    payload = {
+      ok: false,
+      code: "ERROR",
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+  const text = JSON.stringify(payload);
+  return { content: [{ type: "text", text }], details: { result: text } };
+}
+
+function success(data: unknown, extra: Record<string, unknown> = {}): AgentToolResult<{ result: string }> {
+  const payload = { ok: true, ...extra, data };
+  const text = JSON.stringify(payload);
+  return { content: [{ type: "text", text }], details: { result: text } };
+}
+
+function createClient(): CoffeeTimesheetClient {
+  return new CoffeeTimesheetClient();
+}
+
+function validateMonth(month?: string): string | undefined {
+  if (month === undefined || month.trim() === "") return undefined;
+  const trimmed = month.trim();
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(trimmed)) {
+    throw new CoffeeTimesheetApiError(400, "INVALID_MONTH", "month должен быть в формате YYYY-MM");
+  }
+  return trimmed;
+}
+
+function validateDay(day?: string): string | undefined {
+  if (day === undefined || day.trim() === "") return undefined;
+  const trimmed = day.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    throw new CoffeeTimesheetApiError(400, "INVALID_DAY", "day должен быть в формате YYYY-MM-DD");
+  }
+  return trimmed;
+}
+
+function requireMonth(month: string): string {
+  const value = validateMonth(month);
+  if (!value) throw new CoffeeTimesheetApiError(400, "INVALID_MONTH", "month обязателен (YYYY-MM)");
+  return value;
+}
+
+async function resolveStore(
+  client: CoffeeTimesheetClient,
+  input: { storeUuid?: string; storeName?: string },
+): Promise<CoffeeStore> {
+  return client.resolveStore({ storeUuid: input.storeUuid, storeName: input.storeName });
+}
+
+function storeParamsSchema() {
+  return {
+    storeUuid: Type.Optional(
+      Type.String({ description: "UUID точки 6.7 Coffee. Если не указан и точка одна/задана в env — выберется автоматически." }),
+    ),
+    storeName: Type.Optional(
+      Type.String({ description: "Название точки из /stores (альтернатива storeUuid)." }),
+    ),
+  };
+}
+
+function actorIdFromContext(ctx: ExtensionContext): string {
+  return getSessionContext(ctx.sessionManager.getSessionId())?.userId ?? "owner";
+}
+
+async function ensureManager(ctx: ExtensionContext): Promise<void> {
+  const actorId = actorIdFromContext(ctx);
+  if (!(await getUsersService().canManage(actorId))) {
+    throw new CoffeeTimesheetApiError(
+      403,
+      "DENY",
+      "Создавать и отзывать предложения по табелю могут только owner/admin бота.",
+    );
+  }
+}
+
+function consumeApproval(
+  approvalId: string | undefined,
+  action: string,
+  args: Record<string, unknown>,
+  target: string,
+): AgentToolResult<{ result: string }> | null {
+  if (!approvalId) {
+    const request = { action, arguments: args, target };
+    const payload = {
+      ok: false,
+      code: "APPROVAL_REQUIRED",
+      message:
+        `Сначала запросите approval_required(action='${action}', arguments=..., target='${target}'), ` +
+        "дождитесь одобрения и передайте approvalId.",
+      required: request,
+    };
+    const text = JSON.stringify(payload);
+    return { content: [{ type: "text", text }], details: { result: text } };
+  }
+  const approvals = new ApprovalService(APPROVALS_DB);
+  approvals.init();
+  try {
+    const check = approvals.consumeAction(approvalId, { action, args, target });
+    if (!check.ok) {
+      return failure(
+        new CoffeeTimesheetApiError(
+          403,
+          "APPROVAL_INVALID",
+          `Approval не подтверждён для этого действия: ${check.code ?? "UNKNOWN"}`,
+        ),
+      );
+    }
+  } finally {
+    approvals.close();
+  }
+  return null;
+}
+
+export default function coffeeTimesheet(pi: ExtensionAPI): void {
+  pi.registerTool({
+    name: "coffee_timesheet_status",
+    label: "6.7 Coffee connection status",
+    description:
+      "Проверить подключение к 6.7 Coffee: GET /me и GET /stores. Показывает доступные точки (uuid/name). " +
+      "Используй перед чтением табеля, если не знаешь storeUuid.",
+    parameters: Type.Object({}),
+    async execute(): Promise<AgentToolResult<{ result: string }>> {
+      try {
+        const client = createClient();
+        const [me, stores] = await Promise.all([client.me(), client.stores()]);
+        return success(
+          {
+            me,
+            stores: stores.map((s) => ({ uuid: s.uuid, name: s.name })),
+            configuredStoreUuids: client.configuredStoreUuids,
+            defaultMonth: client.defaultMonth,
+          },
+          { configured: true },
+        );
+      } catch (err: unknown) {
+        return failure(err);
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "coffee_timesheet_get",
+    label: "Get 6.7 Coffee timesheet",
+    description:
+      "Получить реальный табель 6.7 Coffee за месяц (или день) через GET /timesheet. " +
+      "Возвращает employees, planned, actual, rawActual, reconciliation, mismatches, published, summary. " +
+      "Никогда не выдумывай цифры: отвечай только по данным инструмента. В рабочей группе доступно, если чат активирован.",
+    parameters: Type.Object({
+      ...storeParamsSchema(),
+      month: Type.Optional(Type.String({ description: "YYYY-MM; по умолчанию текущий месяц по Москве." })),
+      day: Type.Optional(Type.String({ description: "YYYY-MM-DD (необязательно)." })),
+      staffId: Type.Optional(Type.Number({ description: "ID сотрудника (необязательно)." })),
+    }),
+    async execute(
+      _toolCallId: string,
+      params: { storeUuid?: string; storeName?: string; month?: string; day?: string; staffId?: number },
+    ): Promise<AgentToolResult<{ result: string }>> {
+      try {
+        const client = createClient();
+        const store = await resolveStore(client, params);
+        const data = await client.timesheet({
+          storeUuid: store.uuid,
+          month: validateMonth(params.month) ?? client.defaultMonth,
+          day: validateDay(params.day),
+          staffId: params.staffId,
+        });
+        return success(data, { store: { uuid: store.uuid, name: store.name } });
+      } catch (err: unknown) {
+        return failure(err);
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "coffee_timesheet_periods",
+    label: "Get 6.7 Coffee timesheet periods",
+    description: "Получить расчётные периоды точки 6.7 Coffee: GET /timesheet/periods.",
+    parameters: Type.Object({
+      ...storeParamsSchema(),
+      year: Type.Optional(Type.Number({ description: "Год, например 2026." })),
+    }),
+    async execute(
+      _toolCallId: string,
+      params: { storeUuid?: string; storeName?: string; year?: number },
+    ): Promise<AgentToolResult<{ result: string }>> {
+      try {
+        const client = createClient();
+        const store = await resolveStore(client, params);
+        const data = await client.periods(store.uuid, params.year);
+        return success(data, { store: { uuid: store.uuid, name: store.name } });
+      } catch (err: unknown) {
+        return failure(err);
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "coffee_timesheet_rates",
+    label: "Get 6.7 Coffee timesheet rates",
+    description: "Получить ставки точки 6.7 Coffee: GET /timesheet/rates.",
+    parameters: Type.Object({
+      ...storeParamsSchema(),
+    }),
+    async execute(
+      _toolCallId: string,
+      params: { storeUuid?: string; storeName?: string },
+    ): Promise<AgentToolResult<{ result: string }>> {
+      try {
+        const client = createClient();
+        const store = await resolveStore(client, params);
+        const data = await client.rates(store.uuid);
+        return success(data, { store: { uuid: store.uuid, name: store.name } });
+      } catch (err: unknown) {
+        return failure(err);
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "coffee_timesheet_export",
+    label: "Export 6.7 Coffee timesheet",
+    description:
+      "Экспортировать табель 6.7 Coffee за месяц: GET /timesheet/export (json или csv). " +
+      "Для CSV вернёт текст; для JSON — структурированные данные.",
+    parameters: Type.Object({
+      ...storeParamsSchema(),
+      month: Type.Optional(Type.String({ description: "YYYY-MM; по умолчанию текущий месяц." })),
+      format: Type.Optional(Type.Union([Type.Literal("json"), Type.Literal("csv")])),
+    }),
+    async execute(
+      _toolCallId: string,
+      params: { storeUuid?: string; storeName?: string; month?: string; format?: "json" | "csv" },
+    ): Promise<AgentToolResult<{ result: string }>> {
+      try {
+        const client = createClient();
+        const store = await resolveStore(client, params);
+        const month = validateMonth(params.month) ?? client.defaultMonth;
+        const data = await client.exportTimesheet({
+          storeUuid: store.uuid,
+          month,
+          format: params.format ?? "json",
+        });
+        return success(data, {
+          store: { uuid: store.uuid, name: store.name },
+          month,
+          format: params.format ?? "json",
+        });
+      } catch (err: unknown) {
+        return failure(err);
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "coffee_timesheet_proposals_list",
+    label: "List 6.7 Coffee timesheet proposals",
+    description:
+      "Список предложений изменений табеля 6.7 Coffee: GET /timesheet/proposals. " +
+      "Статусы: pending, approved, rejected, withdrawn, stale, expired.",
+    parameters: Type.Object({
+      storeUuid: Type.Optional(Type.String({ description: "UUID точки (если нужен фильтр)." })),
+      month: Type.Optional(Type.String({ description: "YYYY-MM." })),
+      status: Type.Optional(
+        Type.Union([
+          Type.Literal("pending"),
+          Type.Literal("approved"),
+          Type.Literal("rejected"),
+          Type.Literal("withdrawn"),
+          Type.Literal("stale"),
+          Type.Literal("expired"),
+        ]),
+      ),
+    }),
+    async execute(
+      _toolCallId: string,
+      params: { storeUuid?: string; month?: string; status?: string },
+    ): Promise<AgentToolResult<{ result: string }>> {
+      try {
+        const client = createClient();
+        const data = await client.listProposals({
+          status: params.status,
+          storeUuid: params.storeUuid?.trim() || undefined,
+          month: validateMonth(params.month),
+        });
+        return success(data);
+      } catch (err: unknown) {
+        return failure(err);
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "coffee_timesheet_proposal_get",
+    label: "Get 6.7 Coffee timesheet proposal",
+    description: "Прочитать одно предложение изменений табеля 6.7 Coffee: GET /timesheet/proposals/:id.",
+    parameters: Type.Object({
+      proposalId: Type.Number({ description: "ID предложения." }),
+    }),
+    async execute(
+      _toolCallId: string,
+      params: { proposalId: number },
+    ): Promise<AgentToolResult<{ result: string }>> {
+      try {
+        const client = createClient();
+        const data = await client.getProposal(params.proposalId);
+        return success(data);
+      } catch (err: unknown) {
+        return failure(err);
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "coffee_timesheet_propose_change",
+    label: "Propose 6.7 Coffee timesheet change",
+    description:
+      "Создать предложение изменения табеля 6.7 Coffee: POST /timesheet/proposals. " +
+      "Напрямую табель не меняется — владелец/менеджер подтверждает предложение в админке. " +
+      "Требует approval_required(action='coffee_timesheet_propose', arguments={storeUuid,month,title,summary,reason,changes}, target=storeUuid) " +
+      "и передачи approvalId. Доступно только owner/admin бота.",
+    parameters: Type.Object({
+      ...storeParamsSchema(),
+      month: Type.String({ description: "YYYY-MM." }),
+      title: Type.String({ minLength: 1, description: "Короткий заголовок предложения." }),
+      summary: Type.String({ minLength: 1, description: "Что именно меняем." }),
+      reason: Type.String({ minLength: 1, description: "Причина изменения." }),
+      changes: Type.Array(Type.Record(Type.String(), Type.Unknown()), {
+        minItems: 1,
+        maxItems: 200,
+        description:
+          "Список изменений: plan.cell.set, plan.cell.delete, actual.override, actual.replace, actual.manual_fact, actual.delete.",
+      }),
+      approvalId: Type.Optional(Type.String({ description: "ID одобренного approval_required запроса." })),
+    }),
+    async execute(
+      _toolCallId: string,
+      params: {
+        storeUuid?: string;
+        storeName?: string;
+        month: string;
+        title: string;
+        summary: string;
+        reason: string;
+        changes: Array<Record<string, unknown>>;
+        approvalId?: string;
+      },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<{ result: string }>> {
+      try {
+        await ensureManager(ctx);
+        const client = createClient();
+        const store = await resolveStore(client, params);
+        const month = requireMonth(params.month);
+        const approvalArgs = {
+          storeUuid: store.uuid,
+          month,
+          title: params.title,
+          summary: params.summary,
+          reason: params.reason,
+          changes: params.changes,
+        };
+        const blocked = consumeApproval(
+          params.approvalId,
+          "coffee_timesheet_propose",
+          approvalArgs,
+          store.uuid,
+        );
+        if (blocked) return blocked;
+        const data = await client.createProposal(approvalArgs);
+        return success(data, { store: { uuid: store.uuid, name: store.name } });
+      } catch (err: unknown) {
+        return failure(err);
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "coffee_timesheet_withdraw_proposal",
+    label: "Withdraw 6.7 Coffee timesheet proposal",
+    description:
+      "Отозвать предложение изменений табеля 6.7 Coffee: POST /timesheet/proposals/:id/withdraw. " +
+      "Требует approval_required(action='coffee_timesheet_withdraw', arguments={proposalId}, target=String(proposalId)) " +
+      "и передачи approvalId. Доступно только owner/admin бота.",
+    parameters: Type.Object({
+      proposalId: Type.Number({ description: "ID предложения." }),
+      approvalId: Type.Optional(Type.String({ description: "ID одобренного approval_required запроса." })),
+    }),
+    async execute(
+      _toolCallId: string,
+      params: { proposalId: number; approvalId?: string },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<{ result: string }>> {
+      try {
+        await ensureManager(ctx);
+        const blocked = consumeApproval(
+          params.approvalId,
+          "coffee_timesheet_withdraw",
+          { proposalId: params.proposalId },
+          String(params.proposalId),
+        );
+        if (blocked) return blocked;
+        const client = createClient();
+        const data = await client.withdrawProposal(params.proposalId);
+        return success(data);
+      } catch (err: unknown) {
+        return failure(err);
+      }
+    },
+  });
+}

@@ -629,7 +629,9 @@ export type ExternalCapability =
   | "crm.read"
   | "crm.write"
   | "accounting.read"
-  | "accounting.write";
+  | "accounting.write"
+  | "timesheet.read"
+  | "timesheet.propose";
 
 export type TravelItemKind = "flight" | "hotel" | "transfer" | "other";
 

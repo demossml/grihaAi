@@ -1,0 +1,84 @@
+# 6.7 Coffee Timesheet Integration
+
+Griha reads the team timesheet through the 6.7 Coffee agent API and can create
+change **proposals** (never direct edits). The integration is available in DM
+and in active Griha work groups.
+
+## API
+
+Base URL: `https://app.67coffee.ru/api/agent/v1`  
+Auth: `Authorization: Bearer <agent_token>`
+
+The token is created by the owner/manager via admin API with scopes:
+
+- `stores:read`
+- `timesheet:read`
+- `timesheet:propose`
+- `timesheet:proposals:read`
+
+Keep the token in server secrets only.
+
+## Server configuration
+
+Environment variables of the `griha-ai` process:
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `GRIHA_COFFEE_TOKEN` | yes | `agt_...` agent token |
+| `GRIHA_COFFEE_STORE_UUID` | optional | default store when the token has one store |
+| `GRIHA_COFFEE_STORE_UUIDS` | optional | comma-separated default stores |
+| `GRIHA_COFFEE_BASE_URL` | optional | override base URL |
+| `GRIHA_COFFEE_TIMEOUT_MS` | optional | request timeout, default `20000` |
+
+The token is intentionally never written to `config.json` or the repository.
+
+Verify after restart:
+
+```bash
+curl -s https://app.67coffee.ru/api/agent/v1/me \
+  -H "Authorization: Bearer $GRIHA_COFFEE_TOKEN"
+curl -s https://app.67coffee.ru/api/agent/v1/stores \
+  -H "Authorization: Bearer $GRIHA_COFFEE_TOKEN"
+```
+
+## Agent tools
+
+Read-only:
+
+- `coffee_timesheet_status` — `/me` + `/stores`
+- `coffee_timesheet_get` — `/timesheet` (month/day/staffId)
+- `coffee_timesheet_periods` — `/timesheet/periods`
+- `coffee_timesheet_rates` — `/timesheet/rates`
+- `coffee_timesheet_export` — `/timesheet/export` (json/csv)
+- `coffee_timesheet_proposals_list`
+- `coffee_timesheet_proposal_get`
+
+Write (proposal only, owner/admin + approval required):
+
+- `coffee_timesheet_propose_change` — `POST /timesheet/proposals`
+- `coffee_timesheet_withdraw_proposal` — `POST /timesheet/proposals/:id/withdraw`
+
+A write requires `approval_required` with the matching action and arguments,
+then the tool consumes the approval once. The 6.7 Coffee admin approves or
+rejects the proposal; Griha cannot mutate the timesheet directly.
+
+## Work groups
+
+The tool is registered in Telegram sub-sessions and therefore available in
+groups. A group must be:
+
+1. Discovered by adding the bot (`my_chat_member`).
+2. Configured and active (`/groups` in DM or group setup buttons).
+3. The sender must pass Griha ACL (`users.json` or `aclMode=open`).
+
+Default presets respond on `@mention` or reply. To answer every message in a
+work group, use the `team` / `shop` preset or set `require_mention=false` via
+group rules. Proposals additionally require the Telegram sender to be
+`owner`/`admin` in Griha ACL.
+
+## Example questions
+
+- «Покажи табель 6.7 Багратиона за декабрь 2026»
+- «Сколько часов у Иванова на этой неделе?»
+- «Сверь план и факт по точке …»
+- «Создай предложение исправить план на 17 декабря» (после approval)

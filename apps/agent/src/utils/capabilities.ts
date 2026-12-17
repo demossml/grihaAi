@@ -1,5 +1,6 @@
 import type { ExternalCapability } from "../types/index.js";
 import { isTelegramWidgetsEnabled } from "../services/telegram/flags.js";
+import { isCoffeeTimesheetConfigured } from "../services/coffee-timesheet/config.js";
 
 /**
  * Capability Registry — the single source of truth for what the system can do.
@@ -66,6 +67,8 @@ const CAPABILITIES: Record<CapabilityId, CapabilityStatus> = {
   "crm.write": "REQUIRES_CONNECTION",
   "accounting.read": "REQUIRES_CONNECTION",
   "accounting.write": "REQUIRES_CONNECTION",
+  "timesheet.read": "REQUIRES_CONNECTION",
+  "timesheet.propose": "REQUIRES_CONNECTION",
 };
 
  const LIMITATIONS: Partial<Record<CapabilityId, string>> = {
@@ -82,11 +85,20 @@ const CAPABILITIES: Record<CapabilityId, CapabilityStatus> = {
   "crm.write": "CRM connector не подключён — изменения только в локальном хранилище.",
   "accounting.read": "Accounting connector не подключён — используются только локальные данные.",
   "accounting.write": "Accounting connector не подключён — запись во внешнюю систему недоступна.",
+  "timesheet.read": "6.7 Coffee API не подключён: задайте GRIHA_COFFEE_TOKEN на сервере.",
+  "timesheet.propose":
+    "6.7 Coffee API не подключён: задайте GRIHA_COFFEE_TOKEN; предложения изменений требуют approval.",
 };
 
  export function getCapabilityStatus(cap: CapabilityId): CapabilityStatus {
    if (cap === "telegram.widget") {
      return isTelegramWidgetsEnabled(process.env) ? "AVAILABLE" : "UNAVAILABLE";
+   }
+   if (cap === "timesheet.read") {
+     return isCoffeeTimesheetConfigured(process.env) ? "AVAILABLE" : "REQUIRES_CONNECTION";
+   }
+   if (cap === "timesheet.propose") {
+     return isCoffeeTimesheetConfigured(process.env) ? "REQUIRES_APPROVAL" : "REQUIRES_CONNECTION";
    }
    return CAPABILITIES[cap] ?? "UNAVAILABLE";
  }
@@ -111,6 +123,8 @@ export interface CapabilityReport {
    const capabilities = {
      ...CAPABILITIES,
      "telegram.widget": getCapabilityStatus("telegram.widget"),
+     "timesheet.read": getCapabilityStatus("timesheet.read"),
+     "timesheet.propose": getCapabilityStatus("timesheet.propose"),
    };
 
   const degradedSkills: string[] = [];
@@ -130,10 +144,11 @@ export interface CapabilityReport {
       "email.send",
       "calendar.write",
       "travel.book",
-      "accounting.write",
-      "finance.pay",
-      "delete",
-      "publish",
-    ],
-  };
-}
+       "accounting.write",
+       "finance.pay",
+       "timesheet.propose",
+       "delete",
+       "publish",
+     ],
+   };
+ }

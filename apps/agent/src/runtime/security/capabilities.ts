@@ -91,8 +91,10 @@ const TOOL_CAPABILITY: Readonly<Record<string, Capability>> = {
   export_excel: "report:render",
   system_update: "system:update",
   cleaning_check: "docs:ingest",
-  cleaning_retention: "docs:ingest",
-  approve_skill_proposal: "learning:approve",
+   cleaning_retention: "docs:ingest",
+   coffee_timesheet_propose_change: "tools:write",
+   coffee_timesheet_withdraw_proposal: "tools:write",
+   approve_skill_proposal: "learning:approve",
   reject_skill_proposal: "learning:approve",
   rollback_skill: "learning:approve",
 };
