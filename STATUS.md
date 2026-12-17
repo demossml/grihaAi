@@ -7,6 +7,8 @@
 - Griha 3.0 completion wave: cron runs through durable outbox EffectWorker (`cron.tick`); system_update and destructive cleaning_retention require consumed approval; Telegram `/cancel` + `/usage` commands; owner `/panel`; OAuth metadata + `/api/auth/oauth/token`; peer-link fencing + notification policy; `/update` snapshot wiring.
 - Griha 3.0 Telegram UX: throttled progress message edits (`⏳/🛠/✅/💬 token deltas`) with delete on final reply; per-session durable queue `turn-queue.sqlite` restored after restart; `/queue list|move|cancel`; progress callbacks wired from pool tool events to controller.
 - Griha 3.0 operations/parity: `media.ocr` + `report.render` durable effects with `runEffect`; PKCE OAuth authorize/token; peer-link registry + HTTP relay + mode-limit clamping; `CodeWorkspaceService` (files/diff/worktrees); SLO evaluator, `docs/SLO.md`, `docs/RUNBOOK.md`, load-test script.
+
+- Telegram V2 stages 0–2 (`GRIHA_TELEGRAM_V2`): canonical `telegram.sqlite` + idempotent legacy migration, `ChatRegistryService`, `GroupDiscoveryService` (unknown group / migration), `TelegramCapabilitiesService` + `/diagnose`, unified `ChatPolicyEngine` + visibility modes/`/visibility`, `CommandRouter` (`/cmd@bot`, ACL/pending gate), `TelegramSessionRouter` (`GRIHA_TELEGRAM_GROUP_SHARED`), custom-onboarding requester fix, scoped `/rules` prefix delete fix. Plan: `docs/TELEGRAM-V2-STAGE0-2-PLAN.md`.
 - Learning: audit done (L0 call graph — docs/LEARNING_AUDIT_REPORT.md).
 - Learning: L1 experience wire (turn_end + pool finish → TurnExperienceStore, idempotent).
 - Learning: L2 quality wire (SkillQualityTracker.recordOutcome success/fail).

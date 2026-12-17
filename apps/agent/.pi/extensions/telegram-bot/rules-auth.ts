@@ -24,7 +24,7 @@ function isGroupAdminStatus(status: string): boolean {
 }
 
 export function makeGuardedRulesHandler(deps: RulesAuthDeps): TelegramRulesHandler {
-  return async (args, ctx) => {
+  return async (args, ctx, callDeps) => {
     const sub = args.trim().split(/\s+/)[0] ?? "";
     const isMutation = MUTATING.test(`${sub} `);
     if (!isMutation) return deps.run(args, ctx);
@@ -33,9 +33,15 @@ export function makeGuardedRulesHandler(deps: RulesAuthDeps): TelegramRulesHandl
     if (ctx.chatType === "private") return deps.run(args, ctx);
 
     // Группа/канал: только creator/administrator (server-side) или canManage.
-    if (!deps.getChatMember) return "Нет возможности проверить права.";
+    // Controller передаёт актуальный getChatMember третьим аргументом;
+    // deps-вариант остаётся для unit-тестов/внешних интеграций.
+    const getChatMember = callDeps?.getChatMember
+      ? (chatId: string, userId: string) =>
+          callDeps.getChatMember!(Number(chatId), Number(userId))
+      : deps.getChatMember;
+    if (!getChatMember) return "Нет возможности проверить права.";
     try {
-      const { status } = await deps.getChatMember(ctx.chatId, ctx.userId);
+      const { status } = await getChatMember(ctx.chatId, ctx.userId);
       if (isGroupAdminStatus(status)) return deps.run(args, ctx);
       if (await deps.users.canManage(ctx.userId)) return deps.run(args, ctx);
       return "Нужны права администратора группы.";

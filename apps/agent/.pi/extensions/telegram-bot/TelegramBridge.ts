@@ -8,6 +8,13 @@ import type { UpdateClaimResult } from "../../../src/services/documents/Document
 import { sanitizeForAgent } from "../../../src/utils/security/external-content.js";
 import { buildTelegramSessionKey } from "./session-key.js";
 import { buildTelegramCorrelationId, logTelegramError } from "./telegram-diagnostics.js";
+import {
+  parseBotCommand,
+  type CommandAccessDecision,
+  type CommandAccessInput,
+} from "../../../src/services/telegram/CommandRouter.js";
+import type { TelegramCommand } from "@griha/shared-types";
+import { emit } from "@griha/observability";
 import { startTypingHeartbeat } from "./typing-heartbeat.js";
 import {
   MediaGroupBuffer,
@@ -58,6 +65,10 @@ export interface TgMessage {
   mediaGroupId?: string;
   /** Ответ на сообщение (G8: reply context для агента). */
   replyTo?: { messageId?: number; text?: string; caption?: string; fromUserId?: string };
+  chatShared?: { chatId: string; title?: string; username?: string };
+  migrateToChatId?: string;
+  newChatMembers?: Array<{ id: number }>;
+  leftChatMemberId?: string;
   document?: {
     file_id?: string;
     file_unique_id?: string;
@@ -534,6 +545,21 @@ export class TelegramBridge {
       ) => Promise<string>;
       /** G11: /status — расширенный вывод для admin (метрики). */
       statusHandler?: (userId: string) => string | Promise<string>;
+      /** V2: /diagnose [chatId] — capabilities/privacy diagnostics. */
+      diagnoseHandler?: (
+        args: string,
+        ctx: { chatId: string; userId: string; chatType: string },
+      ) => string | Promise<string>;
+      /** V2: /pair <code> — claim one-time pairing code. */
+      pairHandler?: (
+        args: string,
+        ctx: { chatId: string; userId: string; chatType: string },
+      ) => string | Promise<string>;
+      /** V2: /visibility <mode> — explicit chat visibility mode. */
+      visibilityHandler?: (
+        args: string,
+        ctx: { chatId: string; userId: string; chatType: string },
+      ) => string | Promise<string>;
       /** system_update: /update [status] — private-only, owner. */
       updateCommandHandler?: (
         args: string,
@@ -564,6 +590,24 @@ export class TelegramBridge {
       onMetric?: (name: string, n?: number) => void;
       /** PROMPT 6: idempotency gate по update_id (claim/lease + markDone). */
       updateGate?: TelegramUpdateGate;
+      /** V2: единый command gate (ACL/роль/pending); отсутствует → legacy. */
+      commandAuthorizer?: (
+        input: Omit<CommandAccessInput, "command"> & { command: TelegramCommand },
+      ) => CommandAccessDecision | Promise<CommandAccessDecision>;
+      /** V2: session key builder (shared group / per-user). */
+      sessionKeyBuilder?: (input: {
+        userId: number;
+        chatId: number;
+        chatType: string;
+        threadId?: string;
+      }) => string;
+      /** V2: Telegram chat picker result in DM. */
+      onChatShared?: (input: {
+        chatId: string;
+        title?: string;
+        username?: string;
+        userId: string;
+      }) => Promise<void> | void;
     },
   ) {
     const rawAgent = agent;
@@ -588,6 +632,23 @@ export class TelegramBridge {
           : input;
       return rawAgent(forwarded);
     };
+  }
+
+  private sessionKey(
+    userId: number,
+    chatId: number,
+    chatType: string,
+    threadId?: string,
+  ): string {
+    if (this.options?.sessionKeyBuilder) {
+      return this.options.sessionKeyBuilder({
+        userId,
+        chatId,
+        chatType,
+        threadId,
+      });
+    }
+    return buildTelegramSessionKey({ userId, chatId, threadId });
   }
 
   /** Send a reply with all attached extras (file, caption, buttons). */
@@ -856,9 +917,50 @@ export class TelegramBridge {
     const chatId = msg.chat!.id;
     const chatType = msg.chat!.type ?? "private";
     const isChannel = chatType === "channel";
-    const text = msg.text ?? "";
+    const rawText = msg.text ?? "";
+    const botUsername = this.options?.botUsername ?? msg.botUsername;
+    const parsedCommand = parseBotCommand(rawText, botUsername);
+    const text = parsedCommand && !parsedCommand.addressedToOther
+      ? parsedCommand.normalized
+      : rawText;
     // Все ответы этого апдейта уходят в тему входящего сообщения.
     const send = this.makeSender(msg.threadId);
+
+    if (msg.chatShared && this.options?.onChatShared && hasRealUser) {
+      await this.options.onChatShared({
+        chatId: msg.chatShared.chatId,
+        title: msg.chatShared.title,
+        username: msg.chatShared.username,
+        userId: String(userId),
+      });
+      return { handled: true, reason: "chat-shared" };
+    }
+
+    if (parsedCommand?.addressedToOther) {
+      return { handled: true, reason: "other-bot-command" };
+    }
+
+    if (parsedCommand && hasRealUser && this.options?.commandAuthorizer) {
+      const decision = await this.options.commandAuthorizer({
+        command: parsedCommand,
+        chatType,
+        chatId: String(chatId),
+        userId: String(userId),
+        groupConfigured: msg.groupConfigured,
+      });
+      if (!decision.allowed) {
+        this.options?.onMetric?.("telegram_command_denied");
+        emit({
+          component: "telegram.command",
+          event: "telegram.command.denied",
+          chatId: String(chatId),
+          userId: String(userId),
+          data: { command: parsedCommand.name, reason: decision.reason ?? "unknown" },
+        });
+        if (decision.message) await send(chatId, decision.message);
+        return { handled: true, reason: `command-denied:${decision.reason ?? "unknown"}` };
+      }
+    }
 
     if (hasRealUser) {
     if (text === "/start" || text.startsWith("/start ") || text.startsWith("/start@")) {
@@ -907,21 +1009,13 @@ export class TelegramBridge {
     }
     if (text === "/new") {
       // D2: /new сбрасывает ТОЛЬКО сессию текущего чата(+темы), не все чаты.
-      const sessionKey = buildTelegramSessionKey({
-        userId,
-        chatId,
-        threadId: msg.threadId,
-      });
+      const sessionKey = this.sessionKey(userId, chatId, chatType, msg.threadId);
       await this.options?.resetHandler?.(sessionKey, userId, String(chatId));
       await send(chatId, "Новая сессия начата.");
       return { handled: true };
     }
     if (text === "/cancel" || text.startsWith("/cancel ")) {
-      const sessionKey = buildTelegramSessionKey({
-        userId,
-        chatId,
-        threadId: msg.threadId,
-      });
+      const sessionKey = this.sessionKey(userId, chatId, chatType, msg.threadId);
       const handler = this.options?.cancelHandler;
       const reply = handler
         ? await handler(sessionKey, userId, String(chatId))
@@ -936,11 +1030,7 @@ export class TelegramBridge {
       return { handled: true };
     }
     if (text === "/queue" || text.startsWith("/queue ")) {
-      const sessionKey = buildTelegramSessionKey({
-        userId,
-        chatId,
-        threadId: msg.threadId,
-      });
+      const sessionKey = this.sessionKey(userId, chatId, chatType, msg.threadId);
       const handler = this.options?.queueHandler;
       const reply = handler
         ? await handler(text.slice("/queue".length).trim(), {
@@ -958,6 +1048,48 @@ export class TelegramBridge {
       const reply = statusHandler
         ? await statusHandler(String(userId))
         : "Гриша работает.";
+      await send(chatId, reply);
+      return { handled: true };
+    }
+    if (text === "/diagnose" || text.startsWith("/diagnose ")) {
+      const handler = this.options?.diagnoseHandler;
+      if (!handler) {
+        await send(chatId, "Диагностика недоступна.");
+        return { handled: true };
+      }
+      const reply = await handler(text.slice("/diagnose".length).trim(), {
+        chatId: String(chatId),
+        userId: String(userId),
+        chatType,
+      });
+      await send(chatId, reply);
+      return { handled: true };
+    }
+    if (text === "/pair" || text.startsWith("/pair ")) {
+      const handler = this.options?.pairHandler;
+      if (!handler) {
+        await send(chatId, "Привязка недоступна.");
+        return { handled: true };
+      }
+      const reply = await handler(text.slice("/pair".length).trim(), {
+        chatId: String(chatId),
+        userId: String(userId),
+        chatType,
+      });
+      await send(chatId, reply);
+      return { handled: true };
+    }
+    if (text === "/visibility" || text.startsWith("/visibility ")) {
+      const handler = this.options?.visibilityHandler;
+      if (!handler) {
+        await send(chatId, "Выбор видимости недоступен.");
+        return { handled: true };
+      }
+      const reply = await handler(text.slice("/visibility".length).trim(), {
+        chatId: String(chatId),
+        userId: String(userId),
+        chatType,
+      });
       await send(chatId, reply);
       return { handled: true };
     }
@@ -1183,11 +1315,7 @@ export class TelegramBridge {
           message: sanitizeForAgent(text2, "external-message").text,
           userId,
           platform: "telegram",
-          sessionKey: buildTelegramSessionKey({
-            userId,
-            chatId,
-            threadId: msg.threadId,
-          }),
+          sessionKey: this.sessionKey(userId, chatId, chatType, msg.threadId),
           chatId: String(chatId),
           threadId: msg.threadId,
           updateId: update.updateId,
@@ -1226,7 +1354,7 @@ export class TelegramBridge {
           message,
           userId,
           platform: "telegram",
-          sessionKey: buildTelegramSessionKey({ userId, chatId, threadId: msg.threadId }),
+          sessionKey: this.sessionKey(userId, chatId, chatType, msg.threadId),
           chatId: String(chatId),
           threadId: msg.threadId,
           updateId: update.updateId,
@@ -1255,7 +1383,7 @@ export class TelegramBridge {
           message,
           userId,
           platform: "telegram",
-          sessionKey: buildTelegramSessionKey({ userId, chatId, threadId: msg.threadId }),
+          sessionKey: this.sessionKey(userId, chatId, chatType, msg.threadId),
           chatId: String(chatId),
           threadId: msg.threadId,
           updateId: update.updateId,
@@ -1325,7 +1453,7 @@ export class TelegramBridge {
         message: withReplyContext(sanitizeForAgent(text, "external-message").text, msg),
         userId,
         platform: "telegram",
-        sessionKey: buildTelegramSessionKey({ userId, chatId, threadId: msg.threadId }),
+        sessionKey: this.sessionKey(userId, chatId, chatType, msg.threadId),
         chatId: String(chatId),
         threadId: msg.threadId,
         updateId: update.updateId,
@@ -1441,7 +1569,7 @@ export class TelegramBridge {
         message: agentMessage,
         userId,
         platform: "telegram",
-        sessionKey: buildTelegramSessionKey({ userId, chatId, threadId: msg.threadId }),
+        sessionKey: this.sessionKey(userId, chatId, chatType, msg.threadId),
         chatId: String(chatId),
         threadId: msg.threadId,
         updateId: batch.items[0]?.updateId,
@@ -1585,7 +1713,7 @@ export class TelegramBridge {
         message: agentMessage,
         userId,
         platform: "telegram",
-        sessionKey: buildTelegramSessionKey({ userId, chatId, threadId: msg.threadId }),
+        sessionKey: this.sessionKey(userId, chatId, chatType, msg.threadId),
         chatId: String(chatId),
         threadId: msg.threadId,
         updateId,

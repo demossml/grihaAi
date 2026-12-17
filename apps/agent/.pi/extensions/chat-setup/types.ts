@@ -26,6 +26,8 @@ export interface ChatSetupRecord {
   lastSeenAt?: string;
   /** Custom-путь: ждём описание правил от actor'а в DM. */
   waitingCustom?: boolean;
+  /** Кто именно запросил custom-режим (может быть не addedByUserId). */
+  customRequestedBy?: string;
   /** Распарсенные (не подтверждённые) правила custom-потока. */
   pendingRules?: Array<{ key: string; value: string | boolean; kind: "hard" | "soft" }>;
 }

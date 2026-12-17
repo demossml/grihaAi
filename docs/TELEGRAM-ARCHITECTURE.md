@@ -61,3 +61,38 @@ TelegramBridge.handleUpdate
 - Mentions в каналах невозможны → `require_mention` не применяется к каналам.
 - `file_unique_id` может отсутствовать в старых клиентах → fallback на `file_id`.
 - Нет server-side уверенности в `file_size` до скачивания → лимит проверяется в storage.
+
+## V2 foundation (этапы 0–2, 2026-12-17)
+
+Флаг `GRIHA_TELEGRAM_V2=1` включает канонический `telegram.sqlite` и новые
+сервисы. По умолчанию OFF — legacy `chat-setup.json` / `rules.sqlite` /
+`chat-policy.sqlite` работают 1:1.
+
+- `ChatRegistryService` (`src/services/telegram/`) — единый store чатов, ролей,
+  capabilities, pairing-кодов, миграций и V2-таблиц `user_rules/chat_policy`.
+- `migrateLegacyTelegramData()` / `apps/agent/scripts/migrate-telegram-v2.ts` —
+  идемпотентный импорт legacy-файлов (dry-run: `--dry-run`). `getChatSetupService()`
+  запускает его автоматически при включённом V2.
+- `GroupDiscoveryService` — unknown-group pending, `my_chat_member`, membership
+  changes, `migrate_to_chat_id` (с обновлением `chat_id` в legacy SQLite-сторах).
+- `TelegramCapabilitiesService` — `getMe`/privacy mode, admin/permissions,
+  `/diagnose [chatId]`.
+- `ChatPolicyEngine` (`src/services/policy/`) — единственный deterministic
+  evaluator; `user-rules/prefilter.ts` теперь тонкий adapter. Visibility:
+  `mentions_only`, `shared_group` (требует admin/read-all), `archive_only`.
+  Команда `/visibility <mode>` задаёт режим для активной группы.
+- `CommandRouter` — `/cmd@bot`, `bot_command`, единый command gate (ACL,
+  pending-группа, роли). В production authorizer подключается при V2.
+- `TelegramSessionRouter` — `GRIHA_TELEGRAM_GROUP_SHARED=1` переключает
+  групповые сессии на `tg:group:{chatId}[:t:{thread}]`; по умолчанию per-user.
+- `/pair <code>` — одноразовая привязка chat/workspace по pairing-коду.
+- `/rules` в группах: production-wiring теперь передаёт реальный `getChatMember`;
+  удаление по 8-символьному префиксу находит chat-scoped правила.
+
+### Включение на сервере
+
+1. Сделать backup/снапшот (существующий `/update` snapshot уже покрывает `*.sqlite`).
+2. Экспортировать `GRIHA_TELEGRAM_V2=1` (и при необходимости
+   `GRIHA_TELEGRAM_GROUP_SHARED=1`).
+3. Перезапустить сервис; проверить `/diagnose` в группе и `/groups` в DM.
+4. Откат: убрать флаг и перезапустить — legacy-файлы не изменялись.

@@ -8,7 +8,7 @@
  *
  * Hard rules enforced in code (prefilter), не через LLM (R-GR-4).
  */
-import type { UserRule } from "@griha/shared-types";
+import type { TelegramVisibilityMode, UserRule } from "@griha/shared-types";
 import { buildTelegramSessionKey } from "./session-key.js";
 import { logTelegramError } from "./telegram-diagnostics.js";
 import { formatRulesContext } from "../user-rules/format-rules-context.js";
@@ -38,6 +38,11 @@ export interface PrepareTurnInput {
   groupConfigured?: boolean;
   caption?: string;
   messageId?: number;
+  /** V2: visibility mode чата. */
+  visibility?: TelegramVisibilityMode;
+  /** V2: фактические права бота (из ChatRegistry capabilities). */
+  botCanReadAll?: boolean;
+  botIsAdmin?: boolean;
 }
 
 export interface PrepareTurnResult {
@@ -71,6 +76,10 @@ export interface PrepareTurnDeps {
   profileSection?: (hard: UserRule[], soft: UserRule[]) => string;
   /** S4: сценарий чата (namespace scenarios) для belt listen_only. */
   getScenario?: (chatId: string) => string | undefined;
+  /** V2: visibility mode чата (default mentions_only). */
+  getVisibility?: (chatId: string) => TelegramVisibilityMode | undefined;
+  /** V2: capabilities бота для visibility=shared_group. */
+  getBotAccess?: (chatId: string) => { botCanReadAll?: boolean; botIsAdmin?: boolean } | undefined;
 }
 
 function blocked(
@@ -124,6 +133,8 @@ export function prepareGroupTurn(input: PrepareTurnInput, deps: PrepareTurnDeps)
   // 4) R-GR-4: hard-правила — в коде (prefilter), не через LLM.
   // S4: scenario "secretary" → belt listen_only (даже если правила пустые).
   const scenario = deps.getScenario?.(input.chatId);
+  const visibility = input.visibility ?? deps.getVisibility?.(input.chatId);
+  const botAccess = deps.getBotAccess?.(input.chatId);
   const prefilterInput: RulePreFilterInput = {
     chatId: input.chatId,
     fromUserId: input.userId,
@@ -139,6 +150,17 @@ export function prepareGroupTurn(input: PrepareTurnInput, deps: PrepareTurnDeps)
     fromIsBot: input.fromIsBot,
     isService: input.isService,
     listenOnly: scenario === "secretary",
+    ...(visibility ? { visibility } : {}),
+    ...(input.botCanReadAll !== undefined
+      ? { botCanReadAll: input.botCanReadAll }
+      : botAccess?.botCanReadAll !== undefined
+        ? { botCanReadAll: botAccess.botCanReadAll }
+        : {}),
+    ...(input.botIsAdmin !== undefined
+      ? { botIsAdmin: input.botIsAdmin }
+      : botAccess?.botIsAdmin !== undefined
+        ? { botIsAdmin: botAccess.botIsAdmin }
+        : {}),
   };
   const gate = deps.evaluate(hard, prefilterInput);
   if (!gate.process) {

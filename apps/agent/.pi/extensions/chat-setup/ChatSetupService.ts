@@ -17,6 +17,10 @@ import {
 } from "./RulePresets.js";
 import type { ChatSetupRecord, ChatSetupStoreFile, SetupStatus } from "./types.js";
 import { getScenario } from "../scenarios/registry.js";
+import type { TelegramChatRecord } from "@griha/shared-types";
+import { ChatRegistryService, getChatRegistryService } from "../../../src/services/telegram/ChatRegistryService.js";
+import { isTelegramV2Enabled } from "../../../src/services/telegram/flags.js";
+import { migrateLegacyTelegramData } from "../../../src/services/telegram/migrations.js";
 
 export function getChatSetupPath(): string {
   return path.join(getConfigDir(), "chat-setup.json");
@@ -39,12 +43,35 @@ export interface MarkPendingInput {
   addedByUserId: string;
 }
 
+function fromRegistry(rec: TelegramChatRecord): ChatSetupRecord {
+  const status: SetupStatus = rec.status === "active" ? "active" : rec.status === "pending" ? "pending" : "archived";
+  return {
+    chatId: rec.chatId,
+    chatTitle: rec.chatTitle,
+    chatType: rec.chatType,
+    addedByUserId: rec.addedByUserId,
+    status,
+    presetId: rec.presetId,
+    createdAt: rec.createdAt,
+    updatedAt: rec.updatedAt,
+    completedAt: rec.completedAt,
+    scenario: rec.scenario,
+    activatedAt: rec.activatedAt,
+    deactivatedAt: rec.deactivatedAt,
+    lastSeenAt: rec.lastSeenAt,
+    waitingCustom: rec.waitingCustom,
+    customRequestedBy: rec.customRequestedBy,
+    pendingRules: rec.pendingRules,
+  };
+}
+
 export class ChatSetupService {
   private cache: ChatSetupRecord[] | null = null;
 
   constructor(
     private readonly filePath: string,
     private readonly rules: UserRulesService,
+    private readonly registry?: ChatRegistryService,
   ) {}
 
   private readStore(): ChatSetupStoreFile {
@@ -90,12 +117,14 @@ export class ChatSetupService {
   }
 
   async list(): Promise<ChatSetupRecord[]> {
+    if (this.registry) return this.registry.list().map(fromRegistry);
     this.loadSync();
     return this.cache!.map((c) => ({ ...c }));
   }
 
   /** D8: force=false — hydrate если пуст; force=true — перечитать диск. */
   loadSync(force = false): void {
+    if (this.registry) return;
     if (force || !this.cache) {
       this.cache = this.readStore().chats;
     }
@@ -103,6 +132,10 @@ export class ChatSetupService {
 
   /** Принудительно перечитать с диска (admin/tests). */
   reload(): void {
+    if (this.registry) {
+      this.registry.reload();
+      return;
+    }
     this.loadSync(true);
   }
 
@@ -112,6 +145,7 @@ export class ChatSetupService {
    * Для private не применяется (R6) — решает вызывающий.
    */
   isConfiguredSync(chatId: string): boolean {
+    if (this.registry) return this.registry.isConfiguredSync(chatId);
     this.loadSync();
     const rec = this.cache!.find((c) => c.chatId === chatId);
     if (!rec) return false;
@@ -120,24 +154,38 @@ export class ChatSetupService {
 
   /** S4: сценарий чата (sync, из cache) — для prefilter belt. */
   getScenarioSync(chatId: string): string | undefined {
+    if (this.registry) return this.registry.getScenarioSync(chatId);
     this.loadSync();
     return this.cache!.find((c) => c.chatId === chatId)?.scenario;
   }
 
   /** Title группы из setup-записи или undefined, если записи нет / title пустой. */
   getChatTitleSync(chatId: string): string | undefined {
+    if (this.registry) return this.registry.getChatTitleSync(chatId);
     this.loadSync();
     const t = this.cache!.find((c) => c.chatId === chatId)?.chatTitle?.trim();
     return t && t.length > 0 ? t : undefined;
   }
 
   async get(chatId: string): Promise<ChatSetupRecord | null> {
+    if (this.registry) {
+      const rec = this.registry.get(chatId);
+      return rec ? fromRegistry(rec) : null;
+    }
     const chats = await this.list();
     return chats.find((c) => c.chatId === chatId) ?? null;
   }
 
   /** Первый add: записать pending (идемпотентно по chatId). */
   async markPending(input: MarkPendingInput): Promise<ChatSetupRecord> {
+    if (this.registry) {
+      return fromRegistry(this.registry.markPending({
+        chatId: input.chatId,
+        chatTitle: input.chatTitle,
+        chatType: input.chatType,
+        addedByUserId: input.addedByUserId,
+      }));
+    }
     const chats = await this.list();
     const idx = chats.findIndex((c) => c.chatId === input.chatId);
     const now = new Date().toISOString();
@@ -183,6 +231,10 @@ export class ChatSetupService {
   }
 
   async markCompleted(chatId: string, presetId: string): Promise<void> {
+    if (this.registry) {
+      this.registry.markCompleted(chatId, presetId);
+      return;
+    }
     const chats = await this.list();
     const rec = chats.find((c) => c.chatId === chatId);
     if (!rec) return;
@@ -193,11 +245,16 @@ export class ChatSetupService {
     rec.activatedAt = rec.activatedAt ?? now;
     rec.updatedAt = now;
     rec.waitingCustom = undefined;
+    rec.customRequestedBy = undefined;
     rec.pendingRules = undefined;
     await this.save(chats);
   }
 
   async markSkipped(chatId: string): Promise<void> {
+    if (this.registry) {
+      this.registry.markSkipped(chatId);
+      return;
+    }
     const chats = await this.list();
     const rec = chats.find((c) => c.chatId === chatId);
     if (!rec) return;
@@ -211,6 +268,10 @@ export class ChatSetupService {
 
   /** S2: уход в архив (kick/left/removal). Данные правил/архива НЕ трогаются. */
   async markArchived(chatId: string): Promise<void> {
+    if (this.registry) {
+      this.registry.markArchived(chatId);
+      return;
+    }
     const chats = await this.list();
     const rec = chats.find((c) => c.chatId === chatId);
     if (!rec) return;
@@ -223,6 +284,10 @@ export class ChatSetupService {
 
   /** S2: реактивация из архива (archived → active). Историю НЕ удаляем. */
   async reactivateFromArchived(chatId: string): Promise<void> {
+    if (this.registry) {
+      this.registry.reactivateFromArchived(chatId);
+      return;
+    }
     const chats = await this.list();
     const rec = chats.find((c) => c.chatId === chatId);
     if (!rec || rec.status !== "archived") return;
@@ -239,6 +304,10 @@ export class ChatSetupService {
   static readonly LAST_SEEN_THROTTLE_MS = 60_000;
 
   async touchLastSeen(chatId: string, now: Date = new Date()): Promise<void> {
+    if (this.registry) {
+      this.registry.touchLastSeen(chatId, now);
+      return;
+    }
     const ts = now.getTime();
     const last = this.lastSeenThrottle.get(chatId) ?? 0;
     if (ts - last < ChatSetupService.LAST_SEEN_THROTTLE_MS) return; // throttle
@@ -252,6 +321,10 @@ export class ChatSetupService {
 
   /** P0-2: обновить метаданные чата (title) — только при изменении. */
   async updateChatMeta(chatId: string, meta: { title?: string }): Promise<void> {
+    if (this.registry) {
+      this.registry.updateChatMeta(chatId, meta);
+      return;
+    }
     const title = meta.title?.trim();
     if (!title) return; // пустой/whitespace title — no-op
     const chats = await this.list();
@@ -275,11 +348,15 @@ export class ChatSetupService {
   ): Promise<void> {
     const scenario = getScenario(scenarioId);
     if (!scenario) throw new Error(`unknown scenario ${scenarioId}`);
-    const chats = await this.list();
-    const rec = chats.find((c) => c.chatId === chatId);
-    if (rec) {
-      rec.scenario = scenarioId;
-      await this.save(chats);
+    if (this.registry) {
+      this.registry.setScenario(chatId, scenarioId);
+    } else {
+      const chats = await this.list();
+      const rec = chats.find((c) => c.chatId === chatId);
+      if (rec) {
+        rec.scenario = scenarioId;
+        await this.save(chats);
+      }
     }
     await this.applyPreset(chatId, scenario.defaultPresetId as PresetId, {
       actorId: opts.actorId,
@@ -320,11 +397,16 @@ export class ChatSetupService {
 
   /** Custom-путь: сохранить «жду описание от actor». */
   async beginCustom(chatId: string, actorId: string): Promise<void> {
+    if (this.registry) {
+      this.registry.beginCustom(chatId, actorId);
+      return;
+    }
     const chats = await this.list();
     const rec = chats.find((c) => c.chatId === chatId);
     if (!rec) return;
     const now = new Date().toISOString();
     rec.waitingCustom = true;
+    rec.customRequestedBy = actorId;
     rec.pendingRules = undefined;
     rec.updatedAt = now;
     await this.save(chats);
@@ -332,14 +414,26 @@ export class ChatSetupService {
 
   /** Запись, ждущая custom-текста от actor'а (любой чат). */
   async getWaitingForActor(actorId: string): Promise<ChatSetupRecord | null> {
+    if (this.registry) {
+      const rec = this.registry.getWaitingForActor(actorId);
+      return rec ? fromRegistry(rec) : null;
+    }
     const chats = await this.list();
     return (
-      chats.find((c) => c.waitingCustom === true && c.addedByUserId === actorId) ?? null
+      chats.find(
+        (c) =>
+          c.waitingCustom === true &&
+          (c.customRequestedBy ?? c.addedByUserId) === actorId,
+      ) ?? null
     );
   }
 
   /** Сохранить распарсенные (не подтверждённые) custom-правила. */
   async setPendingRules(chatId: string, rules: PresetRule[]): Promise<void> {
+    if (this.registry) {
+      this.registry.setPendingRules(chatId, rules);
+      return;
+    }
     const chats = await this.list();
     const rec = chats.find((c) => c.chatId === chatId);
     if (!rec) return;
@@ -351,7 +445,7 @@ export class ChatSetupService {
 
   /** confirm: применить pendingRules как managed + status completed (custom). */
   async confirmCustom(chatId: string, actorId: string): Promise<void> {
-    const chats = await this.list();
+    const chats = this.registry ? this.registry.list().map(fromRegistry) : await this.list();
     const rec = chats.find((c) => c.chatId === chatId);
     if (!rec?.pendingRules?.length) return;
     this.rules.replaceChatManagedRules(chatId, rec.pendingRules, {
@@ -373,11 +467,16 @@ export class ChatSetupService {
 
   /** cancel: сбросить pending (safe_default остаётся). */
   async cancelCustom(chatId: string): Promise<void> {
+    if (this.registry) {
+      this.registry.cancelCustom(chatId);
+      return;
+    }
     const chats = await this.list();
     const rec = chats.find((c) => c.chatId === chatId);
     if (!rec) return;
     const now = new Date().toISOString();
     rec.waitingCustom = false;
+    rec.customRequestedBy = undefined;
     rec.pendingRules = undefined;
     rec.updatedAt = now;
     await this.save(chats);
@@ -388,7 +487,26 @@ let singleton: ChatSetupService | null = null;
 
 export function getChatSetupService(): ChatSetupService {
   if (!singleton) {
-    singleton = new ChatSetupService(getChatSetupPath(), getUserRulesService());
+    if (isTelegramV2Enabled()) {
+      try {
+        const report = migrateLegacyTelegramData();
+        if (report.errors.length > 0) {
+          console.warn("[telegram-v2] legacy migration errors:", report.errors.join("; "));
+        }
+      } catch (err: unknown) {
+        console.warn(
+          "[telegram-v2] legacy migration failed:",
+          err instanceof Error ? err.message : err,
+        );
+      }
+    }
+    const registry = isTelegramV2Enabled() ? getChatRegistryService() : undefined;
+    registry?.reload();
+    singleton = new ChatSetupService(
+      getChatSetupPath(),
+      getUserRulesService(),
+      registry,
+    );
   }
   return singleton;
 }

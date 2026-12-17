@@ -38,6 +38,11 @@ import { setTelegramPinApi } from "./pin-bridge.js";
 import { logTelegramError } from "./telegram-diagnostics.js";
 import { TelegramProgressReporter } from "./telegram-progress.js";
 import { emit } from "@griha/observability";
+import type {
+  CommandAccessDecision,
+  CommandAccessInput,
+} from "../../../src/services/telegram/CommandRouter.js";
+import type { TelegramCommand } from "@griha/shared-types";
 
 /** Minimal callback-query context surface (grammy `callback_query:data`). */
 export interface TelegramCallbackQueryContext {
@@ -140,6 +145,9 @@ export const DEFAULT_TELEGRAM_COMMANDS: Array<{ command: string; description: st
   { command: "queue", description: "Очередь сообщений: list / move / cancel" },
   { command: "usage", description: "Расход токенов по провайдерам" },
   { command: "status", description: "Статус бота" },
+  { command: "diagnose", description: "Диагностика прав бота в группе" },
+  { command: "visibility", description: "Режим видимости группы" },
+  { command: "pair", description: "Привязать чат по одноразовому коду" },
   { command: "rules", description: "Управление правилами пользователя" },
   { command: "groups", description: "Управление группами (DM)" },
   { command: "approve", description: "Одобрить запрос: /approve <id>" },
@@ -167,6 +175,40 @@ export interface TelegramBotControllerOptions {
   approvalHandler?: TelegramApprovalHandler;
   /** Early ACL-проверка (UsersService) — ДО prefilter и агента. */
   aclCheck?: (userId: string, chatId: string) => boolean | Promise<boolean>;
+  /** V2: единый command gate (ACL/роль/pending). */
+  commandAuthorizer?: (
+    input: Omit<CommandAccessInput, "command"> & { command: TelegramCommand },
+  ) => CommandAccessDecision | Promise<CommandAccessDecision>;
+  /** V2: session key builder (shared group / per-user). */
+  sessionKeyBuilder?: (input: {
+    userId: number;
+    chatId: number;
+    chatType: string;
+    threadId?: string;
+  }) => string;
+  /** V2: observe inbound message from a group before gate (discovery/pending). */
+  onGroupSeen?: (input: {
+    chatId: string;
+    chatType: string;
+    chatTitle?: string;
+    userId?: string;
+    updateId?: number;
+  }) => void | Promise<void>;
+  /** V2: service message (migrate_to_chat_id / membership changes). */
+  onServiceMessage?: (input: {
+    chatId: string;
+    updateId?: number;
+    migrateToChatId?: string;
+    newChatMembers?: Array<{ id: number }>;
+    leftChatMemberId?: string;
+  }) => void | Promise<void>;
+  /** V2: Telegram chat picker result in DM. */
+  onChatShared?: (input: {
+    chatId: string;
+    title?: string;
+    username?: string;
+    userId: string;
+  }) => void | Promise<void>;
   /** Прямой handler /users ... (UsersService + canManage guard). */
   usersCommandHandler?: (
     args: string,
@@ -269,6 +311,21 @@ export interface TelegramBotControllerOptions {
   ) => Promise<void>;
   /** G11: /status для admin (метрики). */
   statusHandler?: (userId: string) => string | Promise<string>;
+  /** V2: /diagnose [chatId] — capabilities/privacy diagnostics. */
+  diagnoseHandler?: (
+    args: string,
+    ctx: { chatId: string; userId: string; chatType: string },
+  ) => string | Promise<string>;
+  /** V2: /pair <code> — claim one-time pairing code. */
+  pairHandler?: (
+    args: string,
+    ctx: { chatId: string; userId: string; chatType: string },
+  ) => string | Promise<string>;
+  /** V2: /visibility <mode> — explicit chat visibility mode. */
+  visibilityHandler?: (
+    args: string,
+    ctx: { chatId: string; userId: string; chatType: string },
+  ) => string | Promise<string>;
   /** system_update: /update [status] — private-only, owner. */
   updateCommandHandler?: (
     args: string,
@@ -549,6 +606,9 @@ export class TelegramBotController {
           processMediaAlbum: this.options?.processMediaAlbum,
           pinHandler: this.options?.pinHandler,
           statusHandler: this.options?.statusHandler,
+          diagnoseHandler: this.options?.diagnoseHandler,
+          pairHandler: this.options?.pairHandler,
+          visibilityHandler: this.options?.visibilityHandler,
           updateCommandHandler: this.options?.updateCommandHandler,
           botUsername: this.options?.botUsername,
           archiveHandler: this.options?.archiveHandler,
@@ -560,12 +620,20 @@ export class TelegramBotController {
           onMetric: (name) => incMetric(name),
           // Typing heartbeat: тот же thread, что у входящего сообщения.
           sendChatAction: (chatId, action, extra) => bot.api.sendChatAction(chatId, action, extra),
+          commandAuthorizer: this.options?.commandAuthorizer,
+          sessionKeyBuilder: this.options?.sessionKeyBuilder,
+          onChatShared: this.options?.onChatShared,
         },
       );
 
       for (const filter of ["message", "channel_post", "edited_message", "edited_channel_post"] as const) {
         bot.on(filter, (ctx: unknown) => {
-          this.handleTelegramUpdate(ctx, filter, bridge);
+          void this.handleTelegramUpdate(ctx, filter, bridge).catch((err: unknown) => {
+            console.error(
+              "[telegram-bot] update dispatch failed:",
+              err instanceof Error ? err.message : err,
+            );
+          });
         });
       }
 
@@ -972,17 +1040,40 @@ export class TelegramBotController {
    * message | channel_post | edited_message | edited_channel_post.
    * Служебные сообщения отсекаются ДО bridge/агента (FR-6).
    */
-  private handleTelegramUpdate(
+  private async handleTelegramUpdate(
     ctx: unknown,
     kind: TelegramUpdateKind,
     bridge: TelegramBridge,
-  ): void {
+  ): Promise<void> {
     const update = this.toTgUpdate(ctx);
     if (!update) return;
     const msg = update.message;
     // Title refresh (best-effort, без getChat): chat.title из inbound update.
     const chat = msg?.chat;
     const chatTitle = chat?.title?.trim();
+    if (chat && chat.type && chat.type !== "private") {
+      try {
+        void Promise.resolve(
+          this.options?.onGroupSeen?.({
+            chatId: String(chat.id),
+            chatType: chat.type,
+            chatTitle,
+            userId: msg?.from?.id !== undefined ? String(msg.from.id) : undefined,
+            updateId: update.updateId,
+          }),
+        ).catch((err: unknown) => {
+          console.warn(
+            "[telegram-bot] onGroupSeen failed:",
+            err instanceof Error ? err.message : err,
+          );
+        });
+      } catch (err: unknown) {
+        console.warn(
+          "[telegram-bot] onGroupSeen failed:",
+          err instanceof Error ? err.message : err,
+        );
+      }
+    }
     if (chat && chatTitle) {
       const updateMeta = this.options?.updateChatMeta;
       if (updateMeta) {
@@ -995,8 +1086,24 @@ export class TelegramBotController {
       }
     }
     if (msg?.isService) {
+      if (msg.chat && this.options?.onServiceMessage) {
+        try {
+          await this.options.onServiceMessage({
+            chatId: String(msg.chat.id),
+            updateId: update.updateId,
+            migrateToChatId: msg.migrateToChatId,
+            newChatMembers: msg.newChatMembers,
+            leftChatMemberId: msg.leftChatMemberId,
+          });
+        } catch (err: unknown) {
+          console.warn(
+            "[telegram-bot] onServiceMessage failed:",
+            err instanceof Error ? err.message : err,
+          );
+        }
+      }
       console.log(
-        `[telegram-bot] service message chat=${msg.chat?.id ?? "?"} ignored (not agent input)`,
+        `[telegram-bot] service message chat=${msg.chat?.id ?? "?"} handled (not agent input)`,
       );
       return;
     }
@@ -1060,6 +1167,10 @@ export class TelegramBotController {
         audio: n.message.audio as { file_id?: string; file_unique_id?: string; duration?: number; mime_type?: string; file_name?: string } | undefined,
         mediaGroupId: n.message.mediaGroupId,
         replyTo: n.message.replyTo,
+        chatShared: n.message.chatShared,
+        migrateToChatId: n.message.migrateToChatId,
+        newChatMembers: n.message.newChatMembers,
+        leftChatMemberId: n.message.leftChatMemberId,
         document: n.message.document,
         photo: n.message.photo,
         contact: n.message.contact,

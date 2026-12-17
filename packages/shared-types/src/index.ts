@@ -302,3 +302,4 @@ export interface GrihaUpdateState {
   updatedAt: string;
   error?: string;
 }
+export * from "./telegram-v2.js";

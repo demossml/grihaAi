@@ -12,10 +12,14 @@ function formatRule(r: UserRule): string {
   return `- [${r.enabled ? "on" : "off"}] ${r.id.slice(0, 8)} [${scope}] [${r.kind}]${owner} ${r.text}`;
 }
 
-function resolveRule(svc: UserRulesService, idOrPrefix: string): UserRule | null {
+function resolveRule(svc: UserRulesService, idOrPrefix: string, chatId?: string): UserRule | null {
   const exact = svc.get(idOrPrefix);
-  if (exact) return exact;
-  return svc.list({ enabledOnly: false }).find((r) => r.id.startsWith(idOrPrefix)) ?? null;
+  if (exact && (exact.scope === "global" || !chatId || exact.chatId === chatId)) return exact;
+  return (
+    svc
+      .list({ chatId, enabledOnly: false })
+      .find((r) => r.id.startsWith(idOrPrefix)) ?? null
+  );
 }
 
 /**
@@ -50,7 +54,7 @@ export function runRulesCommand(
   if (sub === "delete") {
     const id = rest[0];
     if (!id) return "Usage: /rules delete <id>";
-    const rule = resolveRule(svc, id);
+    const rule = resolveRule(svc, id, ctx.chatId);
     if (!rule) return `Правило "${id}" не найдено.`;
     svc.delete(rule.id);
     return `Правило ${rule.id.slice(0, 8)} удалено.`;
@@ -59,7 +63,7 @@ export function runRulesCommand(
   if (sub === "on" || sub === "off") {
     const id = rest[0];
     if (!id) return `Usage: /rules ${sub} <id>`;
-    const rule = resolveRule(svc, id);
+    const rule = resolveRule(svc, id, ctx.chatId);
     if (!rule) return `Правило "${id}" не найдено.`;
     svc.setEnabled(rule.id, sub === "on");
     return `Правило ${rule.id.slice(0, 8)} ${sub === "on" ? "включено" : "выключено"}.`;

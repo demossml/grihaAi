@@ -44,6 +44,14 @@ export function collectMentionFlags(
     } else if (e.type === "text_mention") {
       if (self && e.user?.id === self.id) botMentioned = true;
       else if (offset === 0) startsWithOtherMention = true;
+    } else if (e.type === "bot_command") {
+      const command = mentionText.match(/^\/([A-Za-z0-9_]+)(?:@([A-Za-z0-9_]+))?/);
+      const target = command?.[2];
+      if (target && self?.username && normUser(target) === normUser(self.username)) {
+        botMentioned = true;
+      } else if (target && offset === 0) {
+        startsWithOtherMention = true;
+      }
     }
   }
   return { botMentioned, startsWithOtherMention };

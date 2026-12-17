@@ -34,7 +34,7 @@ import {
   type TelegramBotFactory,
 } from "./TelegramBotController.js";
 import { TelegramSessionPool } from "./TelegramSessionPool.js";
-import { loadConfig, saveConfig } from "@griha/config";
+import { getConfigDir, loadConfig, saveConfig } from "@griha/config";
 import { evaluatePreFilter } from "../user-rules/prefilter.js";
 import { formatRulesContext } from "../user-rules/format-rules-context.js";
 import { prepareGroupTurn, shouldNotifyPoorOcr } from "./group-runtime.js";
@@ -83,6 +83,20 @@ import { detectExplicitReminder } from "../../../src/services/reminders/detect-r
 import { shouldUseCleaningMode } from "../../../src/services/cleaning/mode.js";
 import { isAutoRemindersEnabled } from "../user-rules/auto-reminders.js";
 import { getGroupParticipantService } from "../../../src/services/secretary/participants.js";
+import { getChatRegistryService } from "../../../src/services/telegram/ChatRegistryService.js";
+import { GroupDiscoveryService } from "../../../src/services/telegram/GroupDiscoveryService.js";
+import { OnboardingService } from "../../../src/services/telegram/OnboardingService.js";
+import { migrateChatIdInLegacyStores } from "../../../src/services/telegram/migrations.js";
+import {
+  isGroupSharedSessionEnabled,
+  isTelegramV2Enabled,
+} from "../../../src/services/telegram/flags.js";
+import { authorizeCommand } from "../../../src/services/telegram/CommandRouter.js";
+import { TelegramSessionRouter } from "../../../src/services/telegram/SessionRouter.js";
+import {
+  TelegramCapabilitiesService,
+  type TelegramCapabilitiesApi,
+} from "../../../src/services/telegram/TelegramCapabilitiesService.js";
 
 // Один раз на процесс: первичное обнаружение IP + периодическое (10 минут).
 // Не должно повторяться на каждом реконнекте бота (иначе плодятся таймеры).
@@ -143,6 +157,7 @@ const realBotFactory: TelegramBotFactory = (token) => {
       client: { fetch: sharedTelegramFetcher.fetch as never },
     });
   }
+  activeBot = bot;
   return {
     on: (filter, handler) => {
       if (filter === "callback_query:data") {
@@ -250,6 +265,8 @@ const realBotFactory: TelegramBotFactory = (token) => {
 
 let controller: TelegramBotController | null = null;
 let pool: TelegramSessionPool | null = null;
+/** Last grammY bot created by the factory (replaced on reconnect). */
+let activeBot: Bot | null = null;
 
 /**
  * PROMPT 6: idempotency gate входящих updates.
@@ -315,6 +332,65 @@ function getController(): TelegramBotController {
     // по нему на каждый апдейт (disk store + cache, writes — без рестарта).
     const users = getUsersService();
     const setup = getChatSetupService();
+    const registry = isTelegramV2Enabled() ? getChatRegistryService() : undefined;
+    const sessionRouter = new TelegramSessionRouter({
+      groupScope: isGroupSharedSessionEnabled() ? "shared_group" : "per_user",
+    });
+    const capabilitiesApi: TelegramCapabilitiesApi = {
+      async getMe() {
+        if (!activeBot) throw new Error("telegram bot not created");
+        return (await activeBot.api.getMe()) as never;
+      },
+      async getChat(chatId) {
+        if (!activeBot) throw new Error("telegram bot not created");
+        return (await activeBot.api.getChat(chatId)) as never;
+      },
+      async getChatAdministrators(chatId) {
+        if (!activeBot) throw new Error("telegram bot not created");
+        return (await activeBot.api.getChatAdministrators(chatId)) as never;
+      },
+      async getChatMember(chatId, userId) {
+        if (!activeBot) throw new Error("telegram bot not created");
+        return (await activeBot.api.getChatMember(chatId, userId)) as never;
+      },
+    };
+    const capabilities = registry
+      ? new TelegramCapabilitiesService({ api: capabilitiesApi })
+      : undefined;
+    const discovery = registry
+      ? new GroupDiscoveryService({
+          registry,
+          capabilities,
+          notifyNewGroup: async (record) => {
+            const recipient = resolveOwnerId(cfg) ?? record.addedByUserId;
+            if (!recipient || !controller) return;
+            const title = record.chatTitle ?? record.chatId;
+            await controller.sendNotify(
+              Number(recipient),
+              `Бот добавлен в новую группу «${title}» (${record.chatId}).\n` +
+                `Отправьте /setup, чтобы выбрать режим и привязать workspace.`,
+            );
+          },
+          migrations: [
+            (fromChatId, toChatId) => {
+              const res = migrateChatIdInLegacyStores({
+                configDir: getConfigDir(),
+                fromChatId,
+                toChatId,
+              });
+              if (res.errors.length > 0) {
+                throw new Error(`legacy store migration errors: ${res.errors.join("; ")}`);
+              }
+            },
+          ],
+        })
+      : undefined;
+    const onboarding = registry
+      ? new OnboardingService({
+          registry,
+          ownerUserId: () => resolveOwnerId(cfg),
+        })
+      : undefined;
     // ACL для инструмента send_file — тот же источник (UsersService).
     setTelegramFileAclCheck((userId, chatId) => users.isAllowed(userId, chatId));
     controller = new TelegramBotController(
@@ -346,6 +422,14 @@ function getController(): TelegramBotController {
               buildGroupProfileSection(process.env, [...hard, ...soft]),
             // S4: scenario → belt listen_only в prepareGroupTurn.
             getScenario: (chatId) => setup.getScenarioSync(chatId),
+            getVisibility: (chatId) =>
+              registry ? registry.get(chatId)?.visibilityMode : undefined,
+            getBotAccess: (chatId) => {
+              const caps = registry?.get(chatId)?.capabilities;
+              return caps
+                ? { botCanReadAll: caps.botCanReadAll, botIsAdmin: caps.botIsAdmin }
+                : undefined;
+            },
           }),
         // S2: тихий детект напоминаний из входящего текста (secretary scenario).
         detectReminder: async (input) => {
@@ -388,11 +472,81 @@ function getController(): TelegramBotController {
           run: (args, ctx) => telegramRulesHandler(args, ctx),
           users,
         }),
+        commandAuthorizer: registry
+          ? async (input) => {
+              const isPrivate = input.chatType === "private";
+              const isRules = input.command.name === "rules";
+              const aclAllowed =
+                input.command.name === "start" ||
+                input.command.name === "pair" ||
+                isRules
+                  ? true
+                  : await users.isAllowed(input.userId, input.chatId);
+              const canManage = await users.canManage(input.userId);
+              return authorizeCommand({
+                ...input,
+                groupConfigured: isPrivate ? undefined : setup.isConfiguredSync(input.chatId),
+                aclAllowed,
+                canManage,
+                enforceManagement: true,
+              });
+            }
+          : undefined,
+        sessionKeyBuilder: registry
+          ? (input) => sessionRouter.key(input)
+          : undefined,
         resetHandler: (sessionKey) => pool?.reset(sessionKey),
         cancelHandler: async (sessionKey) => {
           if (!pool) return "Гриша временно недоступен.";
           const cancelled = await pool.cancel(sessionKey);
           return cancelled ? "Текущий ход отменён." : "Нет активного хода для отмены.";
+        },
+        diagnoseHandler: async (args, ctx) => {
+          if (!capabilities) {
+            return "Диагностика доступна только при включённом GRIHA_TELEGRAM_V2=1.";
+          }
+          const targetChat = args.trim() || ctx.chatId;
+          const diag = await capabilities.diagnose(targetChat);
+          return diag.summary;
+        },
+        pairHandler: async (args, ctx) => {
+          if (!onboarding) return "Привязка доступна только при включённом GRIHA_TELEGRAM_V2=1.";
+          const code = args.trim();
+          if (!code) return "Формат: /pair <код>";
+          const claim = onboarding.claimPairingCode(code);
+          if (!claim) return "Код не найден или истёк.";
+          if (claim.targetType === "chat" && claim.targetId && registry) {
+            const rec = registry.get(claim.targetId);
+            if (!rec) {
+              return `Код принят, но чат ${claim.targetId} ещё не обнаружен. Добавьте бота в группу и повторите.`;
+            }
+            if (claim.workspaceId) registry.bindWorkspace(rec.chatId, claim.workspaceId);
+            registry.upsertMember({
+              chatId: rec.chatId,
+              userId: ctx.userId,
+              role: "owner",
+              status: "active",
+              source: "pairing",
+            });
+            return `Чат ${rec.chatId} привязан${claim.workspaceId ? ` к workspace ${claim.workspaceId}` : ""}.`;
+          }
+          if (claim.targetType === "workspace" && claim.workspaceId) {
+            return `Workspace ${claim.workspaceId} подтверждён для пользователя ${ctx.userId}.`;
+          }
+          return `Код принят (${claim.targetType}${claim.targetId ? `:${claim.targetId}` : ""}).`;
+        },
+        visibilityHandler: async (args, ctx) => {
+          if (!registry) return "Режим видимости доступен только при GRIHA_TELEGRAM_V2=1.";
+          const mode = args.trim() as "mentions_only" | "shared_group" | "archive_only";
+          if (!["mentions_only", "shared_group", "archive_only"].includes(mode)) {
+            return "Формат: /visibility mentions_only|shared_group|archive_only";
+          }
+          if (ctx.chatType === "private") {
+            return "Выбор видимости — в рабочей группе (команда /visibility <mode>).";
+          }
+          const rec = registry.setVisibility(ctx.chatId, mode);
+          if (!rec) return `Чат ${ctx.chatId} ещё не обнаружен.`;
+          return `Видимость чата ${ctx.chatId}: ${mode}.`;
         },
         usageHandler: async () => {
           const store = new QuotaStore();
@@ -454,12 +608,15 @@ function getController(): TelegramBotController {
         usersCommandHandler: (args, ctx) => handleUsersCommand(users, args, ctx),
         // Chat-setup (онбординг групп): my_chat_member → DM, cs:-callbacks,
         // custom-текст в DM, /setup с keyboard'ами (D5).
-        chatMemberHandler: (event, deps) => {
+        chatMemberHandler: async (event, deps) => {
           // S2: уход из чата → markArchived (данные живы); добавление → онбординг.
           if (isRemovalStatus(event.newStatus)) {
-            return onChatMemberRemoved(event, { setup });
+            await onChatMemberRemoved(event, { setup });
+            await discovery?.handleMyChatMember(event);
+            return;
           }
-          return onChatMemberAdded(event, { setup, users, sendMessage: deps.sendMessage });
+          await onChatMemberAdded(event, { setup, users, sendMessage: deps.sendMessage });
+          await discovery?.handleMyChatMember(event);
         },
         setupCallbackHandler: (data, ctx, deps) =>
           handleSetupCallback(data, ctx, {
@@ -484,6 +641,42 @@ function getController(): TelegramBotController {
           runGroupsCommand(args, ctx, { setup, users }, async (chatId, text, extra) => {
             await send(chatId, text, undefined, extra);
           }),
+        onGroupSeen: async (input) => {
+          await discovery?.observeInbound({
+            chatId: input.chatId,
+            chatType: input.chatType,
+            chatTitle: input.chatTitle,
+            actorUserId: input.userId,
+            updateId: input.updateId !== undefined ? String(input.updateId) : undefined,
+          });
+        },
+        onServiceMessage: async (input) => {
+          await discovery?.handleServiceMessage({
+            chatId: input.chatId,
+            updateId: input.updateId !== undefined ? String(input.updateId) : undefined,
+            migrateToChatId: input.migrateToChatId,
+            newChatMembers: input.newChatMembers,
+            leftChatMemberId: input.leftChatMemberId,
+          });
+          if (input.migrateToChatId) {
+            getUserRulesService().reload();
+            setup.reload();
+          }
+        },
+        onChatShared: async (input) => {
+          const rec = onboarding?.handleChatShared({
+            chatId: input.chatId,
+            title: input.title,
+            username: input.username,
+            actorUserId: input.userId,
+          });
+          if (rec && controller) {
+            await controller.sendNotify(
+              Number(input.userId),
+              `Группа «${rec.chatTitle ?? rec.chatId}» добавлена в ожидающие. Откройте /setup для настройки.`,
+            );
+          }
+        },
         groupsCallbackHandler: (data, ctx) =>
           handleGroupCallback(data, ctx, { setup, users }),
         cleaningCallbackHandler: (data, ctx) => {

@@ -4,6 +4,8 @@ import path from "node:path";
 import type { RuleClass, RuleKind, RuleScope, UserRule } from "@griha/shared-types";
 import { getConfigDir } from "@griha/config";
 import { detectKind } from "./prefilter.js";
+import { isTelegramV2Enabled } from "../../../src/services/telegram/flags.js";
+import { getTelegramDbPath } from "../../../src/services/telegram/ChatRegistryService.js";
 
 const GLOBAL_KEY = "__global__";
 
@@ -155,6 +157,11 @@ export class UserRulesService {
       this.db.close();
       this.db = null;
     }
+  }
+
+  /** Перечитать правила из БД (после внешней миграции chat_id и т.п.). */
+  reload(): void {
+    this.rebuildCache();
   }
 
   private rebuildCache(): void {
@@ -383,7 +390,10 @@ let singleton: UserRulesService | null = null;
 /** Process-lifetime singleton (one instance = one client). Lazy, sync init. */
 export function getUserRulesService(): UserRulesService {
   if (!singleton) {
-    singleton = new UserRulesService(path.join(getConfigDir(), "rules.sqlite"));
+    const dbPath = isTelegramV2Enabled()
+      ? getTelegramDbPath()
+      : path.join(getConfigDir(), "rules.sqlite");
+    singleton = new UserRulesService(dbPath);
     singleton.init();
   }
   return singleton;

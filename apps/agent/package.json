@@ -13,7 +13,8 @@
     "load-test": "tsx scripts/load-test.ts",
     "system-update": "tsx src/services/update/cli.ts",
     "system-update:status": "tsx src/services/update/cli.ts --status",
-    "reparse:expenses": "tsx scripts/reparse-expenses.ts"
+    "reparse:expenses": "tsx scripts/reparse-expenses.ts",
+    "migrate:telegram-v2": "tsx scripts/migrate-telegram-v2.ts"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "^0.85.1",

@@ -100,6 +100,13 @@ export interface NormalizedMessage {
     caption?: string;
     fromUserId?: string;
   };
+  /** Telegram chat picker result (DM): shared group. */
+  chatShared?: { chatId: string; title?: string; username?: string };
+  /** Service: ordinary group migrated to supergroup. */
+  migrateToChatId?: string;
+  /** Service: membership changes. */
+  newChatMembers?: Array<{ id: number }>;
+  leftChatMemberId?: string;
 
   contact?: { first_name?: string; last_name?: string; phone_number?: string };
   location?: { latitude?: number; longitude?: number };
@@ -162,8 +169,6 @@ interface RawMessageLike {
   photo?: Array<{ file_id?: string; file_unique_id?: string; file_size?: number }>;
   contact?: { first_name?: string; last_name?: string; phone_number?: string };
   location?: { latitude?: number; longitude?: number };
-  new_chat_members?: unknown;
-  left_chat_member?: unknown;
   new_chat_title?: unknown;
   new_chat_photo?: unknown;
   delete_chat_photo?: unknown;
@@ -172,6 +177,9 @@ interface RawMessageLike {
   channel_chat_created?: unknown;
   pinned_message?: unknown;
   migrate_to_chat_id?: unknown;
+  chat_shared?: { request_id?: number; chat_id?: number; title?: string; username?: string };
+  new_chat_members?: Array<{ id?: number }>;
+  left_chat_member?: { id?: number };
 }
 
 interface RawContext {
@@ -394,6 +402,23 @@ export function normalizeTelegramUpdate(
               : undefined,
           }
         : undefined,
+      chatShared:
+        m.chat_shared?.chat_id !== undefined
+          ? {
+              chatId: String(m.chat_shared.chat_id),
+              title: m.chat_shared.title,
+              username: m.chat_shared.username,
+            }
+          : undefined,
+      migrateToChatId:
+        m.migrate_to_chat_id !== undefined ? String(m.migrate_to_chat_id) : undefined,
+      newChatMembers: Array.isArray(m.new_chat_members)
+        ? m.new_chat_members
+            .filter((u) => typeof u?.id === "number")
+            .map((u) => ({ id: Number(u.id) }))
+        : undefined,
+      leftChatMemberId:
+        m.left_chat_member?.id !== undefined ? String(m.left_chat_member.id) : undefined,
       contact: m.contact,
       location: m.location,
       isService: isServiceMessage(m),
