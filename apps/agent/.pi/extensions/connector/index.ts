@@ -88,4 +88,48 @@ export default function connector(pi: ExtensionAPI): void {
           details: { result: "" },
         };
       }
+      const { userId, workspaceId } = connectorIdentity(ctx);
+      const redirectUri = params.redirectUri?.trim() || process.env.GRIHA_OAUTH_REDIRECT_URI || "";
+      if (!redirectUri) {
+        return {
+          content: [{ type: "text", text: "Не задан redirectUri (или GRIHA_OAUTH_REDIRECT_URI)." }],
+          details: { result: "" },
+        };
+      }
+      try {
+        const result = getOAuthService().createAuthorizationUrl({
+          provider: params.provider,
+          userId,
+          redirectUri,
+          workspaceId,
+        });
+        const text = JSON.stringify(result);
+        return { content: [{ type: "text", text }], details: { result: text } };
+      } catch (err: unknown) {
+        const text = err instanceof Error ? err.message : String(err);
+        return { content: [{ type: "text", text }], details: { result: "" } };
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "connector_disconnect",
+    label: "Connector disconnect",
+    description: "Отключить OAuth-провайдер для текущего пользователя и удалить сохранённый токен.",
+    parameters: Type.Object({ provider: Type.String() }),
+    async execute(
+      _toolCallId: string,
+      params: { provider: string },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<{ disconnected: boolean }>> {
+      const { userId } = connectorIdentity(ctx);
+      const disconnected = getConnectorStore().deleteUserConnector(userId, params.provider);
+      return {
+        content: [{ type: "text", text: disconnected ? "Connector disconnected." : "Connector not found." }],
+        details: { disconnected },
+      };
+    },
+  });
 }
