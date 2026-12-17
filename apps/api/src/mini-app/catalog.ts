@@ -175,12 +175,10 @@ export const CHAT_SETTINGS: SettingDefinition[] = [
     description: "Как Гриша формулирует ответы в этом чате.",
     type: "segmented",
     risk: "low",
-    defaultValue: "neutral",
+    defaultValue: "concise",
     options: [
-      { value: "business", label: "Деловой" },
-      { value: "neutral", label: "Нейтральный" },
-      { value: "friendly", label: "Дружелюбный" },
-      { value: "concise", label: "Кратко" },
+      { value: "formal", label: "Официальный" },
+      { value: "concise", label: "Краткий" },
     ],
   },
   {
@@ -307,7 +305,7 @@ export const PRESETS: Record<PresetId, PresetDefinition> = {
       { key: "listen_only", value: false, kind: "hard" },
       { key: "only_my_messages", value: false, kind: "hard" },
       { key: "language_mirror", value: true, kind: "soft" },
-      { key: "style", value: "business", kind: "soft" },
+      { key: "style", value: "formal", kind: "soft" },
       { key: "length", value: "short", kind: "soft" },
       { key: "memory_write", value: true, kind: "soft" },
       { key: "no_hallucinate_data", value: true, kind: "soft" },
@@ -358,7 +356,7 @@ export const PRESETS: Record<PresetId, PresetDefinition> = {
       { key: "ignore_service", value: true, kind: "hard" },
       { key: "listen_only", value: false, kind: "hard" },
       { key: "language_mirror", value: true, kind: "soft" },
-      { key: "style", value: "business", kind: "soft" },
+      { key: "style", value: "formal", kind: "soft" },
       { key: "length", value: "short", kind: "soft" },
       { key: "no_hallucinate_data", value: true, kind: "soft" },
       { key: "memory_write", value: false, kind: "soft" },
@@ -377,7 +375,6 @@ export const PRESETS: Record<PresetId, PresetDefinition> = {
       { key: "listen_only", value: false, kind: "hard" },
       { key: "language_mirror", value: true, kind: "soft" },
       { key: "style", value: "concise", kind: "soft" },
-      { key: "length", value: "short", kind: "soft" },
     ],
   },
 };
@@ -391,7 +388,9 @@ export function presetRulesWithActor(presetId: PresetId, actorId: string): Prese
   if (presetId === "only_me") {
     rules.push({ key: "only_my_messages_user_id", value: actorId, kind: "hard" });
   }
-  return rules;
+  const byKey = new Map<string, PresetRule>();
+  for (const rule of rules) byKey.set(rule.key, rule);
+  return [...byKey.values()];
 }
 
 export interface ChatRecord {

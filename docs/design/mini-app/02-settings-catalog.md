@@ -97,7 +97,7 @@ export interface EffectiveSetting<T = unknown> {
 | `chat.only_my_messages` / `only_my_messages` | Отвечать только владельцу | `false` | Только сообщения `only_my_messages_user_id` | toggle, medium |
 | `chat.only_my_messages_user_id` | Кто владелец | derived/user | actorId | ID того, кому разрешено | readonly при `only_my`; иначе api-extend |
 | `chat.language_mirror` / `language_mirror` | Отвечать на языке участника | `true` | Язык ответа подстраивается | toggle, low |
-| `chat.style` / `style` | Стиль в группе | `neutral` | Деловой/нейтральный/дружелюбный | segmented, low |
+| `chat.style` / `style` | Стиль в группе | `concise` | Официальный / Краткий (`formal` / `concise` - значения, которые понимает `formatSoftRulesForPrompt`) | segmented, low |
 | `chat.length` / `length` | Длина ответа в группе | `balanced` | Кратко/средне/подробно | segmented, low |
 | `chat.memory_write` / `memory_write` | Сохранять решения и договорённости | `true` (preset) / завис. | Включает запись в память группы | toggle, medium |
 | `chat.no_hallucinate_data` / `no_hallucinate_data` | Не выдумывать цифры и данные | `true` (team/shop) | Запрет на предположения при отсутствии данных | toggle, low |
@@ -117,7 +117,7 @@ export interface EffectiveSetting<T = unknown> {
 |---|---|---|---|---|
 | `safe_default` | Безопасный режим | До настройки: только @mention и reply | Молчит без обращения | require_mention=true, reply_to_bot=true, ignore_bots/service/other=true, listen_only=false, only_my=false, language_mirror=true |
 | `team` | Участник команды | Отвечает по @/reply, деловой стиль, кратко | Формальный, краткий, помнит | + style=formal, length=short, memory_write=true, no_hallucinate_data=true |
-| `secretary` | Секретарь в группе | По @/reply, запоминает, кратко | Секретарь | + style=concise, length=short, memory_write=true (как в коде; UI маппит `concise` в «Нейтральный»/«Деловой» по конфигу) |
+| `secretary` | Секретарь в группе | По @/reply, запоминает, кратко | Секретарь | + style=concise, length=short, memory_write=true (как в коде; UI показывает «Краткий») |
 | `listener` | Слушатель | Архивирует всё, отвечает только по @ | Архив + OCR | listen_only=true, archive_media=true, archive_ocr_ingest=true, require_mention=true, reply_to_bot=true, memory_write=true |
 | `shop` | Магазин / API | Только по @, без выдуманных цифр, кратко | Формальный, без памяти | require_mention=true, no_hallucinate_data=true, style=formal, length=short, memory_write=false |
 | `only_me` | Только мои сообщения | Отвечает только владельцу | Только владелец | require_mention=false, reply_to_bot=true, only_my_messages=true, only_my_messages_user_id=<actor>, style=concise |

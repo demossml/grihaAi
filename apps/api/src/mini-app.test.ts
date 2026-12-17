@@ -317,7 +317,7 @@ describe("Mini App chats, settings and simulator", () => {
     const body = (await applied.json()) as { detail: { chat: { status: string; presetId: string }; settings: Array<{ id: string; value: unknown; source: string }> } };
     assert.equal(body.detail.chat.status, "active");
     assert.equal(body.detail.chat.presetId, "team");
-    assert.equal(body.detail.settings.find((s) => s.id === "style")?.value, "business");
+    assert.equal(body.detail.settings.find((s) => s.id === "style")?.value, "formal");
     assert.equal(body.detail.settings.find((s) => s.id === "style")?.source, "preset");
   });
 
