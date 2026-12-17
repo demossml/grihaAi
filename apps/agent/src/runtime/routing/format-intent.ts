@@ -44,7 +44,7 @@ const FORMAT_PATTERNS: ReadonlyArray<readonly [RequestedFormat, RegExp]> = [
 ];
 
 /** Явный запрос документа/файла без указания формата. */
-const DOCUMENT_PATTERN = /отч[её]т|документ|\bфайл|вложени|прикреп|\breport\b|\bdocument\b/i;
+const DOCUMENT_PATTERN = /отч[её]т|табел|timesheet|документ|\bфайл|вложени|прикреп|\breport\b|\bdocument\b/i;
 
 /** Запрос веб-страницы/дашборда/мини-приложения Telegram. */
 const WIDGET_PATTERN =

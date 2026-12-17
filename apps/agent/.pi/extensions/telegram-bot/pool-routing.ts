@@ -112,8 +112,9 @@ export const REPORT_DISPATCH_GUIDANCE =
   "Do NOT invent totals, line items or numbers — only report what the tools return. " +
   "If there is no data, say so plainly.\n" +
   "FORMAT: do NOT create or send any file (PDF/document) unless the user explicitly " +
-  "asked for a PDF, document or file. If the user asks for a web page, dashboard, " +
+  "asked for a PDF, document, file, табель or timesheet. If the user asks for a web page, dashboard, " +
   "interactive card or Mini App, use send_mini_app and do NOT send PDF. " +
+  "For табель/timesheet use coffee_timesheet_pdf or generate_report reportType='timesheet-report' (PDF). " +
   "Use send_widget only when the user explicitly asks for an HTML widget. " +
   "Otherwise answer in the chat with text.\n" +
   "REPORT: call a data tool at most once, render at most once, then answer. " +
@@ -163,6 +164,16 @@ export function buildFormatGuidance(intent: FormatIntent): string | null {
 
 export function applyOutputFormatGuidance(message: string): string {
   if (message.includes("[FORMAT]")) return message;
-  const guidance = buildFormatGuidance(detectFormatIntent(message));
+  const intent = detectFormatIntent(message);
+  if (/табел|timesheet/i.test(message) && !intent.widgetRequested && !intent.chatOnly) {
+    const guidance =
+      "[FORMAT] user_requested=timesheet_pdf. Для табеля по умолчанию верни PDF: " +
+      "если табель 6.7 Coffee — вызови coffee_timesheet_pdf (он сам возьмёт реальные данные /timesheet и прикрепит красивый PDF); " +
+      "если данные табеля пришли из другого источника — вызови generate_report с reportType='timesheet-report' и data (rows, employees, summary). " +
+      "Не создавай Mini App виджет (mini_widget_create) и не отвечай просто текстом, если не просили «виджет/интерактивный/Mini App». " +
+      "Никогда не выдумывай цифры.";
+    return `${guidance}\n\n${message}`;
+  }
+  const guidance = buildFormatGuidance(intent);
   return guidance ? `${guidance}\n\n${message}` : message;
 }

@@ -66,6 +66,10 @@ function buildReportCaption(reportType: GenerateReportParams["reportType"], data
       const title = typeof data.title === "string" ? data.title : undefined;
       return title ? `Протокол встречи: ${title}` : "Протокол встречи";
     }
+    case "timesheet-report": {
+      const month = typeof data.month === "string" ? data.month : typeof data.period === "string" ? data.period : undefined;
+      return month ? `Табель за ${month}` : "Табель";
+    }
   }
 }
 
@@ -87,7 +91,7 @@ export default function reportGenerator(
     name: "generate_report",
     label: "Generate report",
     description:
-      "Сгенерировать PDF-отчёт по фиксированному шаблону (sales-report | expense-report | meeting-minutes).",
+      "Сгенерировать PDF-отчёт по фиксированному шаблону (sales-report | expense-report | meeting-minutes | timesheet-report). Для табеля 6.7 Coffee используй coffee_timesheet_pdf.",
     parameters: GenerateReportSchema,
     async execute(
       _toolCallId: string,

@@ -78,8 +78,9 @@ export const OUTPUT_FORMAT_POLICY = `
 
 1. If the user names an output format (Excel/XLSX, CSV, Word/DOCX, PowerPoint/PPTX, PDF), produce exactly that format.
    Never substitute another format, especially PDF. "Excel" never means PDF.
-2. PDF or any report document only when the user explicitly asks for a PDF, a document, or a file attachment.
+2. PDF or any report document when the user explicitly asks for a PDF, a document, a file attachment, or asks for табель/timesheet.
    A data question («сколько потратили», «итог за месяц», «что по закупкам») is answered in the chat as text or a chat table.
+   Default for «табель» is a clean PDF via coffee_timesheet_pdf (6.7 Coffee) or generate_report reportType='timesheet-report'.
 3. «Ответь в чате», «текстом», «без файла», «не присылай файл» → answer in the chat and attach no files at all.
 4. If the requested format or tool is unavailable, say plainly: «Сейчас создам (подключу/скачаю) нужный инструмент и сделаю» — then do it.
    Never silently switch formats, never pretend a file exists, never invent content for a format you cannot produce.
@@ -90,7 +91,8 @@ export const NATIVE_TELEGRAM_POLICY = `
 ## Native Telegram 10.x
 
 - Для веб-страницы, интерактивной карточки, дашборда, мини-приложения или «Пульта Гриши» используй инструмент send_mini_app: в личке он отправит web_app-кнопку, в группе — ссылку t.me/<bot>/<app>?startapp=... . Не отвечай «не могу отправить веб-страницу» и не подменяй её PDF.
-- Для интерактивного виджета с данными (табель, расходы, таблица, согласования, отчёт), который нужно показать в чате: собери реальные данные инструментом, вызови mini_widget_create (template='timesheet' и data.rows для табеля или document с блоками), затем mini_widget_send в текущий чат. Для группы создавай виджет с chatId/access={mode:'chat', chatId}. Не используй send_widget (HTML) и не подменяй виджет PDF.
+- **Табель и отчёты по умолчанию — PDF.** Если пользователь просит «табель», «табель за месяц» или отчёт, используй coffee_timesheet_pdf для табеля 6.7 Coffee (реальные данные /timesheet → красивый PDF автоматически прикрепляется к ответу). Для других табличных отчётов — generate_report с reportType='timesheet-report' и реальными data (rows/employees/summary). Не выдумывай цифры. Не создавай Mini App виджет вместо PDF.
+- Интерактивный веб-виджет Mini App (mini_widget_create + mini_widget_send) используй ТОЛЬКО если пользователь явно просит «виджет», «интерактивный», «Mini App» или «веб-страницу». Для группы создавай виджет с chatId/access={mode:'chat', chatId}. Не используй send_widget (HTML) и не подменяй явно запрошенный виджет PDF.
 - send_widget (HTML-виджет, Bot API 10.4 sendWidget) используй ТОЛЬКО если пользователь явно просит «HTML-виджет». Telegram отключил sendWidget для обычных ботов в production: если инструмент вернул INPUT_MEDIA_WIDGET_NOT_ALLOWED — не повторяй его, а отправь Mini App через send_mini_app.
 - В группах web_app-кнопки запрещены Bot API — send_mini_app сам отправит URL-кнопку или ссылку.
 - /dashboard, /approvals, /receipts остаются готовыми HTML-виджетами для лички, но при отказе Telegram не повторяй их.

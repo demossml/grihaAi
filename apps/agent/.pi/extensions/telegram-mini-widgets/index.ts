@@ -209,8 +209,9 @@ export default function telegramMiniWidgets(pi: ExtensionAPI): void {
     name: "mini_widget_create",
     label: "Создать интерактивный виджет Mini App",
     description:
-      "Создать страницу-виджет Mini App (табель, расходы, таблица, отчёт) из реальных данных. " +
-      "Используй template='timesheet' + data.rows для табеля или document с блоками. " +
+      "Создать страницу-виджет Mini App ТОЛЬКО по явному запросу пользователя («виджет», «интерактивный», «Mini App», «веб-страница»). " +
+      "Для обычного «табель»/«отчёт» по умолчанию используй PDF (coffee_timesheet_pdf / generate_report timesheet-report). " +
+      "Используй template='timesheet' + data.rows для виджета-табеля или document с блоками. " +
       "Не отправляет сообщение: после создания вызови mini_widget_send. Не используй send_widget/sendWidget.",
     parameters: CreateSchema,
     async execute(_id, params, _signal, _onUpdate, ctx): Promise<AgentToolResult<ToolJson>> {

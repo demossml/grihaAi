@@ -15,9 +15,15 @@ import path from "node:path";
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getConfigDir } from "@griha/config";
+import type { RenderRequest } from "@griha/render-contracts";
 import { ApprovalService } from "../approval-gate/ApprovalService.js";
 import { getSessionContext } from "../user-rules/context.js";
 import { getUsersService } from "../../../src/services/UsersService.js";
+import { renderViaCliOrLegacy } from "../../../src/services/render/renderViaCliOrLegacy.js";
+import { renderPdfReport } from "../../../src/utils/reports/report-renderer.js";
+import { normalizeCoffeeTimesheetToReport } from "../../../src/utils/reports/timesheet-normalize.js";
+import { setSessionFile } from "../../../src/utils/telegram/session-files.js";
+import { checkFileDelivery, formatGuardMessage } from "../../../src/utils/telegram/output-format.js";
 import {
   CoffeeTimesheetApiError,
   CoffeeTimesheetClient,
@@ -257,6 +263,62 @@ export default function coffeeTimesheet(pi: ExtensionAPI): void {
         const store = await resolveStore(client, params);
         const data = await client.rates(store.uuid);
         return success(data, { store: { uuid: store.uuid, name: store.name } });
+      } catch (err: unknown) {
+        return failure(err);
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "coffee_timesheet_pdf",
+    label: "Generate 6.7 Coffee timesheet PDF",
+    description:
+      "Сформировать красивый PDF-табель 6.7 Coffee за месяц (A4 landscape: сводка, сотрудники, смены) и прикрепить его к ответу в Telegram. " +
+      "Используй этот инструмент, когда пользователь просит табель/табель PDF. Никогда не выдумывай данные — они берутся из /timesheet.",
+    parameters: Type.Object({
+      ...storeParamsSchema(),
+      month: Type.Optional(Type.String({ description: "YYYY-MM; по умолчанию текущий месяц по Москве." })),
+    }),
+    async execute(
+      _toolCallId: string,
+      params: { storeUuid?: string; storeName?: string; month?: string },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<{ result: string; path?: string }>> {
+      try {
+        const guard = checkFileDelivery(ctx.sessionManager.getSessionId(), "pdf");
+        if (!guard.allowed) {
+          const text = formatGuardMessage(guard.reason, "PDF");
+          return { content: [{ type: "text", text }], details: { result: JSON.stringify({ ok: false, code: "FORMAT_GUARD", message: text }) } };
+        }
+        const client = createClient();
+        const store = await resolveStore(client, params);
+        const month = validateMonth(params.month) ?? client.defaultMonth;
+        const raw = await client.timesheet({ storeUuid: store.uuid, month });
+        const data = normalizeCoffeeTimesheetToReport(raw);
+        const title = data.title ?? `Табель за ${month}`;
+        const request: RenderRequest = {
+          format: "pdf",
+          template: "timesheet-report",
+          title,
+          locale: "ru",
+          blocks: [{ kind: "markdown", text: title }],
+          data: data as unknown as Record<string, unknown>,
+        };
+        const { filePath } = await renderViaCliOrLegacy(request, () =>
+          renderPdfReport("timesheet-report", data as unknown as Record<string, unknown>),
+        );
+        const caption = `${title}${data.month ? ` · ${data.month}` : ""}`;
+        setSessionFile(ctx.sessionManager.getSessionId(), filePath, caption, {
+          dedupeKey: `timesheet-pdf:${store.uuid}:${month}`,
+        });
+        const payload = {
+          ok: true,
+          data: { path: filePath, month, store: { uuid: store.uuid, name: store.name }, summary: data.summary },
+        };
+        const text = JSON.stringify(payload);
+        return { content: [{ type: "text", text }], details: { result: text, path: filePath } };
       } catch (err: unknown) {
         return failure(err);
       }

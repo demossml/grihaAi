@@ -256,6 +256,39 @@ test("R5: sellers с долями 50/30/20 → bars рендерятся (без
   }
 });
 
+test("timesheet-report → красивый PDF > 5000", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "render-tools-"));
+  try {
+    const result = await renderDocument(
+      {
+        format: "pdf",
+        template: "timesheet-report",
+        title: "Табель — 6.7 Coffee",
+        blocks: [{ kind: "markdown", text: "x" }],
+        data: {
+          storeName: "6.7 Coffee",
+          month: "2026-12",
+          generatedAtLabel: "17.12.2026 18:00",
+          summary: { shifts: 2, hours: 16, overtime: 0, pending: 1 },
+          employees: [{ name: "Иван", shifts: 1, hours: 8, overtime: 0, status: "Готово" }, { name: "Анна", shifts: 1, hours: 8, overtime: 0, status: "Есть ожидающие" }],
+          rows: [
+            { date: "2026-12-01", employee: "Иван", shift: "09:00–18:00", hours: 8, status: "Ок" },
+            { date: "2026-12-02", employee: "Анна", shift: "12:00–21:00", hours: 8, status: "Ожидается" },
+          ],
+        },
+      },
+      { outDir: dir },
+    );
+    assert.equal(result.ok, true, JSON.stringify(result));
+    if (result.ok) {
+      assert.ok(result.bytes > 5000, `bytes=${result.bytes}`);
+      assert.ok(readFileSync(result.filePath).length === result.bytes);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("unknown template → UNKNOWN_TEMPLATE (registry miss)", async () => {
   // RenderTemplateSchema — enum из 3 имён, поэтому "unknown" отвергается
   // safeParse ещё раньше (INVALID_INPUT). Ветку UNKNOWN_TEMPLATE проверяем
@@ -269,6 +302,7 @@ test("unknown template → UNKNOWN_TEMPLATE (registry miss)", async () => {
     "revenue-report",
     "sales-report",
     "sellers-report",
+    "timesheet-report",
   ]);
 
   // Через публичный renderDocument enum-схема отдаёт INVALID_INPUT для "unknown".

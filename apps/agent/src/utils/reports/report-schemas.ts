@@ -76,10 +76,53 @@ export const MeetingMinutesSchema = Type.Object({
 });
 export type MeetingMinutesData = Static<typeof MeetingMinutesSchema>;
 
+
+export const TimesheetReportSchema = Type.Object({
+  title: Type.Optional(Type.String()),
+  storeName: Type.Optional(Type.String()),
+  month: Type.Optional(Type.String()),
+  generatedAtLabel: Type.Optional(Type.String()),
+  period: Type.Optional(Type.String()),
+  summary: Type.Optional(
+    Type.Object({
+      shifts: Type.Optional(Type.Number()),
+      hours: Type.Optional(Type.Number()),
+      overtime: Type.Optional(Type.Number()),
+      pending: Type.Optional(Type.Number()),
+      employees: Type.Optional(Type.Number()),
+    }),
+  ),
+  employees: Type.Optional(
+    Type.Array(
+      Type.Object({
+        name: Type.String({ minLength: 1 }),
+        shifts: Type.Optional(Type.Number()),
+        hours: Type.Optional(Type.Number()),
+        overtime: Type.Optional(Type.Number()),
+        status: Type.Optional(Type.String()),
+      }),
+    ),
+  ),
+  rows: Type.Array(
+    Type.Object({
+      date: Type.String({ minLength: 1 }),
+      employee: Type.String({ minLength: 1 }),
+      shift: Type.Optional(Type.String()),
+      hours: Type.Optional(Type.Number()),
+      overtime: Type.Optional(Type.Number()),
+      status: Type.Optional(Type.String()),
+      notes: Type.Optional(Type.String()),
+    }),
+  ),
+  footerNote: Type.Optional(Type.String()),
+});
+export type TimesheetReportData = Static<typeof TimesheetReportSchema>;
+
 export const ReportTypeSchema = Type.Union([
   Type.Literal("sales-report"),
   Type.Literal("expense-report"),
   Type.Literal("meeting-minutes"),
+  Type.Literal("timesheet-report"),
 ]);
 export type ReportType = Static<typeof ReportTypeSchema>;
 
@@ -88,4 +131,5 @@ export const REPORT_SCHEMAS: Record<ReportType, TSchema> = {
   "sales-report": SalesReportSchema,
   "expense-report": ExpenseReportSchema,
   "meeting-minutes": MeetingMinutesSchema,
+  "timesheet-report": TimesheetReportSchema,
 };

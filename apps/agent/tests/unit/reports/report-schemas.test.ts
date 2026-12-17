@@ -6,6 +6,7 @@ import {
   MeetingMinutesSchema,
   ReportTypeSchema,
   SalesReportSchema,
+  TimesheetReportSchema,
   REPORT_SCHEMAS,
 } from "../../../src/utils/reports/report-schemas.js";
 
@@ -40,10 +41,20 @@ describe("report schemas", () => {
     assert.equal(Check(MeetingMinutesSchema, { ...valid, decisions: [{ text: "без владельца" }] }), false);
   });
 
-  it("ReportTypeSchema restricts to the three report types", () => {
+  it("validates timesheet-report data", () => {
+    const valid = {
+      month: "2026-12",
+      rows: [{ date: "2026-12-01", employee: "Иван", hours: 8, status: "Ок" }],
+    };
+    assert.equal(Check(TimesheetReportSchema, valid), true);
+    assert.equal(Check(TimesheetReportSchema, { month: "2026-12", rows: [{ date: "2026-12-01" }] }), false);
+  });
+
+  it("ReportTypeSchema restricts to the four report types", () => {
     assert.equal(Check(ReportTypeSchema, "sales-report"), true);
     assert.equal(Check(ReportTypeSchema, "expense-report"), true);
     assert.equal(Check(ReportTypeSchema, "meeting-minutes"), true);
+    assert.equal(Check(ReportTypeSchema, "timesheet-report"), true);
     assert.equal(Check(ReportTypeSchema, "invoice"), false);
   });
 
@@ -52,6 +63,7 @@ describe("report schemas", () => {
       "expense-report",
       "meeting-minutes",
       "sales-report",
+      "timesheet-report",
     ]);
   });
 });

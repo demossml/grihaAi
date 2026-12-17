@@ -6,6 +6,7 @@ import { renderSellersReport } from "./sellersReport.js";
 import { renderRevenueReport } from "./revenueReport.js";
 import { renderProfitReport } from "./profitReport.js";
 import { renderGenericTableReport } from "./genericTableReport.js";
+import { renderTimesheetReport } from "./timesheetReport.js";
 
 export type TemplateRenderer = (
   request: RenderRequest,
@@ -19,6 +20,7 @@ const registry = new Map<string, TemplateRenderer>([
   ["revenue-report", renderRevenueReport],
   ["profit-report", renderProfitReport],
   ["generic-table-report", renderGenericTableReport],
+  ["timesheet-report", renderTimesheetReport],
 ]);
 
 export function getRenderer(name: string): TemplateRenderer | undefined {

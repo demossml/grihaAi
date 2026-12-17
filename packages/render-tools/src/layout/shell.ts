@@ -16,6 +16,8 @@ export interface ReportShellOptions {
   /** Группа, период, дата формирования — строки meta под title. */
   subtitleLines: string[];
   footerText?: string;
+  /** Page orientation; default portrait. */
+  orientation?: "portrait" | "landscape";
 }
 
 /** Шапка: title (bold, тёмный) + meta-строки (9 muted) + HR. */
@@ -53,6 +55,7 @@ export function buildReportShellSpec(
   const b = new SpecBuilder();
   const page = b.add("Page", {
     size: PAGE.size,
+    ...(opts.orientation ? { orientation: opts.orientation } : {}),
     marginTop: mm(PAGE.marginMm),
     marginBottom: mm(PAGE.marginMm),
     marginLeft: mm(PAGE.marginMm),

@@ -102,3 +102,9 @@ test("не report_dispatch → fast-path всегда выключен", () => {
   assert.equal(shouldRunReportPdfFastPath({ kind: "chat_reply" }, "пришли pdf"), false);
   assert.equal(shouldRunReportPdfFastPath(null, "пришли pdf"), false);
 });
+
+test("табель без явного формата разрешает PDF", () => {
+  const intent = detectFormatIntent("сделай табель за декабрь");
+  assert.equal(intent.documentRequested, true);
+  assert.equal(shouldGeneratePdf(intent), true);
+});

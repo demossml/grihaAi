@@ -3,6 +3,7 @@ import type {
   MeetingMinutesData,
   ReportType,
   SalesReportData,
+  TimesheetReportData,
 } from "./report-schemas.js";
 
 /**
@@ -212,6 +213,81 @@ export function buildMeetingMinutesSpec(data: MeetingMinutesData): ReportSpec {
   return b.build(doc);
 }
 
+
+export function buildTimesheetReportSpec(data: TimesheetReportData): ReportSpec {
+  const b = new SpecBuilder();
+  const page = b.add("Page", { size: "A4", orientation: "landscape", ...PAGE_MARGINS });
+  b.setParent(page);
+  const title = data.title?.trim() || "Табель учёта рабочего времени";
+  b.add("Heading", { text: title, level: "h1", color: REPORT_COLORS.accent });
+  const meta = [
+    data.storeName ? `Точка: ${data.storeName}` : "",
+    data.month ? `Период: ${data.month}` : data.period ? `Период: ${data.period}` : "",
+    data.generatedAtLabel ? `Сформировано: ${data.generatedAtLabel}` : "",
+  ].filter(Boolean);
+  for (const line of meta) b.add("Text", { text: line, color: REPORT_COLORS.muted, fontSize: 10 });
+  b.add("Spacer", { height: 10 });
+  const rows = data.rows ?? [];
+  const summary = data.summary ?? {};
+  const shifts = summary.shifts ?? rows.length;
+  const hours = summary.hours ?? rows.reduce((s, r) => s + (r.hours ?? 0), 0);
+  const overtime = summary.overtime ?? rows.reduce((s, r) => s + (r.overtime ?? 0), 0);
+  const pending = summary.pending ?? rows.filter((r) => /ожид|pending/i.test(r.status ?? "")).length;
+  b.add("Heading", { text: "Сводка", level: "h2", color: REPORT_COLORS.accent });
+  b.add("Divider", { color: REPORT_COLORS.line, marginTop: 4, marginBottom: 8 });
+  b.add("Table", {
+    columns: [
+      { header: "Смен", width: "25%", align: "center" },
+      { header: "Часов", width: "25%", align: "center" },
+      { header: "Переработка", width: "25%", align: "center" },
+      { header: "Ожидают", width: "25%", align: "center" },
+    ],
+    rows: [[String(shifts), `${hours} ч`, `${overtime} ч`, String(pending)]],
+    headerTextColor: REPORT_COLORS.muted,
+    borderColor: REPORT_COLORS.line,
+    fontSize: 12,
+  });
+  b.add("Spacer", { height: 10 });
+  if (data.employees && data.employees.length > 0) {
+    b.add("Heading", { text: "Сотрудники", level: "h2", color: REPORT_COLORS.accent });
+    b.add("Divider", { color: REPORT_COLORS.line, marginTop: 4, marginBottom: 8 });
+    b.add("Table", {
+      columns: [
+        { header: "Сотрудник", width: "36%", align: "left" },
+        { header: "Смен", width: "12%", align: "center" },
+        { header: "Часов", width: "16%", align: "right" },
+        { header: "Переработка", width: "16%", align: "right" },
+        { header: "Статус", width: "20%", align: "left" },
+      ],
+      rows: data.employees.map((e) => [e.name, String(e.shifts ?? 0), `${e.hours ?? 0} ч`, `${e.overtime ?? 0} ч`, e.status ?? ""]),
+      headerTextColor: REPORT_COLORS.muted,
+      borderColor: REPORT_COLORS.line,
+      fontSize: 11,
+    });
+    b.add("Spacer", { height: 10 });
+  }
+  b.add("Heading", { text: "Смены", level: "h2", color: REPORT_COLORS.accent });
+  b.add("Divider", { color: REPORT_COLORS.line, marginTop: 4, marginBottom: 8 });
+  b.add("Table", {
+    columns: [
+      { header: "Дата", width: "12%", align: "left" },
+      { header: "Сотрудник", width: "18%", align: "left" },
+      { header: "Смена", width: "13%", align: "center" },
+      { header: "Часы", width: "9%", align: "right" },
+      { header: "Переработка", width: "11%", align: "right" },
+      { header: "Статус", width: "15%", align: "left" },
+      { header: "Примечание", width: "22%", align: "left" },
+    ],
+    rows: rows.map((r) => [r.date, r.employee, r.shift ?? "", `${r.hours ?? 0} ч`, r.overtime ? `${r.overtime} ч` : "—", r.status ?? "", r.notes ?? ""]),
+    headerTextColor: REPORT_COLORS.muted,
+    borderColor: REPORT_COLORS.line,
+    fontSize: 10,
+  });
+  b.setParent(null);
+  const doc = b.add("Document", { title }, [page]);
+  return b.build(doc);
+}
+
 /** Pick the spec builder by report type (data validated by report-schemas beforehand). */
 export function buildReportSpec(type: ReportType, data: Record<string, unknown>): ReportSpec {
   switch (type) {
@@ -221,6 +297,8 @@ export function buildReportSpec(type: ReportType, data: Record<string, unknown>)
       return buildExpenseReportSpec(normalizeExpenseData(data));
     case "meeting-minutes":
       return buildMeetingMinutesSpec(data as MeetingMinutesData);
+    case "timesheet-report":
+      return buildTimesheetReportSpec(data as TimesheetReportData);
   }
 }
 

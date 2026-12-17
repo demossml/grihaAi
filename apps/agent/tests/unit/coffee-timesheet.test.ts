@@ -210,6 +210,7 @@ describe("CoffeeTimesheetClient", () => {
         "coffee_timesheet_get",
         "coffee_timesheet_periods",
         "coffee_timesheet_rates",
+        "coffee_timesheet_pdf",
         "coffee_timesheet_export",
         "coffee_timesheet_proposals_list",
         "coffee_timesheet_proposal_get",

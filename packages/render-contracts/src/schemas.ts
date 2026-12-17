@@ -11,6 +11,7 @@ export const RenderTemplateSchema = z.enum([
   "revenue-report",
   "profit-report",
   "generic-table-report",
+  "timesheet-report",
 ]);
 export type RenderTemplate = z.infer<typeof RenderTemplateSchema>;
 

@@ -15,6 +15,7 @@ export type { SellersReportInput } from "./templates/sellersReport.js";
 export type { RevenueReportInput } from "./templates/revenueReport.js";
 export type { ProfitReportInput } from "./templates/profitReport.js";
 export type { GenericTableReportInput, GenericTableColumn } from "./templates/genericTableReport.js";
+export type { TimesheetReportInput, TimesheetReportRow, TimesheetReportEmployee } from "./templates/timesheetReport.js";
 export { formatMoney, formatCount, parseMoneyLabel } from "./layout/format.js";
 export {
   buildHorizontalBars,

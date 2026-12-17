@@ -15,7 +15,7 @@ Commands:
   mcp             start MCP stdio server (JSON-RPC on stdin/stdout)
 
 Options:
-  --template <name>  template: sales-report | expense-report | meeting-minutes
+  --template <name>  template: sales-report | expense-report | meeting-minutes | timesheet-report
   --data <file>      read JSON request from a file
   --stdin            read JSON request from stdin
   --out <dir>        output directory (required for pdf/pptx)
