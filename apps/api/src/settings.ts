@@ -384,6 +384,7 @@ export function createDefaultSettingsProvider(): SettingsProvider {
       if (changed.some((key) => ["provider", "model", "apiKey"].includes(key))) {
         restartKeys.push("provider", "model");
       }
+      if (changed.includes("ownerUserId")) restartKeys.push("ownerUserId");
       if (changed.length === 0) {
         return {
           ok: true,
