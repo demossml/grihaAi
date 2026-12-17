@@ -845,8 +845,9 @@ export function miniStaticRoutes(): Hono {
 
   // Root mount is used when Pult owns the whole Mini App host (e.g. mini.67coffee.ru).
   app.get("/", () => serveFile("index.html"));
-  app.get("/app.js", () => serveFile("app.js"));
-  app.get("/styles.css", () => serveFile("styles.css"));
+  for (const file of ["app.js", "api.js", "guards.js", "styles.css"]) {
+    app.get(`/${file}`, () => serveFile(file));
+  }
   for (const prefix of ["mini", "pult"]) {
     app.get(`/${prefix}`, (c) => c.redirect(`/${prefix}/`, 302));
     app.get(`/${prefix}/`, () => serveFile("index.html"));

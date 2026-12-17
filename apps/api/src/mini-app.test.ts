@@ -541,6 +541,10 @@ describe("Mini App assistant, inbox, memory and diagnostics", () => {
     assert.match(pult.headers.get("content-type") ?? "", /text\/html/);
     const pultAsset = await app.request("/pult/app.js");
     assert.equal(pultAsset.status, 200);
+    for (const file of ["app.js", "api.js", "guards.js", "styles.css"]) {
+      const rootAsset = await app.request(`/${file}`);
+      assert.equal(rootAsset.status, 200, file);
+    }
     const css = await app.request("/mini/styles.css");
     assert.equal(css.status, 200);
   });
