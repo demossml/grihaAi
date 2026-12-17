@@ -71,35 +71,36 @@ body.dark {
   --owner: oklch(0.696 0.17 162.48);
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html, body { margin: 0; padding: 0; }
+html, body { margin: 0; padding: 0; width: 100%; max-width: 100%; overflow-x: hidden; }
 body {
   font-family: ui-sans-serif, system-ui, -apple-system, "Geist", "Inter", "Segoe UI", sans-serif;
   background: var(--muted);
   color: var(--foreground);
   min-height: 100dvh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 body.dark { background: oklch(0.1 0 0); }
+#app { width: 100%; max-width: 100%; min-width: 0; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible {
   outline: 2px solid var(--ring); outline-offset: 2px;
 }
 .mini-shell {
-  width: 100%; max-width: 480px; height: 100dvh; background: var(--background); color: var(--foreground);
+  width: 100%; max-width: 480px; min-width: 0; height: 100dvh; margin: 0 auto;
+  background: var(--background); color: var(--foreground);
   display: flex; flex-direction: column; position: relative; overflow: hidden;
 }
 @media (min-width: 700px) {
-  body { padding: 24px; }
+  body { padding: 24px; display: flex; align-items: center; justify-content: center; }
+  #app { width: auto; }
   .mini-shell { height: min(880px, 94vh); border: 1px solid var(--border); border-radius: var(--radius-2xl); box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 12px 32px rgba(0,0,0,.08); }
   body.dark .mini-shell { box-shadow: 0 1px 2px rgba(0,0,0,.3), 0 12px 32px rgba(0,0,0,.4); }
 }
 .topbar {
-  flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 12px 16px;
+  flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 12px 16px; min-width: 0; max-width: 100%;
   background: var(--background); border-bottom: 1px solid var(--border); min-height: 56px;
 }
 .topbar .title { font-size: 15px; font-weight: 600; line-height: 1.2; letter-spacing: -0.01em; flex: 1; min-width: 0; }
@@ -116,7 +117,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   white-space: nowrap; border: 1px solid transparent;
 }
 .owner-badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--owner); }
-.content { flex: 1 1 auto; overflow-y: auto; padding: 12px 16px 24px; }
+.content { flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; padding: 12px 16px 24px; -webkit-overflow-scrolling: touch; }
 .content::-webkit-scrollbar { width: 0; }
 .bottomnav {
   flex: 0 0 auto; display: flex; background: var(--background); border-top: 1px solid var(--border);
@@ -397,3 +398,30 @@ input:focus, select:focus, textarea:focus, .search:focus { border-color: var(--r
   .calendar-day-panel { left: 12px; right: 12px; bottom: 12px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+
+/* Phone adaptation: keep every screen within Telegram's mobile viewport. */
+@media (max-width: 420px) {
+  .topbar { padding: 10px 12px; gap: 6px; min-height: 52px; }
+  .content { padding: 10px 12px calc(20px + env(safe-area-inset-bottom, 0px)); }
+  .card { padding: 13px; }
+  .owner-badge { font-size: 10px; padding: 2px 6px; }
+  .stat-grid { gap: 8px; }
+  .stat { padding: 11px; }
+  .stat .n { font-size: 20px; }
+  .segmented button { font-size: 11px; padding: 5px 4px; }
+  .btn { padding: 0 11px; }
+  .btn.small { padding: 0 9px; }
+  .widget-shell .content { padding-left: 4px; padding-right: 4px; padding-top: calc(4px + env(safe-area-inset-top, 0px)); }
+  .calendar-cell { min-height: 78px; padding: 2px 1px; }
+  .calendar-daynum { width: 18px; height: 18px; font-size: 10px; }
+  .calendar-event { padding: 1px 2px; border-left-width: 2px; }
+  .calendar-event-name { font-size: 9px; }
+  .calendar-event-hours, .calendar-event-sub { font-size: 8px; }
+  .timesheet-tabs-wrap .tabs button { padding: 5px 10px; font-size: 11.5px; }
+  .data-table { font-size: 12px; }
+  .sheet { padding: 16px; }
+}
+@media (max-width: 350px) {
+  .owner-badge { display: none; }
+  .bottomnav button { font-size: 9.5px; }
+}
