@@ -38,6 +38,7 @@ import crmExtension from "../crm/index.js";
 import travelExtension from "../travel/index.js";
 import connector from "../connector/index.js";
 import telegramFileSend from "../telegram-file-send/index.js";
+import telegramWidgetSend from "../telegram-widget-send/index.js";
 import excelExport from "../excel-export/index.js";
 import documents from "../documents/index.js";
 import cleaning from "../cleaning/index.js";
@@ -128,6 +129,7 @@ const SUB_SESSION_EXTENSIONS: ExtensionFactory[] = [
   travelExtension,
   connector,
   telegramFileSend,
+  telegramWidgetSend,
   excelExport,
   documents,
   cleaning,

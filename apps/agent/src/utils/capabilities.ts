@@ -1,4 +1,5 @@
 import type { ExternalCapability } from "../types/index.js";
+import { isTelegramWidgetsEnabled } from "../services/telegram/flags.js";
 
 /**
  * Capability Registry — the single source of truth for what the system can do.
@@ -20,6 +21,7 @@ export type InternalCapability =
   | "cron.list"
   | "cron.delete"
   | "telegram.send"
+  | "telegram.widget"
   | "stt.transcribe"
   | "ocr.process"
   | "report.pdf"
@@ -43,6 +45,8 @@ const CAPABILITIES: Record<CapabilityId, CapabilityStatus> = {
   "cron.list": "AVAILABLE",
   "cron.delete": "AVAILABLE",
   "telegram.send": "AVAILABLE",
+  // Dynamic: AVAILABLE only when GRIHA_TG_WIDGETS=1 (private chat, production).
+  "telegram.widget": "UNAVAILABLE",
   "stt.transcribe": "AVAILABLE",
   "ocr.process": "AVAILABLE",
   "report.pdf": "AVAILABLE",
@@ -64,7 +68,9 @@ const CAPABILITIES: Record<CapabilityId, CapabilityStatus> = {
   "accounting.write": "REQUIRES_CONNECTION",
 };
 
-const LIMITATIONS: Partial<Record<CapabilityId, string>> = {
+ const LIMITATIONS: Partial<Record<CapabilityId, string>> = {
+  "telegram.widget":
+    "HTML-виджеты отключены: включите GRIHA_TG_WIDGETS=1 на сервере (Bot API 10.4, только личка в production).",
   "email.read": "Gmail/IMAP connector не подключён — чтение почты недоступно.",
   "email.draft": "Почтовый connector не подключён — можно только подготовить draft локально.",
   "email.send": "Почтовый connector не подключён — отправка невозможна (draft + approval).",
@@ -78,9 +84,12 @@ const LIMITATIONS: Partial<Record<CapabilityId, string>> = {
   "accounting.write": "Accounting connector не подключён — запись во внешнюю систему недоступна.",
 };
 
-export function getCapabilityStatus(cap: CapabilityId): CapabilityStatus {
-  return CAPABILITIES[cap] ?? "UNAVAILABLE";
-}
+ export function getCapabilityStatus(cap: CapabilityId): CapabilityStatus {
+   if (cap === "telegram.widget") {
+     return isTelegramWidgetsEnabled(process.env) ? "AVAILABLE" : "UNAVAILABLE";
+   }
+   return CAPABILITIES[cap] ?? "UNAVAILABLE";
+ }
 
 /** True only when the capability is fully usable without further conditions. */
 export function capabilityAvailable(cap: CapabilityId): boolean {
@@ -98,8 +107,11 @@ export interface CapabilityReport {
 }
 
 /** Machine-readable capability report. */
-export function capabilitiesReport(): CapabilityReport {
-  const capabilities = { ...CAPABILITIES };
+ export function capabilitiesReport(): CapabilityReport {
+   const capabilities = {
+     ...CAPABILITIES,
+     "telegram.widget": getCapabilityStatus("telegram.widget"),
+   };
 
   const degradedSkills: string[] = [];
   if (getCapabilityStatus("email.send") !== "AVAILABLE") degradedSkills.push("correspondence", "inbox-triage");

@@ -71,6 +71,7 @@ import { presetRulesWithActor, presetMarkerKey, type PresetId } from "../chat-se
 import { mapChatMemberStatus } from "./chat-auth.js";
 import { QuotaStore } from "../../../src/runtime/providers/quota-store.js";
 import { setTelegramFileAclCheck } from "./file-send-bridge.js";
+import { setTelegramWidgetRawCall } from "./widget-send-bridge.js";
 import { transcribeVoice } from "@griha/stt";
 import { logTelegramError } from "./telegram-diagnostics.js";
 import { emit } from "@griha/observability";
@@ -352,6 +353,9 @@ let widgetService: TelegramWidgetService | null = null;
 let settingsService: TelegramSettingsService | null = null;
 let pollService: TelegramPollService | null = null;
 let managedPool: ManagedBotPool | null = null;
+
+// Инструмент send_widget в суб-сессиях получает активный raw API через мост.
+setTelegramWidgetRawCall(getActiveRawCall);
 
 function getActiveRawCall(): TelegramRawCall | undefined {
   if (activeRawCall) return activeRawCall;

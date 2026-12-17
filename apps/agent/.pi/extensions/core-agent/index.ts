@@ -9,7 +9,8 @@ import { buildProfileSection } from "./profile-section.js";
 import { runExecuteCode } from "./execute-code.js";
 import { pruneAgentToolResults } from "./tool-result-prune.js";
 import { maybeBackgroundReview } from "./background-review.js";
-import { isAgentRuntimeEnabled } from "../../../src/runtime/index.js";
+ import { isAgentRuntimeEnabled } from "../../../src/runtime/index.js";
+import { isTelegramWidgetsEnabled } from "../../../src/services/telegram/flags.js";
 import {
   getSkillCandidateStore,
   getTurnExperienceStore,
@@ -82,6 +83,15 @@ export const OUTPUT_FORMAT_POLICY = `
 4. If the requested format or tool is unavailable, say plainly: «Сейчас создам (подключу/скачаю) нужный инструмент и сделаю» — then do it.
    Never silently switch formats, never pretend a file exists, never invent content for a format you cannot produce.
 5. Never claim a file was sent unless the file tool actually returned success for this turn.
+`.trim();
+
+export const NATIVE_TELEGRAM_POLICY = `
+## Native Telegram 10.x
+
+- В личке с пользователем можно отправлять настоящие HTML-виджеты (Bot API 10.4, sendWidget) — это и есть «сообщение в виде веб-страницы».
+- Если пользователь просит веб-страницу, интерактивную карточку, дашборд или мини-страницу в личке — вызови инструмент send_widget с самодостаточным HTML (без внешних ресурсов и сетевых запросов, до 32 КБ). Не отвечай «не могу отправить веб-страницу».
+- В production виджеты работают только в личке; в группе используй текст, PDF или файл и коротко объясни ограничение.
+- /dashboard, /approvals, /receipts — готовые виджеты для лички.
 `.trim();
 
 export const LANGUAGE_POLICY = `
@@ -233,9 +243,10 @@ export default function coreAgent(pi: ExtensionAPI): void {
     if (skills.length > 0) {
       sections.unshift("## Available skills", formatSkillsForPrompt(skills), LEARNING_LOOP_POLICY);
     }
-    sections.push(IDENTITY_POLICY);
-    sections.push(OUTPUT_FORMAT_POLICY);
-    sections.push(LANGUAGE_POLICY);
+     sections.push(IDENTITY_POLICY);
+     sections.push(OUTPUT_FORMAT_POLICY);
+     if (isTelegramWidgetsEnabled(process.env) && tctx?.chatId) sections.push(NATIVE_TELEGRAM_POLICY);
+     sections.push(LANGUAGE_POLICY);
 
     // Prompt 03: происхождение контекста — источники (без полного текста).
     const sources: ContextSource[] = [
