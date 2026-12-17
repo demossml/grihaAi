@@ -46,11 +46,14 @@ export interface ModerationCandidate {
 export interface ModerationDecision extends ModerationCandidate {
   id: string;
   status: ModerationDecisionStatus;
+  /** Action selected by the rule; execution requires explicit approval. */
+  action: ModerationActionKind;
   /** true → действие НЕ выполняется, только логируется. */
   dryRun: boolean;
   createdAt: string;
   decidedBy?: string;
   decidedAt?: string;
+  executedAt?: string;
 }
 
 /** Аудит: пишется в audit-канал/obs, без текста сообщения. */

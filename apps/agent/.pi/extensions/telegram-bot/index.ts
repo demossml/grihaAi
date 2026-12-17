@@ -92,8 +92,18 @@ import { migrateChatIdInLegacyStores } from "../../../src/services/telegram/migr
 import {
   isGroupMemoryV2Enabled,
   isGroupSharedSessionEnabled,
+  isTelegramBusinessModeEnabled,
+  isTelegramCommunitiesEnabled,
+  isTelegramGuestModeEnabled,
+  isTelegramModerationEnabled,
   isTelegramV2Enabled,
 } from "../../../src/services/telegram/flags.js";
+import { getModerationService } from "../../../src/services/moderation/ModerationService.js";
+import {
+  getBusinessModeService,
+  getCommunitiesService,
+  getGuestModeService,
+} from "../../../src/services/telegram/TelegramModesService.js";
 import { authorizeCommand } from "../../../src/services/telegram/CommandRouter.js";
 import { TelegramSessionRouter } from "../../../src/services/telegram/SessionRouter.js";
 import {
@@ -188,7 +198,7 @@ const realBotFactory: TelegramBotFactory = (token) => {
         });
         return;
       }
-      void bot.on(filter, handler as never);
+      void bot.on(filter as never, handler as never);
     },
     start: async () => {
       // A2: self-инфо для mention/reply-флагов — ДО обработки сообщений, с
@@ -206,7 +216,12 @@ const realBotFactory: TelegramBotFactory = (token) => {
           "callback_query",
           "my_chat_member",
           "chat_join_request",
-        ],
+          "business_connection",
+          "business_message",
+          "guest_message",
+          "community_chat_added",
+          "community_chat_removed",
+        ] as never,
       });
     },
     stop: () => bot.stop(),
@@ -271,6 +286,25 @@ const realBotFactory: TelegramBotFactory = (token) => {
       // G7: заявки на вступление.
       approveChatJoinRequest: (chatId, userId) => bot.api.approveChatJoinRequest(chatId, userId),
       declineChatJoinRequest: (chatId, userId) => bot.api.declineChatJoinRequest(chatId, userId),
+      // Stage 7/8: optional methods on newer Bot API / grammY.
+      restrictChatMember: async (chatId, userId, permissions) => {
+        const api = bot.api as unknown as {
+          restrictChatMember?: (
+            c: number,
+            u: number,
+            p: Record<string, unknown>,
+          ) => Promise<unknown>;
+        };
+        if (!api.restrictChatMember) throw new Error("restrictChatMember unavailable");
+        return api.restrictChatMember(chatId, userId, permissions);
+      },
+      answerGuestQuery: async (queryId, text) => {
+        const api = bot.api as unknown as {
+          answerGuestQuery?: (q: string, t: string) => Promise<unknown>;
+        };
+        if (!api.answerGuestQuery) throw new Error("answerGuestQuery unavailable");
+        return api.answerGuestQuery(queryId, text);
+      },
     },
   };
 };
@@ -649,6 +683,89 @@ function getController(): TelegramBotController {
         aclCheck: (userId, chatId) => users.isAllowed(userId, chatId),
         // PROMPT 6: claim-and-lease idempotency (TELEGRAM_UPDATE_DEDUP=0 — bypass).
         updateGate: createUpdateDedup(),
+        onBotApi: isTelegramModerationEnabled()
+          ? (api) => {
+              getModerationService().setExecutor({
+                execute: async (decision) => {
+                  if (decision.action === "delete") {
+                    if (!api.deleteMessage) return { ok: false, reason: "delete_unavailable" };
+                    await api.deleteMessage(Number(decision.chatId), Number(decision.messageId));
+                    return { ok: true };
+                  }
+                  if (decision.action === "restrict") {
+                    if (!api.restrictChatMember) return { ok: false, reason: "restrict_unavailable" };
+                    await api.restrictChatMember(
+                      Number(decision.chatId),
+                      Number(decision.userId),
+                      {
+                        permissions: { can_send_messages: false },
+                        until_date: Math.floor(Date.now() / 1000) + 3600,
+                      },
+                    );
+                    return { ok: true };
+                  }
+                  return { ok: true };
+                },
+              });
+            }
+          : undefined,
+        moderationCheck: isTelegramModerationEnabled()
+          ? (input) => {
+              getModerationService().checkMessage({
+                workspaceId: input.chatId,
+                chatId: input.chatId,
+                threadId: input.threadId,
+                messageId: input.messageId,
+                userId: input.userId,
+                text: input.text,
+                dryRun: true,
+              });
+            }
+          : undefined,
+        onBusinessConnection: isTelegramBusinessModeEnabled()
+          ? (event) => {
+              getBusinessModeService().handleConnection({
+                businessConnectionId: event.businessConnectionId,
+                userId: event.userId,
+                canReply: event.canReply,
+                canReadMessages: event.canReadMessages,
+                enabled: event.enabled,
+              });
+            }
+          : undefined,
+        onBusinessMessage: isTelegramBusinessModeEnabled()
+          ? (event) => {
+              getBusinessModeService().observeMessage(event.businessConnectionId);
+            }
+          : undefined,
+        onGuestMessage: isTelegramGuestModeEnabled()
+          ? async (event) => {
+              const result = await getGuestModeService().handleMessage(
+                {
+                  userId: event.userId,
+                  chatId: event.chatId,
+                  text: event.text ?? "",
+                },
+                async () => "Здравствуйте! Это гостевой режим: сообщение не сохраняется в истории.",
+              );
+              if (result.allowed && result.reply) await event.reply(result.reply);
+            }
+          : undefined,
+        onCommunityChange: isTelegramCommunitiesEnabled()
+          ? (event) => {
+              const svc = getCommunitiesService();
+              if (event.kind === "added") {
+                svc.handleChatAdded({
+                  communityId: event.communityId,
+                  chatId: event.chatId,
+                  title: event.title,
+                  addedBy: event.userId,
+                });
+              } else {
+                svc.handleChatRemoved(event.communityId, event.chatId);
+              }
+            }
+          : undefined,
         usersCommandHandler: (args, ctx) => handleUsersCommand(users, args, ctx),
         // Chat-setup (онбординг групп): my_chat_member → DM, cs:-callbacks,
         // custom-текст в DM, /setup с keyboard'ами (D5).

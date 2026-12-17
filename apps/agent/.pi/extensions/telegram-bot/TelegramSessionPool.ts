@@ -43,6 +43,9 @@ import documents from "../documents/index.js";
 import cleaning from "../cleaning/index.js";
 import groupMemory from "../group-memory/index.js";
 import governance from "../governance/index.js";
+import moderation from "../moderation/index.js";
+import insights from "../insights/index.js";
+import handoff from "../handoff/index.js";
 import obsTools from "../obs-tools/index.js";
 import systemUpdate from "../system-update/index.js";
 import { clearSessionContext, getSessionUsedSkills, setSessionContext } from "../user-rules/context.js";
@@ -130,6 +133,9 @@ const SUB_SESSION_EXTENSIONS: ExtensionFactory[] = [
   cleaning,
   groupMemory,
   governance,
+  moderation,
+  insights,
+  handoff,
   obsTools,
   systemUpdate,
   providerBootstrap,

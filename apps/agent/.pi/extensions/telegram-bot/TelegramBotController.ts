@@ -73,6 +73,38 @@ export interface TelegramJoinRequestEvent {
   bio?: string;
 }
 
+export interface TelegramBusinessConnectionEvent {
+  businessConnectionId: string;
+  userId: string;
+  canReply: boolean;
+  canReadMessages: boolean;
+  enabled: boolean;
+}
+
+export interface TelegramBusinessMessageEvent {
+  businessConnectionId: string;
+  chatId: string;
+  userId: string;
+  messageId?: string;
+  text?: string;
+}
+
+export interface TelegramGuestMessageEvent {
+  queryId: string;
+  chatId: string;
+  userId: string;
+  text?: string;
+  reply: (text: string) => Promise<unknown>;
+}
+
+export interface TelegramCommunityEvent {
+  kind: "added" | "removed";
+  communityId: string;
+  chatId: string;
+  title?: string;
+  userId?: string;
+}
+
 /** M4 (thread_id): extra для sendMessage — messageThreadId только когда задан (1:1 иначе). */
 export function sendNotifyExtra(messageThreadId?: number): { messageThreadId?: number } {
   return messageThreadId !== undefined ? { messageThreadId } : {};
@@ -88,7 +120,12 @@ export interface TelegramBotLike {
       | "edited_channel_post"
       | "callback_query:data"
       | "my_chat_member"
-      | "chat_join_request",
+      | "chat_join_request"
+      | "business_connection"
+      | "business_message"
+      | "guest_message"
+      | "community_chat_added"
+      | "community_chat_removed",
     handler: ((ctx: unknown) => unknown) | ((ctx: TelegramCallbackQueryContext) => unknown),
   ): void;
   start(): Promise<unknown>;
@@ -139,6 +176,14 @@ export interface TelegramBotLike {
     /** G7: approve/decline join request. */
     approveChatJoinRequest?(chatId: number, userId: number): Promise<unknown>;
     declineChatJoinRequest?(chatId: number, userId: number): Promise<unknown>;
+    /** Stage 7 moderation: restrict member (only after approval). */
+    restrictChatMember?(
+      chatId: number,
+      userId: number,
+      permissions: Record<string, unknown>,
+    ): Promise<unknown>;
+    /** Stage 8 guest replies. */
+    answerGuestQuery?(queryId: string, text: string): Promise<unknown>;
   };
 }
 
@@ -413,6 +458,24 @@ export interface TelegramBotControllerOptions {
   sleep?: (ms: number) => Promise<void>;
   /** PROMPT 6: idempotency gate по update_id (claim/lease + markDone). */
   updateGate?: TelegramUpdateGate;
+  /** Stage 8: Business connection update. */
+  onBusinessConnection?: (event: TelegramBusinessConnectionEvent) => void | Promise<void>;
+  /** Stage 8: Business message update. */
+  onBusinessMessage?: (event: TelegramBusinessMessageEvent) => void | Promise<void>;
+  /** Stage 8: Guest message update. */
+  onGuestMessage?: (event: TelegramGuestMessageEvent) => void | Promise<void>;
+  /** Stage 8: Community chat added/removed. */
+  onCommunityChange?: (event: TelegramCommunityEvent) => void | Promise<void>;
+  /** Stage 7: moderation evaluation hook (dry-run decisions by default). */
+  moderationCheck?: (input: {
+    chatId: string;
+    threadId?: string;
+    messageId: string;
+    userId: string;
+    text?: string;
+  }) => void | Promise<void>;
+  /** Called when a bot API instance is created (moderation executor wiring). */
+  onBotApi?: (api: TelegramBotLike["api"]) => void;
 }
 
 const DEFAULT_RECONNECT_DELAY_MS = 10_000;
@@ -629,6 +692,11 @@ export class TelegramBotController {
     while (this.running) {
       const bot = this.botFactory(token);
       this.bot = bot;
+      try {
+        this.options?.onBotApi?.(bot.api);
+      } catch (err: unknown) {
+        console.warn("[telegram-bot] onBotApi failed:", err instanceof Error ? err.message : err);
+      }
 
       const bridge = new TelegramBridge(
         this.allowedUserIds,
@@ -790,6 +858,28 @@ export class TelegramBotController {
             );
           }
         })();
+      });
+
+      // Stage 8: Business / Guest / Communities update handlers.
+      bot.on("business_connection", (ctx: unknown) => {
+        const event = this.toBusinessConnectionEvent(ctx);
+        if (event) void Promise.resolve(this.options?.onBusinessConnection?.(event)).catch(() => undefined);
+      });
+      bot.on("business_message", (ctx: unknown) => {
+        const event = this.toBusinessMessageEvent(ctx);
+        if (event) void Promise.resolve(this.options?.onBusinessMessage?.(event)).catch(() => undefined);
+      });
+      bot.on("guest_message", (ctx: unknown) => {
+        const event = this.toGuestMessageEvent(ctx, bot);
+        if (event) void Promise.resolve(this.options?.onGuestMessage?.(event)).catch(() => undefined);
+      });
+      bot.on("community_chat_added", (ctx: unknown) => {
+        const event = this.toCommunityEvent(ctx, "added");
+        if (event) void Promise.resolve(this.options?.onCommunityChange?.(event)).catch(() => undefined);
+      });
+      bot.on("community_chat_removed", (ctx: unknown) => {
+        const event = this.toCommunityEvent(ctx, "removed");
+        if (event) void Promise.resolve(this.options?.onCommunityChange?.(event)).catch(() => undefined);
       });
 
       // Рекламируем реально существующие команды (меню в поле ввода Telegram).
@@ -1283,6 +1373,33 @@ export class TelegramBotController {
       );
       return;
     }
+    if (
+      this.options?.moderationCheck &&
+      msg?.chat &&
+      msg.from?.id !== undefined &&
+      msg.chat.type &&
+      msg.chat.type !== "private"
+    ) {
+      try {
+        void Promise.resolve(
+          this.options.moderationCheck({
+            chatId: String(msg.chat.id),
+            ...(msg.threadId ? { threadId: msg.threadId } : {}),
+            messageId: String(msg.messageId ?? ""),
+            userId: String(msg.from.id),
+            ...(msg.text !== undefined
+              ? { text: msg.text }
+              : msg.caption !== undefined
+                ? { text: msg.caption }
+                : {}),
+          }),
+        ).catch((err: unknown) => {
+          console.warn("[telegram-bot] moderationCheck failed:", err instanceof Error ? err.message : err);
+        });
+      } catch (err: unknown) {
+        console.warn("[telegram-bot] moderationCheck failed:", err instanceof Error ? err.message : err);
+      }
+    }
     incMetric("telegram_updates_total");
     // O4: факт приёма update (без текста).
     emit({
@@ -1440,6 +1557,97 @@ export class TelegramBotController {
       newStatus,
       chat: { id: c.chat.id ?? 0, type: c.chat.type, title: c.chat.title },
       from: { id: c.from.id },
+    };
+  }
+
+  private toBusinessConnectionEvent(ctx: unknown): TelegramBusinessConnectionEvent | null {
+    if (!ctx || typeof ctx !== "object") return null;
+    const c = ctx as Record<string, unknown> & { update?: Record<string, unknown> };
+    const raw = (c.businessConnection ?? c.business_connection ?? c.update?.business_connection) as
+      | Record<string, unknown>
+      | undefined;
+    if (!raw) return null;
+    const id = raw.id ?? raw.business_connection_id;
+    const user = raw.user as { id?: number } | undefined;
+    const userId = user?.id ?? raw.user_id ?? raw.owner_id;
+    if (typeof id !== "string" || userId === undefined) return null;
+    return {
+      businessConnectionId: id,
+      userId: String(userId),
+      canReply: raw.can_reply !== false,
+      canReadMessages: raw.can_read_messages !== false,
+      enabled: raw.is_enabled !== false && raw.enabled !== false,
+    };
+  }
+
+  private toBusinessMessageEvent(ctx: unknown): TelegramBusinessMessageEvent | null {
+    if (!ctx || typeof ctx !== "object") return null;
+    const c = ctx as Record<string, unknown> & { update?: Record<string, unknown> };
+    const raw = (c.businessMessage ?? c.business_message ?? c.update?.business_message) as
+      | Record<string, unknown>
+      | undefined;
+    if (!raw) return null;
+    const chat = raw.chat as { id?: number } | undefined;
+    const from = raw.from as { id?: number } | undefined;
+    const chatId = chat?.id ?? raw.chat_id;
+    const userId = from?.id ?? raw.user_id;
+    const connectionId = raw.business_connection_id ?? raw.businessConnectionId;
+    if (chatId === undefined || userId === undefined || typeof connectionId !== "string") return null;
+    return {
+      businessConnectionId: connectionId,
+      chatId: String(chatId),
+      userId: String(userId),
+      ...(raw.message_id !== undefined ? { messageId: String(raw.message_id) } : {}),
+      ...(typeof raw.text === "string" ? { text: raw.text } : {}),
+    };
+  }
+
+  private toGuestMessageEvent(
+    ctx: unknown,
+    bot: TelegramBotLike,
+  ): TelegramGuestMessageEvent | null {
+    if (!ctx || typeof ctx !== "object") return null;
+    const c = ctx as Record<string, unknown> & { update?: Record<string, unknown> };
+    const raw = (c.guestMessage ?? c.guest_message ?? c.update?.guest_message) as
+      | Record<string, unknown>
+      | undefined;
+    if (!raw) return null;
+    const chat = raw.chat as { id?: number } | undefined;
+    const from = raw.from as { id?: number } | undefined;
+    const chatId = chat?.id ?? raw.chat_id;
+    const userId = from?.id ?? raw.user_id;
+    const queryId = raw.query_id ?? raw.queryId;
+    if (chatId === undefined || userId === undefined || typeof queryId !== "string") return null;
+    return {
+      queryId,
+      chatId: String(chatId),
+      userId: String(userId),
+      ...(typeof raw.text === "string" ? { text: raw.text } : {}),
+      reply: (text) => {
+        if (bot.api.answerGuestQuery) return bot.api.answerGuestQuery(queryId, text);
+        return Promise.reject(new Error("answerGuestQuery unavailable"));
+      },
+    };
+  }
+
+  private toCommunityEvent(ctx: unknown, kind: "added" | "removed"): TelegramCommunityEvent | null {
+    if (!ctx || typeof ctx !== "object") return null;
+    const c = ctx as Record<string, unknown> & { update?: Record<string, unknown> };
+    const key = kind === "added" ? "community_chat_added" : "community_chat_removed";
+    const raw = (c[key] ?? c.update?.[key]) as Record<string, unknown> | undefined;
+    if (!raw) return null;
+    const chat = raw.chat as { id?: number; title?: string } | undefined;
+    const community = raw.community as { id?: number | string } | undefined;
+    const communityId = community?.id ?? raw.community_id;
+    const chatId = chat?.id ?? raw.chat_id;
+    if (communityId === undefined || chatId === undefined) return null;
+    const from = raw.from as { id?: number } | undefined;
+    return {
+      kind,
+      communityId: String(communityId),
+      chatId: String(chatId),
+      ...(chat?.title ?? raw.title ? { title: String(chat?.title ?? raw.title) } : {}),
+      ...(from?.id !== undefined ? { userId: String(from.id) } : {}),
     };
   }
 }
