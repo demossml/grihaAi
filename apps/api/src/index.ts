@@ -14,6 +14,8 @@ import { createDefaultControlProvider } from "./control.js";
 import type { CreateAppOptions } from "./types.js";
 import { createDefaultSettingsProvider } from "./settings.js";
 import { settingsRoutes } from "./routes/settings.js";
+import { createMiniRoutes, miniStaticRoutes } from "./routes/mini.js";
+import { createDefaultMiniProvider } from "./mini-app/provider.js";
 
 export { type AgentStatusProvider, type CreateAppOptions } from "./types.js";
 
@@ -26,10 +28,17 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   const controlProvider = options.controlProvider ?? createDefaultControlProvider();
   const authStore = options.authStore ?? new AuthStore();
   const settingsProvider = options.settingsProvider ?? createDefaultSettingsProvider();
+  const miniProvider =
+    options.miniApp?.provider ??
+    createDefaultMiniProvider({ settingsProvider, controlProvider });
   app.route("/health", health);
   app.route("/transcribe", transcribe(options.transcribe, apiKey));
   app.route("/admin", admin(options.statusProvider, apiKey));
   app.route("/api/auth", authRoutes(apiKey, authStore));
+  // Mount /api/mini before generic /api middleware so owner-only Mini App auth
+  // is not intercepted by the API-key guards of control/settings routes.
+  app.route("/api/mini", createMiniRoutes({ provider: miniProvider, auth: options.miniApp?.auth }));
+  app.route("/", miniStaticRoutes());
   app.route("/api", eventsRoutes(controlProvider, apiKey, authStore, options.environment));
   app.route("/mcp", mcpRoutes(controlProvider, apiKey, authStore));
   app.route("/api/peers", peerRoutes({

@@ -3,6 +3,8 @@ import type { GrihaEnvironmentDescriptor, GrihaStreamEventContract } from "@grih
 import type { AuthStore } from "./auth-store.js";
 import type { PeerLinkStore, PeerRelay } from "./peer-links.js";
 import type { SettingsProvider } from "./settings.js";
+import type { MiniAppProvider } from "./mini-app/provider.js";
+import type { MiniAuthConfig } from "./mini-app/auth.js";
 
 /**
  * Data source for the admin endpoints. The fields map 1:1 onto what the agent
@@ -93,4 +95,9 @@ export interface CreateAppOptions {
   peerRelay?: PeerRelay;
   /** Owner settings / diagnostics / memory provider (tests). */
   settingsProvider?: SettingsProvider;
+  /** Mini App API provider/auth overrides (tests). */
+  miniApp?: {
+    provider?: MiniAppProvider;
+    auth?: MiniAuthConfig;
+  };
 }
