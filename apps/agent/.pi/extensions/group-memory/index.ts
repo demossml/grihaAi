@@ -33,6 +33,11 @@ import {
   getGroupReminderService,
   type GroupReminderStatus,
 } from "../../../src/services/reminders/GroupReminderService.js";
+import {
+  formatGroupCatchUp,
+  getGroupMemoryService,
+} from "../../../src/services/memory/GroupMemoryService.js";
+import { isGroupMemoryV2Enabled } from "../../../src/services/telegram/flags.js";
 
 const HistorySchema = Type.Object({
   chatId: Type.Optional(Type.String({ description: "Telegram chat id (e.g. -100…). Default: current chat from session context if omitted." })),
@@ -100,6 +105,43 @@ const ReminderConfirmSchema = Type.Object({
   id: Type.String({ description: "Reminder id" }),
 });
 
+const MemoryChatSchema = Type.Object({
+  chatId: Type.Optional(Type.String({ description: "Telegram chat id; default: current chat from session context" })),
+  limit: Type.Optional(Type.Number({ description: "Default 10, max 100" })),
+});
+
+const MemoryKindSchema = Type.Object({
+  chatId: Type.Optional(Type.String({ description: "Telegram chat id; default: current chat" })),
+  kind: Type.Optional(
+    Type.Union([
+      Type.Literal("decision"),
+      Type.Literal("question"),
+      Type.Literal("follow_up"),
+      Type.Literal("note"),
+    ]),
+  ),
+  limit: Type.Optional(Type.Number({ description: "Default 20, max 100" })),
+});
+
+const MemorySearchSchema = Type.Object({
+  chatId: Type.Optional(Type.String({ description: "Telegram chat id; default: current chat" })),
+  query: Type.String({ description: "Поисковый запрос" }),
+  limit: Type.Optional(Type.Number({ description: "Default 10, max 50" })),
+});
+
+const MemoryModeSchema = Type.Object({
+  chatId: Type.Optional(Type.String({ description: "Telegram chat id; default: current chat" })),
+  mode: Type.Union([
+    Type.Literal("off"),
+    Type.Literal("decisions_only"),
+    Type.Literal("full"),
+  ]),
+});
+
+const MemoryDeleteSchema = Type.Object({
+  chatId: Type.Optional(Type.String({ description: "Telegram chat id; default: current chat" })),
+});
+
 function realDeps(): GroupAccessDeps {
   const setup = getChatSetupService();
   const users = getUsersService();
@@ -121,6 +163,15 @@ function toolContext(ctx: ExtensionContext): GroupToolsContext {
 }
 
 export default function groupMemory(pi: ExtensionAPI): void {
+  const memoryV2 = isGroupMemoryV2Enabled();
+
+  const resolveMemoryChat = (
+    requested: string | undefined,
+    ctx: ExtensionContext,
+  ): { chatId?: string; userId?: string } => {
+    const tctx = toolContext(ctx);
+    return { chatId: requested?.trim() || tctx.chatId, userId: tctx.userId };
+  };
   pi.registerTool({
     name: "group_history",
     label: "Group history",
@@ -290,6 +341,185 @@ export default function groupMemory(pi: ExtensionAPI): void {
       };
     },
   });
+
+  if (memoryV2) {
+    pi.registerTool({
+      name: "group_catchup",
+      label: "Group catch-up",
+      description:
+        "Кратко: решения, открытые вопросы и follow-up по группе из decision ledger. Read-only, ACL через assertCanReadChat.",
+      parameters: MemoryChatSchema,
+      async execute(
+        _id: string,
+        params: { chatId?: string; limit?: number },
+        _signal: unknown,
+        _onUpdate: unknown,
+        ctx: ExtensionContext,
+      ): Promise<AgentToolResult<{ result: string }>> {
+        const { chatId, userId } = resolveMemoryChat(params.chatId, ctx);
+        if (!chatId || !userId || !(await assertCanReadChat(userId, chatId, realDeps()))) {
+          return { content: [{ type: "text", text: "Нет доступа к чату." }], details: { result: "" } };
+        }
+        const catchUp = getGroupMemoryService().catchUp(chatId, params.limit ?? 10);
+        const text = formatGroupCatchUp(catchUp);
+        return { content: [{ type: "text", text }], details: { result: text } };
+      },
+    });
+
+    pi.registerTool({
+      name: "group_decisions",
+      label: "Group decisions",
+      description: "Список решений группы из decision ledger. Read-only, ACL через assertCanReadChat.",
+      parameters: MemoryKindSchema,
+      async execute(
+        _id: string,
+        params: { chatId?: string; kind?: "decision" | "question" | "follow_up" | "note"; limit?: number },
+        _signal: unknown,
+        _onUpdate: unknown,
+        ctx: ExtensionContext,
+      ): Promise<AgentToolResult<{ result: string }>> {
+        const { chatId, userId } = resolveMemoryChat(params.chatId, ctx);
+        if (!chatId || !userId || !(await assertCanReadChat(userId, chatId, realDeps()))) {
+          return { content: [{ type: "text", text: "Нет доступа к чату." }], details: { result: "" } };
+        }
+        const items = getGroupMemoryService().list(chatId, {
+          kind: params.kind ?? "decision",
+          limit: params.limit ?? 20,
+        });
+        const text = items.length === 0
+          ? "Записей нет."
+          : items.map((item) => `- [${item.status}] ${item.text}${item.owner ? ` (${item.owner})` : ""}${item.dueAt ? ` до ${item.dueAt}` : ""}`).join("\n");
+        return { content: [{ type: "text", text }], details: { result: text } };
+      },
+    });
+
+    pi.registerTool({
+      name: "group_questions",
+      label: "Group open questions",
+      description: "Открытые вопросы группы. Read-only, ACL через assertCanReadChat.",
+      parameters: MemoryChatSchema,
+      async execute(
+        _id: string,
+        params: { chatId?: string; limit?: number },
+        _signal: unknown,
+        _onUpdate: unknown,
+        ctx: ExtensionContext,
+      ): Promise<AgentToolResult<{ result: string }>> {
+        const { chatId, userId } = resolveMemoryChat(params.chatId, ctx);
+        if (!chatId || !userId || !(await assertCanReadChat(userId, chatId, realDeps()))) {
+          return { content: [{ type: "text", text: "Нет доступа к чату." }], details: { result: "" } };
+        }
+        const items = getGroupMemoryService().list(chatId, {
+          kind: "question",
+          status: "open",
+          limit: params.limit ?? 20,
+        });
+        const text = items.length === 0 ? "Открытых вопросов нет." : items.map((item) => `- ${item.text}`).join("\n");
+        return { content: [{ type: "text", text }], details: { result: text } };
+      },
+    });
+
+    pi.registerTool({
+      name: "group_followups",
+      label: "Group follow-ups",
+      description: "Открытые follow-up задачи группы. Read-only, ACL через assertCanReadChat.",
+      parameters: MemoryChatSchema,
+      async execute(
+        _id: string,
+        params: { chatId?: string; limit?: number },
+        _signal: unknown,
+        _onUpdate: unknown,
+        ctx: ExtensionContext,
+      ): Promise<AgentToolResult<{ result: string }>> {
+        const { chatId, userId } = resolveMemoryChat(params.chatId, ctx);
+        if (!chatId || !userId || !(await assertCanReadChat(userId, chatId, realDeps()))) {
+          return { content: [{ type: "text", text: "Нет доступа к чату." }], details: { result: "" } };
+        }
+        const items = getGroupMemoryService().list(chatId, {
+          kind: "follow_up",
+          status: "open",
+          limit: params.limit ?? 20,
+        });
+        const text = items.length === 0
+          ? "Открытых follow-up нет."
+          : items.map((item) => `- ${item.text}${item.owner ? ` (${item.owner})` : ""}${item.dueAt ? ` до ${item.dueAt}` : ""}`).join("\n");
+        return { content: [{ type: "text", text }], details: { result: text } };
+      },
+    });
+
+    pi.registerTool({
+      name: "group_memory_search",
+      label: "Search group memory",
+      description: "Поиск по решениям/вопросам/follow-up группы (FTS5, fallback LIKE). Read-only.",
+      parameters: MemorySearchSchema,
+      async execute(
+        _id: string,
+        params: { chatId?: string; query: string; limit?: number },
+        _signal: unknown,
+        _onUpdate: unknown,
+        ctx: ExtensionContext,
+      ): Promise<AgentToolResult<{ result: string }>> {
+        const { chatId, userId } = resolveMemoryChat(params.chatId, ctx);
+        if (!chatId || !userId || !(await assertCanReadChat(userId, chatId, realDeps()))) {
+          return { content: [{ type: "text", text: "Нет доступа к чату." }], details: { result: "" } };
+        }
+        const items = getGroupMemoryService().search(chatId, params.query, params.limit ?? 10);
+        const text = items.length === 0
+          ? "Ничего не найдено."
+          : items.map((item) => `- [${item.kind}] ${item.text}`).join("\n");
+        return { content: [{ type: "text", text }], details: { result: text } };
+      },
+    });
+
+    pi.registerTool({
+      name: "group_memory_set_mode",
+      label: "Set group memory mode",
+      description: "Включить/выключить память группы: off | decisions_only | full. Только owner/admin.",
+      parameters: MemoryModeSchema,
+      async execute(
+        _id: string,
+        params: { chatId?: string; mode: "off" | "decisions_only" | "full" },
+        _signal: unknown,
+        _onUpdate: unknown,
+        ctx: ExtensionContext,
+      ): Promise<AgentToolResult<{ result: string }>> {
+        const { chatId, userId } = resolveMemoryChat(params.chatId, ctx);
+        if (!chatId || !userId || !(await assertCanReadChat(userId, chatId, realDeps()))) {
+          return { content: [{ type: "text", text: "Нет доступа к чату." }], details: { result: "" } };
+        }
+        if (!(await getUsersService().canManage(userId))) {
+          return { content: [{ type: "text", text: "Недостаточно прав. Нужна роль owner или admin." }], details: { result: "" } };
+        }
+        const settings = getGroupMemoryService().setMode(chatId, params.mode);
+        const text = `Память группы ${chatId}: ${settings.mode}.`;
+        return { content: [{ type: "text", text }], details: { result: text } };
+      },
+    });
+
+    pi.registerTool({
+      name: "group_memory_delete",
+      label: "Delete group memory",
+      description: "Удалить сохранённую память чата (решения/вопросы/follow-up/заметки). Только owner/admin.",
+      parameters: MemoryDeleteSchema,
+      async execute(
+        _id: string,
+        params: { chatId?: string },
+        _signal: unknown,
+        _onUpdate: unknown,
+        ctx: ExtensionContext,
+      ): Promise<AgentToolResult<{ deleted: number }>> {
+        const { chatId, userId } = resolveMemoryChat(params.chatId, ctx);
+        if (!chatId || !userId || !(await assertCanReadChat(userId, chatId, realDeps()))) {
+          return { content: [{ type: "text", text: "Нет доступа к чату." }], details: { deleted: 0 } };
+        }
+        if (!(await getUsersService().canManage(userId))) {
+          return { content: [{ type: "text", text: "Недостаточно прав. Нужна роль owner или admin." }], details: { deleted: 0 } };
+        }
+        const { deleted } = getGroupMemoryService().deleteChatMemory(chatId);
+        return { content: [{ type: "text", text: `Удалено записей памяти: ${deleted}.` }], details: { deleted } };
+      },
+    });
+  }
 
   pi.registerTool({
     name: "group_reminder_confirm",

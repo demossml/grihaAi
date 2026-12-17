@@ -4,6 +4,7 @@
  */
 
 import type { InlineButton } from "../../../src/utils/telegram/session-files.js";
+import type { TelegramRichMessage } from "../../../src/services/telegram/TelegramRichRenderer.js";
 import type { UpdateClaimResult } from "../../../src/services/documents/DocumentsRepository.js";
 import { sanitizeForAgent } from "../../../src/utils/security/external-content.js";
 import { buildTelegramSessionKey } from "./session-key.js";
@@ -106,6 +107,8 @@ export interface GrishaAgentReply {
   documentCaption?: string;
   /** Optional inline keyboard rows (e.g. approval buttons). */
   inlineButtons?: InlineButton[][];
+  /** Optional structured payload sent via Telegram rich messages. */
+  rich?: TelegramRichMessage;
 }
 
 /**
@@ -217,6 +220,10 @@ export interface TelegramSendExtra {
   documentCaption?: string;
   /** Тема форума, в которую слать ответ (из входящего сообщения). */
   threadId?: string;
+  /** Group reply that must be visible only to this user (ephemeral). */
+  ephemeralReceiverUserId?: number;
+  /** Optional rich message payload; falls back to plain text. */
+  rich?: TelegramRichMessage;
 }
 
 export interface TelegramReplySender {
@@ -460,6 +467,16 @@ export class TelegramBridge {
         displayName?: string;
         isGroup: boolean;
       }) => void | Promise<void>;
+      /** Stage 4: observe inbound group text for decision ledger extraction. */
+      onGroupMessage?: (input: {
+        chatId: string;
+        userId: string;
+        text: string;
+        threadId?: string;
+        messageId?: string;
+        displayName?: string;
+        isGroup: boolean;
+      }) => void | Promise<void>;
       /** R7: upsert участника группы (после gate, каждый group message). */
       participantUpsert?: (input: {
         chatId: string;
@@ -652,12 +669,38 @@ export class TelegramBridge {
   }
 
   /** Send a reply with all attached extras (file, caption, buttons). */
-  private sendReply(chatId: number, reply: GrishaAgentReply, threadId?: string): Promise<void> {
+  private sendReply(
+    chatId: number,
+    reply: GrishaAgentReply,
+    threadId?: string,
+    extra?: { ephemeralReceiverUserId?: number },
+  ): Promise<void> {
     return this.sender(chatId, reply.text, reply.filePath, {
       inlineButtons: reply.inlineButtons,
       documentCaption: reply.documentCaption,
+      rich: reply.rich,
       threadId,
+      ...extra,
     });
+  }
+
+  /** Group approval cards must not leak to other members: route them ephemerally. */
+  private sendReplyForContext(
+    chatId: number,
+    reply: GrishaAgentReply,
+    msg: TgMessage,
+    chatType: string,
+    userId: number,
+  ): Promise<void> {
+    const isGroup = chatType === "group" || chatType === "supergroup";
+    const ephemeralReceiverUserId =
+      isGroup && reply.inlineButtons && reply.inlineButtons.length > 0 ? userId : undefined;
+    return this.sendReply(
+      chatId,
+      reply,
+      msg.threadId,
+      ephemeralReceiverUserId !== undefined ? { ephemeralReceiverUserId } : undefined,
+    );
   }
 
   /** Sender, привязанный к теме входящего сообщения (ответ — в ту же тему). */
@@ -1324,7 +1367,7 @@ export class TelegramBridge {
           chatType,
         });
         if (gate2.suppressReply) return { handled: true, reason: "archived-silent" };
-        await this.sendReply(chatId, response, msg.threadId);
+        await this.sendReplyForContext(chatId, response, msg, chatType, userId);
         return { handled: true };
       } finally {
         await hb?.stop();
@@ -1362,7 +1405,7 @@ export class TelegramBridge {
           chatType,
         });
         if (gate.suppressReply) return { handled: true, reason: "archived-silent" };
-        await this.sendReply(chatId, response, msg.threadId);
+        await this.sendReplyForContext(chatId, response, msg, chatType, userId);
         return { handled: true };
       } finally {
         await hb?.stop();
@@ -1391,7 +1434,7 @@ export class TelegramBridge {
           chatType,
         });
         if (gate.suppressReply) return { handled: true, reason: "archived-silent" };
-        await this.sendReply(chatId, response, msg.threadId);
+        await this.sendReplyForContext(chatId, response, msg, chatType, userId);
         return { handled: true };
       } finally {
         await hb?.stop();
@@ -1422,6 +1465,19 @@ export class TelegramBridge {
         this.options.participantUpsert({
           chatId: String(chatId),
           userId: String(userId),
+          displayName: msg.from?.firstName ?? String(userId),
+          isGroup: true,
+        }),
+      ).catch(() => {});
+    }
+    if (isGroupHere && (gate.process || gate.archive) && this.options?.onGroupMessage) {
+      void Promise.resolve(
+        this.options.onGroupMessage({
+          chatId: String(chatId),
+          userId: String(userId),
+          text,
+          threadId: msg.threadId,
+          messageId: msg.messageId !== undefined ? String(msg.messageId) : undefined,
           displayName: msg.from?.firstName ?? String(userId),
           isGroup: true,
         }),
@@ -1461,7 +1517,7 @@ export class TelegramBridge {
         chatType,
       });
       if (gate.suppressReply) return { handled: true, reason: "archived-silent", archived };
-      await this.sendReply(chatId, response, msg.threadId);
+      await this.sendReplyForContext(chatId, response, msg, chatType, userId);
       return { handled: true, archived };
     } finally {
       await hb?.stop();
@@ -1578,7 +1634,7 @@ export class TelegramBridge {
         chatType,
       });
       if (gate.suppressReply) return media ?? null;
-      await this.sendReply(chatId, response, msg.threadId);
+      await this.sendReplyForContext(chatId, response, msg, chatType, userId);
       return media ?? null;
     } finally {
       await hb?.stop();
@@ -1725,7 +1781,7 @@ export class TelegramBridge {
       if (gate.suppressReply) {
         return { handled: true, reason: "archived-silent", archived, mediaStatus };
       }
-      await this.sendReply(chatId, response, msg.threadId);
+      await this.sendReplyForContext(chatId, response, msg, chatType, userId);
       return { handled: true, archived, mediaStatus };
     } finally {
       await hb?.stop();

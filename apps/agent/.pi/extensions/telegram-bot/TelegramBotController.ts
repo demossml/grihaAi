@@ -37,6 +37,10 @@ import {
 import { setTelegramPinApi } from "./pin-bridge.js";
 import { logTelegramError } from "./telegram-diagnostics.js";
 import { TelegramProgressReporter } from "./telegram-progress.js";
+import { TelegramStreamingService } from "../../../src/services/telegram/TelegramStreamingService.js";
+import { TelegramApiExt } from "../../../src/services/telegram/TelegramApiExt.js";
+import { toRichPayload, type TelegramRichMessage } from "../../../src/services/telegram/TelegramRichRenderer.js";
+import { isTelegramNativeUxEnabled } from "../../../src/services/telegram/flags.js";
 import { emit } from "@griha/observability";
 import type {
   CommandAccessDecision,
@@ -126,6 +130,8 @@ export interface TelegramBotLike {
       commands: Array<{ command: string; description: string }>,
       extra?: { scope?: { type: "default" | "all_private_chats" | "all_group_chats" | "all_chat_administrators" } },
     ): Promise<unknown>;
+    /** Raw Bot API call (used by Stage 3 drafts/rich/ephemeral methods). */
+    raw?: (method: string, payload: Record<string, unknown>) => Promise<unknown>;
     setMessageReaction(chatId: number, messageId: number, reaction: string): Promise<unknown>;
     getChatMember(chatId: number, userId: number): Promise<{ status: string }>;
     /** G6: закрепить сообщение. */
@@ -377,6 +383,16 @@ export interface TelegramBotControllerOptions {
     displayName?: string;
     isGroup: boolean;
   }) => void | Promise<void>;
+  /** Stage 4: observe inbound group text for decision ledger extraction. */
+  onGroupMessage?: (input: {
+    chatId: string;
+    userId: string;
+    text: string;
+    threadId?: string;
+    messageId?: string;
+    displayName?: string;
+    isGroup: boolean;
+  }) => void | Promise<void>;
   /** self-инфо бота (id/username) для расчёта mention/reply флагов. */
   getBotSelf?: () => { id: number; username?: string } | undefined;
   /** R1: false → pending-группа silent (ChatSetupService.isConfiguredSync). */
@@ -498,6 +514,25 @@ export class TelegramBotController {
     },
   });
 
+  /** Stage 3 native drafts with automatic fallback to progressReporter. */
+  private readonly streaming = new TelegramStreamingService({
+    native: {
+      sendDraft: async (chatId, draftId, text, threadId) => {
+        const raw = this.bot?.api.raw;
+        if (!raw) throw new Error("raw Telegram API unavailable");
+        const ext = new TelegramApiExt(raw);
+        await ext.sendMessageDraft(chatId, draftId, text, {
+          ...(threadId !== undefined ? { messageThreadId: Number(threadId) } : {}),
+        });
+      },
+    },
+    fallback: {
+      update: (chatId, threadId, text) => this.progressReporter.update(chatId, threadId, text),
+      finish: (chatId, threadId) => this.progressReporter.finish(chatId, threadId),
+    },
+    throttleMs: 400,
+  });
+
   constructor(
     private readonly agent: GrishaAgent,
     private readonly allowedUserIds: number[],
@@ -612,6 +647,10 @@ export class TelegramBotController {
           queueHandler: this.options?.queueHandler,
           progressHandler: ({ chatId, threadId, text }) => {
             if (this.options?.streamingProgress === false) return;
+            if (isTelegramNativeUxEnabled()) {
+              void this.streaming.update(chatId, threadId, text);
+              return;
+            }
             void this.progressReporter.update(chatId, threadId, text);
           },
           approvalHandler: this.options?.approvalHandler,
@@ -657,6 +696,7 @@ export class TelegramBotController {
           prepareTurn: this.options?.prepareTurn,
           detectReminder: this.options?.detectReminder,
           participantUpsert: this.options?.participantUpsert,
+          onGroupMessage: this.options?.onGroupMessage,
           // PROMPT 6: idempotency gate + метрики (duplicates/reclaim/agent).
           updateGate: this.options?.updateGate,
           onMetric: (name) => incMetric(name),
@@ -912,6 +952,30 @@ export class TelegramBotController {
     filePath?: string,
     extra?: TelegramSendExtra,
   ): Promise<void> {
+    // Group approval/private cards: never leak to other members. Try the real
+    // ephemeral API; if unavailable, send the same content in DM to the user.
+    if (extra?.ephemeralReceiverUserId !== undefined) {
+      const ok = await this.sendEphemeralReply(
+        bot,
+        chatId,
+        Number(extra.ephemeralReceiverUserId),
+        text,
+        filePath,
+        extra,
+      );
+      await this.streaming.finish(chatId, extra.threadId);
+      await this.progressReporter.finish(chatId, extra.threadId);
+      if (!ok) console.error(`[telegram-bot] ephemeral reply to ${extra.ephemeralReceiverUserId} failed`);
+      return;
+    }
+    if (extra?.rich) {
+      const richOk = await this.trySendRich(bot, chatId, extra.rich, extra);
+      if (richOk) {
+        await this.streaming.finish(chatId, extra.threadId);
+        await this.progressReporter.finish(chatId, extra.threadId);
+        return;
+      }
+    }
     const rawChunks = splitTelegramText(text);
     let textOk = true;
     for (let i = 0; i < rawChunks.length; i++) {
@@ -972,6 +1036,7 @@ export class TelegramBotController {
         data: { bytes },
       });
     }
+    await this.streaming.finish(chatId, extra?.threadId);
     await this.progressReporter.finish(chatId, extra?.threadId);
     if (textOk && docOk) {
       console.log(
@@ -996,6 +1061,80 @@ export class TelegramBotController {
         data: { textOk, docOk, hadFile: Boolean(filePath) },
       });
     }
+  }
+
+  private async trySendRich(
+    bot: TelegramBotLike,
+    chatId: number,
+    rich: TelegramRichMessage,
+    extra?: TelegramSendExtra,
+  ): Promise<boolean> {
+    if (!bot.api.raw) return false;
+    try {
+      await new TelegramApiExt(bot.api.raw).sendRichMessage(chatId, toRichPayload(rich), {
+        ...(extra?.threadId !== undefined ? { messageThreadId: Number(extra.threadId) } : {}),
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async sendEphemeralReply(
+    bot: TelegramBotLike,
+    chatId: number,
+    receiverUserId: number,
+    text: string,
+    filePath?: string,
+    extra?: TelegramSendExtra,
+  ): Promise<boolean> {
+    const chunks = splitTelegramText(text);
+    if (bot.api.raw) {
+      try {
+        const ext = new TelegramApiExt(bot.api.raw);
+        for (let i = 0; i < chunks.length; i++) {
+          const isLast = i === chunks.length - 1;
+          await ext.sendEphemeralMessage(chatId, receiverUserId, formatTelegramHtml(chunks[i]), {
+            ...(extra?.threadId !== undefined ? { messageThreadId: Number(extra.threadId) } : {}),
+            parseMode: "HTML",
+            ...(isLast && extra?.inlineButtons ? { inlineButtons: extra.inlineButtons } : {}),
+          });
+        }
+        if (filePath) {
+          await this.sendWithRetry(
+            () =>
+              bot.api.sendDocument(receiverUserId, filePath, {
+                caption: extra?.documentCaption,
+              }),
+            "ephemeral:dm-document",
+          );
+        }
+        return true;
+      } catch {
+        // fall through to DM fallback
+      }
+    }
+    let ok = true;
+    for (let i = 0; i < chunks.length; i++) {
+      const isLast = i === chunks.length - 1;
+      const chunkOk = await this.sendWithRetry(
+        () =>
+          bot.api.sendMessage(receiverUserId, formatTelegramHtml(chunks[i]), {
+            parseMode: "HTML",
+            inlineButtons: isLast ? extra?.inlineButtons : undefined,
+          }),
+        "ephemeral:dm",
+      );
+      if (!chunkOk) ok = false;
+    }
+    if (filePath) {
+      const docOk = await this.sendWithRetry(
+        () => bot.api.sendDocument(receiverUserId, filePath, { caption: extra?.documentCaption }),
+        "ephemeral:dm-document",
+      );
+      ok = ok && docOk;
+    }
+    return ok;
   }
 
   /**

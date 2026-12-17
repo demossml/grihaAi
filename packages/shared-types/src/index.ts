@@ -303,3 +303,4 @@ export interface GrihaUpdateState {
   error?: string;
 }
 export * from "./telegram-v2.js";
+export * from "./group-memory.js";

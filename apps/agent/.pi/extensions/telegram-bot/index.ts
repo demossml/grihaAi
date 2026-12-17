@@ -75,6 +75,7 @@ import { transcribeVoice } from "@griha/stt";
 import { logTelegramError } from "./telegram-diagnostics.js";
 import { emit } from "@griha/observability";
 import { getGroupReminderService } from "../../../src/services/reminders/GroupReminderService.js";
+import { getGroupMemoryService } from "../../../src/services/memory/GroupMemoryService.js";
 import { getCleaningService } from "../../../src/services/cleaning/service.js";
 import { setCleaningNotifier } from "../../../src/services/cleaning/notify.js";
 import { getWorkspaceService } from "../../../src/services/workspace/WorkspaceService.js";
@@ -89,6 +90,7 @@ import { GroupDiscoveryService } from "../../../src/services/telegram/GroupDisco
 import { OnboardingService } from "../../../src/services/telegram/OnboardingService.js";
 import { migrateChatIdInLegacyStores } from "../../../src/services/telegram/migrations.js";
 import {
+  isGroupMemoryV2Enabled,
   isGroupSharedSessionEnabled,
   isTelegramV2Enabled,
 } from "../../../src/services/telegram/flags.js";
@@ -251,6 +253,14 @@ const realBotFactory: TelegramBotFactory = (token) => {
         }),
       setMyCommands: (commands, extra) =>
         extra ? bot.api.setMyCommands(commands, extra as never) : bot.api.setMyCommands(commands),
+      raw: async (method, payload) => {
+        const raw = (bot.api as unknown as {
+          raw?: Record<string, (input: Record<string, unknown>) => Promise<unknown>>;
+        }).raw;
+        const fn = raw?.[method];
+        if (!fn) throw new Error(`Telegram raw method unavailable: ${method}`);
+        return fn(payload);
+      },
       setMessageReaction: (chatId, messageId, reaction) =>
         // grammy типизирует emoji как литеральный union — здесь строка из бриджа.
         bot.api.setMessageReaction(chatId, messageId, [{ type: "emoji", emoji: reaction as never }]),
@@ -470,6 +480,27 @@ function getController(): TelegramBotController {
             // не роняем ход
           }
         },
+        onGroupMessage: isGroupMemoryV2Enabled()
+          ? async (input) => {
+              if (!input.isGroup) return;
+              try {
+                if (!setup.isConfiguredSync(input.chatId)) return;
+                getGroupMemoryService().observeMessage({
+                  chatId: input.chatId,
+                  threadId: input.threadId,
+                  messageId: input.messageId,
+                  text: input.text,
+                  userId: input.userId,
+                  displayName: input.displayName,
+                });
+              } catch (err: unknown) {
+                console.warn(
+                  "[telegram-bot] group memory observe failed:",
+                  err instanceof Error ? err.message : err,
+                );
+              }
+            }
+          : undefined,
         rulesHandler: makeGuardedRulesHandler({
           run: (args, ctx) => telegramRulesHandler(args, ctx),
           users,
