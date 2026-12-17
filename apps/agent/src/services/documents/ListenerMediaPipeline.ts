@@ -23,6 +23,7 @@ import type { MediaRetryJob } from "./media-retry.js";
 import { assessTranscriptConfidence } from "../../utils/telegram/voice-intake.js";
 import { buildStorageKey, type MediaStorage } from "./media-storage.js";
 import { ocrSizeAndHintGate } from "./ocr-limiter.js";
+import type { ReceiptIntelligenceService } from "./ReceiptIntelligenceService.js";
 
 export type MediaKind =
   | "photo"
@@ -107,6 +108,8 @@ export interface ListenerMediaDeps {
    * structured ingest и наличии суммы. Сбой уведомления НЕ ломает конвейер.
    */
   notifyExpenseBrief?: (info: ExpenseBriefInfo) => Promise<void>;
+  /** Stage 6: record extraction confidence/reconciliation for new expenses. */
+  receipts?: ReceiptIntelligenceService;
 }
 
 /** Данные брифинга: без file_id/путей — только бизнес-поля. */
@@ -352,6 +355,39 @@ export class ListenerMediaPipeline implements ListenerMediaProcessFn {
           const inserted = await this.repo.insert(doc);
           expenseId = inserted.id;
           ingestedExpense = true;
+          if (this.deps.receipts && extracted) {
+            try {
+              this.deps.receipts.recordExtraction({
+                documentId: inserted.id,
+                attempt: 1,
+                mode: "light",
+                fields: extracted,
+                confidence: {
+                  total: extracted.total != null ? extracted.confidence : 0,
+                  supplier: extracted.supplier ? extracted.confidence : 0,
+                  docDate: extracted.docDate ? 0.7 : 0,
+                },
+                reasons: [
+                  ...(extracted.total == null ? ["missing_total"] : []),
+                  ...(!extracted.supplier ? ["missing_supplier"] : []),
+                  ...(extracted.needsReview ? ["extractor_needs_review"] : []),
+                ],
+              });
+              this.deps.receipts.reconcileDocument({
+                documentId: inserted.id,
+                workspaceId: input.chatId,
+                supplier: extracted.supplier,
+                total: extracted.total,
+                currency: extracted.currency ?? "RUB",
+                docDate: extracted.docDate,
+              });
+            } catch (err: unknown) {
+              console.error(
+                "[listener-media] receipt intelligence failed:",
+                err instanceof Error ? err.message : err,
+              );
+            }
+          }
           // §4: тихий брифинг — только по факту инжеста И суммы (не needsReview-only).
           if (extracted.total != null && this.deps.notifyExpenseBrief) {
             try {

@@ -40,7 +40,12 @@ CREATE TABLE IF NOT EXISTS approval_requests (
   resolved_at  TEXT,
   authorized_approver_ids TEXT,
   allow_self_approve INTEGER NOT NULL DEFAULT 1,
-  action_hash TEXT
+  action_hash TEXT,
+  chat_id TEXT,
+  message_id TEXT,
+  payload_json TEXT,
+  resume_state_json TEXT,
+  consumed_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_approval_policies_user ON approval_policies(user_id);
@@ -73,6 +78,11 @@ interface RequestRow {
   authorized_approver_ids: string | null;
   allow_self_approve: number;
   action_hash: string | null;
+  chat_id: string | null;
+  message_id: string | null;
+  payload_json: string | null;
+  resume_state_json: string | null;
+  consumed_at: string | null;
 }
 
 export interface SetPolicyInput {
@@ -95,6 +105,10 @@ export interface CreateRequestInput {
   authorizedApproverIds?: string[];
   /** Whether the requester may approve their own request (default true). */
   allowSelfApprove?: boolean;
+  chatId?: string;
+  messageId?: string;
+  payload?: Record<string, unknown>;
+  resumeState?: Record<string, unknown>;
 }
 
 export type ApprovalDecisionCode = "NOT_FOUND" | "EXPIRED" | "FORBIDDEN";
@@ -137,6 +151,13 @@ function rowToRequest(row: RequestRow): ApprovalRequestRecord {
       : undefined,
     allowSelfApprove: row.allow_self_approve !== 0,
     actionHash: row.action_hash ?? undefined,
+    chatId: row.chat_id ?? undefined,
+    messageId: row.message_id ?? undefined,
+    payload: row.payload_json ? (JSON.parse(row.payload_json) as Record<string, unknown>) : undefined,
+    resumeState: row.resume_state_json
+      ? (JSON.parse(row.resume_state_json) as Record<string, unknown>)
+      : undefined,
+    consumedAt: row.consumed_at ?? undefined,
   };
 }
 
@@ -193,6 +214,17 @@ export class ApprovalService {
     }
     if (!columns.has("action_hash")) {
       db.exec(`ALTER TABLE approval_requests ADD COLUMN action_hash TEXT`);
+    }
+    for (const [column, ddl] of [
+      ["chat_id", "TEXT"],
+      ["message_id", "TEXT"],
+      ["payload_json", "TEXT"],
+      ["resume_state_json", "TEXT"],
+      ["consumed_at", "TEXT"],
+    ] as const) {
+      if (!columns.has(column)) {
+        db.exec(`ALTER TABLE approval_requests ADD COLUMN ${column} ${ddl}`);
+      }
     }
   }
 
@@ -266,11 +298,15 @@ export class ApprovalService {
       authorizedApproverIds,
       allowSelfApprove,
       actionHash,
+      chatId: input.chatId,
+      messageId: input.messageId,
+      payload: input.payload,
+      resumeState: input.resumeState,
     };
     db.prepare(
       `INSERT INTO approval_requests
-       (id, user_id, session_id, action, action_class, target, args_json, scope, status, expires_at, created_at, authorized_approver_ids, allow_self_approve, action_hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, user_id, session_id, action, action_class, target, args_json, scope, status, expires_at, created_at, authorized_approver_ids, allow_self_approve, action_hash, chat_id, message_id, payload_json, resume_state_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       record.id,
       record.userId,
@@ -286,6 +322,10 @@ export class ApprovalService {
       JSON.stringify(authorizedApproverIds),
       allowSelfApprove ? 1 : 0,
       actionHash,
+      input.chatId ?? null,
+      input.messageId ?? null,
+      input.payload ? JSON.stringify(input.payload) : null,
+      input.resumeState ? JSON.stringify(input.resumeState) : null,
     );
     return record;
   }
@@ -335,12 +375,26 @@ export class ApprovalService {
     if (!verification.ok) return verification;
     const result = this.requireDb()
       .prepare(
-        `UPDATE approval_requests SET status = 'consumed', resolved_at = ?
+        `UPDATE approval_requests SET status = 'consumed', resolved_at = ?, consumed_at = ?
          WHERE id = ? AND status = 'approved'`,
       )
-      .run(now.toISOString(), id);
+      .run(now.toISOString(), now.toISOString(), id);
     if (result.changes === 0) return { ok: false, code: "NOT_APPROVED" };
     return { ok: true };
+  }
+
+  saveResumeState(
+    id: string,
+    resumeState: Record<string, unknown>,
+  ): ApprovalRequestRecord | undefined {
+    const info = this.requireDb()
+      .prepare(`UPDATE approval_requests SET resume_state_json = ? WHERE id = ?`)
+      .run(JSON.stringify(resumeState), id);
+    return info.changes > 0 ? this.get(id) : undefined;
+  }
+
+  getResumeState(id: string): Record<string, unknown> | undefined {
+    return this.get(id)?.resumeState;
   }
 
   listPending(userId: string): ApprovalRequestRecord[] {

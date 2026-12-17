@@ -148,6 +148,9 @@ export default function approvalGate(pi: ExtensionAPI): void {
         args,
         scope: params.scope,
         expiresAt: new Date(Date.now() + APPROVAL_TTL_MS).toISOString(),
+        chatId,
+        payload: { arguments: args, target: params.target },
+        resumeState: { action: params.action, args, target: params.target },
       });
 
       // В Telegram-контексте кнопки «Одобрить/Отклонить» прикрепятся к ответу
@@ -233,6 +236,41 @@ export default function approvalGate(pi: ExtensionAPI): void {
       return {
         content: [{ type: "text", text: denied ? "Approval denied." : "Approval request not pending." }],
         details: { denied },
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "approval_consume",
+    label: "Consume approval",
+    description:
+      "Одноразово потребить одобрение непосредственно перед side-effect действием. " +
+      "Повторный вызов или изменённые args/target отклоняются.",
+    parameters: Type.Object({
+      id: Type.String(),
+      action: Type.String(),
+      arguments: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+      target: Type.Optional(Type.String()),
+    }),
+    async execute(
+      _toolCallId: string,
+      params: { id: string; action: string; arguments?: Record<string, unknown>; target?: string },
+    ): Promise<AgentToolResult<{ ok: boolean; code?: string }>> {
+      const result = getService().consumeAction(params.id, {
+        action: params.action,
+        args: params.arguments,
+        target: params.target,
+      });
+      return {
+        content: [
+          {
+            type: "text",
+            text: result.ok
+              ? "Approval consumed; action may execute once."
+              : `Approval rejected (${result.code ?? "NOT_APPROVED"}).`,
+          },
+        ],
+        details: result,
       };
     },
   });

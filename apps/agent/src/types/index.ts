@@ -285,7 +285,7 @@ export interface ApprovalPolicyRecord {
   updatedAt: string;
 }
 
-export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired" | "cancelled";
+export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired" | "cancelled" | "consumed";
 
 export type ApprovalScope = "ONCE" | "SESSION" | "WORKFLOW";
 
@@ -309,6 +309,15 @@ export interface ApprovalRequestRecord {
   allowSelfApprove?: boolean;
   /** Canonical hash of action + args + target; verified before execution. */
   actionHash?: string;
+  /** Telegram/API chat where the approval was requested. */
+  chatId?: string;
+  messageId?: string;
+  /** Original tool payload/preview shown to the approver. */
+  payload?: Record<string, unknown>;
+  /** State needed to resume the interrupted action after approval. */
+  resumeState?: Record<string, unknown>;
+  /** Set when the approved action was consumed (one-time). */
+  consumedAt?: string;
 }
 
 export type CommitmentStatus = "open" | "due_soon" | "overdue" | "completed" | "cancelled";

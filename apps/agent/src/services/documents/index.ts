@@ -8,6 +8,7 @@ import { DocumentsRepository } from "./DocumentsRepository.js";
 import { DocumentIngestService } from "./DocumentIngestService.js";
 import { ChatArchiveService } from "./chat-archive.js";
 import { ListenerMediaPipeline } from "./ListenerMediaPipeline.js";
+import { getReceiptIntelligenceService } from "./ReceiptIntelligenceService.js";
 import { LocalMediaStorage } from "./media-storage.js";
 import { transcribeVoice } from "@griha/stt";
 import {
@@ -30,6 +31,10 @@ const listenerDeps: ListenerMediaDeps = {
   storage: new LocalMediaStorage(),
   // PROMPT 04: voice → STT через @griha/stt (тот же бэкенд, что tool).
   stt: async (filePath) => transcribeVoice(filePath, {}),
+  // Lazy: не открывать documents.sqlite просто при импорте модуля.
+  get receipts() {
+    return getReceiptIntelligenceService();
+  },
 };
 
 /**
@@ -109,6 +114,8 @@ export {
 export type { ListenerMediaInput, ListenerMediaResult } from "./ListenerMediaPipeline.js";
 export type { TelegramFileMessage } from "./DocumentIngestService.js";
 export type { ExpenseDocument, ExpensesQuery, ExpensesQueryResult } from "./types.js";
+export { ReceiptIntelligenceService, getReceiptIntelligenceService } from "./ReceiptIntelligenceService.js";
+export { ReceiptExtractionPipeline, fieldConfidence } from "./ReceiptExtractionPipeline.js";
 
 /** Архивариус (listen_only): тот же repository + extractor, что и расходы. */
 export function getChatArchiveService(): ChatArchiveService {

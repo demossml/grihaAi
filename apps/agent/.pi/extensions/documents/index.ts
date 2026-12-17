@@ -22,6 +22,7 @@ import { resolveGroupQuery, type GroupTitleRecord } from "../../../src/services/
 import { assertCanReadChat, type GroupAccessDeps } from "../../../src/services/documents/groupHistoryTools.js";
 import { fillExpenseDocumentService } from "../../../src/services/documents/documentFill.js";
 import { recordSecretaryExpense } from "../../../src/services/secretary/secretary-record-expense.js";
+import { getReceiptIntelligenceService } from "../../../src/services/documents/ReceiptIntelligenceService.js";
 import { emit } from "@griha/observability";
 
 const PERIOD = Type.Optional(Type.Union([Type.Literal("7d"), Type.Literal("14d"), Type.Literal("30d"), Type.Literal("month")]));
@@ -545,6 +546,240 @@ export default function documents(
         { repo: deps?.documentsRepo ?? getDocumentsRepository(), expectedChatId: resolved.chatId },
       );
       const text = JSON.stringify(result);
+      return { content: [{ type: "text", text }], details: { result: text } };
+    },
+  });
+
+  const ReceiptImportSchema = Type.Object({
+    chatId: Type.Optional(Type.String()),
+    groupQuery: Type.Optional(Type.String()),
+    source: Type.String({ description: "bank_csv | 1c | manual" }),
+    rows: Type.Array(
+      Type.Object({
+        externalId: Type.Optional(Type.String()),
+        amount: Type.Number(),
+        currency: Type.Optional(Type.String()),
+        merchant: Type.Optional(Type.String()),
+        occurredOn: Type.Optional(Type.String()),
+      }),
+    ),
+  });
+
+  pi.registerTool({
+    name: "expense_reconcile_import",
+    label: "Import expense transactions",
+    description:
+      "Импортировать транзакции (банк CSV / 1С / manual) в workspace для сверки с чеками. Только owner/admin.",
+    parameters: ReceiptImportSchema,
+    async execute(
+      _id: string,
+      params: {
+        chatId?: string;
+        groupQuery?: string;
+        source: string;
+        rows: Array<{ externalId?: string; amount: number; currency?: string; merchant?: string; occurredOn?: string }>;
+      },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<{ result: string }>> {
+      const tctx = toolContext(ctx);
+      if (!tctx.userId || !(await tctx.canManage(tctx.userId))) {
+        return { content: [{ type: "text", text: "Недостаточно прав. Нужна роль owner или admin." }], details: { result: "" } };
+      }
+      const resolved = await resolveReportDataChat(ctx, { chatId: params.chatId, groupQuery: params.groupQuery }, aclDeps, listSetupRecords);
+      if (!resolved.ok) {
+        const text = denyJson(resolved);
+        return { content: [{ type: "text", text }], details: { result: text } };
+      }
+      const res = getReceiptIntelligenceService().importTransactions(resolved.chatId, params.source, params.rows);
+      const text = JSON.stringify(res);
+      return { content: [{ type: "text", text }], details: { result: text } };
+    },
+  });
+
+  pi.registerTool({
+    name: "expenses_match",
+    label: "Reconcile expense document",
+    description:
+      "Сопоставить чек/документ с банковской транзакцией (amount/date/supplier). Возвращает статус auto_matched/needs_review/unmatched.",
+    parameters: Type.Object({
+      documentId: Type.String(),
+      chatId: Type.Optional(Type.String()),
+      groupQuery: Type.Optional(Type.String()),
+    }),
+    async execute(
+      _id: string,
+      params: { documentId: string; chatId?: string; groupQuery?: string },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<{ result: string }>> {
+      const resolved = await resolveReportDataChat(ctx, { chatId: params.chatId, groupQuery: params.groupQuery }, aclDeps, listSetupRecords);
+      if (!resolved.ok) {
+        const text = denyJson(resolved);
+        return { content: [{ type: "text", text }], details: { result: text } };
+      }
+      const repo = deps?.documentsRepo ?? getDocumentsRepository();
+      const doc = repo.getExpenseById(params.documentId);
+      if (!doc || doc.chatId !== resolved.chatId) {
+        return { content: [{ type: "text", text: "Документ не найден." }], details: { result: "" } };
+      }
+      const rec = getReceiptIntelligenceService().reconcileDocument({
+        documentId: doc.id,
+        workspaceId: resolved.chatId,
+        supplier: doc.supplier,
+        total: doc.total,
+        currency: doc.currency,
+        docDate: doc.docDate,
+      });
+      const text = JSON.stringify(rec);
+      return { content: [{ type: "text", text }], details: { result: text } };
+    },
+  });
+
+  pi.registerTool({
+    name: "expenses_review",
+    label: "Review reconciled expenses",
+    description:
+      "Очередь сверки: needs_review / unmatched / auto_matched по workspace. Read-only.",
+    parameters: Type.Object({
+      chatId: Type.Optional(Type.String()),
+      groupQuery: Type.Optional(Type.String()),
+      status: Type.Optional(
+        Type.Union([
+          Type.Literal("needs_review"),
+          Type.Literal("unmatched"),
+          Type.Literal("auto_matched"),
+          Type.Literal("duplicate"),
+        ]),
+      ),
+      limit: Type.Optional(Type.Number()),
+    }),
+    async execute(
+      _id: string,
+      params: { chatId?: string; groupQuery?: string; status?: "needs_review" | "unmatched" | "auto_matched" | "duplicate"; limit?: number },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<{ result: string }>> {
+      const resolved = await resolveReportDataChat(ctx, { chatId: params.chatId, groupQuery: params.groupQuery }, aclDeps, listSetupRecords);
+      if (!resolved.ok) {
+        const text = denyJson(resolved);
+        return { content: [{ type: "text", text }], details: { result: text } };
+      }
+      const items = getReceiptIntelligenceService().listReconciliations(
+        resolved.chatId,
+        params.status,
+        params.limit ?? 50,
+      );
+      const text = JSON.stringify({ items, stats: getReceiptIntelligenceService().stats(resolved.chatId) });
+      return { content: [{ type: "text", text }], details: { result: text } };
+    },
+  });
+
+  pi.registerTool({
+    name: "expense_policy_set",
+    label: "Set expense policy",
+    description:
+      "Задать правило workspace: диапазон суммы, категория, поставщик → require_receipt / require_approval. Только owner/admin.",
+    parameters: Type.Object({
+      chatId: Type.Optional(Type.String()),
+      groupQuery: Type.Optional(Type.String()),
+      minAmountCents: Type.Optional(Type.Number()),
+      maxAmountCents: Type.Optional(Type.Number()),
+      category: Type.Optional(Type.String()),
+      supplierPattern: Type.Optional(Type.String()),
+      requireReceipt: Type.Optional(Type.Boolean()),
+      requireApproval: Type.Optional(Type.Boolean()),
+      enabled: Type.Optional(Type.Boolean()),
+    }),
+    async execute(
+      _id: string,
+      params: {
+        chatId?: string;
+        groupQuery?: string;
+        minAmountCents?: number;
+        maxAmountCents?: number;
+        category?: string;
+        supplierPattern?: string;
+        requireReceipt?: boolean;
+        requireApproval?: boolean;
+        enabled?: boolean;
+      },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<{ result: string }>> {
+      const tctx = toolContext(ctx);
+      if (!tctx.userId || !(await tctx.canManage(tctx.userId))) {
+        return { content: [{ type: "text", text: "Недостаточно прав. Нужна роль owner или admin." }], details: { result: "" } };
+      }
+      const resolved = await resolveReportDataChat(ctx, { chatId: params.chatId, groupQuery: params.groupQuery }, aclDeps, listSetupRecords);
+      if (!resolved.ok) {
+        const text = denyJson(resolved);
+        return { content: [{ type: "text", text }], details: { result: text } };
+      }
+      const id = getReceiptIntelligenceService().setPolicy({
+        workspaceId: resolved.chatId,
+        minAmountCents: params.minAmountCents,
+        maxAmountCents: params.maxAmountCents,
+        category: params.category,
+        supplierPattern: params.supplierPattern,
+        requireReceipt: params.requireReceipt,
+        requireApproval: params.requireApproval,
+        enabled: params.enabled,
+      });
+      const text = JSON.stringify({ id });
+      return { content: [{ type: "text", text }], details: { result: text } };
+    },
+  });
+
+  pi.registerTool({
+    name: "expenses_missing_receipts",
+    label: "Missing receipt tasks",
+    description:
+      "Открытые задачи на отсутствующие чеки по workspace. action=create требует transactionId; action=done/dismissed закрывает задачу.",
+    parameters: Type.Object({
+      chatId: Type.Optional(Type.String()),
+      groupQuery: Type.Optional(Type.String()),
+      action: Type.Optional(
+        Type.Union([Type.Literal("list"), Type.Literal("create"), Type.Literal("done"), Type.Literal("dismissed")]),
+      ),
+      taskId: Type.Optional(Type.String()),
+      transactionId: Type.Optional(Type.String()),
+      userId: Type.Optional(Type.String()),
+    }),
+    async execute(
+      _id: string,
+      params: { chatId?: string; groupQuery?: string; action?: "list" | "create" | "done" | "dismissed"; taskId?: string; transactionId?: string; userId?: string },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<{ result: string }>> {
+      const resolved = await resolveReportDataChat(ctx, { chatId: params.chatId, groupQuery: params.groupQuery }, aclDeps, listSetupRecords);
+      if (!resolved.ok) {
+        const text = denyJson(resolved);
+        return { content: [{ type: "text", text }], details: { result: text } };
+      }
+      const svc = getReceiptIntelligenceService();
+      if (params.action === "create") {
+        const task = svc.upsertMissingReceiptTask({
+          workspaceId: resolved.chatId,
+          chatId: resolved.chatId,
+          userId: params.userId,
+          transactionId: params.transactionId,
+        });
+        const text = JSON.stringify(task);
+        return { content: [{ type: "text", text }], details: { result: text } };
+      }
+      if ((params.action === "done" || params.action === "dismissed") && params.taskId) {
+        const task = svc.updateTaskStatus(params.taskId, params.action);
+        const text = JSON.stringify(task ?? null);
+        return { content: [{ type: "text", text }], details: { result: text } };
+      }
+      const tasks = svc.listMissingReceiptTasks(resolved.chatId);
+      const text = JSON.stringify(tasks);
       return { content: [{ type: "text", text }], details: { result: text } };
     },
   });

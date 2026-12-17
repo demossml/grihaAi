@@ -42,6 +42,7 @@ import excelExport from "../excel-export/index.js";
 import documents from "../documents/index.js";
 import cleaning from "../cleaning/index.js";
 import groupMemory from "../group-memory/index.js";
+import governance from "../governance/index.js";
 import obsTools from "../obs-tools/index.js";
 import systemUpdate from "../system-update/index.js";
 import { clearSessionContext, getSessionUsedSkills, setSessionContext } from "../user-rules/context.js";
@@ -128,6 +129,7 @@ const SUB_SESSION_EXTENSIONS: ExtensionFactory[] = [
   documents,
   cleaning,
   groupMemory,
+  governance,
   obsTools,
   systemUpdate,
   providerBootstrap,
