@@ -218,6 +218,8 @@ describe("Mini App auth", () => {
     const token = await authAs(OWNER_ID);
     const me = await authed("/api/mini/me", {}, token);
     assert.equal(me.status, 200);
+    const pultMe = await app.request("/pult/api/mini/me", { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(pultMe.status, 200);
     const body = (await me.json()) as { me: { userId: string; role: string } };
     assert.equal(body.me.userId, OWNER_ID);
     assert.equal(body.me.role, "owner");
@@ -526,9 +528,16 @@ describe("Mini App assistant, inbox, memory and diagnostics", () => {
     assert.equal(diagBody.diagnostics.checks.find((c) => c.id === "config")?.ok, true);
     assert.equal(JSON.stringify(diagBody).includes("sk-test-secret"), false);
 
-    const html = await app.request("/mini");
+    const html = await app.request("/mini/");
     assert.equal(html.status, 200);
     assert.match(html.headers.get("content-type") ?? "", /text\/html/);
+    const rootRedirect = await app.request("/mini");
+    assert.equal(rootRedirect.status, 302);
+    const pult = await app.request("/pult/");
+    assert.equal(pult.status, 200);
+    assert.match(pult.headers.get("content-type") ?? "", /text\/html/);
+    const pultAsset = await app.request("/pult/app.js");
+    assert.equal(pultAsset.status, 200);
     const css = await app.request("/mini/styles.css");
     assert.equal(css.status, 200);
   });

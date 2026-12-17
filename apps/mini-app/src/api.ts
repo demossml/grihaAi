@@ -289,13 +289,25 @@ export function getApiToken(): string {
   return sessionToken;
 }
 
+/**
+ * The Pult can be mounted either at the dedicated host root (`/api`) or under
+ * a shared Mini App domain path (`/pult`). In the latter case API requests
+ * must stay under `/pult/api` so they do not collide with 6.7 Coffee's
+ * `/api/mini/*` on the same origin.
+ */
+function apiPrefix(): string {
+  if (typeof window === "undefined") return "/api";
+  const match = /^\/(pult|griha)(?:\/|$)/.exec(window.location.pathname);
+  return match ? `/${match[1]}/api` : "/api";
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
   headers.set("Content-Type", "application/json");
   if (sessionToken) headers.set("Authorization", `Bearer ${sessionToken}`);
   let response: Response;
   try {
-    response = await fetch(`/api/mini${path}`, { ...options, headers });
+    response = await fetch(`${apiPrefix()}/mini${path}`, { ...options, headers });
   } catch {
     throw new ApiError(0, "network_error");
   }
@@ -323,7 +335,7 @@ export async function authWidgetSession(initData: string): Promise<{ token: stri
   const headers = new Headers({ "Content-Type": "application/json" });
   let response: Response;
   try {
-    response = await fetch("/api/widgets/auth", { method: "POST", headers, body: JSON.stringify({ initData }) });
+    response = await fetch(`${apiPrefix()}/widgets/auth`, { method: "POST", headers, body: JSON.stringify({ initData }) });
   } catch {
     throw new ApiError(0, "network_error");
   }
@@ -342,7 +354,7 @@ async function widgetRequest<T>(path: string, options: RequestInit = {}): Promis
   if (widgetLaunchToken) headers.set("X-Widget-Launch-Token", widgetLaunchToken);
   let response: Response;
   try {
-    response = await fetch(`/api/widgets${path}`, { ...options, headers });
+    response = await fetch(`${apiPrefix()}/widgets${path}`, { ...options, headers });
   } catch {
     throw new ApiError(0, "network_error");
   }
@@ -385,7 +397,7 @@ export async function authWithTelegram(initData: string): Promise<{ token: strin
   const headers = new Headers({ "Content-Type": "application/json" });
   let response: Response;
   try {
-    response = await fetch("/api/mini/auth/telegram", { method: "POST", headers, body: JSON.stringify({ initData }) });
+    response = await fetch(`${apiPrefix()}/mini/auth/telegram`, { method: "POST", headers, body: JSON.stringify({ initData }) });
   } catch {
     throw new ApiError(0, "network_error");
   }

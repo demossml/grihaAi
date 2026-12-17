@@ -843,9 +843,11 @@ export function miniStaticRoutes(): Hono {
   const notBuilt = () =>
     `<!doctype html><html lang="ru"><meta charset="utf-8"><title>Пульт Гриши</title><body style="font-family:system-ui;padding:24px"><h1>Пульт Гриши</h1><p>Frontend ещё не собран. Выполните <code>npm run build -w @griha/mini-app</code>.</p></body></html>`;
 
-  app.get("/mini", () => serveFile("index.html"));
-  app.get("/mini/", () => serveFile("index.html"));
-  app.get("/mini/:file", (c) => serveFile(c.req.param("file")));
+  for (const prefix of ["mini", "pult"]) {
+    app.get(`/${prefix}`, (c) => c.redirect(`/${prefix}/`, 302));
+    app.get(`/${prefix}/`, () => serveFile("index.html"));
+    app.get(`/${prefix}/:file`, (c) => serveFile(c.req.param("file")));
+  }
   return app;
 
   function serveFile(requested: string): Response {

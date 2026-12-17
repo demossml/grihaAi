@@ -40,26 +40,26 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   app.route("/api/auth", authRoutes(apiKey, authStore));
   // Mount /api/mini before generic /api middleware so owner-only Mini App auth
   // is not intercepted by the API-key guards of control/settings routes.
-  app.route(
-    "/api/mini",
-    createMiniRoutes({
-      provider: miniProvider,
-      auth: options.miniApp?.auth,
-      widgetRepo,
-      ...(options.widgets?.telegramSender ? { widgetSender: options.widgets.telegramSender } : {}),
-    }),
-  );
-  app.route(
-    "/api/widgets",
-    createWidgetRoutes({
-      repo: widgetRepo,
-      auth: options.widgets?.auth ?? options.miniApp?.auth,
-      ...(options.widgets?.now ? { now: options.widgets.now } : {}),
-      ...(options.widgets?.membershipChecker ? { membershipChecker: options.widgets.membershipChecker } : {}),
-      ...(options.widgets?.actionHandler ? { actionHandler: options.widgets.actionHandler } : {}),
-      ...(options.widgets?.refreshHandler ? { refreshHandler: options.widgets.refreshHandler } : {}),
-    }),
-  );
+  const miniRoutesOptions = {
+    provider: miniProvider,
+    auth: options.miniApp?.auth,
+    widgetRepo,
+    ...(options.widgets?.telegramSender ? { widgetSender: options.widgets.telegramSender } : {}),
+  };
+  const widgetRoutesOptions = {
+    repo: widgetRepo,
+    auth: options.widgets?.auth ?? options.miniApp?.auth,
+    ...(options.widgets?.now ? { now: options.widgets.now } : {}),
+    ...(options.widgets?.membershipChecker ? { membershipChecker: options.widgets.membershipChecker } : {}),
+    ...(options.widgets?.actionHandler ? { actionHandler: options.widgets.actionHandler } : {}),
+    ...(options.widgets?.refreshHandler ? { refreshHandler: options.widgets.refreshHandler } : {}),
+  };
+  // Dedicated host root (`/api/...`) and shared Mini App domain subpath
+  // (`/pult/api/...`) so Griha Pult can coexist with 6.7 Coffee on mini.67coffee.ru.
+  app.route("/api/mini", createMiniRoutes(miniRoutesOptions));
+  app.route("/api/widgets", createWidgetRoutes(widgetRoutesOptions));
+  app.route("/pult/api/mini", createMiniRoutes(miniRoutesOptions));
+  app.route("/pult/api/widgets", createWidgetRoutes(widgetRoutesOptions));
   app.route("/", miniStaticRoutes());
   app.route("/api", eventsRoutes(controlProvider, apiKey, authStore, options.environment));
   app.route("/mcp", mcpRoutes(controlProvider, apiKey, authStore));

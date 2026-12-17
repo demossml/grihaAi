@@ -54,9 +54,27 @@ Mini App реализован в двух частях:
 3. В BotFather укажите URL Mini App `https://your-host/mini/` (или reverse proxy на `/mini`).
 4. Бот откроет Пульт по `/pult` (кнопка `web_app` в личке, ссылка `t.me/<bot>/app?startapp=griha` в группах).
 5. API обслуживает:
-   - `GET /mini` → SPA (`index.html`, `/mini/app.js`, `/mini/styles.css`);
-   - `POST /api/mini/auth/telegram` → `{initData}` → `{token, expiresAt, me}`;
-   - остальные `/api/mini/*` требуют `Authorization: Bearer <token>`.
+   - `GET /mini/` и `GET /pult/` → SPA (`index.html`, `app.js`, `styles.css`);
+   - `POST /api/mini/auth/telegram` и `POST /pult/api/mini/auth/telegram` → `{initData}` → `{token, expiresAt, me}`;
+   - остальные `/api/mini/*` / `/pult/api/mini/*` требуют `Authorization: Bearer <token>`;
+   - виджеты: `/api/widgets/*` и `/pult/api/widgets/*`.
+6. **Совместное размещение с 6.7 Coffee на `mini.67coffee.ru`:**
+   - `https://mini.67coffee.ru/` остаётся 6.7 Coffee (корень и `/api/mini/*` не трогаем);
+   - Пульт Гриши живёт на `https://mini.67coffee.ru/pult/` под тем же доменом;
+   - в Caddy для `mini.67coffee.ru` добавить маршрут без переписывания путей:
+     ```caddy
+     handle /pult /pult/* {
+       reverse_proxy 172.19.0.1:8787
+     }
+     ```
+   - env бота/API:
+     ```bash
+     GRIHA_MINI_APP_URL=https://mini.67coffee.ru/pult
+     GRIHA_BOT_USERNAME=griha_ai_bot
+     GRIHA_MINI_APP_SHORT_NAME=pult
+     GRIHA_MINI_OWNER_IDS=5700958253
+     ```
+   - фронтенд сам определяет префикс API: на `/mini/` — `/api`, на `/pult/` — `/pult/api`.
 
 ## Безопасность
 
