@@ -12,6 +12,8 @@ import { peerRoutes } from "./routes/peers.js";
 import { AuthStore } from "./auth-store.js";
 import { createDefaultControlProvider } from "./control.js";
 import type { CreateAppOptions } from "./types.js";
+import { createDefaultSettingsProvider } from "./settings.js";
+import { settingsRoutes } from "./routes/settings.js";
 
 export { type AgentStatusProvider, type CreateAppOptions } from "./types.js";
 
@@ -23,6 +25,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   const app = new Hono();
   const controlProvider = options.controlProvider ?? createDefaultControlProvider();
   const authStore = options.authStore ?? new AuthStore();
+  const settingsProvider = options.settingsProvider ?? createDefaultSettingsProvider();
   app.route("/health", health);
   app.route("/transcribe", transcribe(options.transcribe, apiKey));
   app.route("/admin", admin(options.statusProvider, apiKey));
@@ -36,6 +39,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     relay: options.peerRelay,
   }));
   app.route("/api", control(controlProvider, apiKey, authStore));
+  app.route("/api", settingsRoutes(settingsProvider, apiKey, authStore));
   app.route("/panel", panelRoutes());
   app.get("/.well-known/oauth-protected-resource", (c) => {
     const origin = new URL(c.req.url).origin;

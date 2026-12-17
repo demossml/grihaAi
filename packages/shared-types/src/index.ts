@@ -29,6 +29,15 @@ export interface TelegramConfig {
   allowedUserIds?: number[];
 }
 
+/** User-facing answer style. Optional; omitted keeps the legacy prompt untouched. */
+export interface AssistantStyleConfig {
+  tone?: "friendly" | "neutral" | "business";
+  length?: "short" | "balanced" | "detailed";
+  language?: "auto" | "ru" | "en";
+  emoji?: "none" | "low" | "normal";
+  address?: "you" | "formal";
+}
+
 /** Embedding provider for vector memory (used when the main provider has no embeddings endpoint). */
 export interface EmbeddingConfig {
   /** Provider id, e.g. "openai". */
@@ -86,6 +95,8 @@ export interface GrishAiConfig {
   };
   /** W12 (O1): id/имя §29-профиля бота (persona-секция за флагом). */
   profile?: string;
+  /** Ответы Гриши: тон, длина, язык, эмодзи, обращение. */
+  style?: AssistantStyleConfig;
 }
 
 // --- MCP (W9, L1/§22) ---

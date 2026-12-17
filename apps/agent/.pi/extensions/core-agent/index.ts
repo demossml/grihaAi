@@ -6,6 +6,7 @@ import { buildRouterHint } from "../../../src/utils/routing/adaptive-router.js";
 import { runtimeObservability } from "../../../src/utils/routing/runtime-observability.js";
 import { createHttpLearningLlm } from "../../../src/utils/learning/http-learning.js";
 import { buildProfileSection } from "./profile-section.js";
+import { buildStyleSection } from "../../../src/runtime/style.js";
 import { runExecuteCode } from "./execute-code.js";
 import { pruneAgentToolResults } from "./tool-result-prune.js";
 import { maybeBackgroundReview } from "./background-review.js";
@@ -277,6 +278,11 @@ export default function coreAgent(pi: ExtensionAPI): void {
       if (profile.section) {
         sections.push(profile.section);
         sources.push({ sourceType: "memory", selected: true, reason: "user profile" });
+      }
+      const style = buildStyleSection(cfg.style);
+      if (style) {
+        sections.push(style);
+        sources.push({ sourceType: "system", selected: true, reason: "assistant style" });
       }
     }
 
