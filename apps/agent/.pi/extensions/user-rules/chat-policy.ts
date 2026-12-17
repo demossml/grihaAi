@@ -20,6 +20,7 @@ import {
 } from "../../../src/services/policy/ChatPolicyEngine.js";
 import { isTelegramV2Enabled } from "../../../src/services/telegram/flags.js";
 import { getTelegramDbPath } from "../../../src/services/telegram/ChatRegistryService.js";
+import { ensureLegacyMigration } from "../../../src/services/telegram/migrations.js";
 
 export type ResponseMode = TelegramResponseMode;
 
@@ -185,6 +186,16 @@ export class ChatPolicyStore {
 let store: ChatPolicyStore | null = null;
 export function getChatPolicyStore(): ChatPolicyStore {
   if (!store) {
+    if (isTelegramV2Enabled()) {
+      try {
+        ensureLegacyMigration();
+      } catch (err: unknown) {
+        console.warn(
+          "[telegram-v2] legacy migration failed:",
+          err instanceof Error ? err.message : err,
+        );
+      }
+    }
     store = new ChatPolicyStore(
       isTelegramV2Enabled() ? getTelegramDbPath() : undefined,
     );

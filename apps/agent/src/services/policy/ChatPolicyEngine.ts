@@ -274,15 +274,22 @@ export function evaluateRulesForTurn(
     return { process: false, suppressReply: false, archive: false, reason: "only-from" };
   }
   const rawPolicy = rulesToEffectivePolicy(rules, overrides);
-  const ruleKeys = new Set(rules.map((r) => r.key).filter((k): k is string => Boolean(k)));
+  let hasIgnoreBots = false;
+  let hasIgnoreService = false;
+  let hasIgnoreOtherMention = false;
+  for (const rule of rules) {
+    if (rule.key === "ignore_bots") hasIgnoreBots = true;
+    else if (rule.key === "ignore_service") hasIgnoreService = true;
+    else if (rule.key === "ignore_if_other_mention") hasIgnoreOtherMention = true;
+  }
   const policy: TelegramPolicySnapshot = {
     ...rawPolicy,
     inbound: {
       ...rawPolicy.inbound,
       // Legacy prefilter applies these flags only when the key is present.
-      ignoreBots: ruleKeys.has("ignore_bots") ? rawPolicy.inbound?.ignoreBots : false,
-      ignoreService: ruleKeys.has("ignore_service") ? rawPolicy.inbound?.ignoreService : false,
-      ignoreIfOtherMention: ruleKeys.has("ignore_if_other_mention")
+      ignoreBots: hasIgnoreBots ? rawPolicy.inbound?.ignoreBots : false,
+      ignoreService: hasIgnoreService ? rawPolicy.inbound?.ignoreService : false,
+      ignoreIfOtherMention: hasIgnoreOtherMention
         ? rawPolicy.inbound?.ignoreIfOtherMention
         : false,
     },

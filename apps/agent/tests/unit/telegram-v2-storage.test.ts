@@ -87,6 +87,8 @@ describe("ChatRegistryService", () => {
       ttlMs: 60_000,
     });
     assert.equal(code.length, 8);
+    assert.equal(registry.peekPairingCode(code)?.targetId, "-1001");
+    assert.equal(registry.peekPairingCode(code)?.targetId, "-1001", "peek не расходует код");
     const claim = registry.consumePairingCode(code);
     assert.equal(claim?.targetId, "-1001");
     assert.equal(claim?.workspaceId, "cafe-67");

@@ -252,26 +252,3 @@ export class TelegramCapabilitiesService {
     };
   }
 }
-
-/** Wrap a grammY-like Bot API with a raw fallback for methods with new params. */
-export function capabilitiesApiFromBot(botApi: {
-  getMe(): Promise<TelegramMeInfo>;
-  getChat(chatId: number): Promise<TelegramChatInfo>;
-  getChatAdministrators(chatId: number): Promise<TelegramAdminInfo[]>;
-  getChatMember(chatId: number, userId: number): Promise<TelegramMemberInfo>;
-  raw?: { call?: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T> };
-}): TelegramCapabilitiesApi {
-  const raw = botApi.raw?.call;
-  return {
-    getMe: () => botApi.getMe(),
-    getChat: (chatId) => botApi.getChat(chatId),
-    getChatAdministrators: (chatId) => botApi.getChatAdministrators(chatId),
-    getChatMember: (chatId, userId) => botApi.getChatMember(chatId, userId),
-    ...(raw
-      ? {
-          rawCall: <T = unknown>(method: string, params: Record<string, unknown>) =>
-            raw.call(botApi.raw, method, params) as Promise<T>,
-        }
-      : {}),
-  };
-}

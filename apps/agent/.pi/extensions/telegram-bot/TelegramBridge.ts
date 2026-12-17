@@ -1051,7 +1051,7 @@ export class TelegramBridge {
       await send(chatId, reply);
       return { handled: true };
     }
-    if (text === "/diagnose" || text.startsWith("/diagnose ")) {
+    if ((text === "/diagnose" || text.startsWith("/diagnose ")) && this.options?.diagnoseHandler) {
       const handler = this.options?.diagnoseHandler;
       if (!handler) {
         await send(chatId, "Диагностика недоступна.");
@@ -1065,7 +1065,7 @@ export class TelegramBridge {
       await send(chatId, reply);
       return { handled: true };
     }
-    if (text === "/pair" || text.startsWith("/pair ")) {
+    if ((text === "/pair" || text.startsWith("/pair ")) && this.options?.pairHandler) {
       const handler = this.options?.pairHandler;
       if (!handler) {
         await send(chatId, "Привязка недоступна.");
@@ -1079,7 +1079,7 @@ export class TelegramBridge {
       await send(chatId, reply);
       return { handled: true };
     }
-    if (text === "/visibility" || text.startsWith("/visibility ")) {
+    if ((text === "/visibility" || text.startsWith("/visibility ")) && this.options?.visibilityHandler) {
       const handler = this.options?.visibilityHandler;
       if (!handler) {
         await send(chatId, "Выбор видимости недоступен.");

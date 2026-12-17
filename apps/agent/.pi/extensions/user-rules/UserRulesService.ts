@@ -6,6 +6,7 @@ import { getConfigDir } from "@griha/config";
 import { detectKind } from "./prefilter.js";
 import { isTelegramV2Enabled } from "../../../src/services/telegram/flags.js";
 import { getTelegramDbPath } from "../../../src/services/telegram/ChatRegistryService.js";
+import { ensureLegacyMigration } from "../../../src/services/telegram/migrations.js";
 
 const GLOBAL_KEY = "__global__";
 
@@ -390,6 +391,16 @@ let singleton: UserRulesService | null = null;
 /** Process-lifetime singleton (one instance = one client). Lazy, sync init. */
 export function getUserRulesService(): UserRulesService {
   if (!singleton) {
+    if (isTelegramV2Enabled()) {
+      try {
+        ensureLegacyMigration();
+      } catch (err: unknown) {
+        console.warn(
+          "[telegram-v2] legacy migration failed:",
+          err instanceof Error ? err.message : err,
+        );
+      }
+    }
     const dbPath = isTelegramV2Enabled()
       ? getTelegramDbPath()
       : path.join(getConfigDir(), "rules.sqlite");

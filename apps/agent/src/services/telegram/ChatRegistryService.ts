@@ -669,6 +669,21 @@ export class ChatRegistryService {
     });
   }
 
+  /** Record inbound activity without reading or overwriting an existing role. */
+  touchMember(chatId: string, userId: string, source: string): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO chat_members (chat_id, user_id, role, status, source, joined_at, last_seen_at)
+         VALUES (?, ?, 'member', 'active', ?, ?, ?)
+         ON CONFLICT(chat_id, user_id) DO UPDATE SET
+           status = 'active',
+           last_seen_at = excluded.last_seen_at,
+           source = COALESCE(chat_members.source, excluded.source)`,
+      )
+      .run(chatId, userId, source, now, now);
+  }
+
   upsertMember(member: Omit<TelegramChatMember, "chatId"> & { chatId: string }): void {
     const now = new Date().toISOString();
     this.db
@@ -797,6 +812,31 @@ export class ChatRegistryService {
         new Date().toISOString(),
       );
     return { code, expiresAt };
+  }
+
+  /** Validate a code without consuming it (for pre-checks before claim). */
+  peekPairingCode(code: string): PairingClaim | null {
+    const hash = hashPairingCode(code.trim().toUpperCase());
+    const row = this.db
+      .prepare(
+        `SELECT target_type, target_id, workspace_id, scopes_json
+         FROM pairing_codes WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?`,
+      )
+      .get(hash, new Date().toISOString()) as
+      | {
+          target_type: string;
+          target_id: string | null;
+          workspace_id: string | null;
+          scopes_json: string | null;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      targetType: row.target_type,
+      targetId: row.target_id ?? undefined,
+      workspaceId: row.workspace_id ?? undefined,
+      scopes: jsonColumn<string[]>(row.scopes_json, []),
+    };
   }
 
   consumePairingCode(code: string): PairingClaim | null {

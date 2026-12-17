@@ -20,7 +20,7 @@ import { getScenario } from "../scenarios/registry.js";
 import type { TelegramChatRecord } from "@griha/shared-types";
 import { ChatRegistryService, getChatRegistryService } from "../../../src/services/telegram/ChatRegistryService.js";
 import { isTelegramV2Enabled } from "../../../src/services/telegram/flags.js";
-import { migrateLegacyTelegramData } from "../../../src/services/telegram/migrations.js";
+import { ensureLegacyMigration } from "../../../src/services/telegram/migrations.js";
 
 export function getChatSetupPath(): string {
   return path.join(getConfigDir(), "chat-setup.json");
@@ -489,8 +489,8 @@ export function getChatSetupService(): ChatSetupService {
   if (!singleton) {
     if (isTelegramV2Enabled()) {
       try {
-        const report = migrateLegacyTelegramData();
-        if (report.errors.length > 0) {
+        const report = ensureLegacyMigration();
+        if (report && report.errors.length > 0) {
           console.warn("[telegram-v2] legacy migration errors:", report.errors.join("; "));
         }
       } catch (err: unknown) {

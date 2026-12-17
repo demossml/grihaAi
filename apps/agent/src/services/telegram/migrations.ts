@@ -35,6 +35,20 @@ export interface MigrateLegacyOptions {
   dryRun?: boolean;
 }
 
+let lastLegacyMigrationKey: string | null = null;
+
+/**
+ * Run legacy import at most once per (configDir, targetDb) in this process.
+ * Used by lazy singletons; explicit migrateLegacyTelegramData() always runs.
+ */
+export function ensureLegacyMigration(): MigrationReport | null {
+  const key = `${getConfigDir()}|${getTelegramDbPath()}`;
+  if (lastLegacyMigrationKey === key) return null;
+  const report = migrateLegacyTelegramData();
+  if (report.errors.length === 0) lastLegacyMigrationKey = key;
+  return report;
+}
+
 function tableExists(db: Database.Database, table: string): boolean {
   return Boolean(
     db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),

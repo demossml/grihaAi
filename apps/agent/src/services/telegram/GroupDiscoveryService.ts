@@ -71,6 +71,8 @@ export class GroupDiscoveryService {
   private readonly capabilities?: TelegramCapabilitiesService;
   private readonly notifyNewGroup?: (record: TelegramChatRecord) => Promise<void> | void;
   private readonly migrations: MigrationCallback[];
+  private readonly capabilityAttemptAt = new Map<string, number>();
+  private static readonly CAPABILITY_RETRY_MS = 60_000;
 
   constructor(deps: GroupDiscoveryDeps) {
     this.registry = deps.registry;
@@ -93,16 +95,7 @@ export class GroupDiscoveryService {
     });
     this.registry.touchLastSeen(input.chatId);
     if (input.actorUserId) {
-      const existingRole = this.registry
-        .listMembers(input.chatId)
-        .find((m) => m.userId === input.actorUserId)?.role;
-      this.registry.upsertMember({
-        chatId: input.chatId,
-        userId: input.actorUserId,
-        role: existingRole ?? "member",
-        status: "active",
-        source: "inbound",
-      });
+      this.registry.touchMember(input.chatId, input.actorUserId, "inbound");
     }
     if (result.created) {
       this.registry.recordEvent(input.chatId, "group.inbound_discovered", {
@@ -253,6 +246,12 @@ export class GroupDiscoveryService {
 
   private async refreshCapabilitiesSafe(chatId: string, force = false): Promise<void> {
     if (!this.capabilities) return;
+    const now = Date.now();
+    if (!force) {
+      const last = this.capabilityAttemptAt.get(chatId) ?? 0;
+      if (now - last < GroupDiscoveryService.CAPABILITY_RETRY_MS) return;
+    }
+    this.capabilityAttemptAt.set(chatId, now);
     try {
       const caps = force ? await this.capabilities.refresh(chatId) : await this.capabilities.getCapabilities(chatId);
       this.registry.setCapabilities(chatId, caps);

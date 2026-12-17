@@ -94,7 +94,7 @@ export function authorizeCommand(input: CommandAccessInput): CommandAccessDecisi
     return { allowed: false, reason: "other-bot" };
   }
 
-  if (!isPrivate && input.groupConfigured === false) {
+  if (!isPrivate && input.groupConfigured !== true) {
     return {
       allowed: false,
       reason: "group-not-configured",
@@ -105,7 +105,7 @@ export function authorizeCommand(input: CommandAccessInput): CommandAccessDecisi
   if (
     input.enforceManagement !== false &&
     MANAGEMENT_COMMANDS[command.name] === true &&
-    input.canManage === false
+    input.canManage !== true
   ) {
     return {
       allowed: false,
@@ -114,7 +114,7 @@ export function authorizeCommand(input: CommandAccessInput): CommandAccessDecisi
     };
   }
 
-  if (ACL_ONLY_COMMANDS[command.name] === true && input.aclAllowed === false) {
+  if (ACL_ONLY_COMMANDS[command.name] === true && input.aclAllowed !== true) {
     return { allowed: false, reason: "acl-denied" };
   }
   return { allowed: true };

@@ -30,6 +30,7 @@ import { downloadTelegramFileToDisk } from "../../../src/utils/telegram/telegram
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type GrishaAgent, type ProcessMediaResult, type TgMessage } from "./TelegramBridge.js";
 import {
+  DEFAULT_TELEGRAM_COMMANDS,
   TelegramBotController,
   type TelegramBotFactory,
 } from "./TelegramBotController.js";
@@ -501,25 +502,28 @@ function getController(): TelegramBotController {
           const cancelled = await pool.cancel(sessionKey);
           return cancelled ? "Текущий ход отменён." : "Нет активного хода для отмены.";
         },
-        diagnoseHandler: async (args, ctx) => {
+        diagnoseHandler: registry ? async (args, ctx) => {
           if (!capabilities) {
-            return "Диагностика доступна только при включённом GRIHA_TELEGRAM_V2=1.";
+            return "Диагностика недоступна.";
           }
           const targetChat = args.trim() || ctx.chatId;
           const diag = await capabilities.diagnose(targetChat);
           return diag.summary;
-        },
-        pairHandler: async (args, ctx) => {
-          if (!onboarding) return "Привязка доступна только при включённом GRIHA_TELEGRAM_V2=1.";
+        } : undefined,
+        pairHandler: registry ? async (args, ctx) => {
+          if (!onboarding) return "Привязка недоступна.";
           const code = args.trim();
           if (!code) return "Формат: /pair <код>";
+          const peeked = registry?.peekPairingCode(code);
+          if (!peeked) return "Код не найден или истёк.";
+          if (peeked.targetType === "chat" && peeked.targetId && !registry?.get(peeked.targetId)) {
+            return `Чат ${peeked.targetId} ещё не обнаружен. Добавьте бота в группу и повторите — код остаётся активным.`;
+          }
           const claim = onboarding.claimPairingCode(code);
           if (!claim) return "Код не найден или истёк.";
           if (claim.targetType === "chat" && claim.targetId && registry) {
             const rec = registry.get(claim.targetId);
-            if (!rec) {
-              return `Код принят, но чат ${claim.targetId} ещё не обнаружен. Добавьте бота в группу и повторите.`;
-            }
+            if (!rec) return "Код принят, но чат не найден.";
             if (claim.workspaceId) registry.bindWorkspace(rec.chatId, claim.workspaceId);
             registry.upsertMember({
               chatId: rec.chatId,
@@ -534,9 +538,9 @@ function getController(): TelegramBotController {
             return `Workspace ${claim.workspaceId} подтверждён для пользователя ${ctx.userId}.`;
           }
           return `Код принят (${claim.targetType}${claim.targetId ? `:${claim.targetId}` : ""}).`;
-        },
-        visibilityHandler: async (args, ctx) => {
-          if (!registry) return "Режим видимости доступен только при GRIHA_TELEGRAM_V2=1.";
+        } : undefined,
+        visibilityHandler: registry ? async (args, ctx) => {
+          if (!registry) return "Режим видимости недоступен.";
           const mode = args.trim() as "mentions_only" | "shared_group" | "archive_only";
           if (!["mentions_only", "shared_group", "archive_only"].includes(mode)) {
             return "Формат: /visibility mentions_only|shared_group|archive_only";
@@ -547,7 +551,15 @@ function getController(): TelegramBotController {
           const rec = registry.setVisibility(ctx.chatId, mode);
           if (!rec) return `Чат ${ctx.chatId} ещё не обнаружен.`;
           return `Видимость чата ${ctx.chatId}: ${mode}.`;
-        },
+        } : undefined,
+        commands: registry
+          ? [
+              ...DEFAULT_TELEGRAM_COMMANDS,
+              { command: "diagnose", description: "Диагностика прав бота в группе" },
+              { command: "visibility", description: "Режим видимости группы" },
+              { command: "pair", description: "Привязать чат по одноразовому коду" },
+            ]
+          : undefined,
         usageHandler: async () => {
           const store = new QuotaStore();
           try {
@@ -641,42 +653,48 @@ function getController(): TelegramBotController {
           runGroupsCommand(args, ctx, { setup, users }, async (chatId, text, extra) => {
             await send(chatId, text, undefined, extra);
           }),
-        onGroupSeen: async (input) => {
-          await discovery?.observeInbound({
-            chatId: input.chatId,
-            chatType: input.chatType,
-            chatTitle: input.chatTitle,
-            actorUserId: input.userId,
-            updateId: input.updateId !== undefined ? String(input.updateId) : undefined,
-          });
-        },
-        onServiceMessage: async (input) => {
-          await discovery?.handleServiceMessage({
-            chatId: input.chatId,
-            updateId: input.updateId !== undefined ? String(input.updateId) : undefined,
-            migrateToChatId: input.migrateToChatId,
-            newChatMembers: input.newChatMembers,
-            leftChatMemberId: input.leftChatMemberId,
-          });
-          if (input.migrateToChatId) {
-            getUserRulesService().reload();
-            setup.reload();
-          }
-        },
-        onChatShared: async (input) => {
-          const rec = onboarding?.handleChatShared({
-            chatId: input.chatId,
-            title: input.title,
-            username: input.username,
-            actorUserId: input.userId,
-          });
-          if (rec && controller) {
-            await controller.sendNotify(
-              Number(input.userId),
-              `Группа «${rec.chatTitle ?? rec.chatId}» добавлена в ожидающие. Откройте /setup для настройки.`,
-            );
-          }
-        },
+        onGroupSeen: registry
+          ? async (input) => {
+              await discovery?.observeInbound({
+                chatId: input.chatId,
+                chatType: input.chatType,
+                chatTitle: input.chatTitle,
+                actorUserId: input.userId,
+                updateId: input.updateId !== undefined ? String(input.updateId) : undefined,
+              });
+            }
+          : undefined,
+        onServiceMessage: registry
+          ? async (input) => {
+              await discovery?.handleServiceMessage({
+                chatId: input.chatId,
+                updateId: input.updateId !== undefined ? String(input.updateId) : undefined,
+                migrateToChatId: input.migrateToChatId,
+                newChatMembers: input.newChatMembers,
+                leftChatMemberId: input.leftChatMemberId,
+              });
+              if (input.migrateToChatId) {
+                getUserRulesService().reload();
+                setup.reload();
+              }
+            }
+          : undefined,
+        onChatShared: registry
+          ? async (input) => {
+              const rec = onboarding?.handleChatShared({
+                chatId: input.chatId,
+                title: input.title,
+                username: input.username,
+                actorUserId: input.userId,
+              });
+              if (rec && controller) {
+                await controller.sendNotify(
+                  Number(input.userId),
+                  `Группа «${rec.chatTitle ?? rec.chatId}» добавлена в ожидающие. Откройте /setup для настройки.`,
+                );
+              }
+            }
+          : undefined,
         groupsCallbackHandler: (data, ctx) =>
           handleGroupCallback(data, ctx, { setup, users }),
         cleaningCallbackHandler: (data, ctx) => {

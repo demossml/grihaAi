@@ -80,13 +80,13 @@ export class OnboardingService {
     if (this.registry.hasEvent(record.chatId, "group.notified")) return false;
     const recipient = Number(this.ownerUserId?.() ?? record.addedByUserId);
     if (!Number.isFinite(recipient) || recipient <= 0) return false;
-    this.registry.recordEvent(record.chatId, "group.notified", {});
     const title = record.chatTitle ?? record.chatId;
     await this.sendMessage(
       recipient,
       `Бот добавлен в новую группу «${title}» (${record.chatId}).\n` +
         `Отправьте /setup, чтобы выбрать режим и привязать workspace.`,
     );
+    this.registry.recordEvent(record.chatId, "group.notified", {});
     return true;
   }
 }
