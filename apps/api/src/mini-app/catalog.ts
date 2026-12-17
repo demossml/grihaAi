@@ -112,7 +112,8 @@ export const CHAT_SETTINGS: SettingDefinition[] = [
     description: "Гриша молчит в группе, пока его не упомянут или не ответят на его сообщение.",
     type: "toggle",
     risk: "medium",
-    defaultValue: true,
+    // Matches ChatPolicyEngine: absent require_mention means "answer all".
+    defaultValue: false,
   },
   {
     id: "reply_to_bot",
@@ -157,7 +158,8 @@ export const CHAT_SETTINGS: SettingDefinition[] = [
     description: "Сообщение с @другим_пользователем не считается обращением к Грише.",
     type: "toggle",
     risk: "low",
-    defaultValue: true,
+    // Matches ChatPolicyEngine: absent ignore_if_other_mention is false.
+    defaultValue: false,
   },
   {
     id: "listen_only",
@@ -447,10 +449,6 @@ export function resolveEffectiveSettings(input: ResolveInput): EffectiveSetting[
     if (row.enabled === false) continue;
     byKey.set(row.ruleKey, row);
   }
-  const preset = input.chat.presetId ? PRESETS[input.chat.presetId] : null;
-  const presetByKey = new Map<string, boolean | string>();
-  for (const rule of preset?.rules ?? []) presetByKey.set(rule.key, rule.value);
-
   return CHAT_SETTINGS.map((def) => {
     const base = {
       id: def.id,
@@ -501,16 +499,6 @@ export function resolveEffectiveSettings(input: ResolveInput): EffectiveSetting[
         source: isPreset ? ("preset" as const) : ("chat" as const),
         sourceLabel: isPreset ? presetSourceLabel(input.chat.presetId) : "Ваше изменение",
         overridden: !isPreset,
-      };
-    }
-    if (presetByKey.has(def.id)) {
-      const value = presetByKey.get(def.id) ?? def.defaultValue;
-      return {
-        ...base,
-        value,
-        source: "preset" as const,
-        sourceLabel: presetSourceLabel(input.chat.presetId),
-        overridden: false,
       };
     }
     return {
