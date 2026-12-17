@@ -28,6 +28,7 @@
     "@griha/shared-types": "*",
     "@griha/skills": "*",
     "@griha/stt": "*",
+    "@griha/widgets": "*",
     "@json-render/core": "^0.20.0",
     "@json-render/react-pdf": "^0.20.0",
     "better-sqlite3": "^13.0.3",

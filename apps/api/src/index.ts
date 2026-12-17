@@ -16,6 +16,8 @@ import { createDefaultSettingsProvider } from "./settings.js";
 import { settingsRoutes } from "./routes/settings.js";
 import { createMiniRoutes, miniStaticRoutes } from "./routes/mini.js";
 import { createDefaultMiniProvider } from "./mini-app/provider.js";
+import { createWidgetRoutes } from "./routes/widgets.js";
+import { createWidgetRepository } from "@griha/widgets";
 
 export { type AgentStatusProvider, type CreateAppOptions } from "./types.js";
 
@@ -31,13 +33,33 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   const miniProvider =
     options.miniApp?.provider ??
     createDefaultMiniProvider({ settingsProvider, controlProvider });
+  const widgetRepo = options.widgets?.repo ?? createWidgetRepository(undefined, options.widgets?.now);
   app.route("/health", health);
   app.route("/transcribe", transcribe(options.transcribe, apiKey));
   app.route("/admin", admin(options.statusProvider, apiKey));
   app.route("/api/auth", authRoutes(apiKey, authStore));
   // Mount /api/mini before generic /api middleware so owner-only Mini App auth
   // is not intercepted by the API-key guards of control/settings routes.
-  app.route("/api/mini", createMiniRoutes({ provider: miniProvider, auth: options.miniApp?.auth }));
+  app.route(
+    "/api/mini",
+    createMiniRoutes({
+      provider: miniProvider,
+      auth: options.miniApp?.auth,
+      widgetRepo,
+      ...(options.widgets?.telegramSender ? { widgetSender: options.widgets.telegramSender } : {}),
+    }),
+  );
+  app.route(
+    "/api/widgets",
+    createWidgetRoutes({
+      repo: widgetRepo,
+      auth: options.widgets?.auth ?? options.miniApp?.auth,
+      ...(options.widgets?.now ? { now: options.widgets.now } : {}),
+      ...(options.widgets?.membershipChecker ? { membershipChecker: options.widgets.membershipChecker } : {}),
+      ...(options.widgets?.actionHandler ? { actionHandler: options.widgets.actionHandler } : {}),
+      ...(options.widgets?.refreshHandler ? { refreshHandler: options.widgets.refreshHandler } : {}),
+    }),
+  );
   app.route("/", miniStaticRoutes());
   app.route("/api", eventsRoutes(controlProvider, apiKey, authStore, options.environment));
   app.route("/mcp", mcpRoutes(controlProvider, apiKey, authStore));

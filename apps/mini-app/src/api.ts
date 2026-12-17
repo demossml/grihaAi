@@ -183,7 +183,64 @@ export interface WidgetItem {
   id: string;
   title: string;
   description?: string;
+  kind?: string;
+  status?: string;
+  version?: number;
+  access?: { mode: string; chatId?: string };
+  chatId?: string;
+  route?: string;
+  previewUrl?: string | null;
+  createdAt?: string;
   updatedAt: string;
+}
+
+export interface WidgetBlockView {
+  type: string;
+  id?: string;
+  title?: string;
+  text?: string;
+  level?: number;
+  tone?: string;
+  columns?: Array<{ key: string; label: string; type?: string }>;
+  rows?: Array<Record<string, string | number | boolean | null>>;
+  filterBy?: string[];
+  pageSize?: number;
+  items?: Array<Record<string, unknown>>;
+  tabs?: Array<{ label: string; blocks: WidgetBlockView[] }>;
+  month?: string;
+  weekStartsOn?: number;
+  events?: Array<{
+    date: string;
+    title: string;
+    subtitle?: string;
+    hours?: number;
+    status?: string;
+    tone?: string;
+    color?: string;
+  }>;
+}
+
+export interface WidgetActionView {
+  id: string;
+  label: string;
+  variant?: "default" | "secondary" | "destructive";
+  confirm?: string;
+  permission?: string;
+  allowed?: boolean;
+}
+
+export interface WidgetView {
+  id: string;
+  kind: string;
+  title: string;
+  description?: string;
+  version: number;
+  updatedAt: string;
+  expiresAt?: string;
+  blocks: WidgetBlockView[];
+  actions: WidgetActionView[];
+  access: { mode: string; chatId?: string };
+  viewer: { userId: string; isOwner: boolean };
 }
 
 export interface IntegrationItem {
@@ -216,6 +273,13 @@ export interface SimulationInput {
 }
 
 let sessionToken = "";
+let widgetSessionToken = "";
+let widgetLaunchToken = "";
+
+export function setWidgetSession(token: string, launchToken = ""): void {
+  widgetSessionToken = token;
+  widgetLaunchToken = launchToken;
+}
 
 export function setApiToken(token: string): void {
   sessionToken = token;
@@ -253,6 +317,68 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
   return body as T;
 }
+
+/** Public widget auth call (no Bearer required; any Telegram user, not owner-only). */
+export async function authWidgetSession(initData: string): Promise<{ token: string; expiresAt: string }> {
+  const headers = new Headers({ "Content-Type": "application/json" });
+  let response: Response;
+  try {
+    response = await fetch("/api/widgets/auth", { method: "POST", headers, body: JSON.stringify({ initData }) });
+  } catch {
+    throw new ApiError(0, "network_error");
+  }
+  const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!response.ok || !body || body.ok !== true) {
+    const code = typeof body?.error === "string" ? body.error : `http_${response.status}`;
+    throw new ApiError(response.status, code);
+  }
+  return { token: String(body.token), expiresAt: String(body.expiresAt) };
+}
+
+async function widgetRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers);
+  headers.set("Content-Type", "application/json");
+  if (widgetSessionToken) headers.set("Authorization", `Bearer ${widgetSessionToken}`);
+  if (widgetLaunchToken) headers.set("X-Widget-Launch-Token", widgetLaunchToken);
+  let response: Response;
+  try {
+    response = await fetch(`/api/widgets${path}`, { ...options, headers });
+  } catch {
+    throw new ApiError(0, "network_error");
+  }
+  const text = await response.text();
+  let body: unknown = null;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    body = null;
+  }
+  if (!response.ok) {
+    const data = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+    const code = typeof data.error === "string" ? data.error : `http_${response.status}`;
+    const details = { ...data };
+    delete details.ok;
+    delete details.error;
+    delete details.message;
+    throw new ApiError(response.status, code, details);
+  }
+  return body as T;
+}
+
+export const widgetApi = {
+  get: (widgetId: string) => widgetRequest<{ ok: true; widget: WidgetView }>(`/${encodeURIComponent(widgetId)}`),
+  refresh: (widgetId: string) =>
+    widgetRequest<{ ok: true; widget: WidgetView }>(`/${encodeURIComponent(widgetId)}/refresh`, { method: "POST", body: "{}" }),
+  action: (widgetId: string, actionId: string, payload: Record<string, unknown> = {}, idempotencyKey = "") =>
+    widgetRequest<{ ok: true; actionId: string; result: unknown; idempotent?: boolean }>(
+      `/${encodeURIComponent(widgetId)}/actions/${encodeURIComponent(actionId)}`,
+      {
+        method: "POST",
+        headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined,
+        body: JSON.stringify({ payload }),
+      },
+    ),
+};
 
 /** Public auth call (no Bearer required). */
 export async function authWithTelegram(initData: string): Promise<{ token: string; expiresAt: string; me: Me }> {

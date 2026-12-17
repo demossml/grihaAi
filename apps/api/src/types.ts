@@ -5,6 +5,9 @@ import type { PeerLinkStore, PeerRelay } from "./peer-links.js";
 import type { SettingsProvider } from "./settings.js";
 import type { MiniAppProvider } from "./mini-app/provider.js";
 import type { MiniAuthConfig } from "./mini-app/auth.js";
+import type { WidgetRepository } from "@griha/widgets";
+import type { MembershipCheck, WidgetRoutesOptions } from "./routes/widgets.js";
+import type { MiniWidgetTelegramSender } from "./routes/mini.js";
 
 /**
  * Data source for the admin endpoints. The fields map 1:1 onto what the agent
@@ -99,5 +102,15 @@ export interface CreateAppOptions {
   miniApp?: {
     provider?: MiniAppProvider;
     auth?: MiniAuthConfig;
+  };
+  /** Widget storage / public widget API options (tests). */
+  widgets?: {
+    repo?: WidgetRepository;
+    auth?: MiniAuthConfig;
+    now?: () => Date;
+    membershipChecker?: (chatId: string, userId: string) => Promise<MembershipCheck>;
+    actionHandler?: WidgetRoutesOptions["actionHandler"];
+    refreshHandler?: WidgetRoutesOptions["refreshHandler"];
+    telegramSender?: MiniWidgetTelegramSender;
   };
 }

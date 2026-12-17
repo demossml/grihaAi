@@ -10,11 +10,17 @@ export interface TelegramMiniAppSendInput {
   threadId?: string;
   route?: string;
   text?: string;
+  /** Текст сообщения-анонса (если нужен отдельно от текста кнопки). */
+  caption?: string;
+  /** Текст inline-кнопки (по умолчанию `text`). */
+  buttonText?: string;
 }
 
 export interface TelegramMiniAppSendResult {
   ok: boolean;
   url?: string;
+  messageId?: number;
+  buttonKind?: "web_app" | "url";
   error?: string;
 }
 

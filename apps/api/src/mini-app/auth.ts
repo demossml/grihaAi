@@ -30,6 +30,12 @@ export interface MiniSessionPayload extends MiniAuthUser {
   exp: number;
 }
 
+export interface WidgetSessionPayload extends MiniAuthUser {
+  role: "widget";
+  iat: number;
+  exp: number;
+}
+
 export class MiniAuthError extends Error {
   status: number;
   code: string;
@@ -132,6 +138,38 @@ export function isOwnerUser(userId: string, config: MiniAuthConfig): boolean {
   return allowed.has(userId);
 }
 
+function signPayload(payload: unknown, secret: string): string {
+  const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = createHmac("sha256", secret).update(body).digest("base64url");
+  return `${body}.${sig}`;
+}
+
+function parseSignedPayload<T extends { role: string; userId?: unknown; exp?: unknown }>(
+  token: string,
+  secret: string,
+  role: string,
+  nowSec?: number,
+): T {
+  const parts = token.split(".");
+  if (parts.length !== 2) throw new MiniAuthError(401, "session_invalid");
+  const [body, sig] = parts as [string, string];
+  const expected = createHmac("sha256", secret).update(body).digest("base64url");
+  const a = Buffer.from(sig, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length || !timingSafeEqual(a, b)) throw new MiniAuthError(401, "session_invalid");
+  let payload: T;
+  try {
+    payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as T;
+  } catch {
+    throw new MiniAuthError(401, "session_invalid");
+  }
+  const now = nowSec ?? Math.floor(Date.now() / 1000);
+  if (!payload || payload.role !== role || typeof payload.userId !== "string" || Number(payload.exp) <= now) {
+    throw new MiniAuthError(401, "session_expired");
+  }
+  return payload;
+}
+
 export function issueSessionToken(
   user: MiniAuthUser,
   secret: string,
@@ -140,30 +178,32 @@ export function issueSessionToken(
   const nowSec = options.nowSec ?? Math.floor(Date.now() / 1000);
   const ttlSec = options.ttlSec ?? 24 * 60 * 60;
   const payload: MiniSessionPayload = { ...user, role: "owner", iat: nowSec, exp: nowSec + ttlSec };
-  const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const sig = createHmac("sha256", secret).update(body).digest("base64url");
-  return { token: `${body}.${sig}`, expiresAt: new Date((nowSec + ttlSec) * 1000).toISOString() };
+  return {
+    token: signPayload(payload, secret),
+    expiresAt: new Date((nowSec + ttlSec) * 1000).toISOString(),
+  };
+}
+
+export function issueWidgetSessionToken(
+  user: MiniAuthUser,
+  secret: string,
+  options: { ttlSec?: number; nowSec?: number } = {},
+): { token: string; expiresAt: string } {
+  const nowSec = options.nowSec ?? Math.floor(Date.now() / 1000);
+  const ttlSec = options.ttlSec ?? 60 * 60;
+  const payload: WidgetSessionPayload = { ...user, role: "widget", iat: nowSec, exp: nowSec + ttlSec };
+  return {
+    token: signPayload(payload, secret),
+    expiresAt: new Date((nowSec + ttlSec) * 1000).toISOString(),
+  };
 }
 
 export function verifySessionToken(token: string, secret: string, nowSec?: number): MiniSessionPayload {
-  const parts = token.split(".");
-  if (parts.length !== 2) throw new MiniAuthError(401, "session_invalid");
-  const [body, sig] = parts as [string, string];
-  const expected = createHmac("sha256", secret).update(body).digest("base64url");
-  const a = Buffer.from(sig, "utf8");
-  const b = Buffer.from(expected, "utf8");
-  if (a.length !== b.length || !timingSafeEqual(a, b)) throw new MiniAuthError(401, "session_invalid");
-  let payload: MiniSessionPayload;
-  try {
-    payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as MiniSessionPayload;
-  } catch {
-    throw new MiniAuthError(401, "session_invalid");
-  }
-  const now = nowSec ?? Math.floor(Date.now() / 1000);
-  if (!payload || payload.role !== "owner" || typeof payload.userId !== "string" || payload.exp <= now) {
-    throw new MiniAuthError(401, "session_expired");
-  }
-  return payload;
+  return parseSignedPayload<MiniSessionPayload>(token, secret, "owner", nowSec);
+}
+
+export function verifyWidgetSessionToken(token: string, secret: string, nowSec?: number): WidgetSessionPayload {
+  return parseSignedPayload<WidgetSessionPayload>(token, secret, "widget", nowSec);
 }
 
 /** Helper for tests and local tooling: build signed initData for a bot token. */

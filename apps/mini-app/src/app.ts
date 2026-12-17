@@ -2,11 +2,17 @@
  * Пульт Гриши — Telegram Mini App frontend.
  * Vanilla TS + shadcn/ui (base-nova · neutral) styles.
  */
+import { isRecord } from "./guards.js";
 import {
   ApiError,
   api,
   authWithTelegram,
+  authWidgetSession,
   setApiToken,
+  setWidgetSession,
+  widgetApi,
+  type WidgetBlockView,
+  type WidgetView,
   type AssistantState,
   type AuditEntry,
   type ChatDetail,
@@ -133,6 +139,16 @@ interface AppState {
   simResult: SimulationResult | null;
   customRuleText: string;
   widgetTitle: string;
+  widgetMode: boolean;
+  widgetId: string | null;
+  widgetLaunchToken: string;
+  widget: WidgetView | null;
+  widgetError: string | null;
+  widgetFilters: Record<string, string>;
+  widgetTabs: Record<string, number>;
+  widgetCalendarMonth: Record<string, string>;
+  widgetSelectedDay: Record<string, string>;
+  widgetActionBusy: string | null;
   toast: ToastState | null;
   dialog: string | null;
 }
@@ -169,6 +185,16 @@ const state: AppState = {
   simResult: null,
   customRuleText: "",
   widgetTitle: "",
+  widgetMode: false,
+  widgetId: null,
+  widgetLaunchToken: "",
+  widget: null,
+  widgetError: null,
+  widgetFilters: {},
+  widgetTabs: {},
+  widgetCalendarMonth: {},
+  widgetSelectedDay: {},
+  widgetActionBusy: null,
   toast: null,
   dialog: null,
 };
@@ -277,6 +303,31 @@ function toggleTheme(): void {
   render();
 }
 
+function parseWidgetRoute(route: string): { widgetId: string; token?: string } | null {
+  const match = /^(w_[a-z0-9]+)(?:_([A-Za-z0-9_-]+))?$/.exec(route.trim());
+  if (!match) return null;
+  return { widgetId: match[1]!, ...(match[2] ? { token: match[2] } : {}) };
+}
+
+function detectWidgetTarget(): { widgetId: string; token?: string } | null {
+  const raw = location.hash.replace(/^#\/?/, "");
+  if (raw) {
+    const parts = raw.split("/").filter(Boolean).map((part) => decodeURIComponent(part));
+    if (parts[0] === "w" && parts[1]) {
+      return { widgetId: parts[1]!, ...(parts[2] ? { token: parts[2] } : {}) };
+    }
+    if (parts[0]?.startsWith("w_")) {
+      const parsed = parseWidgetRoute(parts[0]);
+      if (parsed) return parsed;
+    }
+    // Explicit non-widget hash wins over a stale Telegram start_param.
+    if (raw !== "griha") return null;
+  }
+  const startParam = tg?.initDataUnsafe?.start_param?.trim();
+  if (startParam?.startsWith("w_")) return parseWidgetRoute(startParam);
+  return null;
+}
+
 function parseHash(): { screen: string; chatId: string | null; chatTab: string } {
   const raw = location.hash.replace(/^#\/?/, "");
   const parts = raw.split("/").filter(Boolean).map((part) => decodeURIComponent(part));
@@ -310,6 +361,10 @@ function go(hash: string, opts: { root?: boolean; replace?: boolean } = {}): voi
 }
 
 function goBack(): void {
+  if (state.widgetMode) {
+    tg?.close?.();
+    return;
+  }
   const prev = navStack.pop();
   if (prev && prev !== location.hash) {
     history.replaceState(null, "", prev);
@@ -328,7 +383,7 @@ function goBack(): void {
 }
 
 function updateTelegramBackButton(): void {
-  const nested = !ROOT_SCREENS.has(state.screen);
+  const nested = state.widgetMode || !ROOT_SCREENS.has(state.screen);
   if (nested) tg?.BackButton?.show?.();
   else tg?.BackButton?.hide?.();
 }
@@ -355,10 +410,89 @@ function initDataAvailable(): string {
   return tg?.initData ?? "";
 }
 
+function widgetErrorMessage(code: string): string {
+  const map: Record<string, string> = {
+    no_telegram: "Откройте виджет через Telegram: без Telegram-авторизации он недоступен.",
+    widget_forbidden: "У вас нет доступа к этому виджету.",
+    owner_only: "Этот виджет доступен только владельцу.",
+    not_chat_member: "Виджет доступен только участникам чата.",
+    membership_unverified: "Не удалось подтвердить, что вы участник чата. Попробуйте открыть виджет из группы ещё раз.",
+    launch_token_required: "Ссылка на виджет неполная или устарела. Откройте виджет из сообщения в чате.",
+    widget_revoked: "Виджет отозван владельцем.",
+    widget_expired: "Срок действия виджета истёк.",
+    widget_not_found: "Виджет не найден.",
+    widget_auth_required: "Откройте виджет через Telegram.",
+    session_invalid: "Сессия недействительна. Закройте и откройте виджет заново.",
+    session_expired: "Сессия истекла. Закройте и откройте виджет заново.",
+    network_error: "Нет соединения. Проверьте сеть и попробуйте ещё раз.",
+  };
+  return map[code] ?? "Не удалось открыть виджет. Попробуйте ещё раз.";
+}
+
+async function loadWidgetData(silent = false): Promise<void> {
+  if (!state.widgetId) return;
+  if (!silent) {
+    state.loading = true;
+    state.widgetError = null;
+    render();
+  }
+  try {
+    const res = await widgetApi.get(state.widgetId);
+    state.widget = res.widget;
+    state.widgetError = null;
+    state.error = null;
+  } catch (error) {
+    if (error instanceof ApiError) {
+      state.widgetError = error.code;
+    } else {
+      state.widgetError = "network_error";
+    }
+  } finally {
+    state.loading = false;
+    render();
+  }
+}
+
+async function bootWidget(): Promise<void> {
+  applyTheme();
+  tg?.ready?.();
+  tg?.expand?.();
+  state.loading = true;
+  state.widgetError = null;
+  state.widget = null;
+  state.error = null;
+  updateTelegramBackButton();
+  render();
+  const initData = initDataAvailable();
+  if (!initData) {
+    state.loading = false;
+    state.widgetError = "no_telegram";
+    render();
+    return;
+  }
+  try {
+    const auth = await authWidgetSession(initData);
+    setWidgetSession(auth.token, state.widgetLaunchToken);
+    await loadWidgetData(true);
+  } catch (error) {
+    state.loading = false;
+    state.widgetError = error instanceof ApiError ? error.code : "network_error";
+    render();
+  }
+}
+
 async function bootAuth(): Promise<void> {
   applyTheme();
   tg?.ready?.();
   tg?.expand?.();
+  const widgetTarget = detectWidgetTarget();
+  if (widgetTarget) {
+    state.widgetMode = true;
+    state.widgetId = widgetTarget.widgetId;
+    state.widgetLaunchToken = widgetTarget.token ?? "";
+    await bootWidget();
+    return;
+  }
   state.loading = true;
   state.authError = null;
   render();
@@ -1231,14 +1365,24 @@ function screenInsights(): string {
 function screenWidgets(): string {
   if (!state.widgets) return skeletonHtml();
   return `
-    <div class="card flat"><div class="muted">Виджеты открываются как страницы в Пульте Гриши. Встроенные HTML-виджеты Telegram в production недоступны, поэтому отправка в чат выполняется ссылкой или сообщением.</div></div>
+    <div class="card flat"><div class="muted">Виджеты — интерактивные страницы Mini App. Агент создаёт их из реальных данных и присылает в чат кнопкой. Встроенные HTML-виджеты Telegram в production недоступны.</div></div>
     <div class="section-title">Сохранённые страницы</div>
     ${state.widgets.length ? state.widgets.map((w) => `<div class="card">
-      <div class="row between"><h3 class="card-title">${esc(w.title)}</h3><span class="tiny">${esc(fmtRelative(w.updatedAt))}</span></div>
+      <div class="row between"><h3 class="card-title">${esc(w.title)}</h3><span class="chip ${w.status === "revoked" ? "danger" : w.status === "active" || !w.status ? "ok" : "warn"}">${esc(w.status ?? "active")}</span></div>
       ${w.description ? `<div class="muted" style="margin-top:3px">${esc(w.description)}</div>` : ""}
-      <div class="btn-row"><button class="btn small sec" data-action="delete-widget" data-id="${esc(w.id)}">Удалить</button></div>
-    </div>`).join("") : `<div class="empty"><div class="big">📊</div><div>Пока нет сохранённых страниц</div></div>`}
-    <div class="section-title">Создать</div>
+      <div class="chips" style="margin-top:8px">
+        ${w.kind ? `<span class="chip">${esc(w.kind)}</span>` : ""}
+        ${w.version ? `<span class="chip">v${w.version}</span>` : ""}
+        ${w.access?.mode ? `<span class="chip">${esc(w.access.mode)}</span>` : ""}
+        ${w.access?.chatId ? `<span class="chip">${esc(w.access.chatId)}</span>` : ""}
+        <span class="chip">${esc(fmtRelative(w.updatedAt))}</span>
+      </div>
+      <div class="btn-row wrap" style="margin-top:10px">
+        <button class="btn small" data-action="open-widget" data-id="${esc(w.id)}">Открыть</button>
+        <button class="btn small sec" data-action="delete-widget" data-id="${esc(w.id)}">Удалить</button>
+      </div>
+    </div>`).join("") : `<div class="empty"><div class="big">📊</div><div>Пока нет сохранённых страниц</div><div class="tiny" style="margin-top:4px">Попроси агента создать виджет, например «сделай интерактивный табель».</div></div>`}
+    <div class="section-title">Создать пустую страницу</div>
     <div class="card">
       <label class="field-label">Название страницы</label>
       <input type="text" maxlength="120" placeholder="Например: Расходы за неделю" value="${esc(state.widgetTitle)}" data-input="widget-title" />
@@ -1348,7 +1492,273 @@ function titleForScreen(): { title: string; sub?: string } {
   return { title: SCREEN_TITLES[state.screen] ?? "Пульт Гриши" };
 }
 
+function badgeTone(value: unknown): string {
+  const text = String(value ?? "").toLowerCase();
+  if (/ожид|pending|await|warn|вниман/.test(text)) return "warn";
+  if (/готов|done|подтвержд|active|success|выполн|approved/.test(text)) return "ok";
+  if (/отклон|fail|ошиб|danger|просроч|rejected|denied/.test(text)) return "danger";
+  return "";
+}
+
+function renderWidgetCell(value: unknown, type?: string): string {
+  if (value === null || value === undefined || value === "") return `<span class="muted">—</span>`;
+  if (type === "badge") return `<span class="chip ${badgeTone(value)}">${esc(value)}</span>`;
+  if (type === "progress") {
+    const n = Number(value);
+    const width = Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 0;
+    return `<div class="bar" style="min-width:80px"><i style="width:${width}%"></i></div>`;
+  }
+  if (typeof value === "boolean") return value ? "Да" : "Нет";
+  if (type === "money") return `${esc(value)}`;
+  return esc(value);
+}
+
+function shiftCalendarMonth(ym: string, delta: number): string {
+  const [year, month] = ym.split("-").map(Number);
+  const date = new Date(Date.UTC(year || 2026, (month || 1) - 1 + delta, 1));
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+function calendarMonthLabel(ym: string): string {
+  const [year, month] = ym.split("-").map(Number);
+  const raw = new Date(Date.UTC(year || 2026, (month || 1) - 1, 1)).toLocaleString("ru-RU", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+  return raw.charAt(0).toUpperCase() + raw.slice(1);
+}
+
+function compactShiftTime(value?: string): string {
+  const text = (value ?? "").trim();
+  const match = /^(\d{2}):(\d{2})\s*[–—-]\s*(\d{2}):(\d{2})$/.exec(text);
+  if (!match) return text;
+  const start = match[1] === "00" ? "00" : `${Number(match[1])}${match[2] === "00" ? "" : `:${match[2]}`}`;
+  const end = `${Number(match[3])}${match[4] === "00" ? "" : `:${match[4]}`}`;
+  return `${start}–${end}`;
+}
+
+function calendarCells(ym: string, weekStartsOn: number): Array<{ date: string; day: number; inMonth: boolean }> {
+  const [year, month] = ym.split("-").map(Number);
+  const first = new Date(Date.UTC(year || 2026, (month || 1) - 1, 1));
+  const dow = first.getUTCDay();
+  const offset = weekStartsOn === 0 ? dow : (dow + 6) % 7;
+  const start = new Date(first);
+  start.setUTCDate(1 - offset);
+  const cells: Array<{ date: string; day: number; inMonth: boolean }> = [];
+  for (let i = 0; i < 42; i += 1) {
+    const d = new Date(start);
+    d.setUTCDate(start.getUTCDate() + i);
+    const date = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+    cells.push({ date, day: d.getUTCDate(), inMonth: d.getUTCMonth() === (month || 1) - 1 });
+  }
+  return cells;
+}
+
+function renderWidgetCalendar(block: WidgetBlockView, key: string): string {
+  const events = block.events ?? [];
+  const monthFromEvents = events.find((e) => /^\d{4}-\d{2}-\d{2}$/.test(e.date))?.date.slice(0, 7);
+  const defaultMonth = new Date().toISOString().slice(0, 7);
+  const stored = state.widgetCalendarMonth[key];
+  const ym = stored && /^\d{4}-\d{2}$/.test(stored) ? stored : (block.month ?? monthFromEvents ?? defaultMonth);
+  const weekStartsOn = block.weekStartsOn === 0 ? 0 : 1;
+  const weekdays = weekStartsOn === 0 ? ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"] : ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+  const byDate = new Map<string, WidgetBlockView["events"]>();
+  for (const event of events) {
+    const list = byDate.get(event.date) ?? [];
+    list!.push(event);
+    byDate.set(event.date, list);
+  }
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const selected = state.widgetSelectedDay[key] ?? "";
+  const selectedEvents = selected ? byDate.get(selected) ?? [] : [];
+  const cells = calendarCells(ym, weekStartsOn);
+  const monthEvents = events.filter((event) => event.date.startsWith(ym));
+  const monthHours = monthEvents.reduce((sum, event) => sum + (typeof event.hours === "number" ? event.hours : 0), 0);
+  const monthPending = monthEvents.filter((event) => /ожид|pending/i.test(event.status ?? "")).length;
+  return `<div class="calendar-card">
+    <div class="calendar-head">
+      <button class="icon-btn" data-action="widget-calendar-nav" data-block="${esc(key)}" data-month="${esc(ym)}" data-delta="-1" aria-label="Предыдущий месяц">‹</button>
+      <div class="calendar-title">${esc(calendarMonthLabel(ym))}</div>
+      <button class="icon-btn" data-action="widget-calendar-nav" data-block="${esc(key)}" data-month="${esc(ym)}" data-delta="1" aria-label="Следующий месяц">›</button>
+    </div>
+    <div class="calendar-grid">
+      ${weekdays.map((day) => `<div class="calendar-weekday">${esc(day)}</div>`).join("")}
+      ${cells.map((cell) => {
+        const dayEvents = byDate.get(cell.date) ?? [];
+        const classes = [
+          "calendar-cell",
+          cell.inMonth ? "" : "outside",
+          cell.date === today ? "today" : "",
+          cell.date === selected ? "selected" : "",
+        ].filter(Boolean).join(" ");
+        return `<button class="${classes}" data-action="widget-calendar-day" data-block="${esc(key)}" data-date="${esc(cell.date)}">
+          <span class="calendar-daynum">${cell.day}</span>
+          <span class="calendar-events">
+            ${dayEvents.slice(0, 3).map((event) => `<span class="calendar-event ${esc(event.tone ?? "")}"${event.color ? ` style="border-left-color:${esc(event.color)}"` : ""}>
+              <span class="calendar-event-main"><b class="calendar-event-name">${esc(event.title)}</b>${event.hours !== undefined ? `<span class="calendar-event-hours">${event.hours}ч</span>` : ""}</span>
+              ${event.subtitle ? `<span class="calendar-event-sub">${esc(compactShiftTime(event.subtitle))}</span>` : event.status ? `<span class="calendar-event-sub">${esc(event.status)}</span>` : ""}
+            </span>`).join("")}
+            ${dayEvents.length > 3 ? `<span class="calendar-more">+${dayEvents.length - 3}</span>` : ""}
+          </span>
+        </button>`;
+      }).join("")}
+    </div>
+    <div class="calendar-summary">
+      <span>${monthEvents.length} смен</span>
+      <span>${monthHours} ч</span>
+      ${monthPending ? `<span class="warn">${monthPending} ожидают</span>` : ""}
+    </div>
+    ${selected ? `<div class="calendar-day-panel">
+      <div class="row between"><b>${esc(selected)}</b><button class="btn small sec" data-action="widget-calendar-day" data-block="${esc(key)}" data-date="${esc(selected)}">Закрыть</button></div>
+      ${selectedEvents.length ? selectedEvents.map((event) => `<div class="calendar-detail-row">
+        <div class="grow"><div style="font-weight:500;font-size:13px">${esc(event.title)}</div>
+        ${event.subtitle ? `<div class="tiny">${esc(event.subtitle)}</div>` : ""}</div>
+        ${event.hours !== undefined ? `<span class="chip">${event.hours} ч</span>` : ""}
+        ${event.status ? `<span class="chip ${badgeTone(event.status)}">${esc(event.status)}</span>` : ""}
+      </div>`).join("") : `<div class="muted" style="margin-top:8px">Смен в этот день нет.</div>`}
+    </div>` : ""}
+  </div>`;
+}
+
+function renderWidgetBlock(block: WidgetBlockView, index: number, prefix = ""): string {
+  const key = `${prefix}${block.id ?? index}`;
+  switch (block.type) {
+    case "heading": {
+      const tag = block.level === 3 ? "h3" : "h2";
+      return `<${tag} class="card-title" style="margin-top:16px">${esc(block.text ?? "")}</${tag}>`;
+    }
+    case "text":
+      return `<div class="card"><div style="white-space:pre-wrap;font-size:13.5px;line-height:1.5">${esc(block.text ?? "")}</div></div>`;
+    case "metrics": {
+      const items = (block.items ?? []).filter(isRecord);
+      if (!items.length) return "";
+      return `<div class="stat-grid">${items.map((item) => `<div class="stat">
+        <div class="n ${esc(item.tone ?? "")}">${esc(item.value ?? "")}</div>
+        <div class="l">${esc(item.label ?? "")}</div>
+        ${typeof item.hint === "string" && item.hint ? `<div class="tiny" style="margin-top:3px">${esc(item.hint)}</div>` : ""}
+      </div>`).join("")}</div>`;
+    }
+    case "table": {
+      const columns = block.columns ?? [];
+      const allRows = block.rows ?? [];
+      const filterBy = block.filterBy ?? [];
+      const filters = filterBy.map((columnKey) => {
+        const filterId = `${key}:${columnKey}`;
+        const value = state.widgetFilters[filterId] ?? "";
+        const label = columns.find((c) => c.key === columnKey)?.label ?? columnKey;
+        return `<input class="input" style="min-width:110px;flex:1" type="text" placeholder="Фильтр: ${esc(label)}" value="${esc(value)}" data-change="widget-filter-input" data-filter-id="${esc(filterId)}">`;
+      }).join("");
+      const rows = allRows.filter((row) =>
+        filterBy.every((columnKey) => {
+          const wanted = (state.widgetFilters[`${key}:${columnKey}`] ?? "").trim().toLowerCase();
+          if (!wanted) return true;
+          return String(row[columnKey] ?? "").toLowerCase().includes(wanted);
+        }),
+      );
+      const limit = block.pageSize && block.pageSize > 0 ? block.pageSize : 500;
+      const visible = rows.slice(0, limit);
+      return `<div class="card">
+        ${block.title ? `<h3 class="card-title" style="margin-bottom:8px">${esc(block.title)}</h3>` : ""}
+        ${filterBy.length ? `<div class="row wrap gap6" style="margin-bottom:10px">${filters}</div>` : ""}
+        <div class="table-wrap"><table class="data-table">
+          <thead><tr>${columns.map((col) => `<th>${esc(col.label)}</th>`).join("")}</tr></thead>
+          <tbody>
+            ${visible.length ? visible.map((row) => `<tr>${columns.map((col) => `<td class="${col.type === "number" || col.type === "money" || col.type === "percent" ? "num" : ""}">${renderWidgetCell(row[col.key], col.type)}</td>`).join("")}</tr>`).join("") : `<tr><td colspan="${Math.max(1, columns.length)}"><div class="muted" style="padding:10px 0">Нет строк по фильтру.</div></td></tr>`}
+          </tbody>
+        </table></div>
+        ${rows.length > limit ? `<div class="tiny" style="margin-top:6px">Показано ${limit} из ${rows.length} строк.</div>` : ""}
+      </div>`;
+    }
+    case "bars": {
+      const items = (block.items ?? []).filter(isRecord);
+      if (!items.length) return "";
+      const values = items.map((item) => {
+        const n = Number(item.value);
+        return Number.isFinite(n) ? n : 0;
+      });
+      const max = Math.max(1, ...values, ...items.map((item) => (typeof item.max === "number" ? item.max : 0)));
+      return `<div class="card">
+        ${block.title ? `<h3 class="card-title" style="margin-bottom:8px">${esc(block.title)}</h3>` : ""}
+        <div class="bar-wrap">${items.map((item, i) => {
+          const width = Math.round((values[i]! / max) * 100);
+          return `<div class="bar-row"><span>${esc(item.label ?? "")}</span><div class="bar"><i style="width:${width}%"></i></div><span>${esc(item.value ?? "")}</span></div>${typeof item.hint === "string" && item.hint ? `<div class="tiny" style="margin:-4px 0 6px">${esc(item.hint)}</div>` : ""}`;
+        }).join("")}</div>
+      </div>`;
+    }
+    case "callout":
+      return `<div class="card ${block.tone === "warning" ? "warn" : block.tone === "danger" ? "danger" : ""}">
+        ${block.title ? `<div style="font-weight:600;font-size:13px;margin-bottom:4px">${esc(block.title)}</div>` : ""}
+        <div style="font-size:13px;line-height:1.45">${esc(block.text ?? "")}</div>
+      </div>`;
+    case "divider":
+      return `<div class="divider"></div>`;
+    case "calendar":
+      return renderWidgetCalendar(block, key);
+    case "tabs": {
+      const tabs = block.tabs ?? [];
+      if (!tabs.length) return "";
+      const active = Math.min(tabs.length - 1, Math.max(0, state.widgetTabs[key] ?? 0));
+      const hasCalendar = tabs.some((tab) => tab.blocks.some((child) => child.type === "calendar"));
+      if (hasCalendar) {
+        return `<div class="timesheet-tabs-wrap">
+          <div class="row between gap6"><div class="tabs grow">${tabs.map((tab, i) => `<button class="${i === active ? "active" : ""}" data-action="widget-tab" data-block="${esc(key)}" data-index="${i}">${esc(tab.label)}</button>`).join("")}</div><button class="icon-btn" data-action="widget-refresh" aria-label="Обновить">↻</button></div>
+          <div class="widget-tab-body">${(tabs[active]?.blocks ?? []).map((child, i) => renderWidgetBlock(child, i, `${key}:${active}:`)).join("")}</div>
+        </div>`;
+      }
+      return `<div class="card">
+        <div class="tabs">${tabs.map((tab, i) => `<button class="${i === active ? "active" : ""}" data-action="widget-tab" data-block="${esc(key)}" data-index="${i}">${esc(tab.label)}</button>`).join("")}</div>
+        <div class="widget-tab-body">${(tabs[active]?.blocks ?? []).map((child, i) => renderWidgetBlock(child, i, `${key}:${active}:`)).join("")}</div>
+      </div>`;
+    }
+    default:
+      return "";
+  }
+}
+
+function renderWidgetBlocks(blocks: WidgetBlockView[]): string {
+  return blocks.map((block, index) => renderWidgetBlock(block, index)).join("");
+}
+
+function widgetScreenHtml(): string {
+  const widget = state.widget;
+  if (!widget) return "";
+  const actions = widget.actions.filter((action) => action.allowed !== false);
+  const blocks = widget.kind === "timesheet" ? widget.blocks.filter((block) => block.type !== "metrics") : widget.blocks;
+  return `
+    ${blocks.length ? renderWidgetBlocks(blocks) : `<div class="card"><div class="empty"><div>В виджете пока нет содержимого.</div></div></div>`}
+    ${actions.length ? `<div class="section-title">Действия</div><div class="card widget-actions"><div class="btn-row wrap">${actions.map((action) => {
+      const busy = state.widgetActionBusy === action.id;
+      const cls = action.variant === "destructive" ? "danger" : action.variant === "secondary" ? "sec" : "";
+      return `<button class="btn ${cls} small" data-action="widget-action" data-id="${esc(action.id)}" ${busy ? "disabled" : ""}>${busy ? "Выполняется…" : esc(action.label)}</button>`;
+    }).join("")}</div></div>` : ""}
+    <div class="phone-note">Виджет · ${esc(widget.id)} · данные с сервера</div>
+  `;
+}
+
+function renderWidgetShell(): void {
+  const app = document.getElementById("app");
+  if (!app) return;
+  const title = state.widget?.title ?? "Виджет";
+  const sub = state.widget ? `${state.widget.kind} · v${state.widget.version}` : "Mini App";
+  const body = state.widgetError
+    ? `<div class="card"><div class="empty"><div class="big">${ICONS.lock}</div><div>${esc(widgetErrorMessage(state.widgetError))}</div><div class="btn-row" style="justify-content:center;margin-top:14px"><button class="btn small" data-action="widget-refresh">Повторить</button></div></div></div>`
+    : state.loading || !state.widget
+      ? skeletonHtml()
+      : `${state.error ? errorBannerHtml() : ""}${widgetScreenHtml()}`;
+  app.innerHTML = `<div class="mini-shell widget-shell">
+    <main class="content widget-content" id="content">${body}</main>
+    <div id="overlay"></div>
+  </div>`;
+  renderOverlay();
+}
+
 function renderShell(): void {
+  if (state.widgetMode) {
+    renderWidgetShell();
+    return;
+  }
   const app = document.getElementById("app");
   if (!app) return;
   if (!state.me) {
@@ -1416,6 +1826,40 @@ async function refreshChat(): Promise<void> {
   if (!state.chatId) return;
   const res = await api.chat(state.chatId);
   state.chatDetail = res.detail;
+}
+
+async function refreshWidget(): Promise<void> {
+  await loadWidgetData(false);
+}
+
+function widgetIdempotencyKey(): string {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  } catch {
+    // fallback below
+  }
+  return `w-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function runWidgetAction(actionId: string): Promise<void> {
+  if (!state.widgetId) return;
+  state.widgetActionBusy = actionId;
+  render();
+  try {
+    const res = await widgetApi.action(state.widgetId, actionId, {}, widgetIdempotencyKey());
+    showToast(res.idempotent ? "Действие уже выполнено" : "Готово");
+    await loadWidgetData(true);
+  } catch (error) {
+    if (error instanceof ApiError && (error.code === "widget_revoked" || error.code === "widget_expired")) {
+      state.widgetError = error.code;
+      render();
+      return;
+    }
+    showToast(error instanceof ApiError ? errorMessage(error) : "Не удалось выполнить действие");
+  } finally {
+    state.widgetActionBusy = null;
+    render();
+  }
 }
 
 async function patchChatSetting(id: string, value: unknown, opts: { reset?: boolean } = {}): Promise<void> {
@@ -1515,6 +1959,69 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
     case "close-dialog":
       closeDialog();
       return;
+    case "widget-close":
+      tg?.close?.();
+      return;
+    case "widget-refresh":
+      void refreshWidget();
+      return;
+    case "widget-calendar-nav": {
+      const block = el.dataset.block;
+      const month = el.dataset.month;
+      const delta = Number(el.dataset.delta ?? "0");
+      if (!block || !month || !Number.isFinite(delta) || delta === 0) return;
+      state.widgetCalendarMonth[block] = shiftCalendarMonth(month, delta);
+      delete state.widgetSelectedDay[block];
+      render();
+      return;
+    }
+    case "widget-calendar-day": {
+      const block = el.dataset.block;
+      const date = el.dataset.date;
+      if (!block || !date) return;
+      if (state.widgetSelectedDay[block] === date) delete state.widgetSelectedDay[block];
+      else state.widgetSelectedDay[block] = date;
+      render();
+      return;
+    }
+    case "widget-tab": {
+      const block = el.dataset.block;
+      const index = Number(el.dataset.index ?? "0");
+      if (!block || !Number.isFinite(index)) return;
+      state.widgetTabs[block] = index;
+      render();
+      return;
+    }
+    case "widget-action": {
+      const id = el.dataset.id;
+      if (!id || !state.widget) return;
+      const widgetAction = state.widget.actions.find((a) => a.id === id);
+      if (!widgetAction) return;
+      if (widgetAction.confirm) {
+        openDialog(confirmDialog(
+          widgetAction.confirm,
+          "Действие будет выполнено на сервере для этого виджета.",
+          widgetAction.label,
+          "confirm-widget-action",
+          { "action-id": id },
+          widgetAction.variant === "destructive",
+        ));
+        return;
+      }
+      void runWidgetAction(id);
+      return;
+    }
+    case "confirm-widget-action": {
+      const id = el.dataset.actionId;
+      closeDialog();
+      if (id) void runWidgetAction(id);
+      return;
+    }
+    case "open-widget": {
+      const id = el.dataset.id;
+      if (id) location.hash = `#/w/${encodeURIComponent(id)}`;
+      return;
+    }
     case "toast-undo": {
       const undo = state.toast?.undo;
       state.toast = null;
@@ -1867,6 +2374,13 @@ async function openPresetPreview(presetId: string): Promise<void> {
 
 async function handleChange(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement): Promise<void> {
   const action = el.dataset.change;
+  if (action === "widget-filter-input") {
+    const id = el.dataset.filterId;
+    if (!id) return;
+    state.widgetFilters[id] = el.value;
+    render();
+    return;
+  }
   if (action === "chat-toggle") {
     const key = el.dataset.key;
     if (!key) return;
@@ -2023,7 +2537,27 @@ document.addEventListener("input", (event) => {
 });
 
 tg?.BackButton?.onClick?.(() => goBack());
-window.addEventListener("hashchange", () => applyRoute());
+window.addEventListener("hashchange", () => {
+  const target = detectWidgetTarget();
+  if (target) {
+    state.widgetMode = true;
+    state.widgetId = target.widgetId;
+    state.widgetLaunchToken = target.token ?? "";
+    state.widget = null;
+    state.widgetError = null;
+    void bootWidget();
+    return;
+  }
+  if (state.widgetMode) {
+    state.widgetMode = false;
+    state.widgetId = null;
+    state.widget = null;
+    state.error = null;
+    void bootAuth();
+    return;
+  }
+  applyRoute();
+});
 
 // Expose for local debugging only (no secrets).
 if (typeof window !== "undefined") {

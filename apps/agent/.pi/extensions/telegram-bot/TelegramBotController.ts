@@ -751,11 +751,12 @@ export class TelegramBotController {
     if (!config) {
       return { ok: false, error: "Mini App не настроен (GRIHA_MINI_APP_URL)" };
     }
+    const buttonText = input.buttonText ?? input.text;
     const button = buildMiniAppButton({
       chatType: input.chatType,
       config,
       ...(input.route !== undefined ? { route: input.route } : {}),
-      ...(input.text !== undefined ? { text: input.text } : {}),
+      ...(buttonText !== undefined ? { text: buttonText } : {}),
     });
     const directUrl = buildMiniAppDirectUrl(config, input.route);
     if (!button) {
@@ -763,20 +764,28 @@ export class TelegramBotController {
     }
     const url =
       button.webAppUrl ?? button.url ?? buildMiniAppTelegramLink(config, input.route) ?? directUrl;
-    const messageText = input.text?.trim() || "Открыть Пульт Гриши";
+    const messageText = input.caption?.trim() || input.text?.trim() || "Открыть Пульт Гриши";
     let ok = false;
+    let messageId: number | undefined;
     await this.sendQueue.enqueue(input.chatId, async () => {
       ok = await this.sendWithRetry(
-        () =>
-          this.bot!.api.sendMessage(input.chatId, messageText, {
+        async () => {
+          const sent = await this.bot!.api.sendMessage(input.chatId, messageText, {
             parseMode: "HTML",
             ...(input.threadId !== undefined ? { messageThreadId: Number(input.threadId) } : {}),
             inlineButtons: [[button]],
-          }),
+          });
+          if (sent && typeof sent === "object" && "message_id" in sent && typeof sent.message_id === "number") {
+            messageId = sent.message_id;
+          }
+        },
         "sendMiniApp",
       );
     });
-    return ok ? { ok: true, url } : { ok: false, url, error: "sendMessage failed" };
+    const buttonKind: "web_app" | "url" = button.webAppUrl ? "web_app" : "url";
+    return ok
+      ? { ok: true, url, buttonKind, ...(messageId !== undefined ? { messageId } : {}) }
+      : { ok: false, url, error: "sendMessage failed" };
   }
 
   private sleep(ms: number): Promise<void> {

@@ -13,6 +13,7 @@
     "@griha/config": "*",
     "@griha/shared-types": "*",
     "@griha/stt": "*",
+    "@griha/widgets": "*",
     "@hono/node-server": "^1.13.0",
     "better-sqlite3": "^13.0.3",
     "hono": "^4.6.0"

@@ -133,9 +133,11 @@ export function applyRouteGuidance(
 export function buildFormatGuidance(intent: FormatIntent): string | null {
   if (intent.widgetRequested) {
     return (
-      "[FORMAT] user_requested=telegram_web_app. Use send_mini_app (web_app button in private, " +
-      "t.me link/URL button in group). Do NOT use send_widget unless the user explicitly asked for " +
-      "an HTML widget. Do NOT create, attach or send a PDF or any file. If the required group data " +
+      "[FORMAT] user_requested=telegram_web_app. If the user asks for an interactive widget built from " +
+      "data (табель, расходы, таблица, согласования, отчёт), use mini_widget_create (template + data or " +
+      "document) and then mini_widget_send to the current chat. Otherwise use send_mini_app (web_app button " +
+      "in private, t.me link/URL button in group). Do NOT use send_widget unless the user explicitly asked " +
+      "for an HTML widget. Do NOT create, attach or send a PDF or any file. If the required group data " +
       "is unavailable, ask for the group from /groups — do not offer PDF as a mandatory fallback."
     );
   }

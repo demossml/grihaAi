@@ -18,6 +18,19 @@ import {
 } from "../mini-app/auth.js";
 import { MiniAppError, type MiniAppProvider } from "../mini-app/provider.js";
 import type { SimulationInput } from "../mini-app/catalog.js";
+import {
+  buildWidgetFromTemplate,
+  buildWidgetRoute,
+  createWidgetRepository,
+  escapeHtml,
+  formatWidgetAnnouncement,
+  isValidTemplateId,
+  validateWidgetDocument,
+  type WidgetDocument,
+  type WidgetRecord,
+  type WidgetRepository,
+  type WidgetTemplateId,
+} from "@griha/widgets";
 
 declare module "hono" {
   interface ContextVariableMap {
@@ -25,10 +38,30 @@ declare module "hono" {
   }
 }
 
+export interface MiniWidgetSendResult {
+  ok: boolean;
+  messageId?: number;
+  url: string;
+  buttonKind?: "web_app" | "url";
+  error?: string;
+}
+
+export type MiniWidgetTelegramSender = (input: {
+  chatId: string;
+  chatType: string;
+  text: string;
+  buttonText: string;
+  url: string;
+  buttonKind: "web_app" | "url";
+  threadId?: string;
+}) => Promise<MiniWidgetSendResult>;
+
 export interface MiniRoutesOptions {
   provider: MiniAppProvider;
   auth?: MiniAuthConfig;
   now?: () => Date;
+  widgetRepo?: WidgetRepository;
+  widgetSender?: MiniWidgetTelegramSender;
 }
 
 function jsonResponse(body: unknown, status: number): Response {
@@ -66,6 +99,22 @@ export function createMiniRoutes(options: MiniRoutesOptions): Hono {
   const app = new Hono();
   const provider = options.provider;
   const now = options.now ?? (() => new Date());
+  const widgetRepo = options.widgetRepo ?? createWidgetRepository();
+  const meOf = (c: { get: (key: "miniMe") => (MiniAuthUser & { role: "owner" }) | undefined }) => c.get("miniMe");
+
+  function miniAppBaseUrl(): string | null {
+    const raw = process.env.GRIHA_MINI_APP_URL?.trim();
+    return raw ? raw.replace(/\/+$/, "") : null;
+  }
+
+  function buildTelegramMiniLink(route: string): string | null {
+    const rawUser = (process.env.GRIHA_BOT_USERNAME ?? process.env.TELEGRAM_BOT_USERNAME ?? "")
+      .trim()
+      .replace(/^@/, "");
+    if (!/^[A-Za-z0-9_]{3,}$/.test(rawUser)) return null;
+    const shortName = process.env.GRIHA_MINI_APP_SHORT_NAME?.trim() || "app";
+    return `https://t.me/${rawUser}/${shortName}?startapp=${encodeURIComponent(route)}`;
+  }
 
   app.post("/auth/telegram", async (c) => {
     try {
@@ -421,9 +470,154 @@ export function createMiniRoutes(options: MiniRoutesOptions): Hono {
     }
   });
 
+  function documentFromBody(body: Record<string, unknown>): WidgetDocument {
+    if (body.document !== undefined) {
+      const result = validateWidgetDocument(body.document);
+      if (!result.ok || !result.document) {
+        throw new MiniAppError(400, "widget_invalid", { errors: result.errors });
+      }
+      return result.document;
+    }
+    if (typeof body.template === "string" && isValidTemplateId(body.template)) {
+      const dataInput =
+        body.data && typeof body.data === "object" && !Array.isArray(body.data)
+          ? { ...(body.data as Record<string, unknown>) }
+          : {};
+      if (typeof body.chatId === "string" && body.chatId) dataInput.chatId = body.chatId;
+      if (body.access !== undefined) dataInput.access = body.access;
+      if (typeof body.title === "string") dataInput.title = body.title;
+      if (typeof body.description === "string") dataInput.description = body.description;
+      const result = buildWidgetFromTemplate(body.template as WidgetTemplateId, dataInput);
+      if (!result.ok || !result.document) {
+        throw new MiniAppError(400, "widget_invalid", { errors: result.errors });
+      }
+      const next = {
+        ...result.document,
+        ...(body.chatId && (!result.document.access || result.document.access.mode === "owner")
+          ? { access: { mode: "chat", chatId: body.chatId } }
+          : {}),
+      };
+      const revalidated = validateWidgetDocument(next);
+      if (!revalidated.ok || !revalidated.document) {
+        throw new MiniAppError(400, "widget_invalid", { errors: revalidated.errors });
+      }
+      return revalidated.document;
+    }
+    if (body.blocks !== undefined) {
+      const result = validateWidgetDocument({
+        schemaVersion: 1,
+        kind: typeof body.kind === "string" ? body.kind : "custom",
+        title: body.title,
+        ...(body.description !== undefined ? { description: body.description } : {}),
+        ...(body.access !== undefined ? { access: body.access } : {}),
+        blocks: body.blocks,
+        ...(body.actions !== undefined ? { actions: body.actions } : {}),
+        ...(body.meta !== undefined ? { meta: body.meta } : {}),
+      });
+      if (!result.ok || !result.document) {
+        throw new MiniAppError(400, "widget_invalid", { errors: result.errors });
+      }
+      return result.document;
+    }
+    const title = typeof body.title === "string" ? body.title.trim() : "";
+    const description = typeof body.description === "string" ? body.description.trim() : "";
+    const result = validateWidgetDocument({
+      schemaVersion: 1,
+      kind: "custom",
+      title: title || "Виджет",
+      ...(description ? { description } : {}),
+      access: { mode: "owner" },
+      blocks: [{ type: "callout", tone: "default", text: description || title || "Виджет" }],
+      meta: { template: "custom" },
+    });
+    if (!result.ok || !result.document) {
+      throw new MiniAppError(400, "widget_invalid", { errors: result.errors });
+    }
+    return result.document;
+  }
+
+  function widgetSummary(widget: WidgetRecord) {
+    return {
+      id: widget.id,
+      title: widget.title,
+      ...(widget.description ? { description: widget.description } : {}),
+      kind: widget.kind,
+      status: widget.status,
+      version: widget.version,
+      access: widget.access,
+      ...(widget.access.chatId ? { chatId: widget.access.chatId } : {}),
+      createdAt: widget.createdAt,
+      updatedAt: widget.updatedAt,
+      ...(widget.expiresAt ? { expiresAt: widget.expiresAt } : {}),
+    };
+  }
+
+  function previewUrlFor(widgetId: string): string | null {
+    const base = process.env.GRIHA_MINI_APP_URL?.trim();
+    return base ? `${base.replace(/\/+$/, "")}/#/w/${widgetId}` : null;
+  }
+
   app.get("/widgets", async (c) => {
     try {
-      return c.json({ ok: true, widgets: await provider.listWidgets() });
+      const me = meOf(c);
+      if (!me) throw new MiniAppError(401, "session_missing");
+      const widgets = widgetRepo.list(me.userId).map((w) => ({
+        ...widgetSummary(w),
+        route: buildWidgetRoute(w.id),
+        previewUrl: previewUrlFor(w.id),
+      }));
+      return c.json({ ok: true, widgets });
+    } catch (error) {
+      return errorResponse(c, error);
+    }
+  });
+
+  app.get("/widgets/:id", async (c) => {
+    try {
+      const me = meOf(c);
+      if (!me) throw new MiniAppError(401, "session_missing");
+      const widget = widgetRepo.get(c.req.param("id"));
+      if (!widget || widget.ownerUserId !== me.userId) throw new MiniAppError(404, "widget_not_found");
+      return c.json({
+        ok: true,
+        widget: {
+          ...widgetSummary(widget),
+          document: widget.document,
+          messages: widgetRepo.listMessages(widget.id),
+          events: widgetRepo.listEvents(widget.id, 50),
+          route: buildWidgetRoute(widget.id),
+          previewUrl: previewUrlFor(widget.id),
+        },
+      });
+    } catch (error) {
+      return errorResponse(c, error);
+    }
+  });
+
+  app.post("/widgets/validate", async (c) => {
+    try {
+      const body = await readJsonBody(c);
+      let result: { ok: boolean; errors: string[]; document?: WidgetDocument };
+      if (body.document !== undefined) {
+        const r = validateWidgetDocument(body.document);
+        result = { ok: r.ok, errors: r.errors, ...(r.document ? { document: r.document } : {}) };
+      } else if (typeof body.template === "string" && isValidTemplateId(body.template)) {
+        const r = buildWidgetFromTemplate(body.template as WidgetTemplateId, body.data ?? body);
+        result = { ok: r.ok, errors: r.errors, ...(r.document ? { document: r.document } : {}) };
+      } else {
+        try {
+          const document = documentFromBody(body);
+          result = { ok: true, errors: [], document };
+        } catch (error) {
+          if (error instanceof MiniAppError) {
+            const errors = Array.isArray(error.details?.errors) ? (error.details.errors as string[]) : [error.code];
+            result = { ok: false, errors };
+          } else {
+            throw error;
+          }
+        }
+      }
+      return c.json({ ok: true, valid: result.ok, errors: result.errors, ...(result.document ? { document: result.document } : {}) });
     } catch (error) {
       return errorResponse(c, error);
     }
@@ -431,11 +625,57 @@ export function createMiniRoutes(options: MiniRoutesOptions): Hono {
 
   app.post("/widgets", async (c) => {
     try {
+      const me = meOf(c);
+      if (!me) throw new MiniAppError(401, "session_missing");
       const body = await readJsonBody(c);
-      const title = typeof body.title === "string" ? body.title : "";
-      const description = typeof body.description === "string" ? body.description : undefined;
-      const widget = await provider.createWidget({ title, ...(description ? { description } : {}) }, actorOf(c));
-      return c.json({ ok: true, widget });
+      const document = documentFromBody(body);
+      const expiresAt = typeof body.expiresAt === "string" ? body.expiresAt : undefined;
+      const workspaceId = typeof body.workspaceId === "string" ? body.workspaceId : undefined;
+      const widget = widgetRepo.create({
+        ownerUserId: me.userId,
+        ...(workspaceId ? { workspaceId } : {}),
+        document,
+        ...(expiresAt ? { expiresAt } : {}),
+      });
+      return c.json({
+        ok: true,
+        widget: widgetSummary(widget),
+        route: buildWidgetRoute(widget.id),
+        previewUrl: previewUrlFor(widget.id),
+      });
+    } catch (error) {
+      return errorResponse(c, error);
+    }
+  });
+
+  app.patch("/widgets/:id", async (c) => {
+    try {
+      const me = meOf(c);
+      if (!me) throw new MiniAppError(401, "session_missing");
+      const body = await readJsonBody(c);
+      const patch: { document?: WidgetDocument; expiresAt?: string | null; status?: "active" | "revoked" | "expired" } = {};
+      if (body.document !== undefined || body.template !== undefined || body.blocks !== undefined) {
+        patch.document = documentFromBody(body);
+      } else if (body.title !== undefined || body.description !== undefined) {
+        const existing = widgetRepo.get(c.req.param("id"));
+        if (!existing || existing.ownerUserId !== me.userId) throw new MiniAppError(404, "widget_not_found");
+        patch.document = {
+          ...existing.document,
+          ...(typeof body.title === "string" ? { title: body.title } : {}),
+          ...(typeof body.description === "string" ? { description: body.description } : {}),
+        };
+      }
+      if (body.expiresAt === null) patch.expiresAt = null;
+      else if (typeof body.expiresAt === "string") patch.expiresAt = body.expiresAt;
+      if (body.status === "active" || body.status === "revoked" || body.status === "expired") patch.status = body.status;
+      const updated = widgetRepo.update(c.req.param("id"), me.userId, patch);
+      if (!updated) throw new MiniAppError(404, "widget_not_found");
+      return c.json({
+        ok: true,
+        widget: widgetSummary(updated),
+        route: buildWidgetRoute(updated.id),
+        previewUrl: previewUrlFor(updated.id),
+      });
     } catch (error) {
       return errorResponse(c, error);
     }
@@ -443,8 +683,97 @@ export function createMiniRoutes(options: MiniRoutesOptions): Hono {
 
   app.delete("/widgets/:id", async (c) => {
     try {
-      const result = await provider.deleteWidget(c.req.param("id"), actorOf(c));
-      return c.json(result);
+      const me = meOf(c);
+      if (!me) throw new MiniAppError(401, "session_missing");
+      const ok = widgetRepo.delete(c.req.param("id"), me.userId);
+      if (!ok) throw new MiniAppError(404, "widget_not_found");
+      return c.json({ ok: true });
+    } catch (error) {
+      return errorResponse(c, error);
+    }
+  });
+
+  app.post("/widgets/:id/send", async (c) => {
+    try {
+      const me = meOf(c);
+      if (!me) throw new MiniAppError(401, "session_missing");
+      const body = await readJsonBody(c);
+      const widget = widgetRepo.get(c.req.param("id"));
+      if (!widget || widget.ownerUserId !== me.userId) throw new MiniAppError(404, "widget_not_found");
+      const baseUrl = miniAppBaseUrl();
+      if (!baseUrl) throw new MiniAppError(503, "mini_app_not_configured");
+      const chatId = typeof body.chatId === "string" && body.chatId.trim() ? body.chatId.trim() : String(me.userId);
+      const chatType = chatId.startsWith("-") ? "group" : "private";
+      let url: string;
+      let buttonKind: "web_app" | "url";
+      if (chatType === "private") {
+        if (chatId !== me.userId) throw new MiniAppError(403, "private_chat_not_allowed");
+        url = `${baseUrl}/#/w/${widget.id}`;
+        buttonKind = "web_app";
+      } else {
+        if (widget.access.mode !== "chat" || widget.access.chatId !== chatId) {
+          throw new MiniAppError(400, "widget_chat_access_mismatch");
+        }
+        const issued = widgetRepo.issueAccessToken(widget.id, chatId);
+        const route = buildWidgetRoute(widget.id, issued.token);
+        const link = buildTelegramMiniLink(route);
+        if (!link) throw new MiniAppError(503, "bot_username_missing");
+        url = link;
+        buttonKind = "url";
+      }
+      const sender = options.widgetSender ?? (async (input) => {
+        const auth = resolveMiniAuthConfig(options.auth);
+        if (!auth.botToken) return { ok: false, url: input.url, error: "bot_token_missing" };
+        const base = (process.env.TELEGRAM_API_BASE ?? "https://api.telegram.org").replace(/\/+$/, "");
+        const keyboard =
+          input.buttonKind === "web_app"
+            ? { inline_keyboard: [[{ text: input.buttonText, web_app: { url: input.url } }]] }
+            : { inline_keyboard: [[{ text: input.buttonText, url: input.url }]] };
+        try {
+          const res = await fetch(`${base}/bot${auth.botToken}/sendMessage`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              chat_id: input.chatId,
+              text: input.text,
+              parse_mode: "HTML",
+              reply_markup: keyboard,
+            }),
+          });
+          const json = (await res.json()) as { ok?: boolean; description?: string; result?: { message_id?: number } };
+          if (!json.ok) return { ok: false, url: input.url, error: json.description ?? "telegram_error" };
+          return { ok: true, url: input.url, ...(json.result?.message_id ? { messageId: json.result.message_id } : {}) };
+        } catch (error) {
+          return { ok: false, url: input.url, error: error instanceof Error ? error.message : String(error) };
+        }
+      });
+      const text =
+        typeof body.caption === "string" && body.caption.trim()
+          ? escapeHtml(body.caption.trim()).slice(0, 1024)
+          : formatWidgetAnnouncement(widget.document, { updatedAt: widget.updatedAt });
+      const buttonText =
+        typeof body.buttonText === "string" && body.buttonText.trim()
+          ? body.buttonText.trim().slice(0, 64)
+          : "Открыть виджет";
+      const result = await sender({
+        chatId,
+        chatType,
+        text,
+        buttonText,
+        url,
+        buttonKind,
+        ...(typeof body.threadId === "string" ? { threadId: body.threadId } : {}),
+      });
+      if (!result.ok) throw new MiniAppError(502, "telegram_send_failed", { reason: result.error });
+      widgetRepo.addMessage({
+        widgetId: widget.id,
+        chatId,
+        chatType,
+        ...(result.messageId !== undefined ? { messageId: result.messageId } : {}),
+        buttonKind,
+      });
+      widgetRepo.recordEvent(widget.id, me.userId, "sent", { chatId, chatType, buttonKind });
+      return c.json({ ok: true, messageId: result.messageId, url: result.url, buttonKind });
     } catch (error) {
       return errorResponse(c, error);
     }

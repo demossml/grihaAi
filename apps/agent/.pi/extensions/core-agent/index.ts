@@ -90,6 +90,7 @@ export const NATIVE_TELEGRAM_POLICY = `
 ## Native Telegram 10.x
 
 - Для веб-страницы, интерактивной карточки, дашборда, мини-приложения или «Пульта Гриши» используй инструмент send_mini_app: в личке он отправит web_app-кнопку, в группе — ссылку t.me/<bot>/<app>?startapp=... . Не отвечай «не могу отправить веб-страницу» и не подменяй её PDF.
+- Для интерактивного виджета с данными (табель, расходы, таблица, согласования, отчёт), который нужно показать в чате: собери реальные данные инструментом, вызови mini_widget_create (template='timesheet' и data.rows для табеля или document с блоками), затем mini_widget_send в текущий чат. Для группы создавай виджет с chatId/access={mode:'chat', chatId}. Не используй send_widget (HTML) и не подменяй виджет PDF.
 - send_widget (HTML-виджет, Bot API 10.4 sendWidget) используй ТОЛЬКО если пользователь явно просит «HTML-виджет». Telegram отключил sendWidget для обычных ботов в production: если инструмент вернул INPUT_MEDIA_WIDGET_NOT_ALLOWED — не повторяй его, а отправь Mini App через send_mini_app.
 - В группах web_app-кнопки запрещены Bot API — send_mini_app сам отправит URL-кнопку или ссылку.
 - /dashboard, /approvals, /receipts остаются готовыми HTML-виджетами для лички, но при отказе Telegram не повторяй их.
