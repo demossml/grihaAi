@@ -20,4 +20,16 @@ export default function connector(pi: ExtensionAPI): void {
       return { content: [{ type: "text", text }], details: report };
     },
   });
+      const tctx = getSessionContext(ctx.sessionManager.getSessionId());
+      if (tctx?.chatId && tctx.chatId.startsWith("-")) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: "OAuth-подключение доступно только в личке с ботом: ссылка содержит state и не должна публиковаться в группе.",
+            },
+          ],
+          details: { result: "" },
+        };
+      }
 }
