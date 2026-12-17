@@ -280,15 +280,26 @@ export default function telegramMiniWidgets(pi: ExtensionAPI): void {
       if (!sender) return fail("Telegram-бот сейчас не запущен — виджет отправить некуда.");
       try {
         return await withRepoAsync(async (repo) => {
-          const widget = repo.get(params.widgetId);
+          let widget = repo.get(params.widgetId);
           if (!widget) return fail(`Виджет ${params.widgetId} не найден.`);
           if (widget.ownerUserId !== session.userId) return fail("Этот виджет принадлежит другому владельцу.");
           let route: string;
           if (targetType === "group") {
+            if (widget.access.mode === "owner") {
+              const validated = validateWidgetDocument({
+                ...widget.document,
+                access: { mode: "chat", chatId: targetChatId },
+              });
+              if (!validated.ok || !validated.document) {
+                return fail(`Не удалось привязать виджет к чату: ${validated.errors.join("; ")}`);
+              }
+              const updated = repo.update(widget.id, session.userId, { document: validated.document });
+              if (!updated) return fail("Не удалось обновить доступ виджета.");
+              widget = updated;
+            }
             if (widget.access.mode !== "chat" || widget.access.chatId !== targetChatId) {
               return fail(
-                "Для отправки в группу виджет должен быть создан с access={mode:'chat', chatId} для этого чата. " +
-                  "Создай новый виджет с chatId или обнови документ.",
+                "Виджет уже привязан к другому чату. Создай новый виджет с chatId этого чата.",
               );
             }
             const issued = repo.issueAccessToken(widget.id, targetChatId);

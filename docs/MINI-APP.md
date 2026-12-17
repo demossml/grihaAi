@@ -58,9 +58,10 @@ Mini App реализован в двух частях:
    - `POST /api/mini/auth/telegram` и `POST /pult/api/mini/auth/telegram` → `{initData}` → `{token, expiresAt, me}`;
    - остальные `/api/mini/*` / `/pult/api/mini/*` требуют `Authorization: Bearer <token>`;
    - виджеты: `/api/widgets/*` и `/pult/api/widgets/*`.
-6. **Совместное размещение с 6.7 Coffee на `mini.67coffee.ru`:**
-   - `https://mini.67coffee.ru/` остаётся 6.7 Coffee (корень и `/api/mini/*` не трогаем);
-   - Пульт Гриши живёт на `https://mini.67coffee.ru/pult/` под тем же доменом;
+6. **Размещение корня на `mini.67coffee.ru`:**
+   - Если Пульт должен открываться ровно на `https://mini.67coffee.ru/`, корень Caddy этого домена указывает на `griha-api` (`reverse_proxy 172.19.0.1:8787`), а 6.7 Coffee переносится на отдельный поддомен/путь (его `/api/mini/*` конфликтует с Пультом на одном корне).
+   - Пульт также доступен на `https://mini.67coffee.ru/pult/`; `6.7 Coffee` при этом остаётся на корне.
+   - Групповые виджеты открываются по launch token. По умолчанию `griha-api` не делает сетевой `getChatMember` (доступен по подписанной ссылке); для строгой проверки участников задайте `GRIHA_WIDGET_VERIFY_MEMBERSHIP=1` и обеспечьте API доступ к Bot API.
    - в Caddy для `mini.67coffee.ru` добавить маршрут без переписывания путей:
      ```caddy
      handle /pult /pult/* {

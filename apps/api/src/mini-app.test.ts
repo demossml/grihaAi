@@ -528,6 +528,9 @@ describe("Mini App assistant, inbox, memory and diagnostics", () => {
     assert.equal(diagBody.diagnostics.checks.find((c) => c.id === "config")?.ok, true);
     assert.equal(JSON.stringify(diagBody).includes("sk-test-secret"), false);
 
+    const rootHtml = await app.request("/");
+    assert.equal(rootHtml.status, 200);
+    assert.match(rootHtml.headers.get("content-type") ?? "", /text\/html/);
     const html = await app.request("/mini/");
     assert.equal(html.status, 200);
     assert.match(html.headers.get("content-type") ?? "", /text\/html/);

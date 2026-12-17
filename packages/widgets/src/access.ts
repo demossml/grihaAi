@@ -22,7 +22,13 @@ export function evaluateWidgetAccess(input: WidgetAccessCheckInput): WidgetAcces
   const now = input.now ?? new Date();
   const isOwner = input.isOwner ?? widget.ownerUserId === viewerUserId;
   const membership = input.membership ?? null;
-  const isMember = membership?.isMember === true;
+  // A valid launch token proves the viewer opened a widget sent to the chat.
+  // When Telegram membership cannot be checked (API has no network/proxy),
+  // token possession is the fallback for read/chat-member access. Explicit
+  // non-members from getChatMember are still denied.
+  const tokenMember =
+    widget.access.mode === "chat" && input.launchTokenValid === true && membership === null;
+  const isMember = membership?.isMember === true || tokenMember;
   const isAdmin = membership?.isAdmin === true;
 
   if (widget.status === "revoked") {
@@ -51,13 +57,13 @@ export function evaluateWidgetAccess(input: WidgetAccessCheckInput): WidgetAcces
       reason = "chat_not_bound";
     } else if (!input.launchTokenValid) {
       reason = "launch_token_required";
-    } else if (!membership) {
-      reason = "membership_unverified";
-    } else if (!isMember) {
+    } else if (membership && !isMember) {
       reason = "not_chat_member";
+    } else if (!membership && !tokenMember) {
+      reason = "membership_unverified";
     } else {
       allow = true;
-      reason = "chat_member";
+      reason = membership ? "chat_member" : "chat_link";
     }
   }
 

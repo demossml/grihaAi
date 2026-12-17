@@ -235,7 +235,15 @@ describe("telegram mini widgets tools", () => {
     const created = await create.execute("call-2", { title: "Без группы" }, null, null, ctx);
     const widgetId = String((created.details ?? {}).widgetId);
     setTelegramMiniAppSender(async () => ({ ok: true, url: "https://mini.example", buttonKind: "url" }));
-    const denied = await send.execute("call-3", { widgetId, chatId: "-1001" }, null, null, ctx);
-    assert.match(String(denied.details?.error), /access=\{mode:'chat'/);
+    const sent = await send.execute("call-3", { widgetId, chatId: "-1001" }, null, null, ctx);
+    assert.equal(sent.details?.chatId, "-1001");
+    const repo = createWidgetRepository();
+    try {
+      const bound = repo.get(widgetId);
+      assert.equal(bound?.access.mode, "chat");
+      assert.equal(bound?.access.chatId, "-1001");
+    } finally {
+      repo.close();
+    }
   });
 });

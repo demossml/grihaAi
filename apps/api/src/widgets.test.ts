@@ -275,8 +275,9 @@ describe("public widget API: auth, membership, actions, revoke", () => {
     const unverifiedRes = await app.request(`/api/widgets/${widget.id}`, {
       headers: { Authorization: `Bearer ${unverifiedToken}`, "X-Widget-Launch-Token": launch },
     });
-    assert.equal(unverifiedRes.status, 403);
-    assert.equal(((await unverifiedRes.json()) as { error: string }).error, "membership_unverified");
+    // Without a reachable Bot API the signed launch token is the access boundary.
+    assert.equal(unverifiedRes.status, 200);
+    assert.equal(((await unverifiedRes.json()) as { widget: { viewer: { isOwner: boolean } } }).widget.viewer.isOwner, false);
 
     const ownerWidgetToken = await widgetTokenFor(OWNER_ID);
     const ownerPreview = await app.request(`/api/widgets/${widget.id}`, {

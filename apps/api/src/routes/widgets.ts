@@ -94,6 +94,10 @@ function makeDefaultMembershipChecker(options: WidgetRoutesOptions, now: () => D
   const cache = new Map<string, { expiresAt: number; value: MembershipCheck }>();
   const ttlMs = 5 * 60 * 1000;
   return async (chatId: string, userId: string): Promise<MembershipCheck> => {
+    // Group widgets work from a signed launch token without a Telegram network
+    // round-trip. Set GRIHA_WIDGET_VERIFY_MEMBERSHIP=1 once griha-api can reach
+    // Bot API through the tunnel to enforce strict chat membership.
+    if (process.env.GRIHA_WIDGET_VERIFY_MEMBERSHIP !== "1") return null;
     const key = `${chatId}:${userId}`;
     const cached = cache.get(key);
     if (cached && cached.expiresAt > now().getTime()) return cached.value;
@@ -210,6 +214,14 @@ export function createWidgetRoutes(options: WidgetRoutesOptions): Hono {
       ...(actionPermission ? { actionPermission } : {}),
       now: now(),
     };
+    if (
+      process.env.GRIHA_WIDGET_VERIFY_MEMBERSHIP === "1" &&
+      !isOwner &&
+      widget.access.mode === "chat" &&
+      membership === null
+    ) {
+      throw new WidgetRouteError(403, "membership_unverified");
+    }
     const access = evaluateWidgetAccess(input);
     if (!access.allow) {
       const status = access.reason === "widget_revoked" || access.reason === "widget_expired" || access.reason === "widget_inactive" ? 410 : 403;
