@@ -249,7 +249,8 @@ const realBotFactory: TelegramBotFactory = (token) => {
             ? { message_thread_id: extra.messageThreadId }
             : {}),
         }),
-      setMyCommands: (commands) => bot.api.setMyCommands(commands),
+      setMyCommands: (commands, extra) =>
+        extra ? bot.api.setMyCommands(commands, extra as never) : bot.api.setMyCommands(commands),
       setMessageReaction: (chatId, messageId, reaction) =>
         // grammy типизирует emoji как литеральный union — здесь строка из бриджа.
         bot.api.setMessageReaction(chatId, messageId, [{ type: "emoji", emoji: reaction as never }]),

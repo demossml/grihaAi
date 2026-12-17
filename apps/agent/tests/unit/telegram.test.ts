@@ -9,6 +9,7 @@ import {
 } from "../../.pi/extensions/telegram-bot/TelegramBridge.js";
 import {
   TelegramBotController,
+  DEFAULT_TELEGRAM_COMMANDS,
   MAX_TELEGRAM_MESSAGE_LENGTH,
   splitTelegramText,
   type TelegramBotLike,
@@ -512,6 +513,10 @@ class FakeBot implements TelegramBotLike {
   chatActions: Array<{ chatId: number; action: string }> = [];
   reactions: Array<{ chatId: number; messageId: number; reaction: string }> = [];
   commands: Array<{ command: string; description: string }> | null = null;
+  commandCalls: Array<{
+    commands: Array<{ command: string; description: string }>;
+    scope?: { type: string };
+  }> = [];
   private stopResolve: (() => void) | null = null;
 
   on(
@@ -598,8 +603,10 @@ class FakeBot implements TelegramBotLike {
     },
     setMyCommands: async (
       commands: Array<{ command: string; description: string }>,
+      extra?: { scope?: { type: string } },
     ): Promise<unknown> => {
       this.commands = commands;
+      this.commandCalls.push({ commands, scope: extra?.scope });
       return undefined;
     },
     getChatMember: async (): Promise<{ status: string }> => ({ status: "member" }),
@@ -1457,6 +1464,36 @@ describe("telegram bot startup extras", () => {
     for (const expected of ["start", "new", "status", "rules", "approve", "deny"]) {
       assert.ok(names.includes(expected), `expected command ${expected}`);
     }
+    await controller.stop();
+  });
+
+  it("publishes group menu without DM-only commands and includes V2 commands", async () => {
+    const fake = new FakeBot();
+    const commands = [
+      ...DEFAULT_TELEGRAM_COMMANDS,
+      { command: "diagnose", description: "Диагностика прав бота в группе" },
+      { command: "visibility", description: "Режим видимости группы" },
+      { command: "pair", description: "Привязать чат по одноразовому коду" },
+    ];
+    const controller = new TelegramBotController(
+      async () => ({ text: "x" }),
+      [123],
+      () => fake,
+      { commands },
+    );
+    controller.start("token");
+    await new Promise((r) => setTimeout(r, 0));
+
+    const defaultCall = fake.commandCalls.find((c) => !c.scope);
+    const groupCall = fake.commandCalls.find((c) => c.scope?.type === "all_group_chats");
+    assert.ok(defaultCall, "default scope menu should be published");
+    assert.ok(groupCall, "group scope menu should be published");
+    assert.ok(defaultCall.commands.some((c) => c.command === "pair"));
+    const groupNames = groupCall.commands.map((c) => c.command);
+    assert.ok(groupNames.includes("diagnose"), "diagnose should be in group menu");
+    assert.ok(groupNames.includes("visibility"), "visibility should be in group menu");
+    assert.ok(!groupNames.includes("groups"), "DM-only /groups should not be in group menu");
+    assert.ok(!groupNames.includes("pair"), "DM-only /pair should not be in group menu");
     await controller.stop();
   });
 

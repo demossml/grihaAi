@@ -122,7 +122,10 @@ export interface TelegramBotLike {
       action: "typing" | "upload_document",
       extra?: { messageThreadId?: number },
     ): Promise<unknown>;
-    setMyCommands(commands: Array<{ command: string; description: string }>): Promise<unknown>;
+    setMyCommands(
+      commands: Array<{ command: string; description: string }>,
+      extra?: { scope?: { type: "default" | "all_private_chats" | "all_group_chats" | "all_chat_administrators" } },
+    ): Promise<unknown>;
     setMessageReaction(chatId: number, messageId: number, reaction: string): Promise<unknown>;
     getChatMember(chatId: number, userId: number): Promise<{ status: string }>;
     /** G6: закрепить сообщение. */
@@ -147,9 +150,23 @@ export const DEFAULT_TELEGRAM_COMMANDS: Array<{ command: string; description: st
   { command: "status", description: "Статус бота" },
   { command: "rules", description: "Управление правилами пользователя" },
   { command: "groups", description: "Управление группами (DM)" },
+  { command: "setup", description: "Настройка групп (DM)" },
   { command: "approve", description: "Одобрить запрос: /approve <id>" },
   { command: "deny", description: "Отклонить запрос: /deny <id>" },
 ];
+
+/** Commands that make sense only in private chats and should not be shown in group menus. */
+export const TELEGRAM_DM_ONLY_COMMANDS: Record<string, true> = {
+  setup: true,
+  groups: true,
+  pair: true,
+};
+
+export function telegramCommandsForGroup(
+  commands: Array<{ command: string; description: string }>,
+): Array<{ command: string; description: string }> {
+  return commands.filter((c) => TELEGRAM_DM_ONLY_COMMANDS[c.command] !== true);
+}
 
 export interface TelegramBotControllerOptions {
   prefilter?: RulePreFilter;
@@ -541,6 +558,34 @@ export class TelegramBotController {
   }
 
   /**
+   * Publish the command menu to Telegram for private chats and groups.
+   * Telegram keeps the previous menu when this call fails, so retry instead of
+   * relying on a single fire-and-forget request during unstable startup.
+   */
+  private async advertiseCommands(bot: TelegramBotLike): Promise<void> {
+    const commands = this.options?.commands ?? DEFAULT_TELEGRAM_COMMANDS;
+    const groupCommands = telegramCommandsForGroup(commands);
+    const maxAttempts = 5;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (!this.running) return;
+      try {
+        await bot.api.setMyCommands(commands);
+        await bot.api.setMyCommands(groupCommands, { scope: { type: "all_group_chats" } });
+        console.log(
+          `[telegram-bot] commands advertised: default=${commands.length}, group=${groupCommands.length}`,
+        );
+        return;
+      } catch (err: unknown) {
+        console.error(
+          `[telegram-bot] setMyCommands failed (attempt ${attempt}/${maxAttempts}):`,
+          err instanceof Error ? err.message : err,
+        );
+        if (attempt < maxAttempts) await this.sleep(1000 * attempt);
+      }
+    }
+  }
+
+  /**
    * Long-polling loop with automatic reconnect. Exits only when stop() is
    * called (running=false) — an error in bot.start() leads to a recreated bot
    * after a delay, never to a silently dead controller.
@@ -709,14 +754,9 @@ export class TelegramBotController {
 
       // Рекламируем реально существующие команды (меню в поле ввода Telegram).
       // Fire-and-forget: не задерживаем bot.start() (контракт start() синхронный).
-      void bot.api
-        .setMyCommands(this.options?.commands ?? DEFAULT_TELEGRAM_COMMANDS)
-        .catch((err: unknown) => {
-          console.error(
-            "[telegram-bot] setMyCommands failed:",
-            err instanceof Error ? err.message : err,
-          );
-        });
+      // При нестабильной сети/прокси setMyCommands может упасть на старте —
+      // поэтому повторяем с backoff и отдельно задаём меню для групп.
+      void this.advertiseCommands(bot);
 
       try {
         console.log("[telegram-bot] long polling started");
