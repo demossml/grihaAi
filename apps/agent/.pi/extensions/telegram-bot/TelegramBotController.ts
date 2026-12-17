@@ -158,14 +158,16 @@ export interface TelegramBotLike {
       | "business_connection"
       | "business_message"
       | "guest_message"
-      | "community_chat_added"
-      | "community_chat_removed"
-      | "widget_query"
-      | "shared_widget_query"
+      | "message:community_chat_added"
+      | "message:community_chat_removed"
       | "stopped_message_generation"
       | "poll_answer"
       | "managed_bot",
     handler: ((ctx: unknown) => unknown) | ((ctx: TelegramCallbackQueryContext) => unknown),
+  ): void;
+  /** Global middleware (grammY bot.use); used for update types missing from grammY 1.46 filters. */
+  use?(
+    middleware: (ctx: unknown, next?: () => Promise<unknown>) => unknown,
   ): void;
   start(): Promise<unknown>;
   stop(): Promise<unknown>;
@@ -855,6 +857,22 @@ export class TelegramBotController {
         },
       );
 
+      // Bot API 10.4 widget_query/shared_widget_query are not L1 filters in
+      // grammY 1.46.0. Intercept them in global middleware instead of
+      // bot.on("widget_query"), which throws before polling starts.
+      bot.use?.((ctx: unknown, next?: () => Promise<unknown>) => {
+        if (ctx && typeof ctx === "object") {
+          const update = (ctx as { update?: Record<string, unknown> }).update;
+          if (update?.widget_query || update?.shared_widget_query) {
+            const event = this.toWidgetQueryEvent(ctx, Boolean(update.shared_widget_query));
+            if (event) {
+              void Promise.resolve(this.options?.onWidgetQuery?.(event)).catch(() => undefined);
+            }
+          }
+        }
+        return next?.();
+      });
+
       for (const filter of ["message", "channel_post", "edited_message", "edited_channel_post"] as const) {
         bot.on(filter, (ctx: unknown) => {
           void this.handleTelegramUpdate(ctx, filter, bridge).catch((err: unknown) => {
@@ -952,24 +970,19 @@ export class TelegramBotController {
         const event = this.toGuestMessageEvent(ctx, bot);
         if (event) void Promise.resolve(this.options?.onGuestMessage?.(event)).catch(() => undefined);
       });
-      bot.on("community_chat_added", (ctx: unknown) => {
+      // community_chat_added/removed are Message service fields in Bot API;
+      // in grammY they are L2 filters (`message:<field>`), not L1 updates.
+      bot.on("message:community_chat_added", (ctx: unknown) => {
         const event = this.toCommunityEvent(ctx, "added");
         if (event) void Promise.resolve(this.options?.onCommunityChange?.(event)).catch(() => undefined);
       });
-      bot.on("community_chat_removed", (ctx: unknown) => {
+      bot.on("message:community_chat_removed", (ctx: unknown) => {
         const event = this.toCommunityEvent(ctx, "removed");
         if (event) void Promise.resolve(this.options?.onCommunityChange?.(event)).catch(() => undefined);
       });
 
-      // Stage 10: Bot API 10.x widgets / stop / polls / managed bots.
-      bot.on("widget_query", (ctx: unknown) => {
-        const event = this.toWidgetQueryEvent(ctx, false);
-        if (event) void Promise.resolve(this.options?.onWidgetQuery?.(event)).catch(() => undefined);
-      });
-      bot.on("shared_widget_query", (ctx: unknown) => {
-        const event = this.toWidgetQueryEvent(ctx, true);
-        if (event) void Promise.resolve(this.options?.onWidgetQuery?.(event)).catch(() => undefined);
-      });
+      // Stage 10: Bot API 10.x stop / polls / managed bots (widgets are
+      // handled by the global middleware above).
       bot.on("stopped_message_generation", (ctx: unknown) => {
         const event = this.toStoppedGenerationEvent(ctx);
         if (!event) return;
@@ -1870,7 +1883,13 @@ export class TelegramBotController {
     if (!ctx || typeof ctx !== "object") return null;
     const c = ctx as Record<string, unknown> & { update?: Record<string, unknown> };
     const key = kind === "added" ? "community_chat_added" : "community_chat_removed";
-    const raw = (c[key] ?? c.update?.[key]) as Record<string, unknown> | undefined;
+    const message = c.message as Record<string, unknown> | undefined;
+    const raw = (message?.[key] ??
+      c[key] ??
+      c.update?.[key] ??
+      (c.update?.message as Record<string, unknown> | undefined)?.[key]) as
+      | Record<string, unknown>
+      | undefined;
     if (!raw) return null;
     const chat = raw.chat as { id?: number; title?: string } | undefined;
     const community = raw.community as { id?: number | string } | undefined;

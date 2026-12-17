@@ -203,8 +203,10 @@ const realBotFactory: TelegramBotFactory = (token) => {
         void bot.on("callback_query:data", (gctx) => {
           const cbq = gctx.callbackQuery;
           void handler({
+            id: cbq?.id,
             from: cbq?.from?.id != null ? { id: cbq.from.id } : undefined,
             data: cbq?.data,
+            inlineMessageId: cbq?.inline_message_id,
             message: cbq?.message
               ? {
                   chat: cbq.message.chat?.id != null ? { id: cbq.message.chat.id } : undefined,
@@ -226,6 +228,9 @@ const realBotFactory: TelegramBotFactory = (token) => {
       }
       void bot.on(filter as never, handler as never);
     },
+    use: (middleware) => {
+      bot.use(middleware as never);
+    },
     start: async () => {
       // A2: self-инфо для mention/reply-флагов — ДО обработки сообщений, с
       // ретраями (getMe на нестабильной сети). username логируется.
@@ -245,8 +250,6 @@ const realBotFactory: TelegramBotFactory = (token) => {
           "business_connection",
           "business_message",
           "guest_message",
-          "community_chat_added",
-          "community_chat_removed",
           "widget_query",
           "shared_widget_query",
           "stopped_message_generation",

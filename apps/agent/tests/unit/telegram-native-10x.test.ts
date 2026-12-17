@@ -452,9 +452,13 @@ describe("Streaming stop and rich drafts", () => {
 describe("Controller 10.x update routing", () => {
   it("routes widget_query and stopped_message_generation to handlers", async () => {
     const handlers = new Map<string, (ctx: unknown) => unknown>();
+    const middlewares: Array<(ctx: unknown, next?: () => Promise<unknown>) => unknown> = [];
     const bot: TelegramBotLike = {
       on: (filter, handler) => {
         handlers.set(filter, handler as (ctx: unknown) => unknown);
+      },
+      use: (middleware) => {
+        middlewares.push(middleware);
       },
       start: async () => undefined,
       stop: async () => undefined,
@@ -486,9 +490,13 @@ describe("Controller 10.x update routing", () => {
     controller.start("token");
     for (let i = 0; i < 10; i++) await Promise.resolve();
 
-    const widgetHandler = handlers.get("widget_query");
-    assert.ok(widgetHandler);
-    widgetHandler!({
+    assert.equal(handlers.has("widget_query"), false, "unsupported L1 filter must not be registered");
+    assert.equal(handlers.has("community_chat_added"), false);
+    assert.equal(handlers.has("community_chat_removed"), false);
+    assert.ok(handlers.has("message:community_chat_added"));
+    assert.ok(handlers.has("message:community_chat_removed"));
+    assert.equal(middlewares.length, 1);
+    await middlewares[0]!({
       update: {
         widget_query: {
           id: "q1",
