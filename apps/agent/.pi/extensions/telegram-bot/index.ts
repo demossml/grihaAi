@@ -38,7 +38,7 @@ import { TelegramSessionPool } from "./TelegramSessionPool.js";
 import { getConfigDir, loadConfig, saveConfig } from "@griha/config";
 import { evaluatePreFilter } from "../user-rules/prefilter.js";
 import { formatRulesContext } from "../user-rules/format-rules-context.js";
-import { prepareGroupTurn, shouldNotifyPoorOcr } from "./group-runtime.js";
+import { getLastGroupGate, prepareGroupTurn, shouldNotifyPoorOcr } from "./group-runtime.js";
 import { buildGroupProfileSection } from "./group-profile.js";
 import { makeGuardedRulesHandler } from "./rules-auth.js";
 import { incMetric, getTelegramMetrics } from "./metrics.js";
@@ -72,6 +72,15 @@ import { mapChatMemberStatus } from "./chat-auth.js";
 import { QuotaStore } from "../../../src/runtime/providers/quota-store.js";
 import { setTelegramFileAclCheck } from "./file-send-bridge.js";
 import { setTelegramWidgetRawCall } from "./widget-send-bridge.js";
+import { telegramInlineKeyboard } from "../../../src/utils/telegram/session-files.js";
+import {
+  buildMiniAppButton,
+  buildMiniAppDirectUrl,
+  buildMiniAppTelegramLink,
+  miniAppNotConfiguredMessage,
+  resolveTelegramMiniAppConfig,
+} from "../../../src/services/telegram/TelegramMiniAppService.js";
+import { getLastTelegramWidgetBlocked } from "../../../src/services/telegram/TelegramWidgetService.js";
 import { transcribeVoice } from "@griha/stt";
 import { logTelegramError } from "./telegram-diagnostics.js";
 import { emit } from "@griha/observability";
@@ -266,16 +275,7 @@ const realBotFactory: TelegramBotFactory = (token) => {
           ...(extra?.parseMode ? { parse_mode: extra.parseMode } : {}),
           ...(extra?.messageThreadId ? { message_thread_id: extra.messageThreadId } : {}),
           ...(extra?.inlineButtons
-            ? {
-                reply_markup: {
-                  inline_keyboard: extra.inlineButtons.map((row) =>
-                    row.map((button) => ({
-                      text: button.text,
-                      callback_data: button.callbackData,
-                    })),
-                  ),
-                },
-              }
+            ? { reply_markup: telegramInlineKeyboard(extra.inlineButtons) as never }
             : {}),
         }),
       editMessageText: (chatId, messageId, text, extra) =>
@@ -790,7 +790,39 @@ function getController(): TelegramBotController {
           }
           const targetChat = args.trim() || ctx.chatId;
           const diag = await capabilities.diagnose(targetChat);
-          return diag.summary;
+          const lines: string[] = [diag.summary];
+          const botUsername = botSelf?.username ?? process.env.TELEGRAM_BOT_USERNAME;
+          const mini = resolveTelegramMiniAppConfig({ botUsername });
+          lines.push(
+            mini
+              ? `Mini App: ${mini.url} (startapp=${mini.defaultStartapp}${mini.botUsername ? `, bot=@${mini.botUsername}` : ", ссылка t.me недоступна"})`
+              : "Mini App: не настроен (GRIHA_MINI_APP_URL)",
+          );
+          const blocked = getLastTelegramWidgetBlocked();
+          lines.push(
+            blocked
+              ? `HTML-виджеты: Telegram отклонил sendWidget (${blocked.code}, ${blocked.at})`
+              : `HTML-виджеты: флаг ${isTelegramWidgetsEnabled() ? "включён" : "выключен"}; Telegram в production блокирует sendWidget`,
+          );
+          const chatRecord = registry?.get(targetChat);
+          if (chatRecord || targetChat.startsWith("-")) {
+            if (chatRecord) {
+              lines.push(
+                `Группа: status=${chatRecord.status}, visibility=${chatRecord.visibilityMode}, ` +
+                  `scenario=${chatRecord.scenario ?? "—"}, configured=${chatRecord.status === "active"}`,
+              );
+            } else {
+              lines.push("Группа: запись в реестре не найдена");
+            }
+            const lastGate = getLastGroupGate(targetChat);
+            if (lastGate) {
+              lines.push(
+                `Последний gate: process=${lastGate.process}, reason=${lastGate.blockReason ?? lastGate.reason ?? "ok"}, ` +
+                  `botMentioned=${lastGate.botMentioned}, repliedToBot=${lastGate.repliedToBot}`,
+              );
+            }
+          }
+          return lines.join("\n");
         } : undefined,
         pairHandler: registry ? async (args, ctx) => {
           if (!onboarding) return "Привязка недоступна.";
@@ -835,6 +867,32 @@ function getController(): TelegramBotController {
           return `Видимость чата ${ctx.chatId}: ${mode}.`;
         } : undefined,
         nativeCommandHandler: async (command, args, ctx) => {
+          if (command === "pult" || command === "panel") {
+            const botUsername = botSelf?.username ?? process.env.TELEGRAM_BOT_USERNAME;
+            const config = resolveTelegramMiniAppConfig({ botUsername });
+            if (!config) return miniAppNotConfiguredMessage();
+            const button = buildMiniAppButton({
+              chatType: ctx.chatType,
+              config,
+              route: "griha",
+              text: "Открыть Пульт Гриши",
+            });
+            if (!button) {
+              return `Пульт Гриши: ${buildMiniAppDirectUrl(config, "griha")}`;
+            }
+            const sent = controller
+              ? await controller.sendNotify(
+                  Number(ctx.chatId),
+                  "Пульт Гриши — правила, память, диагностика и настройки.",
+                  ctx.threadId ? Number(ctx.threadId) : undefined,
+                  [[button]],
+                )
+              : false;
+            if (!sent) {
+              return `Пульт Гриши: ${buildMiniAppTelegramLink(config, "griha") ?? buildMiniAppDirectUrl(config, "griha")}`;
+            }
+            return "";
+          }
           if (command === "dashboard") {
             if (!isTelegramWidgetsEnabled()) return null;
             if (ctx.chatType !== "private") {
@@ -947,6 +1005,9 @@ function getController(): TelegramBotController {
                 ]
               : DEFAULT_TELEGRAM_COMMANDS),
           ];
+          if (resolveTelegramMiniAppConfig()) {
+            list.push({ command: "pult", description: "Открыть Пульт Гриши" });
+          }
           if (isTelegramWidgetsEnabled()) {
             list.push(
               { command: "dashboard", description: "Финансовый виджет" },

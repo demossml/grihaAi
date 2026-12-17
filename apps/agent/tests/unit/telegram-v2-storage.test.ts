@@ -183,6 +183,59 @@ describe("legacy chat_id migration in other stores", () => {
     assert.equal(row.chat_id, "-200");
     check.close();
   });
+
+  it("migrates chat-setup.json, rules.sqlite and chat-policy.sqlite", () => {
+    const home = tmpDir();
+    const configDir = path.join(home, ".grish-ai");
+    fs.mkdirSync(configDir, { recursive: true });
+    const setupPath = path.join(configDir, "chat-setup.json");
+    fs.writeFileSync(
+      setupPath,
+      JSON.stringify({
+        version: 1,
+        chats: [
+          { chatId: "-100", chatType: "group", status: "active", presetId: "team" },
+          { chatId: "-200", chatType: "group", status: "archived" },
+        ],
+      }),
+    );
+    const rulesDb = new Database(path.join(configDir, "rules.sqlite"));
+    rulesDb.exec(`CREATE TABLE user_rules (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, text TEXT);`);
+    rulesDb.prepare("INSERT INTO user_rules VALUES ('r1', '-100', 'rule')").run();
+    rulesDb.close();
+    const policyDb = new Database(path.join(configDir, "chat-policy.sqlite"));
+    policyDb.exec(`CREATE TABLE chat_policy (chat_id TEXT PRIMARY KEY, policy_json TEXT);`);
+    policyDb.prepare("INSERT INTO chat_policy VALUES ('-100', '{}')").run();
+    policyDb.close();
+
+    const res = migrateChatIdInLegacyStores({ configDir, fromChatId: "-100", toChatId: "-200" });
+    assert.equal(res.errors.length, 0);
+    assert.ok(res.tables.includes("chat-setup.json:chats"));
+    assert.ok(res.tables.includes("rules.sqlite:user_rules"));
+    assert.ok(res.tables.includes("chat-policy.sqlite:chat_policy"));
+
+    const setup = JSON.parse(fs.readFileSync(setupPath, "utf8")) as {
+      chats: Array<{ chatId: string; status: string }>;
+    };
+    assert.equal(setup.chats.length, 1, "дубликат чата слит в одну запись");
+    assert.equal(setup.chats[0].chatId, "-200");
+    assert.equal(setup.chats[0].status, "active", "active важнее archived");
+
+    const rulesCheck = new Database(path.join(configDir, "rules.sqlite"), { readonly: true });
+    const ruleRow = rulesCheck.prepare("SELECT chat_id FROM user_rules WHERE id = 'r1'").get() as {
+      chat_id: string;
+    };
+    assert.equal(ruleRow.chat_id, "-200");
+    rulesCheck.close();
+    const policyCheck = new Database(path.join(configDir, "chat-policy.sqlite"), {
+      readonly: true,
+    });
+    const policyRow = policyCheck.prepare("SELECT chat_id FROM chat_policy").get() as {
+      chat_id: string;
+    };
+    assert.equal(policyRow.chat_id, "-200");
+    policyCheck.close();
+  });
 });
 
 describe("legacy migration", () => {

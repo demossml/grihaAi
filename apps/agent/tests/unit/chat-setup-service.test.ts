@@ -197,6 +197,36 @@ describe("onboarding handlers", () => {
     assert.equal(sent.length, 1, "повторный add не спамит (первый add: только DM)");
   });
 
+  it("remove → re-add: archived чат реактивируется без перезаписи правил и без онбординга", async () => {
+    const { setup, rules } = makeSetup();
+    const sent: string[] = [];
+    const depsLocal = {
+      setup,
+      users: { canManage: async () => true },
+      sendMessage: async (chatId: number) => {
+        sent.push(`${chatId}`);
+      },
+    };
+    const event = {
+      oldStatus: "left",
+      newStatus: "member",
+      chat: { id: -100, type: "group", title: "Отдел" },
+      from: { id: 42 },
+    };
+    await onChatMemberAdded(event, depsLocal);
+    await setup.markCompleted("-100", "team");
+    const replacedAfterSetup = rules.replaced.length;
+    await onChatMemberRemoved({ ...event, oldStatus: "member", newStatus: "kicked" }, { setup });
+    assert.equal((await setup.get("-100"))?.status, "archived");
+
+    await onChatMemberAdded(event, depsLocal);
+
+    assert.equal((await setup.get("-100"))?.status, "active");
+    assert.equal((await setup.get("-100"))?.presetId, "team", "presetId сохранён");
+    assert.equal(rules.replaced.length, replacedAfterSetup, "правила не перезаписаны safe_default");
+    assert.equal(sent.length, 1, "онбординг не отправляется повторно");
+  });
+
   it("DM упал → один короткий fallback в группу БЕЗ кнопок (R-GR-2)", async () => {
     const { setup, rules } = makeSetup();
     const toActor: string[] = [];

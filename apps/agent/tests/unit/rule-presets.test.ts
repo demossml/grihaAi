@@ -60,6 +60,7 @@ describe("RulePresets", () => {
     const keyboard = buildOnboardingKeyboard("-1001234567890");
     for (const row of keyboard) {
       for (const button of row) {
+        assert.ok(button.callbackData, "preset button must have callbackData");
         assert.ok(button.callbackData.length <= 64, `${button.callbackData} слишком длинный`);
         assert.ok(button.callbackData.startsWith("cs:-1001234567890:"));
       }

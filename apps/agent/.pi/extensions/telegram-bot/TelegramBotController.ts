@@ -13,7 +13,10 @@ import {
   type TgMessage,
   type TgUpdate,
 } from "./TelegramBridge.js";
-import type { InlineButton } from "../../../src/utils/telegram/session-files.js";
+import {
+  telegramInlineKeyboard,
+  type InlineButton,
+} from "../../../src/utils/telegram/session-files.js";
 import fs from "node:fs";
 import {
   isManagedChatType,
@@ -35,6 +38,17 @@ import {
   type TelegramFileSendResult,
 } from "./file-send-bridge.js";
 import { setTelegramPinApi } from "./pin-bridge.js";
+import {
+  setTelegramMiniAppSender,
+  type TelegramMiniAppSendInput,
+  type TelegramMiniAppSendResult,
+} from "./mini-app-bridge.js";
+import {
+  buildMiniAppButton,
+  buildMiniAppDirectUrl,
+  buildMiniAppTelegramLink,
+  resolveTelegramMiniAppConfig,
+} from "../../../src/services/telegram/TelegramMiniAppService.js";
 import { logTelegramError } from "./telegram-diagnostics.js";
 import { TelegramProgressReporter } from "./telegram-progress.js";
 import { TelegramStreamingService } from "../../../src/services/telegram/TelegramStreamingService.js";
@@ -686,6 +700,7 @@ export class TelegramBotController {
     // (текущий bot instance + per-chat очередь + retry). Метод читает this.bot
     // в момент вызова, поэтому регистрация в конструкторе валидна при реконнектах.
     setTelegramFileSender((input) => this.sendFileToChat(input));
+    setTelegramMiniAppSender((input) => this.sendMiniAppToChat(input));
     // G6: /pin — тот же паттерн (текущий bot instance).
     setTelegramPinApi(async (chatId, messageId) => {
       if (!this.bot?.api.pinChatMessage) return false;
@@ -722,6 +737,46 @@ export class TelegramBotController {
       );
     });
     return ok;
+  }
+
+  /**
+   * Отправка кнопки Mini App (Пульт Гриши): в личке — web_app, в группе —
+   * URL-кнопка t.me/<bot>/<app>?startapp=... . Возвращает итоговый URL.
+   */
+  async sendMiniAppToChat(input: TelegramMiniAppSendInput): Promise<TelegramMiniAppSendResult> {
+    if (!this.bot) return { ok: false, error: "Telegram-бот сейчас не запущен" };
+    const botUsername =
+      this.options?.getBotSelf?.()?.username ?? process.env.TELEGRAM_BOT_USERNAME;
+    const config = resolveTelegramMiniAppConfig({ botUsername });
+    if (!config) {
+      return { ok: false, error: "Mini App не настроен (GRIHA_MINI_APP_URL)" };
+    }
+    const button = buildMiniAppButton({
+      chatType: input.chatType,
+      config,
+      ...(input.route !== undefined ? { route: input.route } : {}),
+      ...(input.text !== undefined ? { text: input.text } : {}),
+    });
+    const directUrl = buildMiniAppDirectUrl(config, input.route);
+    if (!button) {
+      return { ok: false, error: `Не удалось построить кнопку Mini App. Ссылка: ${directUrl}` };
+    }
+    const url =
+      button.webAppUrl ?? button.url ?? buildMiniAppTelegramLink(config, input.route) ?? directUrl;
+    const messageText = input.text?.trim() || "Открыть Пульт Гриши";
+    let ok = false;
+    await this.sendQueue.enqueue(input.chatId, async () => {
+      ok = await this.sendWithRetry(
+        () =>
+          this.bot!.api.sendMessage(input.chatId, messageText, {
+            parseMode: "HTML",
+            ...(input.threadId !== undefined ? { messageThreadId: Number(input.threadId) } : {}),
+            inlineButtons: [[button]],
+          }),
+        "sendMiniApp",
+      );
+    });
+    return ok ? { ok: true, url } : { ok: false, url, error: "sendMessage failed" };
   }
 
   private sleep(ms: number): Promise<void> {
@@ -1331,16 +1386,7 @@ export class TelegramBotController {
             ...(extra?.threadId !== undefined ? { messageThreadId: Number(extra.threadId) } : {}),
             parseMode: "HTML",
             ...(isLast && extra?.inlineButtons
-              ? {
-                  replyMarkup: {
-                    inline_keyboard: extra.inlineButtons.map((row) =>
-                      row.map((button) => ({
-                        text: button.text,
-                        callback_data: button.callbackData,
-                      })),
-                    ),
-                  },
-                }
+              ? { replyMarkup: telegramInlineKeyboard(extra.inlineButtons) }
               : {}),
           });
         }

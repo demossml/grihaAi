@@ -112,8 +112,10 @@ export const REPORT_DISPATCH_GUIDANCE =
   "Do NOT invent totals, line items or numbers — only report what the tools return. " +
   "If there is no data, say so plainly.\n" +
   "FORMAT: do NOT create or send any file (PDF/document) unless the user explicitly " +
-  "asked for a PDF, document or file. If the user asks for a web page or interactive widget, " +
-  "use send_widget in private chat and do NOT send PDF. Otherwise answer in the chat with text.\n" +
+  "asked for a PDF, document or file. If the user asks for a web page, dashboard, " +
+  "interactive card or Mini App, use send_mini_app and do NOT send PDF. " +
+  "Use send_widget only when the user explicitly asks for an HTML widget. " +
+  "Otherwise answer in the chat with text.\n" +
   "REPORT: call a data tool at most once, render at most once, then answer. " +
   "Do not retry the same report tool after success. " +
   "If a tool returns an error or timeout — explain briefly and stop, do not loop.";
@@ -131,9 +133,10 @@ export function applyRouteGuidance(
 export function buildFormatGuidance(intent: FormatIntent): string | null {
   if (intent.widgetRequested) {
     return (
-      "[FORMAT] user_requested=telegram_widget. Use send_widget (HTML widget) in private chat. " +
-      "Do NOT create, attach or send a PDF or any file. If the required group data is unavailable, " +
-      "ask for the group from /groups — do not offer PDF as a mandatory fallback."
+      "[FORMAT] user_requested=telegram_web_app. Use send_mini_app (web_app button in private, " +
+      "t.me link/URL button in group). Do NOT use send_widget unless the user explicitly asked for " +
+      "an HTML widget. Do NOT create, attach or send a PDF or any file. If the required group data " +
+      "is unavailable, ask for the group from /groups — do not offer PDF as a mandatory fallback."
     );
   }
   if (intent.chatOnly) {

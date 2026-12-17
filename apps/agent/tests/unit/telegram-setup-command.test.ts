@@ -78,7 +78,7 @@ describe("runSetupCommand (D5 + группы)", () => {
     assert.equal(sent.length, 2);
     assert.equal(sent[0].chatId, 42);
     assert.ok(sent[0].buttons && sent[0].buttons.length > 0, "keyboard должен быть");
-    assert.ok(sent[0].buttons![0][0].callbackData.startsWith("cs:-1001:"));
+    assert.ok(sent[0].buttons![0][0].callbackData?.startsWith("cs:-1001:"));
   });
 
   it("/setup <chatId> → один keyboard", async () => {

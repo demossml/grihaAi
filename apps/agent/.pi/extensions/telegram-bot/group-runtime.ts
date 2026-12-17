@@ -82,6 +82,43 @@ export interface PrepareTurnDeps {
   getBotAccess?: (chatId: string) => { botCanReadAll?: boolean; botIsAdmin?: boolean } | undefined;
 }
 
+export interface LastGroupGate {
+  at: string;
+  process: boolean;
+  reason?: string;
+  blockReason?: string;
+  botMentioned: boolean;
+  repliedToBot: boolean;
+  visibility?: string;
+}
+
+const lastGateByChat = new Map<string, LastGroupGate>();
+
+/** Последний результат prepareGroupTurn для чата — для /diagnose. */
+export function getLastGroupGate(chatId: string): LastGroupGate | undefined {
+  return lastGateByChat.get(chatId);
+}
+
+function recordGroupGate(
+  input: PrepareTurnInput,
+  result: { process: boolean; reason?: string; blockReason?: string },
+  visibility?: string,
+): void {
+  if (lastGateByChat.size >= 500 && !lastGateByChat.has(input.chatId)) {
+    const oldest = lastGateByChat.keys().next().value;
+    if (oldest !== undefined) lastGateByChat.delete(oldest);
+  }
+  lastGateByChat.set(input.chatId, {
+    at: new Date().toISOString(),
+    process: result.process,
+    ...(result.reason !== undefined ? { reason: result.reason } : {}),
+    ...(result.blockReason !== undefined ? { blockReason: result.blockReason } : {}),
+    botMentioned: input.botMentioned === true,
+    repliedToBot: input.repliedToBot === true,
+    ...(visibility !== undefined ? { visibility } : {}),
+  });
+}
+
 function blocked(
   reason: string,
   extra?: { archive?: boolean; suppressReply?: boolean; blockReason?: string },
@@ -118,7 +155,9 @@ export function prepareGroupTurn(input: PrepareTurnInput, deps: PrepareTurnDeps)
       userId: input.userId,
       data: { reason: "group-not-configured", ...mentionDiagnostics(input) },
     });
-    return blocked("group-not-configured");
+    const notConfigured = blocked("group-not-configured");
+    recordGroupGate(input, notConfigured, deps.getVisibility?.(input.chatId));
+    return notConfigured;
   }
 
   // 3) R-GR-3: правила чата загружаются ДО вызова агента.
@@ -186,12 +225,14 @@ export function prepareGroupTurn(input: PrepareTurnInput, deps: PrepareTurnDeps)
         ...mentionDiagnostics(input),
       },
     });
-    return blocked("prefilter", {
+    const rejected = blocked("prefilter", {
       archive: gate.archive === true,
       suppressReply: gate.suppressReply === true,
       // PROMPT 7: точная причина из prefilter (для outcome-трассы).
       blockReason: gate.reason ?? "prefilter",
     });
+    recordGroupGate(input, rejected, visibility);
+    return rejected;
   }
 
   emit({
@@ -207,12 +248,14 @@ export function prepareGroupTurn(input: PrepareTurnInput, deps: PrepareTurnDeps)
     },
   });
 
-  return {
+  const allowed = {
     process: true,
     suppressReply: gate.suppressReply,
     archive: gate.archive,
     rulesContext,
   };
+  recordGroupGate(input, allowed, visibility);
+  return allowed;
 }
 
 // ── Полный async-конвейер (unit-тестируемая версия спецификации §2) ───────────

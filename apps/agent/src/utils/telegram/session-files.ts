@@ -38,10 +38,35 @@ export function sha256OfFileSync(filePath: string, maxBytes = CONTENT_HASH_MAX_B
   }
 }
 
-/** Telegram inline keyboard button. */
+/** Telegram inline keyboard button: callback, URL or Mini App (web_app). */
 export interface InlineButton {
   text: string;
-  callbackData: string;
+  callbackData?: string;
+  url?: string;
+  webAppUrl?: string;
+}
+
+/**
+ * Convert InlineButton rows to Bot API reply_markup. Chat-type restrictions
+ * (web_app only in private chats) are enforced by the button builder; here we
+ * only serialize the chosen kind.
+ */
+export function telegramInlineKeyboard(
+  rows: InlineButton[][],
+): { inline_keyboard: Array<Array<Record<string, unknown>>> } {
+  return {
+    inline_keyboard: rows.map((row) =>
+      row.map((button) => {
+        if (button.webAppUrl) {
+          return { text: button.text, web_app: { url: button.webAppUrl } };
+        }
+        if (button.url) {
+          return { text: button.text, url: button.url };
+        }
+        return { text: button.text, callback_data: button.callbackData ?? "" };
+      }),
+    ),
+  };
 }
 
 /** File payload: path plus an optional Telegram caption. */

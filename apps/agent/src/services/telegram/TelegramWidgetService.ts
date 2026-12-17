@@ -13,6 +13,38 @@ import { openSqlite, runMigrations } from "../../runtime/storage/sqlite.js";
 import { TelegramApiExt, type TelegramRawCall } from "./TelegramApiExt.js";
 import { renderWidget, fallbackWidgetText } from "./TelegramWidgetTemplates.js";
 
+export interface TelegramWidgetBlockState {
+  code: string;
+  at: string;
+}
+
+let lastWidgetBlocked: TelegramWidgetBlockState | null = null;
+
+/** Remember the last Telegram-side widget rejection (for /diagnose). */
+export function recordTelegramWidgetBlocked(code: string): void {
+  lastWidgetBlocked = { code, at: new Date().toISOString() };
+}
+
+export function getLastTelegramWidgetBlocked(): TelegramWidgetBlockState | null {
+  return lastWidgetBlocked ? { ...lastWidgetBlocked } : null;
+}
+
+export function resetTelegramWidgetBlockedForTests(): void {
+  lastWidgetBlocked = null;
+}
+
+/**
+ * Telegram returned 400 INPUT_MEDIA_WIDGET_NOT_ALLOWED in production (general
+ * bots are not allowed to use widgets, even in private chats). Detect it from
+ * grammY/GrammyError or raw Bot API messages.
+ */
+export function isWidgetNotAllowedError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /INPUT_MEDIA_WIDGET_NOT_ALLOWED|NOT_ALLOWED_TO_USE_WIDGETS|widgets?[^\n]{0,40}(?:not allowed|unavailable|forbidden)/i.test(
+    msg,
+  );
+}
+
 export type TelegramWidgetKind = "finance" | "approval" | "receipt" | "group_status";
 
 export type TelegramWidgetState =

@@ -122,6 +122,12 @@ export async function onChatMemberAdded(
   if (existing && existing.status === "active") {
     return; // не спамить онбордингом
   }
+  if (existing && existing.status === "archived") {
+    // Бота удалили и вернули: настройки/правила сохранены, просто реактивация.
+    await setup.reactivateFromArchived(chatId);
+    console.log(`[chat-setup] chat ${chatId} reactivated from archived — rules preserved`);
+    return;
+  }
 
   // Safe defaults немедленно (hard rules чата), статус остаётся pending.
   await setup.applyPreset(chatId, "safe_default", { actorId, silent: true });

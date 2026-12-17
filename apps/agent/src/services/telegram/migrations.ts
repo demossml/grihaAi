@@ -88,6 +88,8 @@ export function migrateChatIdInLegacyStores(input: {
     "contacts.sqlite",
     "travel.sqlite",
     "memory.sqlite",
+    "rules.sqlite",
+    "chat-policy.sqlite",
   ];
   const result: LegacyStoreMigrationResult = { updated: 0, tables: [], errors: [] };
   for (const file of files) {
@@ -118,6 +120,50 @@ export function migrateChatIdInLegacyStores(input: {
       result.errors.push(`${file}: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       db?.close();
+    }
+  }
+  const setupPath = path.join(configDir, "chat-setup.json");
+  if (fs.existsSync(setupPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(setupPath, "utf8")) as {
+        version?: number;
+        chats?: Array<Record<string, unknown>>;
+      };
+      if (parsed && Array.isArray(parsed.chats)) {
+        let changed = false;
+        const migrated: Array<Record<string, unknown>> = [];
+        for (const chat of parsed.chats) {
+          let next = chat;
+          if (String(chat.chatId) === input.fromChatId) {
+            next = { ...chat, chatId: input.toChatId, updatedAt: new Date().toISOString() };
+            changed = true;
+          }
+          const id = String(next.chatId ?? "");
+          const existingIndex = migrated.findIndex((c) => String(c.chatId) === id);
+          if (existingIndex >= 0) {
+            if (migrated[existingIndex].status !== "active" && next.status === "active") {
+              migrated[existingIndex] = next;
+            }
+            changed = true;
+            continue;
+          }
+          migrated.push(next);
+        }
+        if (changed) {
+          const tmp = `${setupPath}.tmp`;
+          fs.writeFileSync(
+            tmp,
+            JSON.stringify({ ...parsed, version: parsed.version ?? 1, chats: migrated }, null, 2),
+            { encoding: "utf8", mode: 0o600 },
+          );
+          fs.chmodSync(tmp, 0o600);
+          fs.renameSync(tmp, setupPath);
+          result.updated += 1;
+          result.tables.push("chat-setup.json:chats");
+        }
+      }
+    } catch (err: unknown) {
+      result.errors.push(`chat-setup.json: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return result;

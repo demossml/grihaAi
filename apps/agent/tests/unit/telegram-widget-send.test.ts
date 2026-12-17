@@ -4,6 +4,10 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import telegramWidgetSend from "../../.pi/extensions/telegram-widget-send/index.js";
 import { setTelegramWidgetRawCall } from "../../.pi/extensions/telegram-bot/widget-send-bridge.js";
 import { clearSessionContext, setSessionContext } from "../../.pi/extensions/user-rules/context.js";
+import {
+  getLastTelegramWidgetBlocked,
+  resetTelegramWidgetBlockedForTests,
+} from "../../src/services/telegram/TelegramWidgetService.js";
 
 const originalFlag = process.env.GRIHA_TG_WIDGETS;
 
@@ -37,6 +41,7 @@ const ctx = {
 afterEach(() => {
   setTelegramWidgetRawCall(null);
   clearSessionContext("sess-widget");
+  resetTelegramWidgetBlockedForTests();
   if (originalFlag === undefined) delete process.env.GRIHA_TG_WIDGETS;
   else process.env.GRIHA_TG_WIDGETS = originalFlag;
 });
@@ -87,6 +92,32 @@ describe("send_widget tool", () => {
 
     assert.equal(calls, 0);
     assert.match(res.content[0].text ?? "", /только в личке/);
+  });
+
+  it("Telegram INPUT_MEDIA_WIDGET_NOT_ALLOWED → один вызов, без ретрая, направляет в send_mini_app", async () => {
+    process.env.GRIHA_TG_WIDGETS = "1";
+    process.env.GRIHA_MINI_APP_URL = "https://mini.67coffee.ru";
+    setSessionContext("sess-widget", { chatId: "5700958253", userId: "5700958253" });
+    let calls = 0;
+    setTelegramWidgetRawCall(() => async () => {
+      calls++;
+      throw new Error("Bad Request: INPUT_MEDIA_WIDGET_NOT_ALLOWED");
+    });
+
+    const res = await loadTool().execute(
+      "tc1",
+      { html: "<!doctype html><html><body>blocked</body></html>" },
+      null,
+      null,
+      ctx,
+    );
+
+    assert.equal(calls, 1, "никаких повторов sendWidget");
+    assert.match(res.content[0].text ?? "", /INPUT_MEDIA_WIDGET_NOT_ALLOWED/);
+    assert.match(res.content[0].text ?? "", /send_mini_app/);
+    assert.match(res.content[0].text ?? "", /https:\/\/mini\.67coffee\.ru/);
+    assert.equal(getLastTelegramWidgetBlocked()?.code, "INPUT_MEDIA_WIDGET_NOT_ALLOWED");
+    delete process.env.GRIHA_MINI_APP_URL;
   });
 
   it("при выключенном флаге не отправляет", async () => {

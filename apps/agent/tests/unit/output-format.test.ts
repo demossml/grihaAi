@@ -64,7 +64,7 @@ test("запрос веб-страницы/виджета блокирует PDF
   assert.equal(guard.allowed, false);
   assert.equal(guard.reason, "widget_requested");
   assert.equal(checkFileDelivery("s-widget", "xlsx").allowed, false);
-  assert.match(formatGuardMessage(guard.reason, "PDF"), /send_widget/);
+  assert.match(formatGuardMessage(guard.reason, "PDF"), /send_mini_app/);
   assert.match(formatGuardUserNote("s-widget") ?? "", /веб-страницу/);
   clearRequestedFormat("s-widget");
 });

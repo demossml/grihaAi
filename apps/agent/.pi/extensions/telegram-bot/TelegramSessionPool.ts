@@ -40,6 +40,7 @@ import connector from "../connector/index.js";
 import coffeeTimesheet from "../coffee-timesheet/index.js";
 import telegramFileSend from "../telegram-file-send/index.js";
 import telegramWidgetSend from "../telegram-widget-send/index.js";
+import telegramMiniAppTool from "../telegram-mini-app/index.js";
 import excelExport from "../excel-export/index.js";
 import documents from "../documents/index.js";
 import cleaning from "../cleaning/index.js";
@@ -132,6 +133,7 @@ const SUB_SESSION_EXTENSIONS: ExtensionFactory[] = [
   coffeeTimesheet,
   telegramFileSend,
   telegramWidgetSend,
+  telegramMiniAppTool,
   excelExport,
   documents,
   cleaning,
