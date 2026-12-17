@@ -50,6 +50,10 @@ function formatRequest(r: ApprovalRequestRecord): string {
  * текстовыми командами /approve//deny, и Telegram inline-кнопками
  * (callback_query "approve:<id>"/"deny:<id>") — бизнес-логика не дублируется.
  */
+export function listPendingApprovalRequests(userId: string): ApprovalRequestRecord[] {
+  return getService().listPending(userId);
+}
+
 export function applyApprovalDecision(
   action: "approve" | "deny",
   id: string,

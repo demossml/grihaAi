@@ -40,7 +40,10 @@ import { TelegramProgressReporter } from "./telegram-progress.js";
 import { TelegramStreamingService } from "../../../src/services/telegram/TelegramStreamingService.js";
 import { TelegramApiExt } from "../../../src/services/telegram/TelegramApiExt.js";
 import { toRichPayload, type TelegramRichMessage } from "../../../src/services/telegram/TelegramRichRenderer.js";
-import { isTelegramNativeUxEnabled } from "../../../src/services/telegram/flags.js";
+import {
+  isTelegramEphemeralV2Enabled,
+  isTelegramNativeUxEnabled,
+} from "../../../src/services/telegram/flags.js";
 import { emit } from "@griha/observability";
 import type {
   CommandAccessDecision,
@@ -50,8 +53,10 @@ import type { TelegramCommand } from "@griha/shared-types";
 
 /** Minimal callback-query context surface (grammy `callback_query:data`). */
 export interface TelegramCallbackQueryContext {
+  id?: string;
   from?: { id?: number };
   data?: string;
+  inlineMessageId?: string;
   message?: { chat?: { id?: number }; message_id?: number; text?: string };
   answerCallbackQuery(text?: string, extra?: { showAlert?: boolean }): Promise<unknown>;
   editMessageText(text: string, extra?: { removeKeyboard?: boolean }): Promise<unknown>;
@@ -105,6 +110,35 @@ export interface TelegramCommunityEvent {
   userId?: string;
 }
 
+export interface TelegramWidgetQueryEvent {
+  id: string;
+  userId: string;
+  chatId?: string;
+  chatType?: string;
+  messageId?: string;
+  widgetId?: string;
+  data: string;
+  shared: boolean;
+}
+
+export interface TelegramStoppedGenerationEvent {
+  chatId: number;
+  threadId?: string;
+  draftId: number;
+}
+
+export interface TelegramPollAnswerEvent {
+  pollId: string;
+  userId: string;
+  optionIds: number[];
+}
+
+export interface TelegramManagedBotEvent {
+  userId: string;
+  botId?: string;
+  botUsername?: string;
+}
+
 /** M4 (thread_id): extra для sendMessage — messageThreadId только когда задан (1:1 иначе). */
 export function sendNotifyExtra(messageThreadId?: number): { messageThreadId?: number } {
   return messageThreadId !== undefined ? { messageThreadId } : {};
@@ -125,7 +159,12 @@ export interface TelegramBotLike {
       | "business_message"
       | "guest_message"
       | "community_chat_added"
-      | "community_chat_removed",
+      | "community_chat_removed"
+      | "widget_query"
+      | "shared_widget_query"
+      | "stopped_message_generation"
+      | "poll_answer"
+      | "managed_bot",
     handler: ((ctx: unknown) => unknown) | ((ctx: TelegramCallbackQueryContext) => unknown),
   ): void;
   start(): Promise<unknown>;
@@ -182,8 +221,8 @@ export interface TelegramBotLike {
       userId: number,
       permissions: Record<string, unknown>,
     ): Promise<unknown>;
-    /** Stage 8 guest replies. */
-    answerGuestQuery?(queryId: string, text: string): Promise<unknown>;
+    /** Stage 8 guest replies (Bot API 10.x takes an InlineQueryResult). */
+    answerGuestQuery?(queryId: string, result: Record<string, unknown>): Promise<unknown>;
   };
 }
 
@@ -211,6 +250,12 @@ export const TELEGRAM_DM_ONLY_COMMANDS: Record<string, true> = {
   setup: true,
   groups: true,
   pair: true,
+  dashboard: true,
+  approvals: true,
+  receipts: true,
+  settings: true,
+  invite: true,
+  managed: true,
 };
 
 export function telegramCommandsForGroup(
@@ -466,6 +511,20 @@ export interface TelegramBotControllerOptions {
   onGuestMessage?: (event: TelegramGuestMessageEvent) => void | Promise<void>;
   /** Stage 8: Community chat added/removed. */
   onCommunityChange?: (event: TelegramCommunityEvent) => void | Promise<void>;
+  /** Stage 10: Widget queries from sendWidget messages. */
+  onWidgetQuery?: (event: TelegramWidgetQueryEvent) => void | Promise<void>;
+  /** Stage 10: User pressed Stop on a streamed draft. */
+  onStoppedGeneration?: (event: TelegramStoppedGenerationEvent) => void | Promise<void>;
+  /** Stage 10: Poll answer / vote update. */
+  onPollAnswer?: (event: TelegramPollAnswerEvent) => void | Promise<void>;
+  /** Stage 10: Managed bot created/token changed. */
+  onManagedBot?: (event: TelegramManagedBotEvent) => void | Promise<void>;
+  /** Stage 10: native commands (/dashboard, /settings, /invite, /poll, /managed). */
+  nativeCommandHandler?: (
+    command: string,
+    args: string,
+    ctx: { chatId: string; userId: string; chatType: string; threadId?: string },
+  ) => Promise<string | null>;
   /** Stage 7: moderation evaluation hook (dry-run decisions by default). */
   moderationCheck?: (input: {
     chatId: string;
@@ -580,18 +639,37 @@ export class TelegramBotController {
   /** Stage 3 native drafts with automatic fallback to progressReporter. */
   private readonly streaming = new TelegramStreamingService({
     native: {
-      sendDraft: async (chatId, draftId, text, threadId) => {
+      sendDraft: async (chatId, draftId, text, threadId, opts) => {
         const raw = this.bot?.api.raw;
         if (!raw) throw new Error("raw Telegram API unavailable");
         const ext = new TelegramApiExt(raw);
         await ext.sendMessageDraft(chatId, draftId, text, {
           ...(threadId !== undefined ? { messageThreadId: Number(threadId) } : {}),
+          ...(opts?.canStop !== undefined ? { canStop: opts.canStop } : {}),
+          ...(opts?.keepOnStop !== undefined ? { keepOnStop: opts.keepOnStop } : {}),
+        });
+      },
+      sendRichDraft: async (chatId, draftId, rich, threadId, opts) => {
+        const raw = this.bot?.api.raw;
+        if (!raw) throw new Error("raw Telegram API unavailable");
+        const ext = new TelegramApiExt(raw);
+        await ext.sendRichMessageDraft(chatId, draftId, rich, {
+          ...(threadId !== undefined ? { messageThreadId: Number(threadId) } : {}),
+          ...(opts?.canStop !== undefined ? { canStop: opts.canStop } : {}),
+          ...(opts?.keepOnStop !== undefined ? { keepOnStop: opts.keepOnStop } : {}),
         });
       },
     },
     fallback: {
       update: (chatId, threadId, text) => this.progressReporter.update(chatId, threadId, text),
       finish: (chatId, threadId) => this.progressReporter.finish(chatId, threadId),
+      sendPartial: async (chatId, threadId, text) => {
+        if (!this.bot) return;
+        await this.bot.api.sendMessage(chatId, formatTelegramHtml(text), {
+          parseMode: "HTML",
+          ...(threadId !== undefined ? { messageThreadId: Number(threadId) } : {}),
+        });
+      },
     },
     throttleMs: 400,
   });
@@ -716,7 +794,7 @@ export class TelegramBotController {
           progressHandler: ({ chatId, threadId, text }) => {
             if (this.options?.streamingProgress === false) return;
             if (isTelegramNativeUxEnabled()) {
-              void this.streaming.update(chatId, threadId, text);
+              void this.streaming.update(chatId, threadId, text, chatId > 0 ? "private" : "group");
               return;
             }
             void this.progressReporter.update(chatId, threadId, text);
@@ -758,6 +836,7 @@ export class TelegramBotController {
           diagnoseHandler: this.options?.diagnoseHandler,
           pairHandler: this.options?.pairHandler,
           visibilityHandler: this.options?.visibilityHandler,
+          nativeCommandHandler: this.options?.nativeCommandHandler,
           updateCommandHandler: this.options?.updateCommandHandler,
           botUsername: this.options?.botUsername,
           archiveHandler: this.options?.archiveHandler,
@@ -882,6 +961,41 @@ export class TelegramBotController {
         if (event) void Promise.resolve(this.options?.onCommunityChange?.(event)).catch(() => undefined);
       });
 
+      // Stage 10: Bot API 10.x widgets / stop / polls / managed bots.
+      bot.on("widget_query", (ctx: unknown) => {
+        const event = this.toWidgetQueryEvent(ctx, false);
+        if (event) void Promise.resolve(this.options?.onWidgetQuery?.(event)).catch(() => undefined);
+      });
+      bot.on("shared_widget_query", (ctx: unknown) => {
+        const event = this.toWidgetQueryEvent(ctx, true);
+        if (event) void Promise.resolve(this.options?.onWidgetQuery?.(event)).catch(() => undefined);
+      });
+      bot.on("stopped_message_generation", (ctx: unknown) => {
+        const event = this.toStoppedGenerationEvent(ctx);
+        if (!event) return;
+        void (async () => {
+          const handled = await this.streaming
+            .handleStoppedGeneration({
+              chatId: event.chatId,
+              ...(event.threadId !== undefined ? { threadId: event.threadId } : {}),
+              draftId: event.draftId,
+            })
+            .catch(() => false);
+          await this.options?.onStoppedGeneration?.(event);
+          if (!handled && this.options?.onStoppedGeneration === undefined) {
+            console.warn("[telegram-bot] stopped_message_generation for unknown draft");
+          }
+        })();
+      });
+      bot.on("poll_answer", (ctx: unknown) => {
+        const event = this.toPollAnswerEvent(ctx);
+        if (event) void Promise.resolve(this.options?.onPollAnswer?.(event)).catch(() => undefined);
+      });
+      bot.on("managed_bot", (ctx: unknown) => {
+        const event = this.toManagedBotEvent(ctx);
+        if (event) void Promise.resolve(this.options?.onManagedBot?.(event)).catch(() => undefined);
+      });
+
       // Рекламируем реально существующие команды (меню в поле ввода Telegram).
       // Fire-and-forget: не задерживаем bot.start() (контракт start() синхронный).
       // При нестабильной сети/прокси setMyCommands может упасть на старте —
@@ -964,6 +1078,19 @@ export class TelegramBotController {
       String(userId),
     );
     await ctx.answerCallbackQuery(message).catch(() => undefined);
+    if (
+      ctx.id &&
+      isTelegramEphemeralV2Enabled() &&
+      ctx.message?.chat?.id !== undefined &&
+      this.bot?.api.raw
+    ) {
+      await new TelegramApiExt(this.bot.api.raw)
+        .sendEphemeralMessage(ctx.message.chat.id, message, {
+          receiverUserId: userId,
+          callbackQueryId: ctx.id,
+        })
+        .catch(() => undefined);
+    }
     const original = ctx.message?.text?.trim() ?? "";
     await ctx
       .editMessageText(original ? `${original}\n\n${message}` : message, { removeKeyboard: true })
@@ -1044,18 +1171,14 @@ export class TelegramBotController {
   ): Promise<void> {
     // Group approval/private cards: never leak to other members. Try the real
     // ephemeral API; if unavailable, send the same content in DM to the user.
-    if (extra?.ephemeralReceiverUserId !== undefined) {
-      const ok = await this.sendEphemeralReply(
-        bot,
-        chatId,
-        Number(extra.ephemeralReceiverUserId),
-        text,
-        filePath,
-        extra,
-      );
+    if (
+      extra?.ephemeralReceiverUserId !== undefined ||
+      extra?.ephemeralCallbackQueryId !== undefined
+    ) {
+      const ok = await this.sendEphemeralReply(bot, chatId, text, filePath, extra);
       await this.streaming.finish(chatId, extra.threadId);
       await this.progressReporter.finish(chatId, extra.threadId);
-      if (!ok) console.error(`[telegram-bot] ephemeral reply to ${extra.ephemeralReceiverUserId} failed`);
+      if (!ok) console.error("[telegram-bot] ephemeral reply failed");
       return;
     }
     if (extra?.rich) {
@@ -1173,27 +1296,45 @@ export class TelegramBotController {
   private async sendEphemeralReply(
     bot: TelegramBotLike,
     chatId: number,
-    receiverUserId: number,
     text: string,
     filePath?: string,
     extra?: TelegramSendExtra,
   ): Promise<boolean> {
     const chunks = splitTelegramText(text);
+    const receiverUserId = extra?.ephemeralReceiverUserId;
     if (bot.api.raw) {
       try {
         const ext = new TelegramApiExt(bot.api.raw);
         for (let i = 0; i < chunks.length; i++) {
           const isLast = i === chunks.length - 1;
-          await ext.sendEphemeralMessage(chatId, receiverUserId, formatTelegramHtml(chunks[i]), {
+          await ext.sendEphemeralMessage(chatId, formatTelegramHtml(chunks[i]), {
+            ...(receiverUserId !== undefined ? { receiverUserId: Number(receiverUserId) } : {}),
+            ...(extra?.ephemeralCallbackQueryId
+              ? { callbackQueryId: extra.ephemeralCallbackQueryId }
+              : {}),
+            ...(extra?.replaceCallbackQueryMessage !== undefined
+              ? { replaceCallbackQueryMessage: extra.replaceCallbackQueryMessage }
+              : {}),
             ...(extra?.threadId !== undefined ? { messageThreadId: Number(extra.threadId) } : {}),
             parseMode: "HTML",
-            ...(isLast && extra?.inlineButtons ? { inlineButtons: extra.inlineButtons } : {}),
+            ...(isLast && extra?.inlineButtons
+              ? {
+                  replyMarkup: {
+                    inline_keyboard: extra.inlineButtons.map((row) =>
+                      row.map((button) => ({
+                        text: button.text,
+                        callback_data: button.callbackData,
+                      })),
+                    ),
+                  },
+                }
+              : {}),
           });
         }
-        if (filePath) {
+        if (filePath && receiverUserId !== undefined) {
           await this.sendWithRetry(
             () =>
-              bot.api.sendDocument(receiverUserId, filePath, {
+              bot.api.sendDocument(Number(receiverUserId), filePath, {
                 caption: extra?.documentCaption,
               }),
             "ephemeral:dm-document",
@@ -1204,12 +1345,13 @@ export class TelegramBotController {
         // fall through to DM fallback
       }
     }
+    if (receiverUserId === undefined) return false;
     let ok = true;
     for (let i = 0; i < chunks.length; i++) {
       const isLast = i === chunks.length - 1;
       const chunkOk = await this.sendWithRetry(
         () =>
-          bot.api.sendMessage(receiverUserId, formatTelegramHtml(chunks[i]), {
+          bot.api.sendMessage(Number(receiverUserId), formatTelegramHtml(chunks[i]), {
             parseMode: "HTML",
             inlineButtons: isLast ? extra?.inlineButtons : undefined,
           }),
@@ -1219,7 +1361,7 @@ export class TelegramBotController {
     }
     if (filePath) {
       const docOk = await this.sendWithRetry(
-        () => bot.api.sendDocument(receiverUserId, filePath, { caption: extra?.documentCaption }),
+        () => bot.api.sendDocument(Number(receiverUserId), filePath, { caption: extra?.documentCaption }),
         "ephemeral:dm-document",
       );
       ok = ok && docOk;
@@ -1616,7 +1758,7 @@ export class TelegramBotController {
     const from = raw.from as { id?: number } | undefined;
     const chatId = chat?.id ?? raw.chat_id;
     const userId = from?.id ?? raw.user_id;
-    const queryId = raw.query_id ?? raw.queryId;
+    const queryId = raw.guest_query_id ?? raw.query_id ?? raw.queryId;
     if (chatId === undefined || userId === undefined || typeof queryId !== "string") return null;
     return {
       queryId,
@@ -1624,9 +1766,103 @@ export class TelegramBotController {
       userId: String(userId),
       ...(typeof raw.text === "string" ? { text: raw.text } : {}),
       reply: (text) => {
-        if (bot.api.answerGuestQuery) return bot.api.answerGuestQuery(queryId, text);
-        return Promise.reject(new Error("answerGuestQuery unavailable"));
+        const result = {
+          type: "article",
+          id: `guest-${queryId}`,
+          title: "Ответ Гриши",
+          input_message_content: { message_text: text },
+        };
+        if (bot.api.answerGuestQuery) return bot.api.answerGuestQuery(queryId, result);
+        const rawCall = bot.api.raw;
+        if (!rawCall) return Promise.reject(new Error("answerGuestQuery unavailable"));
+        return new TelegramApiExt(rawCall).answerGuestQuery(queryId, result);
       },
+    };
+  }
+
+  private toWidgetQueryEvent(
+    ctx: unknown,
+    shared: boolean,
+  ): TelegramWidgetQueryEvent | null {
+    if (!ctx || typeof ctx !== "object") return null;
+    const c = ctx as Record<string, unknown> & { update?: Record<string, unknown> };
+    const key = shared ? "shared_widget_query" : "widget_query";
+    const raw = (c[key] ?? c.update?.[key]) as Record<string, unknown> | undefined;
+    if (!raw) return null;
+    const from = raw.from as { id?: number } | undefined;
+    const chat = raw.chat as { id?: number; type?: string } | undefined;
+    const userId = from?.id ?? raw.user_id;
+    const id = raw.id;
+    const data = raw.data;
+    if (userId === undefined || typeof id !== "string" || typeof data !== "string") return null;
+    return {
+      id,
+      userId: String(userId),
+      ...(chat?.id !== undefined ? { chatId: String(chat.id) } : {}),
+      ...(chat?.type ? { chatType: chat.type } : {}),
+      ...(raw.message_id !== undefined ? { messageId: String(raw.message_id) } : {}),
+      ...(typeof raw.widget_id === "string" ? { widgetId: raw.widget_id } : {}),
+      data,
+      shared,
+    };
+  }
+
+  private toStoppedGenerationEvent(ctx: unknown): TelegramStoppedGenerationEvent | null {
+    if (!ctx || typeof ctx !== "object") return null;
+    const c = ctx as Record<string, unknown> & { update?: Record<string, unknown> };
+    const raw = (c.stoppedMessageGeneration ??
+      c.stopped_message_generation ??
+      c.update?.stopped_message_generation) as Record<string, unknown> | undefined;
+    if (!raw) return null;
+    const chat = raw.chat as { id?: number } | undefined;
+    const chatId = chat?.id ?? raw.chat_id;
+    const draftId = raw.draft_id;
+    if (chatId === undefined || typeof draftId !== "number") return null;
+    return {
+      chatId: Number(chatId),
+      ...(raw.message_thread_id !== undefined
+        ? { threadId: String(raw.message_thread_id) }
+        : {}),
+      draftId,
+    };
+  }
+
+  private toPollAnswerEvent(ctx: unknown): TelegramPollAnswerEvent | null {
+    if (!ctx || typeof ctx !== "object") return null;
+    const c = ctx as Record<string, unknown> & { update?: Record<string, unknown> };
+    const raw = (c.pollAnswer ?? c.poll_answer ?? c.update?.poll_answer) as
+      | Record<string, unknown>
+      | undefined;
+    if (!raw) return null;
+    const from = raw.user as { id?: number } | undefined;
+    const pollId = raw.poll_id;
+    const userId = from?.id ?? raw.user_id;
+    const optionIds = raw.option_ids;
+    if (typeof pollId !== "string" || userId === undefined || !Array.isArray(optionIds)) {
+      return null;
+    }
+    return {
+      pollId,
+      userId: String(userId),
+      optionIds: optionIds.filter((id): id is number => typeof id === "number"),
+    };
+  }
+
+  private toManagedBotEvent(ctx: unknown): TelegramManagedBotEvent | null {
+    if (!ctx || typeof ctx !== "object") return null;
+    const c = ctx as Record<string, unknown> & { update?: Record<string, unknown> };
+    const raw = (c.managedBot ?? c.managed_bot ?? c.update?.managed_bot) as
+      | Record<string, unknown>
+      | undefined;
+    if (!raw) return null;
+    const user = raw.user as { id?: number } | undefined;
+    const bot = raw.bot as { id?: number; username?: string } | undefined;
+    const userId = user?.id ?? raw.user_id;
+    if (userId === undefined) return null;
+    return {
+      userId: String(userId),
+      ...(bot?.id !== undefined ? { botId: String(bot.id) } : {}),
+      ...(bot?.username ? { botUsername: bot.username } : {}),
     };
   }
 

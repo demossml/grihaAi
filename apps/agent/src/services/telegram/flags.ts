@@ -54,3 +54,58 @@ export function isTelegramCommunitiesEnabled(env: NodeJS.ProcessEnv = process.en
 export function isTelegramManagedBotsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.GRIHA_TELEGRAM_MANAGED_BOTS === "1";
 }
+
+/** HTML widgets (Bot API 10.4); default OFF. */
+export function isTelegramWidgetsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.GRIHA_TG_WIDGETS === "1";
+}
+
+/** Rich messages v2 (rich HTML/blocks/buttons); default OFF. */
+export function isTelegramRichV2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.GRIHA_TG_RICH_V2 === "1";
+}
+
+/** Native draft stop generation; default OFF. */
+export function isTelegramStreamStopEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.GRIHA_TG_STREAM_STOP === "1";
+}
+
+/** Ephemeral 10.3+ parameters/callback replies; default OFF. */
+export function isTelegramEphemeralV2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.GRIHA_TG_EPHEMERAL_V2 === "1";
+}
+
+/** Owner-only setMySettings / topics / invite commands; default OFF. */
+export function isTelegramSettingsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.GRIHA_TG_SETTINGS === "1";
+}
+
+/** Polls 2.0; default OFF. */
+export function isTelegramPollsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.GRIHA_TG_POLLS === "1";
+}
+
+/** Live Business Mode replies; default OFF. */
+export function isTelegramBusinessLiveEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.GRIHA_TG_BUSINESS_LIVE === "1";
+}
+
+/** Live Guest Mode agent replies; default OFF. */
+export function isTelegramGuestLiveEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.GRIHA_TG_GUEST_LIVE === "1";
+}
+
+/** Community-scoped memory/digest; default OFF. */
+export function isTelegramCommunitiesLiveEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.GRIHA_TG_COMMUNITIES_LIVE === "1";
+}
+
+/** Managed bot runtime pool; default OFF. */
+export function isTelegramManagedLiveEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.GRIHA_TG_MANAGED_LIVE === "1";
+}
+
+/** Native extras (reactions cleanup, live photo); default OFF. */
+export function isTelegramExtraNativeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.GRIHA_TG_EXTRA_NATIVE === "1";
+}

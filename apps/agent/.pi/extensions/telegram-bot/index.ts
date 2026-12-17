@@ -48,7 +48,7 @@ import { recordChatPolicyFromRules, rulesToChatPolicy } from "../user-rules/chat
 import { buildExtractionPrompt } from "../chat-setup/policy-extraction.js";
 import { createHttpLearningLlm } from "../../../src/utils/learning/http-learning.js";
 import { telegramRulesHandler } from "../user-rules/index.js";
-import { applyApprovalDecision } from "../approval-gate/index.js";
+import { applyApprovalDecision, listPendingApprovalRequests } from "../approval-gate/index.js";
 import { getUsersService, resolveOwnerId } from "../../../src/services/UsersService.js";
 import { SystemUpdateService } from "../../../src/services/update/SystemUpdateService.js";
 import { defaultUpdateSnapshot } from "../../../src/services/update/snapshot.js";
@@ -92,18 +92,44 @@ import { migrateChatIdInLegacyStores } from "../../../src/services/telegram/migr
 import {
   isGroupMemoryV2Enabled,
   isGroupSharedSessionEnabled,
+  isTelegramBusinessLiveEnabled,
   isTelegramBusinessModeEnabled,
   isTelegramCommunitiesEnabled,
+  isTelegramCommunitiesLiveEnabled,
+  isTelegramEphemeralV2Enabled,
+  isTelegramExtraNativeEnabled,
+  isTelegramGuestLiveEnabled,
   isTelegramGuestModeEnabled,
+  isTelegramManagedBotsEnabled,
+  isTelegramManagedLiveEnabled,
   isTelegramModerationEnabled,
+  isTelegramPollsEnabled,
+  isTelegramRichV2Enabled,
+  isTelegramSettingsEnabled,
+  isTelegramStreamStopEnabled,
   isTelegramV2Enabled,
+  isTelegramWidgetsEnabled,
 } from "../../../src/services/telegram/flags.js";
 import { getModerationService } from "../../../src/services/moderation/ModerationService.js";
 import {
   getBusinessModeService,
   getCommunitiesService,
   getGuestModeService,
+  getManagedBotService,
 } from "../../../src/services/telegram/TelegramModesService.js";
+import { TelegramApiExt, type TelegramRawCall } from "../../../src/services/telegram/TelegramApiExt.js";
+import { TelegramWidgetService, type TelegramWidgetState } from "../../../src/services/telegram/TelegramWidgetService.js";
+import {
+  TelegramSettingsService,
+  runTelegramSettingsCommand,
+} from "../../../src/services/telegram/TelegramSettingsService.js";
+import { TelegramPollService } from "../../../src/services/telegram/TelegramPollService.js";
+import {
+  BusinessResponder,
+  GuestResponder,
+  ManagedBotPool,
+  buildCommunityDigest,
+} from "../../../src/services/telegram/TelegramModesRuntime.js";
 import { authorizeCommand } from "../../../src/services/telegram/CommandRouter.js";
 import { TelegramSessionRouter } from "../../../src/services/telegram/SessionRouter.js";
 import {
@@ -221,6 +247,11 @@ const realBotFactory: TelegramBotFactory = (token) => {
           "guest_message",
           "community_chat_added",
           "community_chat_removed",
+          "widget_query",
+          "shared_widget_query",
+          "stopped_message_generation",
+          "poll_answer",
+          "managed_bot",
         ] as never,
       });
     },
@@ -298,12 +329,12 @@ const realBotFactory: TelegramBotFactory = (token) => {
         if (!api.restrictChatMember) throw new Error("restrictChatMember unavailable");
         return api.restrictChatMember(chatId, userId, permissions);
       },
-      answerGuestQuery: async (queryId, text) => {
+      answerGuestQuery: async (queryId, result) => {
         const api = bot.api as unknown as {
-          answerGuestQuery?: (q: string, t: string) => Promise<unknown>;
+          answerGuestQuery?: (q: string, r: Record<string, unknown>) => Promise<unknown>;
         };
         if (!api.answerGuestQuery) throw new Error("answerGuestQuery unavailable");
-        return api.answerGuestQuery(queryId, text);
+        return api.answerGuestQuery(queryId, result);
       },
     },
   };
@@ -313,6 +344,184 @@ let controller: TelegramBotController | null = null;
 let pool: TelegramSessionPool | null = null;
 /** Last grammY bot created by the factory (replaced on reconnect). */
 let activeBot: Bot | null = null;
+let activeRawCall: TelegramRawCall | undefined;
+let widgetService: TelegramWidgetService | null = null;
+let settingsService: TelegramSettingsService | null = null;
+let pollService: TelegramPollService | null = null;
+let managedPool: ManagedBotPool | null = null;
+
+function getActiveRawCall(): TelegramRawCall | undefined {
+  if (activeRawCall) return activeRawCall;
+  const raw = (activeBot?.api as unknown as { raw?: TelegramRawCall } | undefined)?.raw;
+  return raw;
+}
+
+async function buildFinanceState(
+  chatId: string,
+  current?: TelegramWidgetState,
+): Promise<TelegramWidgetState> {
+  const result = await getDocumentsRepository().query({ chatId, limit: 50 });
+  const totals = result.totalsByCurrency ?? {};
+  const currency = result.currency ?? (Object.keys(totals)[0] ?? "RUB");
+  const total = result.totalSum || totals[currency] || 0;
+  const byCategory = new Map<string, number>();
+  for (const doc of result.documents) {
+    const key = doc.supplier || "Без поставщика";
+    byCategory.set(key, (byCategory.get(key) ?? 0) + (doc.total ?? 0));
+  }
+  const categories = [...byCategory.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([name, amount]) => ({ name, amount }));
+  const rev = (current?.kind === "finance" ? current.rev : 0) + 1;
+  return { v: 1, kind: "finance", rev, total, currency, categories };
+}
+
+function buildApprovalState(userId: string): TelegramWidgetState {
+  const pending = listPendingApprovalRequests(userId).slice(0, 5);
+  return {
+    v: 1,
+    kind: "approval",
+    rev: 1,
+    items: pending.map((item) => ({
+      id: item.id,
+      title: `${item.action}${item.target ? `: ${item.target}` : ""}`.slice(0, 80),
+      status: item.status === "pending" ? "pending" : "approved",
+    })),
+  };
+}
+
+async function buildReceiptState(chatId: string): Promise<TelegramWidgetState> {
+  const result = await getDocumentsRepository().query({ chatId, limit: 20 });
+  const items = result.documents
+    .filter((doc) => doc.needsReview)
+    .slice(0, 5)
+    .map((doc) => ({
+      id: doc.id,
+      merchant: (doc.supplier || doc.fileName || "Документ").slice(0, 48),
+      amount: doc.total ?? 0,
+      currency: doc.currency ?? "RUB",
+      status: "needs_review" as const,
+    }));
+  return { v: 1, kind: "receipt", rev: 1, items };
+}
+
+function buildGroupStatusState(): TelegramWidgetState {
+  let groups: Array<{ title: string; messages?: number }> = [];
+  try {
+    const registry = isTelegramV2Enabled() ? getChatRegistryService() : undefined;
+    groups = (registry?.list() ?? [])
+      .filter((record) => record.chatType !== "private")
+      .slice(0, 5)
+      .map((record) => ({
+        title: record.chatTitle ?? record.chatId,
+        messages: 0,
+      }));
+  } catch {
+    groups = [];
+  }
+  return { v: 1, kind: "group_status", rev: 1, groups, queue: 0, handoffs: 0 };
+}
+
+function getWidgetService(): TelegramWidgetService {
+  if (!widgetService) {
+    widgetService = new TelegramWidgetService({
+      getRawCall: getActiveRawCall,
+      isAllowed: (userId) => getUsersService().isAllowed(userId, "private") || isOwnerUserId(userId),
+      onAction: async (input) => {
+        if (input.kind === "approval" && (input.action === "approve" || input.action === "deny")) {
+          if (!input.arg) return { result: { ok: false, error: "missing_id" } };
+          const decision = applyApprovalDecision(
+            input.action,
+            input.arg,
+            input.userId,
+          );
+          const items = input.state.kind === "approval" ? input.state.items : [];
+          const next: TelegramWidgetState = {
+            v: 1,
+            kind: "approval",
+            rev: input.state.rev + 1,
+            items: items.map((item) =>
+              item.id === input.arg
+                ? {
+                    ...item,
+                    status: input.action === "approve" ? "approved" : "denied",
+                  }
+                : item,
+            ),
+          };
+          return { state: next, result: { ok: decision.ok, message: decision.message } };
+        }
+        if (input.kind === "receipt" && (input.action === "confirm" || input.action === "skip")) {
+          const items = input.state.kind === "receipt" ? input.state.items : [];
+          const next: TelegramWidgetState = {
+            v: 1,
+            kind: "receipt",
+            rev: input.state.rev + 1,
+            items: items.map((item) =>
+              item.id === input.arg
+                ? { ...item, status: input.action === "confirm" ? "confirmed" : "skipped" }
+                : item,
+            ),
+          };
+          return { state: next, result: { ok: true } };
+        }
+        if (input.kind === "finance") {
+          return {
+            state: await buildFinanceState(input.chatId ?? "private", input.state),
+            result: { ok: true },
+          };
+        }
+        if (input.kind === "group_status") {
+          return { state: buildGroupStatusState(), result: { ok: true } };
+        }
+        return { result: { ok: true } };
+      },
+    });
+  }
+  return widgetService;
+}
+
+function getSettingsService(): TelegramSettingsService {
+  if (!settingsService) settingsService = new TelegramSettingsService(getActiveRawCall);
+  return settingsService;
+}
+
+function getPollService(): TelegramPollService {
+  if (!pollService) pollService = new TelegramPollService(getActiveRawCall);
+  return pollService;
+}
+
+function getManagedPool(): ManagedBotPool {
+  if (!managedPool) {
+    managedPool = new ManagedBotPool({
+      managed: getManagedBotService(),
+      createController: (tenantId, token) => {
+        const tenantAgent: GrishaAgent = async (input) =>
+          grishaAgent()({
+            ...input,
+            sessionKey: `managed:${tenantId}:${input.sessionKey}`,
+          });
+        const controller = new TelegramBotController(
+          tenantAgent,
+          loadConfig()?.telegram?.allowedUserIds ?? [],
+          realBotFactory,
+          { streamingProgress: true },
+        );
+        controller.start(token);
+        return {
+          start: async () => undefined,
+          stop: async () => {
+            await controller.stop();
+          },
+          isRunning: () => controller.isRunning(),
+        };
+      },
+      logger: (message) => console.warn(message),
+    });
+  }
+  return managedPool;
+}
 
 /**
  * PROMPT 6: idempotency gate входящих updates.
@@ -618,14 +827,141 @@ function getController(): TelegramBotController {
           if (!rec) return `Чат ${ctx.chatId} ещё не обнаружен.`;
           return `Видимость чата ${ctx.chatId}: ${mode}.`;
         } : undefined,
-        commands: registry
-          ? [
-              ...DEFAULT_TELEGRAM_COMMANDS,
-              { command: "diagnose", description: "Диагностика прав бота в группе" },
-              { command: "visibility", description: "Режим видимости группы" },
-              { command: "pair", description: "Привязать чат по одноразовому коду" },
-            ]
-          : undefined,
+        nativeCommandHandler: async (command, args, ctx) => {
+          if (command === "dashboard") {
+            if (!isTelegramWidgetsEnabled()) return null;
+            if (ctx.chatType !== "private") {
+              return "Виджеты в production работают только в личке с ботом.";
+            }
+              const state = await buildFinanceState(ctx.chatId);
+            try {
+              await getWidgetService().sendWidget(Number(ctx.chatId), ctx.userId, state, {
+                ...(ctx.threadId ? { messageThreadId: Number(ctx.threadId) } : {}),
+              });
+              return "";
+            } catch (err: unknown) {
+              return getWidgetService().fallbackText(state);
+            }
+          }
+          if (command === "approvals") {
+            if (!isTelegramWidgetsEnabled()) return null;
+            if (ctx.chatType !== "private") {
+              return "Виджет согласований доступен в личке с ботом.";
+            }
+            const state = buildApprovalState(ctx.userId);
+            try {
+              await getWidgetService().sendWidget(Number(ctx.chatId), ctx.userId, state);
+              return "";
+            } catch {
+              return getWidgetService().fallbackText(state);
+            }
+          }
+          if (command === "receipts") {
+            if (!isTelegramWidgetsEnabled()) return null;
+            if (ctx.chatType !== "private") {
+              return "Виджет сверки чеков доступен в личке с ботом.";
+            }
+            const state = await buildReceiptState(ctx.chatId);
+            try {
+              await getWidgetService().sendWidget(Number(ctx.chatId), ctx.userId, state);
+              return "";
+            } catch {
+              return getWidgetService().fallbackText(state);
+            }
+          }
+          if (command === "settings") {
+            if (!isTelegramSettingsEnabled()) return null;
+            if (ctx.chatType !== "private") return "Настройки бота доступны только в личке.";
+            if (!isOwnerUserId(ctx.userId)) return "Настройки доступны только владельцу.";
+            const result = await runTelegramSettingsCommand(getSettingsService(), args);
+            return result.reply;
+          }
+          if (command === "invite") {
+            if (!isTelegramSettingsEnabled()) return null;
+            if (ctx.chatType !== "private") return "Приглашение доступно только в личке.";
+            if (!isOwnerUserId(ctx.userId)) return "Приглашение доступно только владельцу.";
+            const link = await getSettingsService().inviteLink();
+            return `Ссылка для приглашения пользователей в личку с ботом:\n${link}`;
+          }
+          if (command === "poll") {
+            if (!isTelegramPollsEnabled()) return null;
+            const parts = args.split("|").map((part) => part.trim()).filter(Boolean);
+            const [question, ...options] = parts;
+            if (!question || options.length === 0) {
+              return "Формат: /poll Вопрос | Вариант 1 | Вариант 2";
+            }
+            await getPollService().sendPoll(Number(ctx.chatId), {
+              question: question.slice(0, 300),
+              options: options.slice(0, 12),
+              isAnonymous: false,
+              ...(ctx.threadId ? { messageThreadId: Number(ctx.threadId) } : {}),
+            });
+            return "";
+          }
+          if (command === "community") {
+            if (!isTelegramCommunitiesLiveEnabled()) return null;
+            const digest = buildCommunityDigest(
+              getCommunitiesService(),
+              getGroupMemoryService(),
+              ctx.chatId,
+            );
+            return digest?.text ?? "Этот чат не привязан к сообществу.";
+          }
+          if (command === "managed") {
+            if (!isTelegramManagedBotsEnabled()) return null;
+            if (ctx.chatType !== "private") return "Управление ботами доступно только в личке.";
+            if (!isOwnerUserId(ctx.userId)) return "Управление ботами доступно только владельцу.";
+            const [sub, suggested] = args.trim().split(/\s+/).filter(Boolean);
+            if (sub === "link") {
+              if (!suggested) return "Формат: /managed link <suggested_username>";
+              const info = await getSettingsService().getInfo();
+              const manager = info.username ?? info.activeUsernames[0];
+              if (!manager) return "Не удалось определить username управляющего бота.";
+              return `Ссылка создания managed-бота:\nhttps://t.me/newbot/${manager}/${suggested}`;
+            }
+            const tenants = getManagedBotService().list();
+            if (tenants.length === 0) {
+              return "Managed-боты не зарегистрированы. Создайте через /managed link <username> при включённом /settings managed on.";
+            }
+            return `Managed-боты:\n${tenants
+              .map((t) => `${t.tenantId}: ${t.displayName} (${t.enabled ? "on" : "off"})`)
+              .join("\n")}`;
+          }
+          return null;
+        },
+        commands: (() => {
+          const list = [
+            ...(registry
+              ? [
+                  ...DEFAULT_TELEGRAM_COMMANDS,
+                  { command: "diagnose", description: "Диагностика прав бота в группе" },
+                  { command: "visibility", description: "Режим видимости группы" },
+                  { command: "pair", description: "Привязать чат по одноразовому коду" },
+                ]
+              : DEFAULT_TELEGRAM_COMMANDS),
+          ];
+          if (isTelegramWidgetsEnabled()) {
+            list.push(
+              { command: "dashboard", description: "Финансовый виджет" },
+              { command: "approvals", description: "Виджет согласований" },
+              { command: "receipts", description: "Виджет сверки чеков" },
+            );
+          }
+          if (isTelegramSettingsEnabled()) {
+            list.push(
+              { command: "settings", description: "Настройки Telegram-бота" },
+              { command: "invite", description: "Пригласить пользователей в бота" },
+            );
+          }
+          if (isTelegramPollsEnabled()) list.push({ command: "poll", description: "Создать опрос" });
+          if (isTelegramCommunitiesLiveEnabled()) {
+            list.push({ command: "community", description: "Дайджест сообщества" });
+          }
+          if (isTelegramManagedBotsEnabled()) {
+            list.push({ command: "managed", description: "Managed-боты" });
+          }
+          return list;
+        })(),
         usageHandler: async () => {
           const store = new QuotaStore();
           try {
@@ -683,32 +1019,33 @@ function getController(): TelegramBotController {
         aclCheck: (userId, chatId) => users.isAllowed(userId, chatId),
         // PROMPT 6: claim-and-lease idempotency (TELEGRAM_UPDATE_DEDUP=0 — bypass).
         updateGate: createUpdateDedup(),
-        onBotApi: isTelegramModerationEnabled()
-          ? (api) => {
-              getModerationService().setExecutor({
-                execute: async (decision) => {
-                  if (decision.action === "delete") {
-                    if (!api.deleteMessage) return { ok: false, reason: "delete_unavailable" };
-                    await api.deleteMessage(Number(decision.chatId), Number(decision.messageId));
-                    return { ok: true };
-                  }
-                  if (decision.action === "restrict") {
-                    if (!api.restrictChatMember) return { ok: false, reason: "restrict_unavailable" };
-                    await api.restrictChatMember(
-                      Number(decision.chatId),
-                      Number(decision.userId),
-                      {
-                        permissions: { can_send_messages: false },
-                        until_date: Math.floor(Date.now() / 1000) + 3600,
-                      },
-                    );
-                    return { ok: true };
-                  }
+        onBotApi: (api) => {
+          activeRawCall = api.raw;
+          if (isTelegramModerationEnabled()) {
+            getModerationService().setExecutor({
+              execute: async (decision) => {
+                if (decision.action === "delete") {
+                  if (!api.deleteMessage) return { ok: false, reason: "delete_unavailable" };
+                  await api.deleteMessage(Number(decision.chatId), Number(decision.messageId));
                   return { ok: true };
-                },
-              });
-            }
-          : undefined,
+                }
+                if (decision.action === "restrict") {
+                  if (!api.restrictChatMember) return { ok: false, reason: "restrict_unavailable" };
+                  await api.restrictChatMember(
+                    Number(decision.chatId),
+                    Number(decision.userId),
+                    {
+                      permissions: { can_send_messages: false },
+                      until_date: Math.floor(Date.now() / 1000) + 3600,
+                    },
+                  );
+                  return { ok: true };
+                }
+                return { ok: true };
+              },
+            });
+          }
+        },
         moderationCheck: isTelegramModerationEnabled()
           ? (input) => {
               getModerationService().checkMessage({
@@ -734,12 +1071,59 @@ function getController(): TelegramBotController {
             }
           : undefined,
         onBusinessMessage: isTelegramBusinessModeEnabled()
-          ? (event) => {
+          ? async (event) => {
               getBusinessModeService().observeMessage(event.businessConnectionId);
+              if (!isTelegramBusinessLiveEnabled()) return;
+              const responder = new BusinessResponder({
+                business: getBusinessModeService(),
+                runAgent: async (input) => {
+                  const res = await grishaAgent()({
+                    sessionKey: `business:${input.businessConnectionId}:${input.chatId}`,
+                    userId: Number(input.userId) || 0,
+                    message: input.text ?? "",
+                    platform: "telegram",
+                    chatId: input.chatId,
+                    chatType: "private",
+                  });
+                  return res.text;
+                },
+                send: async (chatId, businessConnectionId, text) => {
+                  const raw = getActiveRawCall();
+                  if (!raw) throw new Error("raw Telegram API unavailable");
+                  await new TelegramApiExt(raw).sendBusinessMessage(
+                    chatId,
+                    businessConnectionId,
+                    text,
+                  );
+                },
+              });
+              await responder.handle(event);
             }
           : undefined,
         onGuestMessage: isTelegramGuestModeEnabled()
           ? async (event) => {
+              if (isTelegramGuestLiveEnabled()) {
+                const responder = new GuestResponder({
+                  guest: getGuestModeService(),
+                  runAgent: async (input) => {
+                    if (!pool) return "Гриша временно недоступен.";
+                    const sessionKey = `guest:${input.userId}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+                    try {
+                      const res = await pool.handleMessage(
+                        sessionKey,
+                        Number(input.userId) || 0,
+                        input.text,
+                        { chatId: input.chatId, chatType: "private" },
+                      );
+                      return res.text;
+                    } finally {
+                      await pool.reset(sessionKey).catch(() => undefined);
+                    }
+                  },
+                });
+                await responder.handle({ ...event, text: event.text ?? "" });
+                return;
+              }
               const result = await getGuestModeService().handleMessage(
                 {
                   userId: event.userId,
@@ -749,6 +1133,52 @@ function getController(): TelegramBotController {
                 async () => "Здравствуйте! Это гостевой режим: сообщение не сохраняется в истории.",
               );
               if (result.allowed && result.reply) await event.reply(result.reply);
+            }
+          : undefined,
+        onWidgetQuery: isTelegramWidgetsEnabled()
+          ? async (event) => {
+              await getWidgetService().handleQuery(event);
+            }
+          : undefined,
+        onStoppedGeneration: isTelegramStreamStopEnabled()
+          ? async (event) => {
+              if (event.chatId <= 0) return;
+              const sessionKey = `tg:${event.chatId}:${event.chatId}${
+                event.threadId ? `:t:${event.threadId}` : ""
+              }`;
+              await pool?.cancel(sessionKey).catch(() => undefined);
+            }
+          : undefined,
+        onPollAnswer: isTelegramPollsEnabled()
+          ? (event) => {
+              getPollService().recordAnswer({
+                pollId: event.pollId,
+                userId: event.userId,
+                optionIds: event.optionIds,
+              });
+            }
+          : undefined,
+        onManagedBot: isTelegramManagedBotsEnabled()
+          ? async (event) => {
+              if (!isTelegramManagedLiveEnabled() || !event.botId) return;
+              const raw = getActiveRawCall();
+              if (!raw) return;
+              try {
+                const token = await new TelegramApiExt(raw).getManagedBotToken(event.botId);
+                if (!token) return;
+                const tenantId = `managed:${event.botId}`;
+                getManagedBotService().register({
+                  tenantId,
+                  token,
+                  displayName: event.botUsername ?? event.botId,
+                });
+                await getManagedPool().reloadTenant(tenantId);
+              } catch (err: unknown) {
+                console.warn(
+                  "[telegram-bot] managed bot registration failed:",
+                  err instanceof Error ? err.message : err,
+                );
+              }
             }
           : undefined,
         onCommunityChange: isTelegramCommunitiesEnabled()
@@ -1191,6 +1621,16 @@ async function startBot(): Promise<boolean> {
     startMediaRetry();
     // P0-3: напоминания групп — fireDue → sendNotify (active-чат).
     startReminderTick();
+    if (isTelegramManagedBotsEnabled() && isTelegramManagedLiveEnabled()) {
+      void getManagedPool()
+        .start()
+        .catch((err: unknown) =>
+          console.warn(
+            "[telegram-bot] managed pool start failed:",
+            err instanceof Error ? err.message : err,
+          ),
+        );
+    }
     return true;
   } catch (err: unknown) {
     console.error("[telegram-bot] startBot error:", err);
@@ -1232,6 +1672,7 @@ function wireExpenseBriefNotify(ctl: TelegramBotController): void {
 
 async function stopBot(): Promise<void> {
   await controller?.stop();
+  if (managedPool) await managedPool.stop().catch(() => undefined);
   setCleaningNotifier(null);
   setCronDeliveryNotifier(null);
   stopMediaRetry();

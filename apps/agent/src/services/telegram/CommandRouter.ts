@@ -29,6 +29,9 @@ const MANAGEMENT_COMMANDS: Record<string, true> = {
   status: true,
   diagnose: true,
   visibility: true,
+  settings: true,
+  invite: true,
+  managed: true,
 };
 
 const ACL_ONLY_COMMANDS: Record<string, true> = {
@@ -37,6 +40,8 @@ const ACL_ONLY_COMMANDS: Record<string, true> = {
   queue: true,
   rules: true,
   pin: true,
+  dashboard: true,
+  poll: true,
 };
 
 function normalizedBotUsername(botUsername?: string): string | undefined {

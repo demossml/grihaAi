@@ -20,17 +20,23 @@ describe("TelegramApiExt", () => {
       return { ok: true };
     });
     await ext.sendMessageDraft(10, 77, "черновик", { messageThreadId: 5, canStop: true });
-    await ext.sendRichMessage(10, { version: 1, blocks: [] }, { messageThreadId: 5 });
-    await ext.sendEphemeralMessage(10, 42, "секрет", { parseMode: "HTML" });
-    await ext.setMySettings({ privacy_mode: "disabled" });
+    await ext.sendRichMessage(10, { html: "<p>ok</p>" }, { messageThreadId: 5 });
+    await ext.sendEphemeralMessage(10, "секрет", { receiverUserId: 42, parseMode: "HTML" });
+    await ext.setMySettings({ canReadAllGroupMessages: false });
 
     assert.equal(calls[0]?.method, "sendMessageDraft");
     assert.equal(calls[0]?.payload.draft_id, 77);
     assert.equal(calls[0]?.payload.can_stop, true);
     assert.equal(calls[1]?.method, "sendRichMessage");
+    assert.deepEqual(calls[1]?.payload.rich_message, { html: "<p>ok</p>" });
     assert.equal(calls[2]?.method, "sendMessage");
-    assert.equal(calls[2]?.payload.receiver_user_id, 42);
+    assert.equal(
+      (calls[2]?.payload.ephemeral_message_parameters as { receiver_user_id?: number })?.receiver_user_id,
+      42,
+    );
+    assert.equal(calls[2]?.payload.receiver_user_id, undefined);
     assert.equal(calls[3]?.method, "setMySettings");
+    assert.equal(calls[3]?.payload.can_read_all_group_messages, false);
   });
 
   it("fails clearly when raw API is unavailable", async () => {
@@ -49,8 +55,10 @@ describe("TelegramRichRenderer", () => {
     assert.match(text, /Кофе &amp; Co/);
     assert.match(text, /1234\.50 ₽/);
     const payload = toRichPayload(rich);
-    assert.equal(payload.version, 1);
-    assert.ok(Array.isArray(payload.blocks));
+    assert.equal(payload.version, undefined);
+    assert.equal(typeof payload.html, "string");
+    assert.match(String(payload.html), /<table>/);
+    assert.match(String(payload.html), /Расходы &lt;неделя&gt;/);
   });
 });
 
@@ -188,7 +196,13 @@ describe("TelegramBotController ephemeral delivery", () => {
         getChatMember: async () => ({ status: "administrator" }),
         raw: async (method, payload) => {
           rawCalls.push({ method, payload });
-          if (method === "sendMessage" && payload.receiver_user_id !== undefined) return { ok: true };
+          if (
+            method === "sendMessage" &&
+            (payload.ephemeral_message_parameters as { receiver_user_id?: number } | undefined)
+              ?.receiver_user_id !== undefined
+          ) {
+            return { ok: true };
+          }
           throw new Error("unsupported");
         },
       },
@@ -213,7 +227,14 @@ describe("TelegramBotController ephemeral delivery", () => {
     assert.ok(messageHandler, "message handler should be registered");
     await messageHandler!(ctx);
     for (let i = 0; i < 20; i++) await Promise.resolve();
-    assert.ok(rawCalls.some((c) => c.method === "sendMessage" && c.payload.receiver_user_id === 123));
+    assert.ok(
+      rawCalls.some(
+        (c) =>
+          c.method === "sendMessage" &&
+          (c.payload.ephemeral_message_parameters as { receiver_user_id?: number } | undefined)
+            ?.receiver_user_id === 123,
+      ),
+    );
     assert.equal(
       sent.some((s) => s.chatId === -100 && s.extra?.receiver_user_id === undefined),
       false,

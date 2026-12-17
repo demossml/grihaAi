@@ -222,6 +222,10 @@ export interface TelegramSendExtra {
   threadId?: string;
   /** Group reply that must be visible only to this user (ephemeral). */
   ephemeralReceiverUserId?: number;
+  /** Ephemeral reply to a callback query (Bot API 10.4+). */
+  ephemeralCallbackQueryId?: string;
+  /** Show ephemeral reply in place of the original callback message. */
+  replaceCallbackQueryMessage?: boolean;
   /** Optional rich message payload; falls back to plain text. */
   rich?: TelegramRichMessage;
 }
@@ -577,6 +581,12 @@ export class TelegramBridge {
         args: string,
         ctx: { chatId: string; userId: string; chatType: string },
       ) => string | Promise<string>;
+      /** Bot API 10.x native commands (/dashboard, /settings, /invite, /poll, /managed). */
+      nativeCommandHandler?: (
+        command: string,
+        args: string,
+        ctx: { chatId: string; userId: string; chatType: string; threadId?: string },
+      ) => Promise<string | null>;
       /** system_update: /update [status] — private-only, owner. */
       updateCommandHandler?: (
         args: string,
@@ -1006,6 +1016,22 @@ export class TelegramBridge {
     }
 
     if (hasRealUser) {
+    if (parsedCommand && this.options?.nativeCommandHandler) {
+      const nativeReply = await this.options.nativeCommandHandler(
+        parsedCommand.name,
+        parsedCommand.args,
+        {
+          chatId: String(chatId),
+          userId: String(userId),
+          chatType,
+          ...(msg.threadId ? { threadId: msg.threadId } : {}),
+        },
+      );
+      if (nativeReply !== null) {
+        if (nativeReply.length > 0) await send(chatId, nativeReply);
+        return { handled: true };
+      }
+    }
     if (text === "/start" || text.startsWith("/start ") || text.startsWith("/start@")) {
       // G4: deep link payload — /start setup_-100123 (или /start@Bot setup_...).
       const payload = text

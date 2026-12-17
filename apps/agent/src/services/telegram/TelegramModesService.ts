@@ -8,6 +8,7 @@ import type Database from "better-sqlite3";
 import { createHash, randomUUID } from "node:crypto";
 import { getConfigDir } from "@griha/config";
 import { openSqlite, runMigrations } from "../../runtime/storage/sqlite.js";
+import { getTokenVault, type TokenVault } from "../connectors/index.js";
 
 export const BUSINESS_DB_FILE = "telegram-business.sqlite";
 export const GUEST_DB_FILE = "telegram-guest.sqlite";
@@ -376,6 +377,15 @@ const MANAGED_MIGRATIONS = [
       `);
     },
   },
+  {
+    id: "002_managed_token_ciphertext",
+    up(db: Database.Database) {
+      const columns = db.prepare("PRAGMA table_info(managed_bots)").all() as Array<{ name: string }>;
+      if (!columns.some((column) => column.name === "token_ciphertext")) {
+        db.exec("ALTER TABLE managed_bots ADD COLUMN token_ciphertext TEXT");
+      }
+    },
+  },
 ];
 
 interface ManagedRow {
@@ -384,6 +394,7 @@ interface ManagedRow {
   branding_json: string;
   enabled: number;
   updated_at: string;
+  token_ciphertext?: string | null;
 }
 
 function rowToManaged(row: ManagedRow): ManagedBotTenant {
@@ -402,6 +413,7 @@ export class ManagedBotService {
   constructor(
     dbPath: string = process.env.GRISH_AI_MANAGED_BOTS_DB || path.join(getConfigDir(), MANAGED_BOTS_DB_FILE),
     private readonly now: () => Date = () => new Date(),
+    private readonly vault?: TokenVault,
   ) {
     this.db = openSqlite(dbPath);
     runMigrations(this.db, MANAGED_MIGRATIONS, () => this.now().toISOString());
@@ -414,16 +426,18 @@ export class ManagedBotService {
   register(input: ManagedBotTenantInput): ManagedBotTenant {
     const ts = this.now().toISOString();
     const hash = createHash("sha256").update(input.token).digest("hex");
+    const ciphertext = this.vault ? JSON.stringify(this.vault.encrypt(input.token)) : null;
     this.db
       .prepare(
-        `INSERT INTO managed_bots (tenant_id, token_hash, display_name, branding_json, enabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO managed_bots (tenant_id, token_hash, display_name, branding_json, enabled, created_at, updated_at, token_ciphertext)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(tenant_id) DO UPDATE SET
            token_hash = excluded.token_hash,
            display_name = excluded.display_name,
            branding_json = excluded.branding_json,
            enabled = excluded.enabled,
-           updated_at = excluded.updated_at`,
+           updated_at = excluded.updated_at,
+           token_ciphertext = excluded.token_ciphertext`,
       )
       .run(
         input.tenantId,
@@ -433,8 +447,22 @@ export class ManagedBotService {
         input.enabled === false ? 0 : 1,
         ts,
         ts,
+        ciphertext,
       );
     return this.get(input.tenantId)!;
+  }
+
+  getToken(tenantId: string): string | undefined {
+    if (!this.vault) return undefined;
+    const row = this.db
+      .prepare(`SELECT token_ciphertext FROM managed_bots WHERE tenant_id = ? AND enabled = 1`)
+      .get(tenantId) as { token_ciphertext?: string | null } | undefined;
+    if (!row?.token_ciphertext) return undefined;
+    try {
+      return this.vault.decrypt(JSON.parse(row.token_ciphertext) as Parameters<TokenVault["decrypt"]>[0]);
+    } catch {
+      return undefined;
+    }
   }
 
   get(tenantId: string): ManagedBotTenant | undefined {
@@ -463,6 +491,13 @@ export class ManagedBotService {
       .run(this.now().toISOString(), tenantId);
     return info.changes > 0;
   }
+
+  listEnabled(): ManagedBotTenant[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM managed_bots WHERE enabled = 1 ORDER BY tenant_id`)
+      .all() as ManagedRow[];
+    return rows.map(rowToManaged);
+  }
 }
 
 let businessSingleton: BusinessModeService | null = null;
@@ -486,6 +521,8 @@ export function getCommunitiesService(): CommunitiesService {
 }
 
 export function getManagedBotService(): ManagedBotService {
-  if (!managedSingleton) managedSingleton = new ManagedBotService();
+  if (!managedSingleton) {
+    managedSingleton = new ManagedBotService(undefined, undefined, getTokenVault());
+  }
   return managedSingleton;
 }
