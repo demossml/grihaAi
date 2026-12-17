@@ -57,14 +57,22 @@ export function tryRuleRoute(ctx: RoutingContext): RoutingDecision | null {
   // 3) Output-format contract: явно запрошен не-PDF формат или ответ в чате.
   //    Такой ход не может уходить в report_dispatch → PDF fast-path.
   const formatIntent = detectFormatIntent(text);
-  if (formatIntent.chatOnly || formatIntent.explicitFormats.some((f) => f !== "pdf")) {
+  if (
+    formatIntent.chatOnly ||
+    formatIntent.widgetRequested ||
+    formatIntent.explicitFormats.some((f) => f !== "pdf")
+  ) {
     return {
       role: "main",
       complexity: "medium",
       kind: "tool_orchestration",
       confidence: 0.85,
       source: "rule",
-      reason: formatIntent.chatOnly ? "chat_only_request" : "explicit_non_pdf_format",
+      reason: formatIntent.widgetRequested
+        ? "native_widget_request"
+        : formatIntent.chatOnly
+          ? "chat_only_request"
+          : "explicit_non_pdf_format",
     };
   }
 

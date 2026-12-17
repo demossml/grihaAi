@@ -54,3 +54,17 @@ test("явный запрос документа/отчёта разрешает
   assert.equal(checkFileDelivery("s-doc", "pdf").allowed, true);
   clearRequestedFormat("s-doc");
 });
+
+test("запрос веб-страницы/виджета блокирует PDF и файлы (widget_requested)", () => {
+  setRequestedFormat(
+    "s-widget",
+    detectFormatIntent("Отправь мне веб-страницу с расходами и бюджетом в виде интерактивного виджета"),
+  );
+  const guard = checkFileDelivery("s-widget", "pdf");
+  assert.equal(guard.allowed, false);
+  assert.equal(guard.reason, "widget_requested");
+  assert.equal(checkFileDelivery("s-widget", "xlsx").allowed, false);
+  assert.match(formatGuardMessage(guard.reason, "PDF"), /send_widget/);
+  assert.match(formatGuardUserNote("s-widget") ?? "", /веб-страницу/);
+  clearRequestedFormat("s-widget");
+});

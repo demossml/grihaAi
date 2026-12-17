@@ -85,6 +85,19 @@ test("отрицание «не нужен pdf» не добавляет PDF", (
   assert.equal(shouldGeneratePdf(intent), false);
 });
 
+test("запрос веб-страницы/виджета запрещает PDF и fast-path", () => {
+  for (const text of [
+    "Отправь мне веб-страницу с моими расходами и бюджетом в виде интерактивного виджета",
+    "сделай виджет с расходами",
+    "покажи интерактивную карточку",
+  ]) {
+    const intent = detectFormatIntent(text);
+    assert.equal(intent.widgetRequested, true, text);
+    assert.equal(shouldGeneratePdf(intent), false);
+    assert.equal(shouldRunReportPdfFastPath({ kind: "report_dispatch" }, text), false);
+  }
+});
+
 test("не report_dispatch → fast-path всегда выключен", () => {
   assert.equal(shouldRunReportPdfFastPath({ kind: "chat_reply" }, "пришли pdf"), false);
   assert.equal(shouldRunReportPdfFastPath(null, "пришли pdf"), false);

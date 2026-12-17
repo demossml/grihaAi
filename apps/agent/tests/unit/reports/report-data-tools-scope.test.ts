@@ -81,6 +81,28 @@ describe("report_data scope (группа vs личка)", () => {
     assert.equal(parsed.code, "MISSING_CHAT_ID");
   });
 
+  it("private + нет chatId, но одна доступная группа → авто-выбор группы", async () => {
+    setSessionContext("sess-scope", { chatId: "123", userId: "1" });
+    const tool = await captureTools(makeRepo(), {
+      aclDeps: acl(true),
+      listSetupRecords: async () => [{ chatId: "-100", chatTitle: "Ремонт" }],
+    });
+    const res = await tool.execute("c2b", { format: "compact" }, null, null, ctx);
+    const parsed = JSON.parse(res.content[0].text!);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.report.chatId, "-100");
+  });
+
+  it("private + положительный chatId (личка) → DENY, а не попытка читать личку как группу", async () => {
+    setSessionContext("sess-scope", { chatId: "123", userId: "1" });
+    const tool = await captureTools(makeRepo(), { aclDeps: acl(true), listSetupRecords: async () => [] });
+    const res = await tool.execute("c2c", { chatId: "5700958253", format: "compact" }, null, null, ctx);
+    const parsed = JSON.parse(res.content[0].text!);
+    assert.equal(parsed.ok, false);
+    assert.equal(parsed.code, "DENY");
+    assert.match(parsed.message, /не chatId группы/);
+  });
+
   it("private + chatId + ACL deny → DENY, service не вызван", async () => {
     setSessionContext("sess-scope", { chatId: "123", userId: "1" });
     const tool = await captureTools(makeRepo(), { aclDeps: acl(false), listSetupRecords: async () => [] });

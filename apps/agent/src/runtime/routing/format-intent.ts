@@ -26,6 +26,8 @@ export interface FormatIntent {
   chatOnly: boolean;
   /** Пользователь просит документ/отчёт/файл без указания формата. */
   documentRequested: boolean;
+  /** Пользователь просит веб-страницу/интерактивный виджет в Telegram. */
+  widgetRequested: boolean;
 }
 
 const FORMAT_PATTERNS: ReadonlyArray<readonly [RequestedFormat, RegExp]> = [
@@ -43,6 +45,10 @@ const FORMAT_PATTERNS: ReadonlyArray<readonly [RequestedFormat, RegExp]> = [
 
 /** Явный запрос документа/файла без указания формата. */
 const DOCUMENT_PATTERN = /отч[её]т|документ|\bфайл|вложени|прикреп|\breport\b|\bdocument\b/i;
+
+/** Запрос натив-страницы/виджета Telegram (Bot API 10.4 sendWidget). */
+const WIDGET_PATTERN =
+  /веб[\s-]?страниц|вебстраниц|виджет|интерактивн(?:ая|ую|ой|ый|ого)?\s+(?:карточк|страниц|виджет)/i;
 
 const CHAT_ONLY_PATTERNS: ReadonlyArray<RegExp> = [
   /(?:ответ|напиши|пришли|скинь|покажи|выведи|выдай)[^.!?\n]{0,40}(?:в чате|в этот чат|сюда|текстом|сообщением)/i,
@@ -82,6 +88,7 @@ export function detectFormatIntent(text: string): FormatIntent {
     explicitFormats,
     chatOnly,
     documentRequested: DOCUMENT_PATTERN.test(raw),
+    widgetRequested: WIDGET_PATTERN.test(raw),
   };
 }
 
@@ -93,6 +100,7 @@ export function detectFormatIntent(text: string): FormatIntent {
  */
 export function shouldGeneratePdf(intent: FormatIntent): boolean {
   if (intent.chatOnly) return false;
+  if (intent.widgetRequested) return false;
   if (intent.explicitFormats.length > 0) return intent.explicitFormats.includes("pdf");
   return intent.documentRequested;
 }
@@ -100,6 +108,7 @@ export function shouldGeneratePdf(intent: FormatIntent): boolean {
 /** Разрешён ли конкретный формат файла (для guard'ов инструментов). */
 export function isFormatAllowed(intent: FormatIntent, format: RequestedFormat): boolean {
   if (intent.chatOnly) return false;
+  if (intent.widgetRequested) return false;
   if (intent.explicitFormats.length > 0) return intent.explicitFormats.includes(format);
   return true;
 }

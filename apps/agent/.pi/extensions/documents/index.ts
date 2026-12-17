@@ -131,36 +131,72 @@ async function resolveReportDataChat(
   if (!userId) {
     return { ok: false, code: "DENY", message: "Не определён пользователь сессии." };
   }
+  const uid = userId;
+
+  async function accessibleRecords(): Promise<GroupTitleRecord[]> {
+    const active = await listSetupRecords();
+    const records: GroupTitleRecord[] = [];
+    for (const c of active) {
+      if (await assertCanReadChat(uid, c.chatId, aclDeps)) {
+        records.push({ chatId: c.chatId, chatTitle: c.chatTitle ?? null });
+      }
+    }
+    return records;
+  }
 
   let chatId: string | undefined;
   if (args.chatId?.trim()) {
     chatId = args.chatId.trim();
-    const allowed = await assertCanReadChat(userId, chatId, aclDeps);
-    if (!allowed) return { ok: false, code: "DENY", message: "Чат не настроен или нет доступа." };
-  } else if (args.groupQuery?.trim()) {
-    const active = await listSetupRecords();
-    const records: GroupTitleRecord[] = [];
-    for (const c of active) {
-      if (await assertCanReadChat(userId, c.chatId, aclDeps)) {
-        records.push({ chatId: c.chatId, chatTitle: c.chatTitle ?? null });
-      }
+    if (!isGroupLikeChatId(chatId)) {
+      return {
+        ok: false,
+        code: "DENY",
+        message: "Это не chatId группы. В личке передайте отрицательный chatId группы или groupQuery (название из /groups).",
+      };
     }
+    const allowed = await assertCanReadChat(userId, chatId, aclDeps);
+    if (!allowed) {
+      const accessible = await accessibleRecords();
+      return {
+        ok: false,
+        code: "DENY",
+        message: "Чат не настроен или нет доступа.",
+        ...(accessible.length > 0
+          ? { candidates: accessible.slice(0, 10).map((c) => ({ chatId: c.chatId, title: c.chatTitle ?? null })) }
+          : {}),
+      };
+    }
+  } else if (args.groupQuery?.trim()) {
+    const records = await accessibleRecords();
     const resolved = resolveGroupQuery(args.groupQuery, records);
     if (!resolved.ok) {
       return {
         ok: false,
         code: resolved.code,
         message: resolved.message,
-        candidates: resolved.candidates,
+        candidates:
+          resolved.candidates ??
+          records.slice(0, 10).map((c) => ({ chatId: c.chatId, title: c.chatTitle ?? null })),
       };
     }
     chatId = resolved.chatId;
   } else {
-    return {
-      ok: false,
-      code: "MISSING_CHAT_ID",
-      message: "Укажите chatId группы или groupQuery (название из /groups).",
-    };
+    const records = await accessibleRecords();
+    if (records.length === 1) {
+      chatId = records[0].chatId;
+    } else {
+      return {
+        ok: false,
+        code: "MISSING_CHAT_ID",
+        message:
+          records.length === 0
+            ? "Укажите chatId группы или groupQuery (название из /groups). Доступных настроенных групп не найдено."
+            : "Укажите chatId группы или groupQuery (название из /groups).",
+        ...(records.length > 1
+          ? { candidates: records.slice(0, 10).map((c) => ({ chatId: c.chatId, title: c.chatTitle ?? null })) }
+          : {}),
+      };
+    }
   }
 
   return { ok: true, chatId, threadId: args.threadId || undefined };

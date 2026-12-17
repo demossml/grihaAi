@@ -28,7 +28,7 @@ export function clearRequestedFormat(sessionId: string): void {
 
 export interface DeliveryGuard {
   allowed: boolean;
-  reason?: "chat_only" | "format_mismatch";
+  reason?: "chat_only" | "format_mismatch" | "widget_requested";
 }
 
 /** Можно ли прикреплять файл этого формата в текущем ходе. */
@@ -39,6 +39,7 @@ export function checkFileDelivery(
   const intent = registry.get(sessionId);
   if (!intent) return { allowed: true };
   if (intent.chatOnly) return { allowed: false, reason: "chat_only" };
+  if (intent.widgetRequested) return { allowed: false, reason: "widget_requested" };
   if (format === "other") return { allowed: true };
   // PDF — только по явному запросу PDF/документа (не «по умолчанию»).
   if (format === "pdf") {
@@ -56,6 +57,9 @@ export function formatGuardMessage(reason: DeliveryGuard["reason"], requested: s
   if (reason === "chat_only") {
     return "Отправка файла заблокирована: пользователь попросил ответить в чате без файлов.";
   }
+  if (reason === "widget_requested") {
+    return "Отправка файла заблокирована: пользователь попросил веб-страницу/виджет. Используй send_widget, а не PDF/файл.";
+  }
   return `Генерация ${requested} заблокирована: пользователь запросил другой формат. Подменять формат нельзя.`;
 }
 
@@ -64,6 +68,7 @@ export function formatGuardUserNote(sessionId: string): string | null {
   const intent = registry.get(sessionId);
   if (!intent) return null;
   if (intent.chatOnly) return "Файл не приложен: вы просили ответить в чате.";
+  if (intent.widgetRequested) return "Файл не приложен: вы просили веб-страницу/виджет.";
   if (intent.explicitFormats.length > 0) {
     return `Файл не приложен: вы просили формат ${intent.explicitFormats.join(", ")}.`;
   }
