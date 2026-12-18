@@ -82,6 +82,7 @@ interface AppState {
   sending: boolean;
   turnId: string | null;
   streamingText: string;
+  activity: string | null;
   eventSource: EventSource | null;
   // tasks
   tasks: TaskItem[];
@@ -118,6 +119,7 @@ const state: AppState = {
   sending: false,
   turnId: null,
   streamingText: "",
+  activity: null,
   eventSource: null,
   tasks: [],
   reminders: [],
@@ -343,6 +345,8 @@ function subscribeTurn(turnId: string): void {
       el.textContent = state.streamingText;
       el.parentElement?.scrollIntoView({ block: "end", behavior: "smooth" });
     }
+    const activityEl = document.getElementById("streaming-activity");
+    if (activityEl) activityEl.textContent = state.activity ?? "";
   };
   es.addEventListener("message.delta", (ev) => {
     const payload = JSON.parse((ev as MessageEvent).data) as { text?: string };
@@ -352,6 +356,20 @@ function subscribeTurn(turnId: string): void {
   es.addEventListener("message.completed", (ev) => {
     const payload = JSON.parse((ev as MessageEvent).data) as { content?: string };
     state.streamingText = payload.content ?? state.streamingText;
+    updateStreaming();
+  });
+  es.addEventListener("tool.started", (ev) => {
+    const payload = JSON.parse((ev as MessageEvent).data) as { name?: string };
+    state.activity = payload.name ? `Инструмент: ${payload.name}…` : "Выполняю действие…";
+    updateStreaming();
+  });
+  es.addEventListener("tool.finished", (ev) => {
+    const payload = JSON.parse((ev as MessageEvent).data) as { name?: string; ok?: boolean };
+    state.activity = payload.ok === false ? `Ошибка инструмента: ${payload.name ?? ""}` : `Готово: ${payload.name ?? "действие"}`;
+    updateStreaming();
+  });
+  es.addEventListener("steer.consumed", () => {
+    state.activity = "Уточнение принято";
     updateStreaming();
   });
   es.addEventListener("turn.failed", (ev) => {
@@ -368,6 +386,7 @@ function subscribeTurn(turnId: string): void {
     state.sending = false;
     state.turnId = null;
     state.streamingText = "";
+    state.activity = null;
     void finishTurnRefresh();
   });
   es.onerror = () => {
@@ -398,6 +417,7 @@ async function cancelTurn(): Promise<void> {
   state.turnId = null;
   state.sending = false;
   state.streamingText = "";
+  state.activity = null;
   await finishTurnRefresh();
 }
 
@@ -722,7 +742,7 @@ function chatHtml(): string {
     })
     .join("");
   const streaming = state.streamingText
-    ? `<div class="msg assistant" id="streaming-bubble"><div id="streaming-text">${esc(state.streamingText)}</div><div class="msg-meta"><span>Гриша печатает…</span></div></div>`
+    ? `<div class="msg assistant" id="streaming-bubble"><div id="streaming-text">${esc(state.streamingText)}</div><div id="streaming-activity" class="tiny">${esc(state.activity ?? "")}</div><div class="msg-meta"><span>Гриша печатает…</span></div></div>`
     : state.sending
       ? `<div class="msg assistant"><div class="tiny">Гриша думает…</div></div>`
       : "";
