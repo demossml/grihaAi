@@ -9,7 +9,7 @@ const API_BASE = (() => {
   return "/api/app";
 })();
 
-type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "more" | "settings";
+type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "more" | "settings";
 
 interface AppUser {
   id: string;
@@ -64,6 +64,18 @@ class ApiError extends Error {
 
 interface Toast { text: string; kind: "ok" | "error"; }
 
+type ApprovalItem = {
+  id: string;
+  toolName: string;
+  risk: "low" | "medium" | "high";
+  status: "pending" | "approved" | "rejected" | "expired" | "consumed";
+  reason?: string;
+  argsRedacted?: Record<string, unknown>;
+  createdAt: string;
+};
+
+type PermissionMode = "readonly" | "strict" | "default" | "auto_safe";
+
 interface AppState {
   meta: MetaInfo | null;
   me: { user: AppUser; capabilities: string[] } | null;
@@ -92,6 +104,8 @@ interface AppState {
   memoryQuery: string;
   // providers
   providers: ProviderPublic[];
+  approvals: ApprovalItem[];
+  permissionMode: PermissionMode;
   // widgets
   widgets: WidgetSummary[];
   widgetDoc: WidgetDetail | null;
@@ -126,6 +140,8 @@ const state: AppState = {
   memory: [],
   memoryQuery: "",
   providers: [],
+  approvals: [],
+  permissionMode: "default",
   widgets: [],
   widgetDoc: null,
   recording: false,
@@ -236,8 +252,9 @@ async function boot(): Promise<void> {
     state.meta = null;
   }
   try {
-    const me = await apiFetch<{ ok: true; user: AppUser; capabilities: string[] }>("/me");
+    const me = await apiFetch<{ ok: true; user: AppUser; capabilities: string[]; permissionMode?: PermissionMode }>("/me");
     state.me = { user: me.user, capabilities: me.capabilities };
+    state.permissionMode = me.permissionMode ?? "default";
     state.authError = null;
     state.booting = false;
     await loadCurrent();
@@ -260,6 +277,7 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "memory") await loadMemory();
     else if (state.screen === "providers") await loadProviders();
     else if (state.screen === "widgets") await loadWidgets();
+    else if (state.screen === "approvals") await loadApprovals();
   } catch (error) {
     handleError(error);
   }
@@ -574,6 +592,11 @@ async function loadProviders(): Promise<void> {
   state.providers = res.providers;
 }
 
+async function loadApprovals(): Promise<void> {
+  const res = await apiFetch<{ approvals: ApprovalItem[] }>("/approvals");
+  state.approvals = res.approvals;
+}
+
 async function loadWidgets(): Promise<void> {
   const res = await apiFetch<{ widgets: WidgetSummary[] }>("/widgets");
   state.widgets = res.widgets;
@@ -702,6 +725,7 @@ function screenTitle(): string {
     memory: "Память",
     providers: "Провайдеры",
     widgets: "Виджеты",
+    approvals: "Подтверждения",
     more: "Ещё",
     settings: "Настройки",
   };
@@ -956,10 +980,32 @@ function widgetsHtml(): string {
   `;
 }
 
+function approvalsHtml(): string {
+  const list = state.approvals.length
+    ? state.approvals
+        .map(
+          (a) => `<div class="provider-item">
+            <div class="row between"><b>${esc(a.toolName)}</b><span class="chip ${a.status === "approved" ? "ok" : a.status === "rejected" ? "danger" : "warn"}">${esc(a.status)}</span></div>
+            <div class="tiny">риск: ${esc(a.risk)} · ${esc(fmtDate(a.createdAt))}</div>
+            ${a.argsRedacted ? `<div class="tiny">${esc(JSON.stringify(a.argsRedacted))}</div>` : ""}
+            ${a.reason ? `<div class="tiny">Причина: ${esc(a.reason)}</div>` : ""}
+            ${a.status === "pending" ? `<div class="row-actions">
+              <button class="btn small" data-action="approval-approve" data-id="${esc(a.id)}">Разрешить</button>
+              <button class="btn small sec" data-action="approval-reject" data-id="${esc(a.id)}">Отклонить</button>
+            </div>` : ""}
+          </div>`,
+        )
+        .join("")
+    : `<div class="empty"><div class="tiny">Ожидающих подтверждений нет</div></div>`;
+  return `<div class="card flat"><div class="muted">Действия агента, которым нужно ваше подтверждение. Решение привязано к конкретному вызову инструмента.</div></div>
+    <div class="section-title">Запросы (${state.approvals.length})</div><div class="card">${list}</div>`;
+}
+
 function moreHtml(): string {
   return `
     <div class="card">
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="providers">Провайдеры и API-ключи</button>
+      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="approvals">Подтверждения</button>
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="widgets">Виджеты</button>
       <button class="btn sec" style="width:100%" data-action="go-screen" data-screen="settings">Настройки</button>
     </div>
@@ -978,7 +1024,18 @@ function settingsHtml(): string {
       <div class="kv-line"><span>Часовой пояс</span><span>${esc(user?.timezone || "Europe/Moscow")}</span></div>
       <div style="margin-top:8px"><label class="field-label">Имя</label><input id="profile-name" type="text" value="${esc(user?.displayName || "")}" /></div>
       <div style="margin-top:8px"><label class="field-label">Часовой пояс</label><input id="profile-tz" type="text" value="${esc(user?.timezone || "Europe/Moscow")}" /></div>
-      <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="profile-save">Сохранить</button></div>
+      <div style="margin-top:8px"><label class="field-label">Режим разрешений</label>
+        <select id="perm-mode">
+          <option value="default" ${state.permissionMode === "default" ? "selected" : ""}>Обычный — опасные действия спрашивать</option>
+          <option value="auto_safe" ${state.permissionMode === "auto_safe" ? "selected" : ""}>Авто-безопасный — спрашивать только высокий риск</option>
+          <option value="strict" ${state.permissionMode === "strict" ? "selected" : ""}>Строгий — спрашивать всё рискованное</option>
+          <option value="readonly" ${state.permissionMode === "readonly" ? "selected" : ""}>Только чтение</option>
+        </select>
+      </div>
+      <div class="btn-row" style="margin-top:8px">
+        <button class="btn small" data-action="profile-save">Сохранить профиль</button>
+        <button class="btn small sec" data-action="save-permission-mode">Сохранить режим</button>
+      </div>
     </div>
     <div class="card">
       <div class="card-title">Приложение</div>
@@ -1008,6 +1065,7 @@ function screenBodyHtml(): string {
     case "memory": return memoryHtml();
     case "providers": return providersHtml();
     case "widgets": return widgetsHtml();
+    case "approvals": return approvalsHtml();
     case "settings": return settingsHtml();
     case "more": return moreHtml();
   }
@@ -1021,7 +1079,7 @@ function render(): void {
     return;
   }
   const nav = NAV.map((item) => {
-    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets"));
+    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals"));
     return `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
   }).join("");
   app.innerHTML = `<div class="mini-shell">
@@ -1096,6 +1154,28 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         const res = await apiFetch<{ code: string }>("/auth/pair/request", { method: "POST", body: "{}" });
         state.devPairCode = res.code;
         render();
+        return;
+      }
+      case "approval-approve": {
+        await apiFetch(`/approvals/${encodeURIComponent(el.dataset.id ?? "")}/decide`, { method: "POST", body: JSON.stringify({ decision: "approve" }) });
+        await loadApprovals();
+        render();
+        toast("Подтверждено");
+        return;
+      }
+      case "approval-reject": {
+        await apiFetch(`/approvals/${encodeURIComponent(el.dataset.id ?? "")}/decide`, { method: "POST", body: JSON.stringify({ decision: "reject" }) });
+        await loadApprovals();
+        render();
+        toast("Отклонено");
+        return;
+      }
+      case "save-permission-mode": {
+        const mode = readValue("perm-mode") || "default";
+        const res = await apiFetch<{ permissionMode: PermissionMode }>("/me", { method: "PATCH", body: JSON.stringify({ permissionMode: mode }) });
+        state.permissionMode = res.permissionMode;
+        render();
+        toast("Режим сохранён");
         return;
       }
       case "send-message": {

@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import Database from "better-sqlite3";
 import { getConfigDir } from "@griha/config";
 import type {
+  AppApproval,
   AuditEvent,
   AuthSession,
   Channel,
@@ -251,11 +252,30 @@ CREATE TABLE IF NOT EXISTS audit_events (
   meta_json TEXT,
   created_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS notification_settings (
+CREATE TABLE IF NOT EXISTS user_settings (
   user_id TEXT PRIMARY KEY,
-  settings_json TEXT NOT NULL,
+  permission_mode TEXT NOT NULL DEFAULT 'default',
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS app_approvals (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  conversation_id TEXT,
+  turn_id TEXT,
+  tool_call_id TEXT,
+  tool_name TEXT NOT NULL,
+  action_hash TEXT NOT NULL,
+  args_redacted_json TEXT,
+  risk TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  reason TEXT,
+  expires_at TEXT,
+  created_at TEXT NOT NULL,
+  decided_at TEXT,
+  decided_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_app_approvals_user ON app_approvals(tenant_id, user_id, status, created_at DESC);
 `;
 
 const DEFAULT_TENANT_ID = "default";
@@ -280,6 +300,27 @@ function parseJson<T>(raw: string | null | undefined, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+function rowToApproval(row: Record<string, unknown>): AppApproval {
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    userId: String(row.user_id),
+    ...(row.conversation_id ? { conversationId: String(row.conversation_id) } : {}),
+    ...(row.turn_id ? { turnId: String(row.turn_id) } : {}),
+    ...(row.tool_call_id ? { toolCallId: String(row.tool_call_id) } : {}),
+    toolName: String(row.tool_name),
+    actionHash: String(row.action_hash),
+    ...(row.args_redacted_json ? { argsRedacted: parseJson<Record<string, unknown>>(row.args_redacted_json as string, {}) } : {}),
+    risk: row.risk === "medium" || row.risk === "high" ? row.risk : "low",
+    status: row.status === "approved" || row.status === "rejected" || row.status === "expired" || row.status === "consumed" ? row.status : "pending",
+    ...(row.reason ? { reason: String(row.reason) } : {}),
+    ...(row.expires_at ? { expiresAt: String(row.expires_at) } : {}),
+    createdAt: String(row.created_at),
+    ...(row.decided_at ? { decidedAt: String(row.decided_at) } : {}),
+    ...(row.decided_by ? { decidedBy: String(row.decided_by) } : {}),
+  };
 }
 
 function rowToUser(row: Record<string, unknown>): User {
@@ -1269,6 +1310,96 @@ export class SecretaryStore {
 
   deleteVoiceAsset(id: string): boolean {
     return this.db.prepare(`DELETE FROM voice_assets WHERE id = ?`).run(id).changes > 0;
+  }
+
+  // ---------- permission mode / approvals ----------
+  getPermissionMode(userId: string): "readonly" | "strict" | "default" | "auto_safe" {
+    const row = this.db.prepare(`SELECT permission_mode FROM user_settings WHERE user_id = ?`).get(userId) as { permission_mode?: string } | undefined;
+    const mode = row?.permission_mode;
+    return mode === "readonly" || mode === "strict" || mode === "auto_safe" ? mode : "default";
+  }
+
+  setPermissionMode(userId: string, mode: "readonly" | "strict" | "default" | "auto_safe"): void {
+    this.db
+      .prepare(`INSERT INTO user_settings (user_id, permission_mode, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET permission_mode = excluded.permission_mode, updated_at = excluded.updated_at`)
+      .run(userId, mode, this.nowIso);
+  }
+
+  createApproval(input: {
+    tenantId: string;
+    userId: string;
+    conversationId?: string;
+    turnId?: string;
+    toolCallId?: string;
+    toolName: string;
+    actionHash: string;
+    argsRedacted?: Record<string, unknown>;
+    risk: "low" | "medium" | "high";
+    expiresAt?: string;
+  }): AppApproval {
+    const id = shortId("ap");
+    this.db
+      .prepare(
+        `INSERT INTO app_approvals (id, tenant_id, user_id, conversation_id, turn_id, tool_call_id, tool_name, action_hash, args_redacted_json, risk, status, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      )
+      .run(
+        id,
+        input.tenantId,
+        input.userId,
+        input.conversationId ?? null,
+        input.turnId ?? null,
+        input.toolCallId ?? null,
+        input.toolName,
+        input.actionHash,
+        input.argsRedacted ? JSON.stringify(input.argsRedacted) : null,
+        input.risk,
+        input.expiresAt ?? null,
+        this.nowIso,
+      );
+    return this.getApproval(id)!;
+  }
+
+  getApproval(id: string): AppApproval | null {
+    const row = this.db.prepare(`SELECT * FROM app_approvals WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? rowToApproval(row) : null;
+  }
+
+  listApprovals(tenantId: string, userId: string, status?: AppApproval["status"]): AppApproval[] {
+    const rows = (status
+      ? this.db.prepare(`SELECT * FROM app_approvals WHERE tenant_id = ? AND user_id = ? AND status = ? ORDER BY created_at DESC LIMIT 100`).all(tenantId, userId, status)
+      : this.db.prepare(`SELECT * FROM app_approvals WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 100`).all(tenantId, userId)) as Array<Record<string, unknown>>;
+    return rows.map(rowToApproval);
+  }
+
+  expireApprovals(): number {
+    const ts = this.nowIso;
+    const info = this.db
+      .prepare(`UPDATE app_approvals SET status = 'expired', decided_at = ?, reason = COALESCE(reason, 'expired') WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?`)
+      .run(ts, ts);
+    return info.changes;
+  }
+
+  decideApproval(id: string, tenantId: string, userId: string, decision: "approve" | "reject", reason?: string, decidedBy?: string): AppApproval | null {
+    this.expireApprovals();
+    const current = this.getApproval(id);
+    if (!current || current.tenantId !== tenantId || current.userId !== userId) return null;
+    if (current.status !== "pending") return current;
+    const status = decision === "approve" ? "approved" : "rejected";
+    this.db
+      .prepare(`UPDATE app_approvals SET status = ?, decided_at = ?, decided_by = ?, reason = ? WHERE id = ? AND status = 'pending'`)
+      .run(status, this.nowIso, decidedBy ?? "owner", reason ?? null, id);
+    return this.getApproval(id);
+  }
+
+  consumeApproval(id: string, actionHash?: string): boolean {
+    const current = this.getApproval(id);
+    if (!current || current.status !== "approved") return false;
+    if (actionHash && current.actionHash !== actionHash) return false;
+    const info = this.db
+      .prepare(`UPDATE app_approvals SET status = 'consumed' WHERE id = ? AND status = 'approved'`)
+      .run(id);
+    return info.changes > 0;
   }
 
   // ---------- audit/usage ----------

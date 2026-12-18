@@ -75,5 +75,44 @@ describe("capability enforcement", () => {
     assert.equal(chat.status, 200);
     const audit = store.listAudit(50).filter((entry) => entry.action === "capability.denied");
     assert.ok(audit.length >= 1);
+
+    const ownerToken = store.createSession(owner.id, 60_000);
+    const ownerCookie = `${APP_SESSION_COOKIE}=${ownerToken.token}`;
+    const created = store.createApproval({
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      toolName: "memory_delete",
+      actionHash: "a".repeat(64),
+      risk: "high",
+    });
+    const list = await app.request("/api/app/approvals?status=pending", { headers: { Cookie: ownerCookie } });
+    assert.equal(list.status, 200);
+    const listBody = (await list.json()) as { approvals: Array<{ id: string; status: string }> };
+    assert.ok(listBody.approvals.some((a) => a.id === created.id));
+    const denied = await app.request(`/api/app/approvals/${created.id}/decide`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ decision: "approve" }),
+    });
+    assert.equal(denied.status, 403);
+    const decided = await app.request(`/api/app/approvals/${created.id}/decide`, {
+      method: "POST",
+      headers: { Cookie: ownerCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ decision: "approve", reason: "ok" }),
+    });
+    assert.equal(decided.status, 200);
+    const decidedBody = (await decided.json()) as { approval: { status: string } };
+    assert.equal(decidedBody.approval.status, "approved");
+    assert.equal(store.consumeApproval(created.id, "a".repeat(64)), true);
+    assert.equal(store.consumeApproval(created.id, "a".repeat(64)), false);
+    const patch = await app.request("/api/app/me", {
+      method: "PATCH",
+      headers: { Cookie: ownerCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ permissionMode: "strict" }),
+    });
+    assert.equal(patch.status, 200);
+    const me = await app.request("/api/app/me", { headers: { Cookie: ownerCookie } });
+    const meBody = (await me.json()) as { permissionMode: string };
+    assert.equal(meBody.permissionMode, "strict");
   });
 });

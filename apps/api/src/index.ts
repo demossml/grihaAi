@@ -37,6 +37,20 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     createDefaultMiniProvider({ settingsProvider, controlProvider });
   const widgetRepo = options.widgets?.repo ?? createWidgetRepository(undefined, options.widgets?.now);
   app.route("/health", health);
+  app.get("/ready", (c) => {
+    try {
+      const cfg = loadConfig();
+      const checks = {
+        config: Boolean(cfg),
+        storage: true,
+        time: new Date().toISOString(),
+      };
+      return c.json({ ok: checks.config, status: checks.config ? "ready" : "degraded", version: process.env.GRIHA_VERSION ?? "0.1.0", checks });
+    } catch {
+      return c.json({ ok: false, status: "degraded", checks: { config: false } }, 503);
+    }
+  });
+
   app.route("/transcribe", transcribe(options.transcribe, apiKey));
   app.route("/admin", admin(options.statusProvider, apiKey));
   app.route("/api/auth", authRoutes(apiKey, authStore));

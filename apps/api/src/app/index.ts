@@ -17,6 +17,7 @@ import { createMemoryRoutes } from "../routes/app/memory.js";
 import { createTaskRoutes } from "../routes/app/tasks.js";
 import { createAppWidgetRoutes } from "../routes/app/widgets.js";
 import { createPushRoutes } from "../routes/app/push.js";
+import { createApprovalRoutes } from "../routes/app/approvals.js";
 
 export interface SecretaryRuntimeOptions {
   store?: SecretaryStore;
@@ -86,7 +87,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.get("/me", (c) => {
     try {
       const user = appUser(c);
-      return c.json({ ok: true, user, capabilities: ROLE_CAPABILITIES[user.role] ?? [] });
+      return c.json({ ok: true, user, capabilities: ROLE_CAPABILITIES[user.role] ?? [], permissionMode: store.getPermissionMode(user.id) });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -99,8 +100,14 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
       const patch: { displayName?: string; timezone?: string } = {};
       if (typeof body.displayName === "string") patch.displayName = body.displayName.slice(0, 120);
       if (typeof body.timezone === "string") patch.timezone = body.timezone.slice(0, 80);
+      if (typeof body.permissionMode === "string") {
+        const mode = body.permissionMode;
+        if (mode !== "readonly" && mode !== "strict" && mode !== "default" && mode !== "auto_safe") throw new AppError(400, "permission_mode_invalid");
+        store.setPermissionMode(user.id, mode);
+        store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "permission_mode.update", targetType: "user", targetId: user.id, meta: { mode } });
+      }
       const updated = store.updateUser(user.id, patch);
-      return c.json({ ok: true, user: updated });
+      return c.json({ ok: true, user: updated, permissionMode: store.getPermissionMode(user.id) });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -118,6 +125,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/", createTaskRoutes(store));
   routes.route("/widgets", createAppWidgetRoutes(store, widgetRepo));
   routes.route("/push", createPushRoutes(store));
+  routes.route("/approvals", createApprovalRoutes(store));
 
   routes.get("/audit", (c) => {
     try {

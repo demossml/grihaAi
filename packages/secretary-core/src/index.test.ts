@@ -36,3 +36,16 @@ describe("permission mode limits", () => {
     assert.equal(permissionModeCeilingRefusal("strict", "readonly"), undefined);
   });
 });
+
+describe("tool approval policy", () => {
+  it("requires approval for risky tools and denies writes in readonly", async () => {
+    const { toolApprovalDecision } = await import("./mode-limit.js");
+    assert.equal(toolApprovalDecision("default", "low"), "allow");
+    assert.equal(toolApprovalDecision("default", "high"), "require_approval");
+    assert.equal(toolApprovalDecision("strict", "medium"), "require_approval");
+    assert.equal(toolApprovalDecision("auto_safe", "medium"), "allow");
+    assert.equal(toolApprovalDecision("auto_safe", "high"), "require_approval");
+    assert.equal(toolApprovalDecision("readonly", "medium"), "deny");
+    assert.equal(toolApprovalDecision("readonly", "low"), "allow");
+  });
+});

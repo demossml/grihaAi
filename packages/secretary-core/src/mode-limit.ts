@@ -42,3 +42,14 @@ export function permissionModeCeilingRefusal(
 ): ModeCeilingRefusal | undefined {
   return isPermissionModeAbove(requested, limit) ? { requested, limit } : undefined;
 }
+
+export type ToolRisk = "low" | "medium" | "high";
+export type ToolApprovalDecision = "allow" | "require_approval" | "deny";
+
+/** Decide whether a tool may run under a permission mode (T3-style honest modes). */
+export function toolApprovalDecision(mode: PermissionMode, risk: ToolRisk): ToolApprovalDecision {
+  if (mode === "readonly") return risk === "low" ? "allow" : "deny";
+  if (mode === "strict") return risk === "low" ? "allow" : "require_approval";
+  if (mode === "auto_safe") return risk === "high" ? "require_approval" : "allow";
+  return risk === "high" ? "require_approval" : "allow";
+}

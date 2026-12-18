@@ -245,6 +245,27 @@ export interface AuditEvent {
   createdAt: string;
 }
 
+export type AppApprovalStatus = "pending" | "approved" | "rejected" | "expired" | "consumed";
+
+export interface AppApproval {
+  id: string;
+  tenantId: string;
+  userId: string;
+  conversationId?: string;
+  turnId?: string;
+  toolCallId?: string;
+  toolName: string;
+  actionHash: string;
+  argsRedacted?: Record<string, unknown>;
+  risk: "low" | "medium" | "high";
+  status: AppApprovalStatus;
+  reason?: string;
+  expiresAt?: string;
+  createdAt: string;
+  decidedAt?: string;
+  decidedBy?: string;
+}
+
 export interface AuthSession {
   id: string;
   userId: string;
