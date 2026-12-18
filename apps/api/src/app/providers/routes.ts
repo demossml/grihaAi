@@ -4,6 +4,7 @@ import type { User } from "@griha/secretary-core";
 import { AppError, appErrorResponse } from "../errors.js";
 import { appUser } from "../auth/middleware.js";
 import type { ProviderService } from "./service.js";
+import { PROVIDER_DESCRIPTORS, BUNDLED_MODEL_CATALOGS, bundledModelCatalog } from "@griha/providers";
 
 const ModelsSchema = z.record(z.string(), z.string().min(1));
 const ProviderCreateSchema = z.object({
@@ -35,6 +36,20 @@ export function createProviderRoutes(service: ProviderService): Hono {
     try {
       const user = account(c);
       return c.json({ ok: true, providers: service.list(user) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/catalog", (c) => {
+    try {
+      return c.json({
+        ok: true,
+        providers: Object.values(PROVIDER_DESCRIPTORS),
+        catalogs: Object.fromEntries(
+          Object.keys(PROVIDER_DESCRIPTORS).map((kind) => [kind, bundledModelCatalog(kind as keyof typeof BUNDLED_MODEL_CATALOGS)]),
+        ),
+      });
     } catch (error) {
       return appErrorResponse(error);
     }

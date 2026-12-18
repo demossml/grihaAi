@@ -76,6 +76,12 @@ describe("Secretary PWA auth and meta", () => {
     assert.equal(meBody.user.telegramId, OWNER);
     assert.equal(meBody.user.role, "owner");
     assert.ok(meBody.capabilities.includes("*"));
+    const catalog = await authed("/api/app/providers/catalog");
+    assert.equal(catalog.status, 200);
+    const catalogBody = (await catalog.json()) as { providers: Array<{ kind: string; capabilities: { implemented: boolean; audioIn: boolean } }> };
+    const deepseek = catalogBody.providers.find((p) => p.kind === "deepseek");
+    assert.equal(deepseek?.capabilities.implemented, true);
+    assert.equal(deepseek?.capabilities.audioIn, false);
   });
 
   it("supports one-time pairing codes and logout", async () => {
@@ -161,7 +167,9 @@ describe("Secretary providers BYOK", () => {
     const stream = await authed(`/api/app/chat/turns/${sendBody.turnId}/stream?afterSeq=0`);
     assert.equal(stream.status, 200);
     assert.match(stream.headers.get("content-type") ?? "", /text\/event-stream/);
+    assert.match(stream.headers.get("cache-control") ?? "", /no-store, no-transform/);
     const text = await stream.text();
+    assert.match(text, /^retry: 2000/);
     assert.match(text, /event: message\.delta/);
     assert.match(text, /event: done/);
     assert.match(text, /Mock-ответ/);
@@ -170,6 +178,35 @@ describe("Secretary providers BYOK", () => {
     const msgBody = (await messages.json()) as { messages: Array<{ role: string; content: string }> };
     assert.ok(msgBody.messages.some((m) => m.role === "user" && m.content === "Привет, Гриша"));
     assert.ok(msgBody.messages.some((m) => m.role === "assistant" && m.content.includes("Mock-ответ")));
+  });
+
+  it("queues turns and applies steering to an active turn", async () => {
+    const conv = await authed("/api/app/chat", { method: "POST", body: JSON.stringify({ title: "Steer" }) });
+    const convId = ((await conv.json()) as { conversation: { id: string } }).conversation.id;
+    const send = await authed(`/api/app/chat/${convId}/messages`, { method: "POST", headers: { "Idempotency-Key": "steer-1" }, body: JSON.stringify({ text: "Сделай отчёт" }) });
+    assert.equal(send.status, 202);
+    const turnId = ((await send.json()) as { turnId: string }).turnId;
+    const steer = await authed(`/api/app/chat/turns/${turnId}/steer`, { method: "POST", body: JSON.stringify({ text: "Уточнение: только за декабрь" }) });
+    assert.equal(steer.status, 202);
+    const queue = await authed(`/api/app/chat/${convId}/queue`);
+    const queueBody = (await queue.json()) as { queue: Array<{ id: string; status: string }> };
+    assert.ok(queueBody.queue.some((t) => t.id === turnId && t.status === "queued"));
+    const tick = await authed("/api/app/dev/tick", { method: "POST", body: "{}" });
+    assert.equal(((await tick.json()) as { processed: boolean }).processed, true);
+    const messages = await authed(`/api/app/chat/${convId}/messages`);
+    const msgBody = (await messages.json()) as { messages: Array<{ role: string; content: string }> };
+    assert.ok(msgBody.messages.some((m) => m.role === "assistant" && m.content.includes("Уточнение: только за декабрь")));
+    const stream = await authed(`/api/app/chat/turns/${turnId}/stream?afterSeq=0`);
+    const text = await stream.text();
+    assert.match(text, /event: steer\.consumed/);
+    assert.match(text, /event: done/);
+    // mode=steer on a new active turn
+    const send2 = await authed(`/api/app/chat/${convId}/messages`, { method: "POST", headers: { "Idempotency-Key": "steer-2" }, body: JSON.stringify({ text: "Второй запрос" }) });
+    const turn2 = ((await send2.json()) as { turnId: string }).turnId;
+    const send3 = await authed(`/api/app/chat/${convId}/messages`, { method: "POST", headers: { "Idempotency-Key": "steer-3" }, body: JSON.stringify({ text: "Дополнение", mode: "steer" }) });
+    const send3Body = (await send3.json()) as { steered?: boolean; turnId: string };
+    assert.equal(send3Body.steered, true);
+    assert.equal(send3Body.turnId, turn2);
   });
 
   it("cancels a queued turn and blocks foreign conversation access", async () => {

@@ -1,4 +1,4 @@
-import type { ReminderRecord, Turn, User } from "@griha/secretary-core";
+import { actionHash, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import {
   createProviderAdapter,
@@ -153,6 +153,16 @@ export class TurnWorker {
     }
   }
 
+  private applyPendingSteering(turn: Turn, messages: ChatMessage[]): number {
+    const pending = this.store.consumeSteering(turn.id);
+    for (const steer of pending) {
+      this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "user", content: steer.text });
+      messages.push({ role: "user", content: `[Уточнение пользователя во время выполнения]: ${steer.text}` });
+      this.store.appendEvent(turn.id, "steer.consumed", { id: steer.id });
+    }
+    return pending.length;
+  }
+
   private buildMessages(turn: Turn, user: User): ChatMessage[] {
     const history = this.store.listMessages(turn.conversationId, { limit: 20 });
     const memory = this.store.listMemory(turn.tenantId, turn.userId, undefined).slice(0, 5);
@@ -243,6 +253,7 @@ export class TurnWorker {
       for (let iteration = 0; iteration < MAX_ITER; iteration++) {
         this.store.heartbeatTurn(turn.id, this.workerId);
         if (this.store.getTurn(turn.id)?.status === "cancelled") return;
+        this.applyPendingSteering(turn, messages);
         const texts: string[] = [];
         const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
         for await (const chunk of adapter.chat({
@@ -275,9 +286,14 @@ export class TurnWorker {
           }
         }
         const text = texts.join("");
-        if (toolCalls.length === 0) {
+        const lateSteering = this.applyPendingSteering(turn, messages);
+        if (toolCalls.length === 0 && lateSteering === 0) {
           finalText = text;
           break;
+        }
+        if (toolCalls.length === 0 && lateSteering > 0) {
+          if (text) messages.push({ role: "assistant", content: text });
+          continue;
         }
         messages.push({
           role: "assistant",
@@ -285,17 +301,23 @@ export class TurnWorker {
           tool_calls: toolCalls.map((tc) => ({ id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments } })),
         });
         for (const tc of toolCalls) {
-          this.store.appendEvent(turn.id, "tool.started", { id: tc.id, name: tc.name });
-          let result: unknown;
+          let args: Record<string, unknown> = {};
           try {
             const parsedArgs = JSON.parse(tc.arguments || "{}") as unknown;
-            const args = parsedArgs && typeof parsedArgs === "object" && !Array.isArray(parsedArgs) ? (parsedArgs as Record<string, unknown>) : {};
+            args = parsedArgs && typeof parsedArgs === "object" && !Array.isArray(parsedArgs) ? (parsedArgs as Record<string, unknown>) : {};
+          } catch {
+            args = {};
+          }
+          const digest = actionHash({ tool: tc.name, args, turnId: turn.id });
+          this.store.appendEvent(turn.id, "tool.started", { id: tc.id, name: tc.name, argsDigest: digest });
+          let result: unknown;
+          try {
             result = this.executeTool(turn, tc.name, args);
           } catch (error) {
             result = { ok: false, error: error instanceof Error ? error.message : "tool_error" };
           }
           const ok = Boolean(result && typeof result === "object" && "ok" in result && result.ok === true);
-          this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok });
+          this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest });
           messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
         }
       }

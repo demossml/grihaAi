@@ -6,6 +6,7 @@ import type { TtsProvider } from "@griha/tts";
 import { resolveSecretaryConfig, type SecretaryAppConfig, type SecretaryConfigOverrides } from "./config.js";
 import { AppError, appErrorResponse } from "./errors.js";
 import { requireAppSession, appUser } from "./auth/middleware.js";
+import { requireAppCapability } from "./auth/permissions.js";
 import { createAuthRoutes } from "./auth/routes.js";
 import { ProviderService } from "./providers/service.js";
 import { createProviderRoutes } from "./providers/routes.js";
@@ -71,6 +72,15 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
       return;
     }
     return sessionMiddleware(c, next);
+  });
+  const capabilityMiddleware = requireAppCapability(store);
+  routes.use("*", async (c, next) => {
+    const path = c.req.path;
+    if (path.endsWith("/meta") || path.includes("/auth/")) {
+      await next();
+      return;
+    }
+    return capabilityMiddleware(c, next);
   });
 
   routes.get("/me", (c) => {

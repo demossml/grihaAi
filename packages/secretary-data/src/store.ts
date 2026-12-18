@@ -23,6 +23,7 @@ import type {
   TurnEvent,
   TurnEventType,
   TurnStatus,
+  TurnSteeringRecord,
   User,
   VoiceAsset,
 } from "@griha/secretary-core";
@@ -113,6 +114,17 @@ CREATE TABLE IF NOT EXISTS turn_events (
   UNIQUE(turn_id, seq)
 );
 CREATE INDEX IF NOT EXISTS idx_turn_events ON turn_events(turn_id, seq);
+CREATE TABLE IF NOT EXISTS turn_steering (
+  id TEXT PRIMARY KEY,
+  turn_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL,
+  consumed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_turn_steering_turn ON turn_steering(turn_id, status, created_at);
+
 CREATE TABLE IF NOT EXISTS provider_configs (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -308,6 +320,18 @@ function rowToMessage(row: Record<string, unknown>): Message {
   };
 }
 
+function rowToSteering(row: Record<string, unknown>): TurnSteeringRecord {
+  return {
+    id: String(row.id),
+    turnId: String(row.turn_id),
+    userId: String(row.user_id),
+    text: String(row.text),
+    status: row.status === "consumed" ? "consumed" : "pending",
+    createdAt: String(row.created_at),
+    ...(row.consumed_at ? { consumedAt: String(row.consumed_at) } : {}),
+  };
+}
+
 function rowToTurn(row: Record<string, unknown>): Turn {
   return {
     id: String(row.id),
@@ -471,6 +495,31 @@ export class SecretaryStore {
          VALUES (?, ?, ?, ?, 'owner', ?, ?, ?)`,
       )
       .run(id, DEFAULT_TENANT_ID, telegramId, displayName, process.env.GRIHA_TZ || DEFAULT_TIMEZONE, ts, ts);
+    return this.getUser(id)!;
+  }
+
+  createUser(input: { tenantId?: string; telegramId?: string; displayName?: string; role: User["role"] }): User {
+    const ts = this.nowIso;
+    const tenantId = input.tenantId ?? DEFAULT_TENANT_ID;
+    this.db
+      .prepare(`INSERT OR IGNORE INTO tenants (id, name, plan, status, created_at) VALUES (?, ?, 'free', 'active', ?)`)
+      .run(tenantId, tenantId, ts);
+    const id = shortId("u");
+    this.db
+      .prepare(
+        `INSERT INTO users (id, tenant_id, telegram_id, display_name, role, timezone, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        tenantId,
+        input.telegramId ?? null,
+        input.displayName ?? null,
+        input.role,
+        process.env.GRIHA_TZ || DEFAULT_TIMEZONE,
+        ts,
+        ts,
+      );
     return this.getUser(id)!;
   }
 
@@ -729,6 +778,38 @@ export class SecretaryStore {
     this.finishTurn(turnId, "cancelled", "cancelled_by_user");
     this.appendEvent(turnId, "done", { status: "cancelled" });
     return this.getTurn(turnId);
+  }
+
+  addSteering(turnId: string, userId: string, text: string): TurnSteeringRecord {
+    const id = shortId("st");
+    this.db
+      .prepare(`INSERT INTO turn_steering (id, turn_id, user_id, text, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)`)
+      .run(id, turnId, userId, text, this.nowIso);
+    return this.getSteering(id)!;
+  }
+
+  getSteering(id: string): TurnSteeringRecord | null {
+    const row = this.db.prepare(`SELECT * FROM turn_steering WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? rowToSteering(row) : null;
+  }
+
+  listSteering(turnId: string, status?: "pending" | "consumed"): TurnSteeringRecord[] {
+    const rows = (status
+      ? this.db.prepare(`SELECT * FROM turn_steering WHERE turn_id = ? AND status = ? ORDER BY created_at ASC`).all(turnId, status)
+      : this.db.prepare(`SELECT * FROM turn_steering WHERE turn_id = ? ORDER BY created_at ASC`).all(turnId)) as Array<Record<string, unknown>>;
+    return rows.map(rowToSteering);
+  }
+
+  consumeSteering(turnId: string): TurnSteeringRecord[] {
+    const tx = this.db.transaction(() => {
+      const pending = this.listSteering(turnId, "pending");
+      const ts = this.nowIso;
+      for (const item of pending) {
+        this.db.prepare(`UPDATE turn_steering SET status = 'consumed', consumed_at = ? WHERE id = ?`).run(ts, item.id);
+      }
+      return pending;
+    });
+    return tx();
   }
 
   appendEvent(turnId: string, type: TurnEventType, payload: Record<string, unknown>): TurnEvent {

@@ -3,11 +3,14 @@ import { z } from "zod";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
+import { addStreamPayload, createStreamBudget } from "../../app/turns/stream-budget.js";
 
 const MessageSchema = z.object({
   text: z.string().trim().min(1).max(20_000),
   clientMessageId: z.string().max(120).optional(),
+  mode: z.enum(["normal", "queue", "steer", "interrupt"]).optional(),
 });
+const SteerSchema = z.object({ text: z.string().trim().min(1).max(8_000) });
 
 export function createChatRoutes(store: SecretaryStore): Hono {
   const app = new Hono();
@@ -48,6 +51,26 @@ export function createChatRoutes(store: SecretaryStore): Hono {
     }
   });
 
+  function activeTurn(conversationId: string): import("@griha/secretary-core").Turn | undefined {
+    return store
+      .listTurns(conversationId, 50)
+      .find((turn) => turn.status === "queued" || turn.status === "running" || turn.status === "waiting_approval");
+  }
+
+  app.get("/:id/queue", (c) => {
+    try {
+      const user = appUser(c);
+      const conv = store.getConversation(c.req.param("id"));
+      if (!conv || conv.tenantId !== user.tenantId || conv.userId !== user.id) throw new AppError(404, "conversation_not_found");
+      const queue = store
+        .listTurns(conv.id, 50)
+        .filter((turn) => turn.status === "queued" || turn.status === "running" || turn.status === "waiting_approval");
+      return c.json({ ok: true, queue });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
   app.post("/:id/messages", async (c) => {
     try {
       const user = appUser(c);
@@ -56,6 +79,21 @@ export function createChatRoutes(store: SecretaryStore): Hono {
       const body = await c.req.json().catch(() => null);
       const parsed = MessageSchema.safeParse(body);
       if (!parsed.success) throw new AppError(400, "validation_error");
+      const mode = parsed.data.mode ?? "normal";
+      const active = activeTurn(conv.id);
+      if (mode === "steer" && active) {
+        const steer = store.addSteering(active.id, user.id, parsed.data.text);
+        store.appendEvent(active.id, "steer.queued", { id: steer.id, text: parsed.data.text });
+        store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.steered", targetType: "turn", targetId: active.id });
+        return c.json({ ok: true, steered: true, turnId: active.id, conversationId: conv.id, status: active.status }, 202);
+      }
+      if (mode === "interrupt") {
+        for (const turn of store.listTurns(conv.id, 50)) {
+          if (turn.status === "queued" || turn.status === "running" || turn.status === "waiting_approval") {
+            store.cancelTurn(turn.id);
+          }
+        }
+      }
       const idempotencyKey = c.req.header("Idempotency-Key")?.trim() || parsed.data.clientMessageId || crypto.randomUUID();
       const created = store.createTurn({
         conversationId: conv.id,
@@ -66,9 +104,17 @@ export function createChatRoutes(store: SecretaryStore): Hono {
       });
       if (created.created) {
         store.appendMessage({ conversationId: conv.id, turnId: created.turn.id, role: "user", content: parsed.data.text });
+        store.appendEvent(created.turn.id, "turn.queued", { conversationId: conv.id, mode });
         store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.created", targetType: "turn", targetId: created.turn.id });
       }
-      return c.json({ ok: true, turnId: created.turn.id, conversationId: conv.id, status: created.turn.status, idempotent: !created.created }, 202);
+      return c.json({
+        ok: true,
+        turnId: created.turn.id,
+        conversationId: conv.id,
+        status: created.turn.status,
+        idempotent: !created.created,
+        queued: Boolean(active && mode !== "interrupt"),
+      }, 202);
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -80,6 +126,25 @@ export function createChatRoutes(store: SecretaryStore): Hono {
       const turn = store.getTurn(c.req.param("turnId"));
       if (!turn || turn.tenantId !== user.tenantId || turn.userId !== user.id) throw new AppError(404, "turn_not_found");
       return c.json({ ok: true, turn });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/turns/:turnId/steer", async (c) => {
+    try {
+      const user = appUser(c);
+      const turn = store.getTurn(c.req.param("turnId"));
+      if (!turn || turn.tenantId !== user.tenantId || turn.userId !== user.id) throw new AppError(404, "turn_not_found");
+      if (turn.status !== "queued" && turn.status !== "running" && turn.status !== "waiting_approval") {
+        throw new AppError(409, "turn_not_active");
+      }
+      const parsed = SteerSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const steer = store.addSteering(turn.id, user.id, parsed.data.text);
+      store.appendEvent(turn.id, "steer.queued", { id: steer.id, text: parsed.data.text });
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.steered", targetType: "turn", targetId: turn.id });
+      return c.json({ ok: true, steer }, 202);
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -107,27 +172,41 @@ export function createChatRoutes(store: SecretaryStore): Hono {
       const fromQuery = c.req.query("afterSeq");
       const initialSeq = Math.max(0, Number(fromQuery ?? afterHeader ?? "0") || 0);
       const encoder = new TextEncoder();
+      const budget = createStreamBudget();
       let closed = false;
       const stream = new ReadableStream<Uint8Array>({
         start: async (controller) => {
           let seq = initialSeq;
           let lastPing = Date.now();
+          controller.enqueue(encoder.encode("retry: 2000\n\n"));
           try {
             while (!closed) {
               const events = store.listEvents(turn.id, seq);
               let sawDone = false;
+              let exhausted = false;
               for (const event of events) {
-                const payload = `id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event.payload)}\n\n`;
+                let data: string;
+                try {
+                  data = JSON.stringify(event.payload);
+                } catch {
+                  data = JSON.stringify({ error: "event_encode_failed" });
+                }
+                if (!addStreamPayload(budget, event.payload)) {
+                  exhausted = true;
+                  break;
+                }
+                const payload = `id: ${event.seq}\nevent: ${event.type}\ndata: ${data}\n\n`;
                 controller.enqueue(encoder.encode(payload));
                 seq = event.seq;
                 if (event.type === "done") sawDone = true;
               }
+              if (exhausted) break;
               if (sawDone) break;
               const current = store.getTurn(turn.id);
               if (current && (current.status === "completed" || current.status === "failed" || current.status === "cancelled")) {
                 if (events.length === 0) break;
               }
-              if (Date.now() - lastPing > 15_000) {
+              if (Date.now() - lastPing > 20_000) {
                 controller.enqueue(encoder.encode(": ping\n\n"));
                 lastPing = Date.now();
               }
@@ -145,7 +224,7 @@ export function createChatRoutes(store: SecretaryStore): Hono {
       return new Response(stream, {
         headers: {
           "Content-Type": "text/event-stream; charset=utf-8",
-          "Cache-Control": "no-cache",
+          "Cache-Control": "no-store, no-transform",
           Connection: "keep-alive",
           "X-Accel-Buffering": "no",
         },

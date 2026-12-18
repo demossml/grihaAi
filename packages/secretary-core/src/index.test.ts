@@ -10,3 +10,29 @@ describe("secretary-core", () => {
     assert.ok(ROLE_CAPABILITIES.viewer.includes("memory.read"));
   });
 });
+
+describe("canonical-json and action hash", () => {
+  it("canonicalizes key order and hashes deterministically with SHA-256", async () => {
+    const { canonicalizeJson, actionHash } = await import("./canonical-json.js");
+    assert.equal(canonicalizeJson({ b: 1, a: 2 }), '{"a":2,"b":1}');
+    assert.equal(canonicalizeJson({ a: [1, { z: 2, y: 3 }] }), '{"a":[1,{"y":3,"z":2}]}');
+    const h1 = actionHash({ tool: "task_create", args: { title: "A", due: null } });
+    const h2 = actionHash({ args: { due: null, title: "A" }, tool: "task_create" });
+    assert.equal(h1, h2);
+    assert.match(h1, /^[0-9a-f]{64}$/);
+    assert.notEqual(h1, actionHash({ tool: "task_create", args: { title: "B", due: null } }));
+  });
+});
+
+describe("permission mode limits", () => {
+  it("narrows and refuses modes above the ceiling", async () => {
+    const { exceededPermissionModeLimit, narrowPermissionMode, permissionModeCeilingRefusal } = await import("./mode-limit.js");
+    assert.equal(exceededPermissionModeLimit("default", "strict"), false);
+    assert.equal(exceededPermissionModeLimit("strict", "default"), true);
+    assert.equal(narrowPermissionMode("default", "auto_safe"), "default");
+    assert.equal(narrowPermissionMode("default", "readonly"), "readonly");
+    assert.equal(narrowPermissionMode(undefined, "strict"), "strict");
+    assert.ok(permissionModeCeilingRefusal("strict", "auto_safe"));
+    assert.equal(permissionModeCeilingRefusal("strict", "readonly"), undefined);
+  });
+});

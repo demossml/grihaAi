@@ -66,13 +66,29 @@ export interface Turn {
 
 export type TurnEventType =
   | "turn.started"
+  | "turn.queued"
+  | "turn.cancelled"
   | "message.delta"
   | "message.completed"
   | "tool.started"
   | "tool.finished"
+  | "tool.failed"
+  | "steer.queued"
+  | "steer.consumed"
+  | "queue.updated"
   | "approval.required"
   | "turn.failed"
   | "done";
+
+export interface TurnSteeringRecord {
+  id: string;
+  turnId: string;
+  userId: string;
+  text: string;
+  status: "pending" | "consumed";
+  createdAt: string;
+  consumedAt?: string;
+}
 
 export interface TurnEvent {
   id?: number;
@@ -239,9 +255,29 @@ export interface AuthSession {
 
 export const ROLE_CAPABILITIES: Record<Role, string[]> = {
   owner: ["*"],
-  admin: ["chat", "tasks", "memory", "providers.manage", "integrations", "widgets", "notifications.manage"],
-  member: ["chat", "tasks", "memory.read", "widgets.read"],
-  viewer: ["chat", "memory.read"],
+  admin: [
+    "chat",
+    "voice",
+    "voice.read",
+    "tasks",
+    "memory",
+    "memory.read",
+    "memory.write",
+    "providers.manage",
+    "providers.read",
+    "integrations",
+    "widgets",
+    "widgets.read",
+    "widgets.write",
+    "notifications.manage",
+    "notifications.read",
+    "approvals.read",
+    "approvals.decide",
+    "remote.control",
+    "audit.read",
+  ],
+  member: ["chat", "voice", "voice.read", "tasks", "memory.read", "widgets.read", "notifications.read"],
+  viewer: ["chat", "memory.read", "voice.read", "notifications.read"],
 };
 
 export function hasCapability(role: Role, capability: string): boolean {
@@ -255,3 +291,6 @@ export const DEFAULT_TIMEZONE = "Europe/Moscow";
 export function nowIso(now: () => Date = () => new Date()): string {
   return now().toISOString();
 }
+
+export * from "./canonical-json.js";
+export * from "./mode-limit.js";

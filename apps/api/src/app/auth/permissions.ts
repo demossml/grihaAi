@@ -1,0 +1,89 @@
+/**
+ * Route → capability table and enforcement middleware.
+ * Inspired by T3 Code clientRpcPermissions/RpcAuthorization (MIT, Copyright (c) 2026 T3 Tools Inc.);
+ * adapted to Griha's Hono /api/app routes and role capabilities.
+ */
+import type { MiddlewareHandler } from "hono";
+import { hasCapability, type User } from "@griha/secretary-core";
+import type { SecretaryStore } from "@griha/secretary-data";
+import { appUser } from "./middleware.js";
+
+interface CapabilityRule {
+  method: string;
+  pattern: RegExp;
+  capability?: string;
+}
+
+const RULES: CapabilityRule[] = [
+  { method: "GET", pattern: /^\/me$/, capability: undefined },
+  { method: "PATCH", pattern: /^\/me$/, capability: undefined },
+  { method: "*", pattern: /^\/dev(?:\/|$)/, capability: "system.dev" },
+  { method: "GET", pattern: /^\/audit$/, capability: "audit.read" },
+  { method: "GET", pattern: /^\/providers(?:\/catalog)?$/, capability: "providers.read" },
+  { method: "POST", pattern: /^\/providers$/, capability: "providers.manage" },
+  { method: "PATCH", pattern: /^\/providers\/[^/]+$/, capability: "providers.manage" },
+  { method: "DELETE", pattern: /^\/providers\/[^/]+$/, capability: "providers.manage" },
+  { method: "POST", pattern: /^\/providers\/[^/]+\/(?:test|activate)$/, capability: "providers.manage" },
+  { method: "*", pattern: /^\/chat(?:\/|$)/, capability: "chat" },
+  { method: "GET", pattern: /^\/voice(?:\/|$)/, capability: "voice.read" },
+  { method: "POST", pattern: /^\/voice(?:\/|$)/, capability: "voice" },
+  { method: "GET", pattern: /^\/memory(?:\/|$)/, capability: "memory.read" },
+  { method: "*", pattern: /^\/memory(?:\/|$)/, capability: "memory.write" },
+  { method: "*", pattern: /^\/(?:tasks|reminders)(?:\/|$)/, capability: "tasks" },
+  { method: "GET", pattern: /^\/widgets(?:\/|$)/, capability: "widgets.read" },
+  { method: "POST", pattern: /^\/widgets(?:\/|$)/, capability: "widgets.write" },
+  { method: "DELETE", pattern: /^\/widgets\/[^/]+$/, capability: "widgets.write" },
+  { method: "GET", pattern: /^\/push(?:\/|$)/, capability: "notifications.read" },
+  { method: "POST", pattern: /^\/push\/subscriptions$/, capability: "notifications.manage" },
+  { method: "DELETE", pattern: /^\/push\/subscriptions\/[^/]+$/, capability: "notifications.manage" },
+];
+
+export function normalizeAppPath(path: string): string {
+  for (const prefix of ["/pult/api/app", "/api/app"]) {
+    if (path === prefix) return "/";
+    if (path.startsWith(`${prefix}/`)) return path.slice(prefix.length);
+  }
+  return path;
+}
+
+export function requiredCapabilityForRequest(method: string, fullPath: string): string | null {
+  const path = normalizeAppPath(fullPath);
+  for (const rule of RULES) {
+    if (rule.method !== "*" && rule.method !== method) continue;
+    if (rule.pattern.test(path)) return rule.capability ?? null;
+  }
+  return null;
+}
+
+export function capabilityDenied(
+  store: SecretaryStore,
+  user: User,
+  capability: string,
+  path: string,
+): void {
+  store.appendAudit({
+    tenantId: user.tenantId,
+    userId: user.id,
+    action: "capability.denied",
+    targetType: "route",
+    targetId: path,
+    meta: { capability },
+  });
+}
+
+export function requireAppCapability(store: SecretaryStore): MiddlewareHandler {
+  return async (c, next) => {
+    let user: User;
+    try {
+      user = appUser(c);
+    } catch {
+      return c.json({ ok: false, error: "app_auth_required" }, 401);
+    }
+    const capability = requiredCapabilityForRequest(c.req.method, c.req.path);
+    if (capability && !hasCapability(user.role, capability)) {
+      capabilityDenied(store, user, capability, normalizeAppPath(c.req.path));
+      return c.json({ ok: false, error: "capability_denied", details: { capability } }, 403);
+    }
+    await next();
+  };
+}
