@@ -8,6 +8,7 @@ import type { MiniAuthConfig } from "./mini-app/auth.js";
 import type { WidgetRepository } from "@griha/widgets";
 import type { MembershipCheck, WidgetRoutesOptions } from "./routes/widgets.js";
 import type { MiniWidgetTelegramSender } from "./routes/mini.js";
+import type { SecretaryRuntimeOptions } from "./app/index.js";
 
 /**
  * Data source for the admin endpoints. The fields map 1:1 onto what the agent
@@ -113,4 +114,6 @@ export interface CreateAppOptions {
     refreshHandler?: WidgetRoutesOptions["refreshHandler"];
     telegramSender?: MiniWidgetTelegramSender;
   };
+  /** PWA "Гриша-Секретарь" runtime options. Pass null to disable mounting. */
+  secretary?: SecretaryRuntimeOptions | null;
 }

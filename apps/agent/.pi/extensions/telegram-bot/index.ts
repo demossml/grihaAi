@@ -96,6 +96,7 @@ import { shouldUseCleaningMode } from "../../../src/services/cleaning/mode.js";
 import { isAutoRemindersEnabled } from "../user-rules/auto-reminders.js";
 import { getGroupParticipantService } from "../../../src/services/secretary/participants.js";
 import { getChatRegistryService } from "../../../src/services/telegram/ChatRegistryService.js";
+import { openSecretaryStore } from "@griha/secretary-data";
 import { GroupDiscoveryService } from "../../../src/services/telegram/GroupDiscoveryService.js";
 import { OnboardingService } from "../../../src/services/telegram/OnboardingService.js";
 import { migrateChatIdInLegacyStores } from "../../../src/services/telegram/migrations.js";
@@ -867,6 +868,31 @@ function getController(): TelegramBotController {
           return `Видимость чата ${ctx.chatId}: ${mode}.`;
         } : undefined,
         nativeCommandHandler: async (command, args, ctx) => {
+          if (command === "app") {
+            if (process.env.GRIHA_SECRETARY_PWA !== "1") {
+              return "PWA «Гриша-Секретарь» отключена: включите GRIHA_SECRETARY_PWA=1 на сервере.";
+            }
+            if (ctx.chatType !== "private") return "Команда /app работает только в личном чате с ботом.";
+            const cfg = loadConfig();
+            const allowed = new Set<string>();
+            if (cfg?.ownerUserId) allowed.add(String(cfg.ownerUserId));
+            for (const id of (process.env.GRIHA_MINI_OWNER_IDS ?? "").split(",")) if (id.trim()) allowed.add(id.trim());
+            if (!allowed.has(String(ctx.userId))) return "Команда /app доступна только владельцу.";
+            try {
+              const store = openSecretaryStore();
+              try {
+                const owner = store.ensureOwner(String(ctx.userId), "Owner");
+                const pair = store.createPairCode(owner.id);
+                const base = (process.env.GRIHA_APP_URL || `${process.env.GRIHA_MINI_APP_URL ?? ""}/app`.replace(/\/+$/, "") || "").replace(/\/+$/, "");
+                const url = base ? `${base}/` : "/app/";
+                return `Гриша-Секретарь: ${url}\nОдноразовый код: ${pair.code} (действует 5 минут).`;
+              } finally {
+                store.close();
+              }
+            } catch (err) {
+              return `Не удалось создать код входа: ${err instanceof Error ? err.message : String(err)}`;
+            }
+          }
           if (command === "pult" || command === "panel") {
             const botUsername = botSelf?.username ?? process.env.TELEGRAM_BOT_USERNAME;
             const config = resolveTelegramMiniAppConfig({ botUsername });
@@ -1005,6 +1031,9 @@ function getController(): TelegramBotController {
                 ]
               : DEFAULT_TELEGRAM_COMMANDS),
           ];
+          if (process.env.GRIHA_SECRETARY_PWA === "1") {
+            list.push({ command: "app", description: "Открыть Гришу-Секретаря (PWA)" });
+          }
           if (resolveTelegramMiniAppConfig()) {
             list.push({ command: "pult", description: "Открыть Пульт Гриши" });
           }

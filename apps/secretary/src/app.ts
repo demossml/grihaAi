@@ -1,0 +1,1282 @@
+/**
+ * Гриша-Секретарь PWA (vanilla TypeScript + shadcn-style CSS).
+ * Chat, voice input, tasks/reminders, memory, BYOK providers, widgets, settings.
+ */
+
+const API_BASE = (() => {
+  const p = location.pathname;
+  if (p.startsWith("/pult/app")) return "/pult/api/app";
+  return "/api/app";
+})();
+
+type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "more" | "settings";
+
+interface AppUser {
+  id: string;
+  tenantId: string;
+  telegramId?: string;
+  displayName?: string;
+  role: string;
+  timezone?: string;
+}
+interface MetaInfo {
+  ok: boolean;
+  name: string;
+  version: string;
+  features: { pwa: boolean; voice: boolean; providers: boolean; push: boolean; widgets: boolean };
+  devLogin: boolean;
+  ownerConfigured: boolean;
+  appBaseUrl: string;
+}
+interface Conversation { id: string; title?: string; channel: string; updatedAt: string; }
+interface ChatMessage { id: string; role: string; content: string; createdAt: string; turnId?: string; }
+interface ProviderPublic { id: string; kind: string; label?: string; baseUrl?: string; models: { main: string; fast?: string; reasoning?: string }; enabled: boolean; hasApiKey: boolean; keyHint?: string; }
+interface TaskItem { id: string; title: string; details?: string; status: string; dueAt?: string; priority?: string; timezone: string; }
+interface ReminderItem { id: string; text: string; nextRunAt?: string; status: string; timezone: string; channel: string; schedule: { kind: string; at?: string; dtstart?: string; rrule?: string }; }
+interface MemoryItem { id: string; kind: string; text: string; status: string; importance: number; updatedAt: string; }
+interface WidgetSummary { id: string; title: string; description?: string; kind: string; status: string; version: number; updatedAt: string; }
+interface WidgetBlock {
+  type: string;
+  id?: string;
+  title?: string;
+  text?: string;
+  tone?: string;
+  items?: Array<Record<string, unknown>>;
+  columns?: Array<{ key: string; label: string; type?: string }>;
+  rows?: Array<Record<string, unknown>>;
+  events?: Array<{ date: string; title: string; subtitle?: string; hours?: number; status?: string }>;
+  tabs?: Array<{ label: string; blocks: WidgetBlock[] }>;
+}
+interface WidgetDetail extends WidgetSummary { document: { blocks: WidgetBlock[]; title: string; description?: string } }
+
+class ApiError extends Error {
+  status: number;
+  code: string;
+  details?: Record<string, unknown>;
+  constructor(status: number, code: string, details?: Record<string, unknown>) {
+    super(code);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+interface Toast { text: string; kind: "ok" | "error"; }
+
+interface AppState {
+  meta: MetaInfo | null;
+  me: { user: AppUser; capabilities: string[] } | null;
+  booting: boolean;
+  screen: Screen;
+  error: string | null;
+  authError: string | null;
+  theme: "light" | "dark";
+  toast: Toast | null;
+  devPairCode: string | null;
+  // chat
+  conversations: Conversation[];
+  conversationId: string | null;
+  messages: ChatMessage[];
+  composerText: string;
+  sending: boolean;
+  turnId: string | null;
+  streamingText: string;
+  eventSource: EventSource | null;
+  // tasks
+  tasks: TaskItem[];
+  reminders: ReminderItem[];
+  // memory
+  memory: MemoryItem[];
+  memoryQuery: string;
+  // providers
+  providers: ProviderPublic[];
+  // widgets
+  widgets: WidgetSummary[];
+  widgetDoc: WidgetDetail | null;
+  // voice
+  recording: boolean;
+  recognition: { stop: () => void } | null;
+  mediaRecorder: MediaRecorder | null;
+  mediaStream: MediaStream | null;
+}
+
+const state: AppState = {
+  meta: null,
+  me: null,
+  booting: true,
+  screen: "chat",
+  error: null,
+  authError: null,
+  theme: "light",
+  toast: null,
+  devPairCode: null,
+  conversations: [],
+  conversationId: null,
+  messages: [],
+  composerText: "",
+  sending: false,
+  turnId: null,
+  streamingText: "",
+  eventSource: null,
+  tasks: [],
+  reminders: [],
+  memory: [],
+  memoryQuery: "",
+  providers: [],
+  widgets: [],
+  widgetDoc: null,
+  recording: false,
+  recognition: null,
+  mediaRecorder: null,
+  mediaStream: null,
+};
+
+function esc(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function fmtDate(iso?: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return iso;
+  return d.toLocaleString("ru-RU", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+function applyTheme(): void {
+  const saved = localStorage.getItem("griha_secretary_theme");
+  state.theme = saved === "dark" ? "dark" : saved === "light" ? "light" : window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  document.body.classList.toggle("dark", state.theme === "dark");
+}
+
+async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      credentials: "include",
+      ...options,
+      headers: {
+        ...(options.body && !(options.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
+        ...(options.headers ?? {}),
+      },
+    });
+  } catch {
+    throw new ApiError(0, "network_error");
+  }
+  const text = await res.text();
+  let data: unknown = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = null;
+  }
+  const record = data && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
+  if (!res.ok || record?.ok === false) {
+    const code = typeof record?.error === "string" ? record.error : `http_${res.status}`;
+    throw new ApiError(res.status, code, record ?? undefined);
+  }
+  return data as T;
+}
+
+function toast(text: string, kind: Toast["kind"] = "ok"): void {
+  state.toast = { text, kind };
+  render();
+  setTimeout(() => {
+    if (state.toast?.text === text) {
+      state.toast = null;
+      render();
+    }
+  }, 3200);
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    const map: Record<string, string> = {
+      network_error: "Нет соединения с сервером",
+      app_auth_required: "Нужно войти заново",
+      pairing_invalid: "Код неверный или истёк",
+      provider_not_found: "Провайдер не найден",
+      api_key_required: "Укажите API-ключ",
+      stt_not_configured: "Серверный STT не настроен — используется браузерный ввод",
+      validation_error: "Проверьте поля формы",
+    };
+    return map[error.code] ?? error.code;
+  }
+  return error instanceof Error ? error.message : "Неизвестная ошибка";
+}
+
+function handleError(error: unknown): void {
+  if (error instanceof ApiError && error.status === 401) {
+    state.me = null;
+    state.authError = "app_auth_required";
+    state.booting = false;
+    render();
+    return;
+  }
+  state.error = errorText(error);
+  render();
+}
+
+// ---------- boot/auth ----------
+async function boot(): Promise<void> {
+  applyTheme();
+  state.booting = true;
+  state.error = null;
+  render();
+  try {
+    state.meta = await apiFetch<MetaInfo>("/meta");
+  } catch {
+    state.meta = null;
+  }
+  try {
+    const me = await apiFetch<{ ok: true; user: AppUser; capabilities: string[] }>("/me");
+    state.me = { user: me.user, capabilities: me.capabilities };
+    state.authError = null;
+    state.booting = false;
+    await loadCurrent();
+    render();
+  } catch (error) {
+    state.me = null;
+    state.booting = false;
+    state.authError = error instanceof ApiError ? error.code : "network_error";
+    if (error instanceof ApiError && error.status === 0) state.authError = "network_error";
+    render();
+  }
+}
+
+async function loadCurrent(): Promise<void> {
+  if (!state.me) return;
+  state.error = null;
+  try {
+    if (state.screen === "chat") await loadChat();
+    else if (state.screen === "tasks") await loadTasks();
+    else if (state.screen === "memory") await loadMemory();
+    else if (state.screen === "providers") await loadProviders();
+    else if (state.screen === "widgets") await loadWidgets();
+  } catch (error) {
+    handleError(error);
+  }
+}
+
+// ---------- chat ----------
+async function loadChat(): Promise<void> {
+  const res = await apiFetch<{ conversations: Conversation[] }>("/chat");
+  state.conversations = res.conversations;
+  if (!state.conversationId && res.conversations.length > 0) state.conversationId = res.conversations[0]!.id;
+  if (state.conversationId) await loadMessages();
+}
+
+async function loadMessages(): Promise<void> {
+  if (!state.conversationId) {
+    state.messages = [];
+    return;
+  }
+  const res = await apiFetch<{ messages: ChatMessage[] }>(`/chat/${encodeURIComponent(state.conversationId)}/messages?limit=100`);
+  state.messages = res.messages;
+}
+
+function makeIdempotencyKey(): string {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  } catch {
+    /* ignore */
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+async function sendMessage(): Promise<void> {
+  const text = state.composerText.trim();
+  if (!text || state.sending) return;
+  state.sending = true;
+  state.error = null;
+  state.composerText = "";
+  state.streamingText = "";
+  let localUserAdded = false;
+  try {
+    if (!state.conversationId) {
+      const conv = await apiFetch<{ conversation: Conversation }>("/chat", { method: "POST", body: JSON.stringify({ title: text.slice(0, 60) }) });
+      state.conversations.unshift(conv.conversation);
+      state.conversationId = conv.conversation.id;
+    }
+    const res = await apiFetch<{ turnId: string }>(`/chat/${encodeURIComponent(state.conversationId)}/messages`, {
+      method: "POST",
+      headers: { "Idempotency-Key": makeIdempotencyKey() },
+      body: JSON.stringify({ text }),
+    });
+    state.messages.push({ id: `local-${Date.now()}`, role: "user", content: text, createdAt: new Date().toISOString() });
+    localUserAdded = true;
+    state.turnId = res.turnId;
+    render();
+    if (state.meta?.devLogin) kickDevWorker();
+    subscribeTurn(res.turnId);
+  } catch (error) {
+    if (!localUserAdded) state.composerText = text;
+    state.sending = false;
+    handleError(error);
+  }
+}
+
+async function kickDevWorker(): Promise<void> {
+  try {
+    let guard = 0;
+    while (guard++ < 10) {
+      const res = await apiFetch<{ processed: boolean }>("/dev/tick", { method: "POST" });
+      if (!res.processed) break;
+    }
+  } catch {
+    /* worker may be disabled */
+  }
+}
+
+function subscribeTurn(turnId: string): void {
+  if (state.eventSource) state.eventSource.close();
+  const es = new EventSource(`${API_BASE}/chat/turns/${encodeURIComponent(turnId)}/stream?afterSeq=0`);
+  state.eventSource = es;
+  const updateStreaming = () => {
+    const el = document.getElementById("streaming-text");
+    if (el) {
+      el.textContent = state.streamingText;
+      el.parentElement?.scrollIntoView({ block: "end", behavior: "smooth" });
+    }
+  };
+  es.addEventListener("message.delta", (ev) => {
+    const payload = JSON.parse((ev as MessageEvent).data) as { text?: string };
+    state.streamingText += payload.text ?? "";
+    updateStreaming();
+  });
+  es.addEventListener("message.completed", (ev) => {
+    const payload = JSON.parse((ev as MessageEvent).data) as { content?: string };
+    state.streamingText = payload.content ?? state.streamingText;
+    updateStreaming();
+  });
+  es.addEventListener("turn.failed", (ev) => {
+    try {
+      const payload = JSON.parse((ev as MessageEvent).data) as { error?: string };
+      state.error = payload.error ?? "turn_failed";
+    } catch {
+      state.error = "turn_failed";
+    }
+  });
+  es.addEventListener("done", () => {
+    es.close();
+    state.eventSource = null;
+    state.sending = false;
+    state.turnId = null;
+    state.streamingText = "";
+    void finishTurnRefresh();
+  });
+  es.onerror = () => {
+    // Let browser reconnect; if turn already completed, refresh on next poll.
+    if (!state.sending) es.close();
+  };
+}
+
+async function finishTurnRefresh(): Promise<void> {
+  try {
+    await loadMessages();
+  } catch {
+    /* keep optimistic */
+  }
+  render();
+}
+
+async function cancelTurn(): Promise<void> {
+  if (!state.turnId) return;
+  const turnId = state.turnId;
+  try {
+    await apiFetch(`/chat/turns/${encodeURIComponent(turnId)}/cancel`, { method: "POST" });
+  } catch {
+    /* best effort */
+  }
+  state.eventSource?.close();
+  state.eventSource = null;
+  state.turnId = null;
+  state.sending = false;
+  state.streamingText = "";
+  await finishTurnRefresh();
+}
+
+function newChat(): void {
+  state.eventSource?.close();
+  state.eventSource = null;
+  state.conversationId = null;
+  state.messages = [];
+  state.streamingText = "";
+  state.turnId = null;
+  state.sending = false;
+  render();
+}
+
+// ---------- voice ----------
+function setComposerText(text: string): void {
+  state.composerText = text;
+  const el = document.getElementById("composer-input") as HTMLTextAreaElement | null;
+  if (el) {
+    el.value = text;
+    el.focus();
+  }
+}
+
+function startBrowserRecognition(): boolean {
+  const w = window as unknown as {
+    SpeechRecognition?: new () => {
+      lang: string;
+      continuous: boolean;
+      interimResults: boolean;
+      onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+      onend: (() => void) | null;
+      onerror: (() => void) | null;
+      start: () => void;
+      stop: () => void;
+    };
+    webkitSpeechRecognition?: new () => never;
+  };
+  const Ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
+  if (!Ctor) return false;
+  const rec = new Ctor();
+  rec.lang = "ru-RU";
+  rec.continuous = false;
+  rec.interimResults = false;
+  state.recognition = rec;
+  state.recording = true;
+  rec.onresult = (ev) => {
+    const text = Array.from({ length: ev.results.length }, (_, i) => ev.results[i]?.[0]?.transcript ?? "").join(" ").trim();
+    if (text) setComposerText((state.composerText ? `${state.composerText} ` : "") + text);
+  };
+  rec.onend = () => {
+    state.recording = false;
+    state.recognition = null;
+    render();
+  };
+  rec.onerror = () => {
+    state.recording = false;
+    state.recognition = null;
+    render();
+  };
+  rec.start();
+  return true;
+}
+
+async function startMediaRecorder(): Promise<void> {
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+    toast("Микрофон недоступен в этом браузере", "error");
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const chunks: Blob[] = [];
+    const rec = new MediaRecorder(stream);
+    state.mediaRecorder = rec;
+    state.mediaStream = stream;
+    state.recording = true;
+    render();
+    rec.ondataavailable = (ev) => {
+      if (ev.data.size > 0) chunks.push(ev.data);
+    };
+    rec.onstop = async () => {
+      state.recording = false;
+      state.mediaRecorder = null;
+      stream.getTracks().forEach((t) => t.stop());
+      state.mediaStream = null;
+      render();
+      const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+      if (blob.size === 0) return;
+      try {
+        const form = new FormData();
+        form.append("audio", blob, "voice.webm");
+        const res = await apiFetch<{ text: string }>("/voice/transcribe", { method: "POST", body: form });
+        if (res.text) setComposerText((state.composerText ? `${state.composerText} ` : "") + res.text);
+      } catch (error) {
+        if (error instanceof ApiError && error.code === "stt_not_configured") {
+          toast("Голосовой ввод на сервере не настроен. Используйте Chrome или клавиатуру.", "error");
+        } else {
+          toast(errorText(error), "error");
+        }
+      }
+    };
+    rec.start();
+  } catch {
+    toast("Нет доступа к микрофону", "error");
+  }
+}
+
+function toggleVoice(): void {
+  if (state.recording) {
+    if (state.recognition) state.recognition.stop();
+    if (state.mediaRecorder && state.mediaRecorder.state !== "inactive") state.mediaRecorder.stop();
+    else state.recording = false;
+    render();
+    return;
+  }
+  if (startBrowserRecognition()) {
+    render();
+    return;
+  }
+  void startMediaRecorder();
+}
+
+function speak(text: string): void {
+  try {
+    if (!("speechSynthesis" in window)) {
+      toast("Озвучивание недоступно", "error");
+      return;
+    }
+    speechSynthesis.cancel();
+    speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+  } catch {
+    toast("Не удалось озвучить", "error");
+  }
+}
+
+// ---------- tasks/memory/providers/widgets ----------
+async function loadTasks(): Promise<void> {
+  const [tasksRes, remRes] = await Promise.all([
+    apiFetch<{ tasks: TaskItem[] }>("/tasks"),
+    apiFetch<{ reminders: ReminderItem[] }>("/reminders"),
+  ]);
+  state.tasks = tasksRes.tasks;
+  state.reminders = remRes.reminders;
+}
+
+async function loadMemory(): Promise<void> {
+  const q = state.memoryQuery.trim();
+  const res = await apiFetch<{ items: MemoryItem[] }>(`/memory${q ? `?query=${encodeURIComponent(q)}` : ""}`);
+  state.memory = res.items;
+}
+
+async function loadProviders(): Promise<void> {
+  const res = await apiFetch<{ providers: ProviderPublic[] }>("/providers");
+  state.providers = res.providers;
+}
+
+async function loadWidgets(): Promise<void> {
+  const res = await apiFetch<{ widgets: WidgetSummary[] }>("/widgets");
+  state.widgets = res.widgets;
+}
+
+function readValue(id: string): string {
+  const el = document.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null;
+  return el?.value?.trim() ?? "";
+}
+
+async function createTask(): Promise<void> {
+  const title = readValue("task-title");
+  if (!title) return;
+  const dueRaw = readValue("task-due");
+  try {
+    await apiFetch("/tasks", {
+      method: "POST",
+      body: JSON.stringify({ title, ...(dueRaw ? { dueAt: new Date(dueRaw).toISOString() } : {}) }),
+    });
+    await loadTasks();
+    render();
+    toast("Задача создана");
+  } catch (error) {
+    toast(errorText(error), "error");
+  }
+}
+
+async function createReminder(): Promise<void> {
+  const text = readValue("reminder-text");
+  const atRaw = readValue("reminder-at");
+  if (!text || !atRaw) {
+    toast("Укажите текст и время", "error");
+    return;
+  }
+  try {
+    await apiFetch("/reminders", {
+      method: "POST",
+      body: JSON.stringify({ text, schedule: { kind: "once", at: new Date(atRaw).toISOString() } }),
+    });
+    await loadTasks();
+    render();
+    toast("Напоминание создано");
+  } catch (error) {
+    toast(errorText(error), "error");
+  }
+}
+
+async function addMemory(): Promise<void> {
+  const text = readValue("memory-text");
+  if (!text) return;
+  try {
+    await apiFetch("/memory", { method: "POST", body: JSON.stringify({ text, kind: "fact" }) });
+    await loadMemory();
+    render();
+    toast("Сохранено в память");
+  } catch (error) {
+    toast(errorText(error), "error");
+  }
+}
+
+async function createProvider(): Promise<void> {
+  const kind = readValue("prov-kind") || "deepseek";
+  const label = readValue("prov-label");
+  const baseUrl = readValue("prov-baseurl");
+  const defaultMain = kind === "mock" ? "mock" : kind === "deepseek" ? "deepseek-chat" : "";
+  const main = readValue("prov-main") || defaultMain;
+  const fast = readValue("prov-fast") || main;
+  const apiKey = readValue("prov-key");
+  try {
+    await apiFetch("/providers", {
+      method: "POST",
+      body: JSON.stringify({
+        kind,
+        ...(label ? { label } : {}),
+        ...(baseUrl ? { baseUrl } : {}),
+        ...(main ? { models: { main, ...(fast ? { fast } : {}) } } : {}),
+        ...(apiKey ? { apiKey } : {}),
+      }),
+    });
+    await loadProviders();
+    render();
+    toast("Провайдер добавлен");
+  } catch (error) {
+    toast(errorText(error), "error");
+  }
+}
+
+async function openWidget(id: string): Promise<void> {
+  try {
+    const res = await apiFetch<{ widget: WidgetDetail }>(`/widgets/${encodeURIComponent(id)}`);
+    state.widgetDoc = res.widget;
+    render();
+  } catch (error) {
+    toast(errorText(error), "error");
+  }
+}
+
+// ---------- rendering ----------
+function icon(name: string): string {
+  const paths: Record<string, string> = {
+    chat: '<path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/>',
+    tasks: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
+    memory: '<path d="M12 3a6 6 0 0 0-6 6c0 2 1 3 2 4v4h8v-4c1-1 2-2 2-4a6 6 0 0 0-6-6z"/><path d="M9 21h6"/>',
+    more: '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
+    settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.4 1z"/>',
+    send: '<path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/>',
+    mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/>',
+    moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  };
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[name] ?? ""}</svg>`;
+}
+
+const NAV: Array<{ screen: Screen; label: string; icon: string }> = [
+  { screen: "chat", label: "Чат", icon: "chat" },
+  { screen: "tasks", label: "Задачи", icon: "tasks" },
+  { screen: "memory", label: "Память", icon: "memory" },
+  { screen: "more", label: "Ещё", icon: "more" },
+  { screen: "settings", label: "Настройки", icon: "settings" },
+];
+
+function screenTitle(): string {
+  const map: Record<Screen, string> = {
+    chat: "Гриша-Секретарь",
+    tasks: "Задачи и напоминания",
+    memory: "Память",
+    providers: "Провайдеры",
+    widgets: "Виджеты",
+    more: "Ещё",
+    settings: "Настройки",
+  };
+  return map[state.screen];
+}
+
+function loginHtml(): string {
+  const meta = state.meta;
+  return `<div class="mini-shell login-shell">
+    <div class="login-card">
+      <div class="login-icon">✦</div>
+      <h1>Гриша-Секретарь</h1>
+      <div class="muted">Войдите через Telegram-бота или локальный вход разработчика.</div>
+      ${state.authError ? `<div class="error-banner">${esc(state.authError === "app_auth_required" ? "Требуется вход" : errorText(new ApiError(0, state.authError)))}</div>` : ""}
+      <div class="login-form">
+        <label class="field-label">Код из Telegram</label>
+        <input id="pair-code" type="text" placeholder="ABCD-EFGH" autocomplete="one-time-code" />
+        <button class="btn" data-action="pair-claim">Войти по коду</button>
+        ${meta?.devLogin ? `<button class="btn sec" data-action="dev-login">Войти локально (dev)</button>
+        <button class="btn sec" data-action="pair-request">Сгенерировать код (dev)</button>` : ""}
+        ${state.devPairCode ? `<div class="card"><div class="tiny">Dev-код:</div><div style="font-size:20px;font-weight:600;letter-spacing:2px">${esc(state.devPairCode)}</div></div>` : ""}
+        ${meta && !meta.ownerConfigured ? `<div class="tiny">На сервере не задан owner: укажите GRIHA_MINI_OWNER_IDS / config.ownerUserId.</div>` : ""}
+      </div>
+      ${meta ? `<div class="tiny" style="margin-top:12px">${esc(meta.name)} v${esc(meta.version)}</div>` : `<div class="tiny" style="margin-top:12px">Сервер недоступен</div>`}
+    </div>
+  </div>`;
+}
+
+function chatHtml(): string {
+  const convOptions = state.conversations
+    .map((c) => `<option value="${esc(c.id)}" ${c.id === state.conversationId ? "selected" : ""}>${esc(c.title || `Чат от ${fmtDate(c.updatedAt)}`)}</option>`)
+    .join("");
+  const messages = state.messages
+    .map((m, idx) => {
+      const role = m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "system";
+      return `<div class="msg ${role}"><div>${esc(m.content)}</div>
+        <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span>${role === "assistant" ? `<span class="msg-actions"><button data-action="speak" data-index="${idx}" aria-label="Озвучить">🔊</button></span>` : ""}</div></div>`;
+    })
+    .join("");
+  const streaming = state.streamingText
+    ? `<div class="msg assistant" id="streaming-bubble"><div id="streaming-text">${esc(state.streamingText)}</div><div class="msg-meta"><span>Гриша печатает…</span></div></div>`
+    : state.sending
+      ? `<div class="msg assistant"><div class="tiny">Гриша думает…</div></div>`
+      : "";
+  return `
+    <div class="row between" style="margin-bottom:8px;gap:8px">
+      <select id="conv-select" class="conv-select" data-change="select-conversation" style="margin-bottom:0">
+        ${state.conversations.length ? convOptions : `<option value="">Новый чат</option>`}
+      </select>
+      <button class="btn small sec" data-action="new-chat">+ Чат</button>
+    </div>
+    <div id="message-list" class="message-list">
+      ${state.messages.length || streaming ? messages + streaming : `<div class="empty"><div class="big">💬</div><div>Спросите Гришу или скажите голосом</div><div class="tiny" style="margin-top:4px">Например: «напомни завтра в 10 позвонить Ивану»</div></div>`}
+    </div>
+    <div class="composer">
+      <button class="voice-btn ${state.recording ? "recording" : ""}" data-action="toggle-voice" aria-label="Голосовой ввод">${icon("mic")}</button>
+      <textarea id="composer-input" rows="1" placeholder="Напишите сообщение…" data-input="composer">${esc(state.composerText)}</textarea>
+      ${state.sending && state.turnId ? `<button class="btn small sec" data-action="cancel-turn">Стоп</button>` : `<button class="btn small" data-action="send-message" aria-label="Отправить">${icon("send")}</button>`}
+    </div>
+  `;
+}
+
+function tasksHtml(): string {
+  const tasks = state.tasks.length
+    ? state.tasks
+        .map(
+          (t) => `<div class="provider-item">
+            <div class="row between"><b>${esc(t.title)}</b><span class="chip ${t.status === "done" ? "ok" : "warn"}">${esc(t.status)}</span></div>
+            ${t.dueAt ? `<div class="tiny">Срок: ${esc(fmtDate(t.dueAt))}</div>` : ""}
+            <div class="row-actions">
+              ${t.status !== "done" ? `<button class="btn small sec" data-action="task-done" data-id="${esc(t.id)}">Готово</button>` : ""}
+              <button class="btn small sec" data-action="task-delete" data-id="${esc(t.id)}">Удалить</button>
+            </div>
+          </div>`,
+        )
+        .join("")
+    : `<div class="empty"><div class="tiny">Задач пока нет</div></div>`;
+  const reminders = state.reminders.length
+    ? state.reminders
+        .map(
+          (r) => `<div class="provider-item">
+            <div class="row between"><b>${esc(r.text)}</b><span class="chip ${r.status === "active" ? "ok" : ""}">${esc(r.status)}</span></div>
+            <div class="tiny">${r.nextRunAt ? esc(fmtDate(r.nextRunAt)) : ""} · ${esc(r.channel)}</div>
+            <div class="row-actions">
+              <button class="btn small sec" data-action="reminder-snooze" data-id="${esc(r.id)}">+15 мин</button>
+              <button class="btn small sec" data-action="reminder-delete" data-id="${esc(r.id)}">Удалить</button>
+            </div>
+          </div>`,
+        )
+        .join("")
+    : `<div class="empty"><div class="tiny">Напоминаний пока нет</div></div>`;
+  return `
+    <div class="card">
+      <div class="card-title">Новая задача</div>
+      <input id="task-title" type="text" placeholder="Что сделать?" />
+      <div style="height:6px"></div>
+      <input id="task-due" type="datetime-local" />
+      <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="create-task">Добавить задачу</button></div>
+    </div>
+    <div class="card">
+      <div class="card-title">Новое напоминание</div>
+      <input id="reminder-text" type="text" placeholder="О чём напомнить?" />
+      <div style="height:6px"></div>
+      <input id="reminder-at" type="datetime-local" />
+      <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="create-reminder">Добавить напоминание</button></div>
+      <div class="tiny" style="margin-top:6px">Напоминания доставляются в Telegram/Web Push после настройки канала.</div>
+    </div>
+    <div class="section-title">Задачи (${state.tasks.length})</div>
+    <div class="card">${tasks}</div>
+    <div class="section-title">Напоминания (${state.reminders.length})</div>
+    <div class="card">${reminders}</div>
+  `;
+}
+
+function memoryHtml(): string {
+  const items = state.memory.length
+    ? state.memory
+        .map(
+          (m) => `<div class="provider-item">
+            <div class="row between"><b>${esc(m.text)}</b><span class="chip">${esc(m.kind)}</span></div>
+            <div class="tiny">${esc(m.status)} · ${esc(fmtDate(m.updatedAt))}</div>
+            <div class="row-actions"><button class="btn small sec" data-action="memory-delete" data-id="${esc(m.id)}">Удалить</button></div>
+          </div>`,
+        )
+        .join("")
+    : `<div class="empty"><div class="tiny">Память пуста</div></div>`;
+  return `
+    <div class="card">
+      <div class="card-title">Добавить факт</div>
+      <input id="memory-text" type="text" placeholder="Например: предпочитаю краткие ответы" />
+      <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="memory-add">Запомнить</button></div>
+    </div>
+    <div class="card">
+      <div class="row" style="gap:6px">
+        <input id="memory-query" type="text" placeholder="Поиск по памяти" value="${esc(state.memoryQuery)}" data-input="memory-query" />
+        <button class="btn small sec" data-action="memory-search">Найти</button>
+      </div>
+    </div>
+    <div class="section-title">Записи (${state.memory.length})</div>
+    <div class="card">${items}</div>
+  `;
+}
+
+function providersHtml(): string {
+  const list = state.providers.length
+    ? state.providers
+        .map(
+          (p) => `<div class="provider-item">
+            <div class="row between"><b>${esc(p.label || p.kind)}</b><span class="chip ${p.enabled ? "ok" : ""}">${p.enabled ? "активен" : "выкл"}</span></div>
+            <div class="kv-line"><span>Тип</span><span>${esc(p.kind)}</span></div>
+            <div class="kv-line"><span>Модель</span><span>${esc(p.models?.main ?? "")}</span></div>
+            <div class="kv-line"><span>Ключ</span><span>${p.hasApiKey ? esc(p.keyHint || "сохранён") : "не задан"}</span></div>
+            <div class="row-actions">
+              <button class="btn small sec" data-action="provider-test" data-id="${esc(p.id)}">Проверить</button>
+              ${!p.enabled ? `<button class="btn small sec" data-action="provider-activate" data-id="${esc(p.id)}">Сделать активным</button>` : ""}
+              <button class="btn small sec" data-action="provider-delete" data-id="${esc(p.id)}">Удалить</button>
+            </div>
+          </div>`,
+        )
+        .join("")
+    : `<div class="empty"><div class="tiny">Провайдеры не добавлены</div></div>`;
+  return `
+    <div class="card flat"><div class="muted">BYOK: подключите DeepSeek или OpenAI-compatible провайдера. Ключ хранится зашифрованным на сервере и не возвращается в браузер.</div></div>
+    <div class="section-title">Добавить провайдера</div>
+    <div class="card">
+      <label class="field-label">Тип</label>
+      <select id="prov-kind">
+        <option value="deepseek">DeepSeek</option>
+        <option value="openai_compatible">OpenAI-compatible</option>
+        <option value="openai">OpenAI</option>
+        <option value="mock">Mock (dev)</option>
+      </select>
+      <label class="field-label" style="margin-top:8px">Название</label>
+      <input id="prov-label" type="text" placeholder="DeepSeek основной" />
+      <label class="field-label" style="margin-top:8px">Base URL (опционально)</label>
+      <input id="prov-baseurl" type="url" placeholder="https://api.deepseek.com" />
+      <label class="field-label" style="margin-top:8px">Модель main</label>
+      <input id="prov-main" type="text" placeholder="deepseek-chat" />
+      <label class="field-label" style="margin-top:8px">Модель fast</label>
+      <input id="prov-fast" type="text" placeholder="deepseek-chat" />
+      <label class="field-label" style="margin-top:8px">API-ключ</label>
+      <input id="prov-key" type="password" placeholder="sk-..." autocomplete="off" />
+      <div class="btn-row" style="margin-top:10px"><button class="btn small" data-action="provider-create">Добавить</button></div>
+    </div>
+    <div class="section-title">Подключённые (${state.providers.length})</div>
+    <div class="card">${list}</div>
+  `;
+}
+
+function widgetBlocksHtml(blocks: WidgetBlock[]): string {
+  return blocks
+    .map((b) => {
+      if (b.type === "heading") return `<h3>${esc(b.text ?? "")}</h3>`;
+      if (b.type === "text") return `<p>${esc(b.text ?? "")}</p>`;
+      if (b.type === "callout") return `<div class="banner">${esc(b.text ?? "")}</div>`;
+      if (b.type === "divider") return `<hr />`;
+      if (b.type === "metrics") {
+        return `<div class="stat-grid">${(b.items ?? [])
+          .map((item) => `<div class="stat"><div class="n">${esc(item.value)}</div><div class="l">${esc(item.label)}</div></div>`)
+          .join("")}</div>`;
+      }
+      if (b.type === "table") {
+        const cols = b.columns ?? [];
+        const rows = b.rows ?? [];
+        return `<div class="table-wrap"><table><thead><tr>${cols.map((c) => `<th>${esc(c.label)}</th>`).join("")}</tr></thead><tbody>${rows
+          .map((row) => `<tr>${cols.map((c) => `<td>${esc(row[c.key] ?? "")}</td>`).join("")}</tr>`)
+          .join("")}</tbody></table></div>`;
+      }
+      if (b.type === "calendar") {
+        const events = b.events ?? [];
+        return `<div>${events
+          .map((ev) => `<div class="kv-line"><span>${esc(ev.date)} ${esc(ev.title)}</span><span>${esc(ev.hours !== undefined ? `${ev.hours}ч` : ev.status ?? "")}</span></div>`)
+          .join("")}</div>`;
+      }
+      if (b.type === "tabs") {
+        return (b.tabs ?? []).map((tab) => `<div><div class="tiny">${esc(tab.label)}</div>${widgetBlocksHtml(tab.blocks ?? [])}</div>`).join("");
+      }
+      return "";
+    })
+    .join("");
+}
+
+function widgetsHtml(): string {
+  const list = state.widgets.length
+    ? state.widgets
+        .map(
+          (w) => `<div class="provider-item">
+            <div class="row between"><b>${esc(w.title)}</b><span class="chip">${esc(w.kind)}</span></div>
+            ${w.description ? `<div class="tiny">${esc(w.description)}</div>` : ""}
+            <div class="tiny">v${w.version} · ${esc(fmtDate(w.updatedAt))}</div>
+            <div class="row-actions">
+              <button class="btn small sec" data-action="widget-open" data-id="${esc(w.id)}">Открыть</button>
+              <button class="btn small sec" data-action="widget-delete" data-id="${esc(w.id)}">Удалить</button>
+            </div>
+          </div>`,
+        )
+        .join("")
+    : `<div class="empty"><div class="tiny">Виджетов пока нет. Попросите агента создать виджет.</div></div>`;
+  const doc = state.widgetDoc
+    ? `<div class="section-title">${esc(state.widgetDoc.title)}</div><div class="widget-doc">${widgetBlocksHtml(state.widgetDoc.document.blocks ?? [])}</div>
+       <div class="btn-row" style="margin-top:8px"><button class="btn small sec" data-action="widget-close">Закрыть</button></div>`
+    : "";
+  return `
+    <div class="card">
+      <div class="card-title">Новый виджет</div>
+      <input id="widget-title" type="text" placeholder="Название виджета" />
+      <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="widget-create">Создать</button></div>
+    </div>
+    <div class="section-title">Виджеты (${state.widgets.length})</div>
+    <div class="card">${list}</div>
+    ${doc}
+  `;
+}
+
+function moreHtml(): string {
+  return `
+    <div class="card">
+      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="providers">Провайдеры и API-ключи</button>
+      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="widgets">Виджеты</button>
+      <button class="btn sec" style="width:100%" data-action="go-screen" data-screen="settings">Настройки</button>
+    </div>
+    <div class="card flat"><div class="muted">Гриша-Секретарь: чат, голос, задачи, память, BYOK. Тот же агент, что в Telegram.</div></div>
+  `;
+}
+
+function settingsHtml(): string {
+  const user = state.me?.user;
+  return `
+    <div class="card">
+      <div class="card-title">Профиль</div>
+      <div class="kv-line"><span>Имя</span><span>${esc(user?.displayName || "—")}</span></div>
+      <div class="kv-line"><span>Telegram ID</span><span>${esc(user?.telegramId || "—")}</span></div>
+      <div class="kv-line"><span>Роль</span><span>${esc(user?.role || "—")}</span></div>
+      <div class="kv-line"><span>Часовой пояс</span><span>${esc(user?.timezone || "Europe/Moscow")}</span></div>
+      <div style="margin-top:8px"><label class="field-label">Имя</label><input id="profile-name" type="text" value="${esc(user?.displayName || "")}" /></div>
+      <div style="margin-top:8px"><label class="field-label">Часовой пояс</label><input id="profile-tz" type="text" value="${esc(user?.timezone || "Europe/Moscow")}" /></div>
+      <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="profile-save">Сохранить</button></div>
+    </div>
+    <div class="card">
+      <div class="card-title">Приложение</div>
+      <div class="kv-line"><span>Версия</span><span>${esc(state.meta?.version ?? "")}</span></div>
+      <div class="kv-line"><span>PWA</span><span>установите через меню браузера «Добавить на экран Домой»</span></div>
+      <div class="kv-line"><span>Push</span><span>${state.meta?.features.push ? "настроен на сервере" : "не настроен (нужен VAPID)"}</span></div>
+      <div class="btn-row" style="margin-top:8px">
+        <button class="btn small sec" data-action="toggle-theme">Сменить тему</button>
+        <button class="btn small sec" data-action="logout">Выйти</button>
+      </div>
+    </div>
+    <div class="card flat"><div class="tiny">Данные: ${esc(state.meta?.appBaseUrl || location.origin)} · сессия PWA</div></div>
+  `;
+}
+
+function screenHtml(): string {
+  if (state.error) {
+    return `<div class="error-banner">${esc(state.error)} <button class="btn small sec" data-action="retry" style="margin-left:8px">Повторить</button></div>${screenBodyHtml()}`;
+  }
+  return screenBodyHtml();
+}
+
+function screenBodyHtml(): string {
+  switch (state.screen) {
+    case "chat": return chatHtml();
+    case "tasks": return tasksHtml();
+    case "memory": return memoryHtml();
+    case "providers": return providersHtml();
+    case "widgets": return widgetsHtml();
+    case "settings": return settingsHtml();
+    case "more": return moreHtml();
+  }
+}
+
+function render(): void {
+  const app = document.getElementById("app");
+  if (!app) return;
+  if (!state.me) {
+    app.innerHTML = loginHtml();
+    return;
+  }
+  const nav = NAV.map((item) => {
+    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets"));
+    return `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
+  }).join("");
+  app.innerHTML = `<div class="mini-shell">
+    <header class="topbar">
+      <div class="title">${esc(screenTitle())}</div>
+      <button class="icon-btn" data-action="toggle-theme" aria-label="Тема">${state.theme === "dark" ? icon("sun") : icon("moon")}</button>
+    </header>
+    <main class="content" id="content">
+      ${state.booting ? `<div class="skeleton"></div><div class="skeleton short"></div>` : screenHtml()}
+      ${state.toast ? `<div class="toast ${state.toast.kind === "error" ? "error" : ""}"><span>${esc(state.toast.text)}</span></div>` : ""}
+    </main>
+    <nav class="bottomnav">${nav}</nav>
+  </div>`;
+  const list = document.getElementById("message-list");
+  if (list) list.scrollTop = list.scrollHeight;
+  const input = document.getElementById("composer-input") as HTMLTextAreaElement | null;
+  if (input && document.activeElement?.id !== "composer-input") input.value = state.composerText;
+}
+
+// ---------- events ----------
+async function handleAction(action: string, el: HTMLElement): Promise<void> {
+  try {
+    switch (action) {
+      case "toggle-theme": {
+        state.theme = state.theme === "dark" ? "light" : "dark";
+        localStorage.setItem("griha_secretary_theme", state.theme);
+        document.body.classList.toggle("dark", state.theme === "dark");
+        render();
+        return;
+      }
+      case "nav": {
+        const screen = el.dataset.screen as Screen | undefined;
+        if (screen) {
+          state.screen = screen;
+          state.error = null;
+          render();
+          await loadCurrent();
+          render();
+        }
+        return;
+      }
+      case "go-screen": {
+        const screen = el.dataset.screen as Screen | undefined;
+        if (screen) {
+          state.screen = screen;
+          state.error = null;
+          render();
+          await loadCurrent();
+          render();
+        }
+        return;
+      }
+      case "retry": {
+        state.error = null;
+        await loadCurrent();
+        render();
+        return;
+      }
+      case "pair-claim": {
+        const code = readValue("pair-code");
+        if (!code) return;
+        await apiFetch("/auth/pair/claim", { method: "POST", body: JSON.stringify({ code }) });
+        await boot();
+        return;
+      }
+      case "dev-login": {
+        await apiFetch("/auth/dev-login", { method: "POST", body: "{}" });
+        await boot();
+        return;
+      }
+      case "pair-request": {
+        const res = await apiFetch<{ code: string }>("/auth/pair/request", { method: "POST", body: "{}" });
+        state.devPairCode = res.code;
+        render();
+        return;
+      }
+      case "send-message": {
+        await sendMessage();
+        return;
+      }
+      case "cancel-turn": {
+        await cancelTurn();
+        return;
+      }
+      case "new-chat": {
+        newChat();
+        return;
+      }
+      case "toggle-voice": {
+        toggleVoice();
+        return;
+      }
+      case "speak": {
+        const idx = Number(el.dataset.index ?? "-1");
+        const msg = state.messages[idx];
+        if (msg) speak(msg.content);
+        return;
+      }
+      case "task-done": {
+        await apiFetch(`/tasks/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "PATCH", body: JSON.stringify({ status: "done" }) });
+        await loadTasks();
+        render();
+        return;
+      }
+      case "task-delete": {
+        await apiFetch(`/tasks/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "DELETE" });
+        await loadTasks();
+        render();
+        return;
+      }
+      case "create-task": {
+        await createTask();
+        return;
+      }
+      case "create-reminder": {
+        await createReminder();
+        return;
+      }
+      case "reminder-snooze": {
+        await apiFetch(`/reminders/${encodeURIComponent(el.dataset.id ?? "")}/snooze`, { method: "POST", body: JSON.stringify({ minutes: 15 }) });
+        await loadTasks();
+        render();
+        return;
+      }
+      case "reminder-delete": {
+        await apiFetch(`/reminders/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "DELETE" });
+        await loadTasks();
+        render();
+        return;
+      }
+      case "memory-add": {
+        await addMemory();
+        return;
+      }
+      case "memory-delete": {
+        await apiFetch(`/memory/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "DELETE" });
+        await loadMemory();
+        render();
+        return;
+      }
+      case "memory-search": {
+        state.memoryQuery = readValue("memory-query");
+        await loadMemory();
+        render();
+        return;
+      }
+      case "provider-create": {
+        await createProvider();
+        return;
+      }
+      case "provider-test": {
+        const id = el.dataset.id ?? "";
+        const res = await apiFetch<{ ok: boolean; message?: string }>(`/providers/${encodeURIComponent(id)}/test`, { method: "POST" });
+        toast(res.ok ? "Подключение работает" : `Ошибка: ${res.message ?? "test_failed"}`, res.ok ? "ok" : "error");
+        return;
+      }
+      case "provider-activate": {
+        await apiFetch(`/providers/${encodeURIComponent(el.dataset.id ?? "")}/activate`, { method: "POST" });
+        await loadProviders();
+        render();
+        return;
+      }
+      case "provider-delete": {
+        await apiFetch(`/providers/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "DELETE" });
+        await loadProviders();
+        render();
+        return;
+      }
+      case "widget-create": {
+        const title = readValue("widget-title");
+        if (!title) return;
+        await apiFetch("/widgets", { method: "POST", body: JSON.stringify({ title }) });
+        await loadWidgets();
+        render();
+        toast("Виджет создан");
+        return;
+      }
+      case "widget-open": {
+        await openWidget(el.dataset.id ?? "");
+        return;
+      }
+      case "widget-close": {
+        state.widgetDoc = null;
+        render();
+        return;
+      }
+      case "widget-delete": {
+        await apiFetch(`/widgets/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "DELETE" });
+        if (state.widgetDoc?.id === el.dataset.id) state.widgetDoc = null;
+        await loadWidgets();
+        render();
+        return;
+      }
+      case "profile-save": {
+        const displayName = readValue("profile-name");
+        const timezone = readValue("profile-tz");
+        const res = await apiFetch<{ user: AppUser }>("/me", { method: "PATCH", body: JSON.stringify({ displayName, timezone }) });
+        if (state.me) state.me = { ...state.me, user: res.user };
+        render();
+        toast("Профиль сохранён");
+        return;
+      }
+      case "logout": {
+        await apiFetch("/auth/logout", { method: "POST", body: "{}" });
+        state.me = null;
+        render();
+        return;
+      }
+      default:
+        return;
+    }
+  } catch (error) {
+    handleError(error);
+  }
+}
+
+function handleChange(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement): void {
+  const kind = el.dataset.change;
+  if (kind === "select-conversation" && el instanceof HTMLSelectElement) {
+    const id = el.value;
+    if (id) {
+      state.conversationId = id;
+      void loadMessages().then(render).catch(handleError);
+    } else {
+      newChat();
+    }
+  }
+}
+
+function handleInput(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement): void {
+  const kind = el.dataset.input;
+  if (kind === "composer") {
+    state.composerText = el.value;
+  } else if (kind === "memory-query") {
+    state.memoryQuery = el.value;
+  }
+}
+
+function handleKeydown(event: KeyboardEvent): void {
+  const target = event.target as HTMLElement | null;
+  if (target?.id === "composer-input" && event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    void sendMessage();
+  }
+  if (target?.id === "memory-query" && event.key === "Enter") {
+    event.preventDefault();
+    state.memoryQuery = (target as HTMLTextAreaElement).value;
+    void loadMemory().then(render).catch(handleError);
+  }
+}
+
+document.addEventListener("click", (event) => {
+  const target = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-action]");
+  if (!target) return;
+  const action = target.dataset.action;
+  if (!action) return;
+  event.preventDefault();
+  void handleAction(action, target);
+});
+document.addEventListener("change", (event) => {
+  const el = event.target;
+  if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) handleChange(el);
+});
+document.addEventListener("input", (event) => {
+  const el = event.target;
+  if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) handleInput(el);
+});
+document.addEventListener("keydown", handleKeydown);
+
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {
+      /* SW unsupported/offline */
+    });
+  });
+}
+
+void boot();

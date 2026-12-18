@@ -1,0 +1,207 @@
+import type { ProviderConfig, ProviderConfigPublic, ProviderKind, ProviderModels, User } from "@griha/secretary-core";
+import type { SecretaryStore } from "@griha/secretary-data";
+import { toPublicProvider } from "@griha/secretary-data";
+import {
+  decryptSecret,
+  encryptSecret,
+  providerKeyAad,
+  createProviderAdapter,
+  ProviderError,
+  DEFAULT_DEEPSEEK_BASE_URL,
+} from "@griha/providers";
+import type { SecretaryAppConfig } from "../config.js";
+import { AppError } from "../errors.js";
+
+export interface ProviderCreateInput {
+  kind: ProviderKind;
+  label?: string;
+  baseUrl?: string;
+  models?: Partial<ProviderModels>;
+  apiKey?: string;
+  enabled?: boolean;
+  limits?: ProviderConfig["limits"];
+}
+
+export interface ProviderUpdateInput {
+  label?: string;
+  baseUrl?: string;
+  models?: Partial<ProviderModels>;
+  apiKey?: string;
+  enabled?: boolean;
+  limits?: ProviderConfig["limits"];
+}
+
+export interface ProviderRuntimeConfig {
+  config: ProviderConfig;
+  apiKey: string;
+}
+
+function defaultModels(kind: ProviderKind): ProviderModels {
+  if (kind === "mock") return { main: "mock", fast: "mock" };
+  if (kind === "deepseek") return { main: "deepseek-chat", fast: "deepseek-chat", reasoning: "deepseek-reasoner" };
+  return { main: "gpt-4o-mini" };
+}
+
+function defaultBaseUrl(kind: ProviderKind): string | undefined {
+  if (kind === "deepseek") return DEFAULT_DEEPSEEK_BASE_URL;
+  if (kind === "mock") return undefined;
+  return undefined;
+}
+
+export class ProviderService {
+  constructor(
+    private readonly store: SecretaryStore,
+    private readonly config: SecretaryAppConfig,
+    private readonly fetchImpl?: typeof fetch,
+  ) {}
+
+  list(user: User): ProviderConfigPublic[] {
+    return this.store.listProviders(user.tenantId, user.id).map(toPublicProvider);
+  }
+
+  create(user: User, input: ProviderCreateInput): ProviderConfigPublic {
+    const kind = input.kind;
+    const models: ProviderModels = {
+      ...defaultModels(kind),
+      ...(input.models ?? {}),
+      main: input.models?.main?.trim() || defaultModels(kind).main,
+    };
+    const apiKey = input.apiKey?.trim() ?? "";
+    if (kind !== "mock" && kind !== "ollama" && !apiKey) {
+      throw new AppError(400, "api_key_required");
+    }
+    const encrypted = apiKey
+      ? encryptSecret(apiKey, this.config.masterKey, providerKeyAad(user.tenantId, user.id, "provider"))
+      : undefined;
+    const created = this.store.createProvider({
+      tenantId: user.tenantId,
+      userId: user.id,
+      kind,
+      ...(input.label ? { label: input.label } : {}),
+      ...(input.baseUrl ?? defaultBaseUrl(kind) ? { baseUrl: input.baseUrl ?? defaultBaseUrl(kind) } : {}),
+      models,
+      ...(encrypted ? { apiKeyEncrypted: encrypted } : {}),
+      enabled: input.enabled ?? true,
+      ...(input.limits ? { limits: input.limits } : {}),
+    });
+    this.store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "provider.create", targetType: "provider", targetId: created.id, meta: { kind } });
+    return toPublicProvider(created);
+  }
+
+  update(user: User, id: string, input: ProviderUpdateInput): ProviderConfigPublic {
+    const current = this.store.getProvider(id);
+    if (!current || current.tenantId !== user.tenantId || current.userId !== user.id) {
+      throw new AppError(404, "provider_not_found");
+    }
+    const encrypted =
+      typeof input.apiKey === "string" && input.apiKey.trim()
+        ? encryptSecret(input.apiKey.trim(), this.config.masterKey, providerKeyAad(user.tenantId, user.id, "provider"))
+        : undefined;
+    const updated = this.store.updateProvider(id, {
+      ...(input.label !== undefined ? { label: input.label } : {}),
+      ...(input.baseUrl !== undefined ? { baseUrl: input.baseUrl } : {}),
+      ...(input.models ? { models: { ...current.models, ...input.models, main: input.models.main?.trim() || current.models.main } } : {}),
+      ...(encrypted ? { apiKeyEncrypted: encrypted } : {}),
+      ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+      ...(input.limits !== undefined ? { limits: input.limits } : {}),
+    });
+    if (!updated) throw new AppError(404, "provider_not_found");
+    this.store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "provider.update", targetType: "provider", targetId: id });
+    return toPublicProvider(updated);
+  }
+
+  delete(user: User, id: string): void {
+    const ok = this.store.deleteProvider(id, user.tenantId, user.id);
+    if (!ok) throw new AppError(404, "provider_not_found");
+    this.store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "provider.delete", targetType: "provider", targetId: id });
+  }
+
+  activate(user: User, id: string): ProviderConfigPublic {
+    const current = this.store.getProvider(id);
+    if (!current || current.tenantId !== user.tenantId || current.userId !== user.id) {
+      throw new AppError(404, "provider_not_found");
+    }
+    for (const provider of this.store.listProviders(user.tenantId, user.id)) {
+      this.store.updateProvider(provider.id, { enabled: provider.id === id });
+    }
+    const updated = this.store.getProvider(id)!;
+    this.store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "provider.activate", targetType: "provider", targetId: id });
+    return toPublicProvider(updated);
+  }
+
+  async test(user: User, id: string): Promise<{ ok: boolean; message?: string }> {
+    const current = this.store.getProvider(id);
+    if (!current || current.tenantId !== user.tenantId || current.userId !== user.id) {
+      throw new AppError(404, "provider_not_found");
+    }
+    let apiKey = "";
+    if (current.apiKeyEncrypted) {
+      try {
+        apiKey = decryptSecret(current.apiKeyEncrypted, this.config.masterKey, providerKeyAad(user.tenantId, user.id, "provider"));
+      } catch {
+        return { ok: false, message: "api_key_decrypt_failed" };
+      }
+    }
+    if (current.kind !== "mock" && current.kind !== "ollama" && !apiKey) {
+      return { ok: false, message: "api_key_required" };
+    }
+    try {
+      const adapter = createProviderAdapter(current);
+      const result = await adapter.healthCheck(current, apiKey, this.fetchImpl);
+      this.store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "provider.test", targetType: "provider", targetId: id, meta: { ok: result.ok } });
+      return result;
+    } catch (error) {
+      if (error instanceof ProviderError) return { ok: false, message: error.errorClass };
+      return { ok: false, message: error instanceof Error ? error.message : "test_failed" };
+    }
+  }
+
+  getRuntime(user: User): ProviderRuntimeConfig | null {
+    const configs = this.store.listProviders(user.tenantId, user.id).filter((p) => p.enabled);
+    if (configs.length > 0) {
+      const config = configs[0]!;
+      let apiKey = "";
+      if (config.apiKeyEncrypted) {
+        try {
+          apiKey = decryptSecret(config.apiKeyEncrypted, this.config.masterKey, providerKeyAad(user.tenantId, user.id, "provider"));
+        } catch {
+          return null;
+        }
+      }
+      return { config, apiKey };
+    }
+    const envKey = process.env.DEEPSEEK_API_KEY?.trim();
+    if (envKey) {
+      return {
+        config: {
+          id: "env-deepseek",
+          tenantId: user.tenantId,
+          userId: user.id,
+          kind: "deepseek",
+          baseUrl: process.env.DEEPSEEK_BASE_URL?.trim() || DEFAULT_DEEPSEEK_BASE_URL,
+          models: defaultModels("deepseek"),
+          enabled: true,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        apiKey: envKey,
+      };
+    }
+    if (this.config.devMode) {
+      return {
+        config: {
+          id: "dev-mock",
+          tenantId: user.tenantId,
+          userId: user.id,
+          kind: "mock",
+          models: defaultModels("mock"),
+          enabled: true,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        apiKey: "",
+      };
+    }
+    return null;
+  }
+}

@@ -1,0 +1,1253 @@
+import fs from "node:fs";
+import path from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import Database from "better-sqlite3";
+import { getConfigDir } from "@griha/config";
+import type {
+  AuditEvent,
+  AuthSession,
+  Channel,
+  Conversation,
+  ConversationChannel,
+  MemoryItem,
+  MemoryKind,
+  Message,
+  NotificationRecord,
+  ProviderConfig,
+  ProviderConfigPublic,
+  PushSubscriptionRecord,
+  ReminderRecord,
+  ReminderSchedule,
+  TaskRecord,
+  Turn,
+  TurnEvent,
+  TurnEventType,
+  TurnStatus,
+  User,
+  VoiceAsset,
+} from "@griha/secretary-core";
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS tenants (
+  id TEXT PRIMARY KEY,
+  name TEXT,
+  plan TEXT NOT NULL DEFAULT 'free',
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id),
+  telegram_id TEXT UNIQUE,
+  display_name TEXT,
+  role TEXT NOT NULL DEFAULT 'member',
+  timezone TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pair_codes (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  code_hash TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  tenant_id TEXT NOT NULL REFERENCES tenants(id),
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_seen_at TEXT
+);
+CREATE TABLE IF NOT EXISTS conversations (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  chat_id TEXT,
+  title TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conv_user ON conversations(tenant_id, user_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  turn_id TEXT,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  attachments_json TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conversation_id, created_at);
+CREATE TABLE IF NOT EXISTS turns (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  status TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  model_config_id TEXT,
+  error TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  lease_until TEXT,
+  worker_id TEXT,
+  next_attempt_at TEXT,
+  created_at TEXT NOT NULL,
+  started_at TEXT,
+  finished_at TEXT,
+  UNIQUE(conversation_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_turn_status ON turns(status, next_attempt_at, created_at);
+CREATE TABLE IF NOT EXISTS turn_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  turn_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(turn_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_turn_events ON turn_events(turn_id, seq);
+CREATE TABLE IF NOT EXISTS provider_configs (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  label TEXT,
+  base_url TEXT,
+  models_json TEXT NOT NULL,
+  api_key_encrypted TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  limits_json TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS provider_usage (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  provider_config_id TEXT,
+  model TEXT,
+  turn_id TEXT,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  cost_usd REAL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  details TEXT,
+  status TEXT NOT NULL DEFAULT 'open',
+  priority TEXT,
+  due_at TEXT,
+  timezone TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'chat',
+  conversation_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_user ON tasks(tenant_id, user_id, status, updated_at DESC);
+CREATE TABLE IF NOT EXISTS reminders (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  task_id TEXT,
+  text TEXT NOT NULL,
+  schedule_json TEXT NOT NULL,
+  timezone TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  next_run_at TEXT,
+  last_run_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(status, next_run_at);
+CREATE TABLE IF NOT EXISTS notifications (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  channels_json TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TEXT,
+  delivered_at TEXT,
+  error TEXT,
+  idempotency_key TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(tenant_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_notifications_due ON notifications(status, next_attempt_at);
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  endpoint TEXT NOT NULL,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  user_agent TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(user_id, endpoint)
+);
+CREATE TABLE IF NOT EXISTS memory_items (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  text TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  confidence REAL NOT NULL DEFAULT 1,
+  importance REAL NOT NULL DEFAULT 0.5,
+  source_channel TEXT,
+  source_conversation_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memory_user ON memory_items(tenant_id, user_id, status, updated_at DESC);
+CREATE TABLE IF NOT EXISTS voice_assets (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  conversation_id TEXT,
+  turn_id TEXT,
+  kind TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  path TEXT NOT NULL,
+  duration_ms INTEGER,
+  size_bytes INTEGER,
+  expires_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT,
+  user_id TEXT,
+  action TEXT NOT NULL,
+  target_type TEXT,
+  target_id TEXT,
+  meta_json TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notification_settings (
+  user_id TEXT PRIMARY KEY,
+  settings_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+`;
+
+const DEFAULT_TENANT_ID = "default";
+const DEFAULT_TIMEZONE = "Europe/Moscow";
+
+function hash(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function shortId(prefix: string): string {
+  return `${prefix}_${randomBytes(8).toString("hex")}`;
+}
+
+function nowIso(now: () => Date): string {
+  return now().toISOString();
+}
+
+function parseJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function rowToUser(row: Record<string, unknown>): User {
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    ...(row.telegram_id ? { telegramId: String(row.telegram_id) } : {}),
+    ...(row.display_name ? { displayName: String(row.display_name) } : {}),
+    role: row.role as User["role"],
+    ...(row.timezone ? { timezone: String(row.timezone) } : {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function rowToConversation(row: Record<string, unknown>): Conversation {
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    userId: String(row.user_id),
+    channel: row.channel as ConversationChannel,
+    ...(row.chat_id ? { chatId: String(row.chat_id) } : {}),
+    ...(row.title ? { title: String(row.title) } : {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function rowToMessage(row: Record<string, unknown>): Message {
+  return {
+    id: String(row.id),
+    conversationId: String(row.conversation_id),
+    ...(row.turn_id ? { turnId: String(row.turn_id) } : {}),
+    role: row.role as Message["role"],
+    content: String(row.content),
+    ...(row.attachments_json ? { attachments: parseJson(row.attachments_json as string, []) } : {}),
+    createdAt: String(row.created_at),
+  };
+}
+
+function rowToTurn(row: Record<string, unknown>): Turn {
+  return {
+    id: String(row.id),
+    conversationId: String(row.conversation_id),
+    userId: String(row.user_id),
+    tenantId: String(row.tenant_id),
+    channel: row.channel as Channel,
+    status: row.status as TurnStatus,
+    idempotencyKey: String(row.idempotency_key),
+    ...(row.model_config_id ? { modelConfigId: String(row.model_config_id) } : {}),
+    ...(row.error ? { error: String(row.error) } : {}),
+    attempts: Number(row.attempts ?? 0),
+    createdAt: String(row.created_at),
+    ...(row.started_at ? { startedAt: String(row.started_at) } : {}),
+    ...(row.finished_at ? { finishedAt: String(row.finished_at) } : {}),
+  };
+}
+
+function rowToEvent(row: Record<string, unknown>): TurnEvent {
+  return {
+    id: Number(row.id),
+    turnId: String(row.turn_id),
+    seq: Number(row.seq),
+    type: row.type as TurnEventType,
+    payload: parseJson(row.payload_json as string, {}),
+    createdAt: String(row.created_at),
+  };
+}
+
+function rowToProvider(row: Record<string, unknown>): ProviderConfig {
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    userId: String(row.user_id),
+    kind: row.kind as ProviderConfig["kind"],
+    ...(row.label ? { label: String(row.label) } : {}),
+    ...(row.base_url ? { baseUrl: String(row.base_url) } : {}),
+    models: parseJson(row.models_json as string, { main: "" }),
+    ...(row.api_key_encrypted ? { apiKeyEncrypted: String(row.api_key_encrypted) } : {}),
+    enabled: Number(row.enabled) !== 0,
+    ...(row.limits_json ? { limits: parseJson(row.limits_json as string, {}) } : {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function rowToTask(row: Record<string, unknown>): TaskRecord {
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    userId: String(row.user_id),
+    title: String(row.title),
+    ...(row.details ? { details: String(row.details) } : {}),
+    status: row.status as TaskRecord["status"],
+    ...(row.priority ? { priority: row.priority as TaskRecord["priority"] } : {}),
+    ...(row.due_at ? { dueAt: String(row.due_at) } : {}),
+    timezone: String(row.timezone),
+    source: String(row.source),
+    ...(row.conversation_id ? { conversationId: String(row.conversation_id) } : {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    ...(row.completed_at ? { completedAt: String(row.completed_at) } : {}),
+  };
+}
+
+function rowToReminder(row: Record<string, unknown>): ReminderRecord {
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    userId: String(row.user_id),
+    ...(row.task_id ? { taskId: String(row.task_id) } : {}),
+    text: String(row.text),
+    schedule: parseJson(row.schedule_json as string, { kind: "once", at: String(row.next_run_at ?? "") }),
+    timezone: String(row.timezone),
+    channel: row.channel as ReminderRecord["channel"],
+    status: row.status as ReminderRecord["status"],
+    ...(row.next_run_at ? { nextRunAt: String(row.next_run_at) } : {}),
+    ...(row.last_run_at ? { lastRunAt: String(row.last_run_at) } : {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function rowToNotification(row: Record<string, unknown>): NotificationRecord {
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    userId: String(row.user_id),
+    kind: row.kind as NotificationRecord["kind"],
+    channels: parseJson(row.channels_json as string, []),
+    payload: parseJson(row.payload_json as string, { title: "", body: "" }),
+    status: row.status as NotificationRecord["status"],
+    attempts: Number(row.attempts ?? 0),
+    ...(row.next_attempt_at ? { nextAttemptAt: String(row.next_attempt_at) } : {}),
+    ...(row.delivered_at ? { deliveredAt: String(row.delivered_at) } : {}),
+    ...(row.error ? { error: String(row.error) } : {}),
+    idempotencyKey: String(row.idempotency_key),
+    createdAt: String(row.created_at),
+  };
+}
+
+function rowToMemory(row: Record<string, unknown>): MemoryItem {
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    userId: String(row.user_id),
+    kind: row.kind as MemoryKind,
+    text: String(row.text),
+    status: row.status as MemoryItem["status"],
+    confidence: Number(row.confidence ?? 1),
+    importance: Number(row.importance ?? 0.5),
+    ...(row.source_channel ? { sourceChannel: row.source_channel as Channel } : {}),
+    ...(row.source_conversation_id ? { sourceConversationId: String(row.source_conversation_id) } : {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+export class SecretaryStore {
+  readonly db: Database.Database;
+  private readonly now: () => Date;
+
+  constructor(dbPath?: string, now?: () => Date) {
+    this.now = now ?? (() => new Date());
+    const resolved = dbPath ?? process.env.GRISH_AI_SECRETARY_DB ?? path.join(getConfigDir(), "secretary.sqlite");
+    if (resolved !== ":memory:") {
+      fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o700 });
+    }
+    this.db = new Database(resolved);
+    this.db.pragma("busy_timeout = 10000");
+    if (resolved !== ":memory:") {
+      try {
+        this.db.pragma("journal_mode = WAL");
+      } catch {
+        // Another connection may be switching journal mode; busy_timeout still protects writes.
+      }
+    }
+    this.db.exec(SCHEMA);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  private get nowIso(): string {
+    return nowIso(this.now);
+  }
+
+  // ---------- users/tenants ----------
+  ensureOwner(telegramId: string, displayName = "Owner"): User {
+    const ts = this.nowIso;
+    this.db
+      .prepare(`INSERT OR IGNORE INTO tenants (id, name, plan, status, created_at) VALUES (?, ?, 'free', 'active', ?)`)
+      .run(DEFAULT_TENANT_ID, "Default", ts);
+    const existing = this.getUserByTelegramId(telegramId);
+    if (existing) return existing;
+    const id = shortId("u");
+    this.db
+      .prepare(
+        `INSERT INTO users (id, tenant_id, telegram_id, display_name, role, timezone, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'owner', ?, ?, ?)`,
+      )
+      .run(id, DEFAULT_TENANT_ID, telegramId, displayName, process.env.GRIHA_TZ || DEFAULT_TIMEZONE, ts, ts);
+    return this.getUser(id)!;
+  }
+
+  getUser(id: string): User | null {
+    const row = this.db.prepare(`SELECT * FROM users WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? rowToUser(row) : null;
+  }
+
+  getUserByTelegramId(telegramId: string): User | null {
+    const row = this.db.prepare(`SELECT * FROM users WHERE telegram_id = ?`).get(telegramId) as Record<string, unknown> | undefined;
+    return row ? rowToUser(row) : null;
+  }
+
+  listUsers(tenantId?: string): User[] {
+    const rows = (tenantId
+      ? this.db.prepare(`SELECT * FROM users WHERE tenant_id = ? ORDER BY created_at`).all(tenantId)
+      : this.db.prepare(`SELECT * FROM users ORDER BY created_at`).all()) as Array<Record<string, unknown>>;
+    return rows.map(rowToUser);
+  }
+
+  updateUser(id: string, patch: { displayName?: string; role?: User["role"]; timezone?: string; telegramId?: string }): User | null {
+    const current = this.getUser(id);
+    if (!current) return null;
+    const ts = this.nowIso;
+    this.db
+      .prepare(`UPDATE users SET telegram_id = ?, display_name = ?, role = ?, timezone = ?, updated_at = ? WHERE id = ?`)
+      .run(
+        patch.telegramId ?? current.telegramId ?? null,
+        patch.displayName ?? current.displayName ?? null,
+        patch.role ?? current.role,
+        patch.timezone ?? current.timezone ?? null,
+        ts,
+        id,
+      );
+    return this.getUser(id);
+  }
+
+  // ---------- auth ----------
+  createPairCode(userId: string, ttlMs = 5 * 60_000): { code: string; expiresAt: string } {
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const bytes = randomBytes(8);
+    let code = "";
+    for (let i = 0; i < 8; i++) code += alphabet[bytes[i]! % alphabet.length];
+    const expiresAt = new Date(this.now().getTime() + ttlMs).toISOString();
+    this.db
+      .prepare(`INSERT INTO pair_codes (id, user_id, code_hash, expires_at, used_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)`)
+      .run(shortId("pc"), userId, hash(code), expiresAt, this.nowIso);
+    return { code, expiresAt };
+  }
+
+  claimPairCode(code: string): User | null {
+    const h = hash(code.trim().toUpperCase());
+    const row = this.db
+      .prepare(`SELECT * FROM pair_codes WHERE code_hash = ? AND used_at IS NULL`)
+      .get(h) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    if (Date.parse(String(row.expires_at)) <= this.now().getTime()) return null;
+    const info = this.db
+      .prepare(`UPDATE pair_codes SET used_at = ? WHERE id = ? AND used_at IS NULL`)
+      .run(this.nowIso, String(row.id));
+    if (info.changes === 0) return null;
+    return this.getUser(String(row.user_id));
+  }
+
+  createSession(userId: string, ttlMs = 30 * 86_400_000): { token: string; session: AuthSession; expiresAt: string } {
+    const user = this.getUser(userId);
+    if (!user) throw new Error("user not found");
+    const token = randomBytes(32).toString("base64url");
+    const expiresAt = new Date(this.now().getTime() + ttlMs).toISOString();
+    const id = shortId("ses");
+    this.db
+      .prepare(`INSERT INTO sessions (id, token_hash, user_id, tenant_id, expires_at, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, hash(token), user.id, user.tenantId, expiresAt, this.nowIso, this.nowIso);
+    return { token, expiresAt, session: { id, userId: user.id, tenantId: user.tenantId, expiresAt, createdAt: this.nowIso } };
+  }
+
+  getSession(token: string): { user: User; session: AuthSession } | null {
+    const row = this.db
+      .prepare(`SELECT s.*, u.*, s.id AS session_id, s.created_at AS session_created_at, s.expires_at AS session_expires_at, s.user_id AS session_user_id, s.tenant_id AS session_tenant_id
+                FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`)
+      .get(hash(token)) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    if (Date.parse(String(row.session_expires_at)) <= this.now().getTime()) return null;
+    const user = this.getUser(String(row.session_user_id));
+    if (!user) return null;
+    return {
+      user,
+      session: {
+        id: String(row.session_id),
+        userId: user.id,
+        tenantId: String(row.session_tenant_id),
+        expiresAt: String(row.session_expires_at),
+        createdAt: String(row.session_created_at),
+      },
+    };
+  }
+
+  revokeSession(token: string): void {
+    this.db.prepare(`DELETE FROM sessions WHERE token_hash = ?`).run(hash(token));
+  }
+
+  revokeAllSessions(userId: string): void {
+    this.db.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(userId);
+  }
+
+  listSessions(userId: string): AuthSession[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM sessions WHERE user_id = ? ORDER BY created_at DESC`)
+      .all(userId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      userId: String(r.user_id),
+      tenantId: String(r.tenant_id),
+      expiresAt: String(r.expires_at),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  // ---------- conversations/messages ----------
+  createConversation(input: { tenantId: string; userId: string; channel: ConversationChannel; chatId?: string; title?: string }): Conversation {
+    const id = shortId("c");
+    const ts = this.nowIso;
+    this.db
+      .prepare(`INSERT INTO conversations (id, tenant_id, user_id, channel, chat_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, input.tenantId, input.userId, input.channel, input.chatId ?? null, input.title ?? null, ts, ts);
+    return this.getConversation(id)!;
+  }
+
+  getConversation(id: string): Conversation | null {
+    const row = this.db.prepare(`SELECT * FROM conversations WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? rowToConversation(row) : null;
+  }
+
+  listConversations(tenantId: string, userId: string, limit = 30): Conversation[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM conversations WHERE tenant_id = ? AND user_id = ? ORDER BY updated_at DESC LIMIT ?`)
+      .all(tenantId, userId, limit) as Array<Record<string, unknown>>;
+    return rows.map(rowToConversation);
+  }
+
+  touchConversation(id: string, title?: string): void {
+    const ts = this.nowIso;
+    if (title) this.db.prepare(`UPDATE conversations SET updated_at = ?, title = ? WHERE id = ?`).run(ts, title, id);
+    else this.db.prepare(`UPDATE conversations SET updated_at = ? WHERE id = ?`).run(ts, id);
+  }
+
+  appendMessage(input: { conversationId: string; turnId?: string; role: Message["role"]; content: string; attachments?: Message["attachments"] }): Message {
+    const id = shortId("m");
+    this.db
+      .prepare(`INSERT INTO messages (id, conversation_id, turn_id, role, content, attachments_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, input.conversationId, input.turnId ?? null, input.role, input.content, input.attachments ? JSON.stringify(input.attachments) : null, this.nowIso);
+    this.touchConversation(input.conversationId);
+    const row = this.db.prepare(`SELECT * FROM messages WHERE id = ?`).get(id) as Record<string, unknown>;
+    return rowToMessage(row);
+  }
+
+  listMessages(conversationId: string, opts: { limit?: number; before?: string } = {}): Message[] {
+    const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
+    const rows = (opts.before
+      ? this.db
+          .prepare(`SELECT * FROM messages WHERE conversation_id = ? AND created_at < ? ORDER BY created_at DESC LIMIT ?`)
+          .all(conversationId, opts.before, limit)
+      : this.db
+          .prepare(`SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at DESC LIMIT ?`)
+          .all(conversationId, limit)) as Array<Record<string, unknown>>;
+    return rows.map(rowToMessage).reverse();
+  }
+
+  // ---------- turns/events ----------
+  createTurn(input: { conversationId: string; userId: string; tenantId: string; channel: Channel; idempotencyKey: string; modelConfigId?: string }): { turn: Turn; created: boolean } {
+    const existing = this.db
+      .prepare(`SELECT * FROM turns WHERE conversation_id = ? AND idempotency_key = ?`)
+      .get(input.conversationId, input.idempotencyKey) as Record<string, unknown> | undefined;
+    if (existing) return { turn: rowToTurn(existing), created: false };
+    const id = shortId("t");
+    this.db
+      .prepare(
+        `INSERT INTO turns (id, conversation_id, user_id, tenant_id, channel, status, idempotency_key, model_config_id, attempts, created_at)
+         VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, 0, ?)`,
+      )
+      .run(id, input.conversationId, input.userId, input.tenantId, input.channel, input.idempotencyKey, input.modelConfigId ?? null, this.nowIso);
+    return { turn: this.getTurn(id)!, created: true };
+  }
+
+  getTurn(id: string): Turn | null {
+    const row = this.db.prepare(`SELECT * FROM turns WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? rowToTurn(row) : null;
+  }
+
+  listTurns(conversationId: string, limit = 20): Turn[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM turns WHERE conversation_id = ? ORDER BY created_at DESC LIMIT ?`)
+      .all(conversationId, limit) as Array<Record<string, unknown>>;
+    return rows.map(rowToTurn);
+  }
+
+  claimNextTurn(workerId: string, leaseMs = 30_000): Turn | null {
+    const ts = this.nowIso;
+    const leaseUntil = new Date(this.now().getTime() + leaseMs).toISOString();
+    const row = this.db
+      .prepare(
+        `SELECT * FROM turns WHERE status = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+         ORDER BY created_at ASC LIMIT 1`,
+      )
+      .get(ts) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const info = this.db
+      .prepare(
+        `UPDATE turns SET status = 'running', started_at = COALESCE(started_at, ?), lease_until = ?, worker_id = ?, attempts = attempts + 1
+         WHERE id = ? AND status = 'queued'`,
+      )
+      .run(ts, leaseUntil, workerId, String(row.id));
+    if (info.changes === 0) return null;
+    return this.getTurn(String(row.id));
+  }
+
+  heartbeatTurn(turnId: string, workerId: string, leaseMs = 30_000): void {
+    const leaseUntil = new Date(this.now().getTime() + leaseMs).toISOString();
+    this.db
+      .prepare(`UPDATE turns SET lease_until = ?, worker_id = ? WHERE id = ? AND worker_id = ? AND status = 'running'`)
+      .run(leaseUntil, workerId, turnId, workerId);
+  }
+
+  finishTurn(turnId: string, status: TurnStatus, error?: string): void {
+    const ts = this.nowIso;
+    this.db
+      .prepare(`UPDATE turns SET status = ?, error = ?, finished_at = ?, lease_until = NULL, worker_id = NULL WHERE id = ?`)
+      .run(status, error ?? null, ts, turnId);
+  }
+
+  requeueStaleTurns(maxAttempts = 3): number {
+    const ts = this.nowIso;
+    const stale = this.db
+      .prepare(`SELECT * FROM turns WHERE status = 'running' AND lease_until IS NOT NULL AND lease_until <= ?`)
+      .all(ts) as Array<Record<string, unknown>>;
+    let count = 0;
+    for (const row of stale) {
+      const attempts = Number(row.attempts ?? 0);
+      const next = new Date(this.now().getTime() + Math.min(60_000, 1000 * 2 ** attempts)).toISOString();
+      if (attempts >= maxAttempts) {
+        this.finishTurn(String(row.id), "failed", "lease_expired_max_attempts");
+      } else {
+        this.db
+          .prepare(`UPDATE turns SET status = 'queued', next_attempt_at = ?, lease_until = NULL, worker_id = NULL WHERE id = ?`)
+          .run(next, String(row.id));
+      }
+      count++;
+    }
+    return count;
+  }
+
+  cancelTurn(turnId: string): Turn | null {
+    const turn = this.getTurn(turnId);
+    if (!turn) return null;
+    if (turn.status === "completed" || turn.status === "failed" || turn.status === "cancelled") return turn;
+    this.finishTurn(turnId, "cancelled", "cancelled_by_user");
+    this.appendEvent(turnId, "done", { status: "cancelled" });
+    return this.getTurn(turnId);
+  }
+
+  appendEvent(turnId: string, type: TurnEventType, payload: Record<string, unknown>): TurnEvent {
+    const tx = this.db.transaction(() => {
+      const row = this.db.prepare(`SELECT COALESCE(MAX(seq), 0) AS seq FROM turn_events WHERE turn_id = ?`).get(turnId) as { seq: number };
+      const seq = Number(row.seq) + 1;
+      const ts = this.nowIso;
+      const info = this.db
+        .prepare(`INSERT INTO turn_events (turn_id, seq, type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)`)
+        .run(turnId, seq, type, JSON.stringify(payload), ts);
+      return {
+        id: Number(info.lastInsertRowid),
+        turnId,
+        seq,
+        type,
+        payload,
+        createdAt: ts,
+      };
+    });
+    return tx();
+  }
+
+  listEvents(turnId: string, afterSeq = 0): TurnEvent[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM turn_events WHERE turn_id = ? AND seq > ? ORDER BY seq ASC`)
+      .all(turnId, afterSeq) as Array<Record<string, unknown>>;
+    return rows.map(rowToEvent);
+  }
+
+  // ---------- providers ----------
+  listProviders(tenantId: string, userId: string): ProviderConfig[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM provider_configs WHERE tenant_id = ? AND user_id = ? ORDER BY created_at ASC`)
+      .all(tenantId, userId) as Array<Record<string, unknown>>;
+    return rows.map(rowToProvider);
+  }
+
+  getProvider(id: string): ProviderConfig | null {
+    const row = this.db.prepare(`SELECT * FROM provider_configs WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? rowToProvider(row) : null;
+  }
+
+  createProvider(input: Omit<ProviderConfig, "id" | "createdAt" | "updatedAt">): ProviderConfig {
+    const id = shortId("prov");
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO provider_configs (id, tenant_id, user_id, kind, label, base_url, models_json, api_key_encrypted, enabled, limits_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.tenantId,
+        input.userId,
+        input.kind,
+        input.label ?? null,
+        input.baseUrl ?? null,
+        JSON.stringify(input.models),
+        input.apiKeyEncrypted ?? null,
+        input.enabled ? 1 : 0,
+        input.limits ? JSON.stringify(input.limits) : null,
+        ts,
+        ts,
+      );
+    return this.getProvider(id)!;
+  }
+
+  updateProvider(id: string, patch: Partial<Omit<ProviderConfig, "id" | "tenantId" | "userId" | "createdAt" | "updatedAt">>): ProviderConfig | null {
+    const cur = this.getProvider(id);
+    if (!cur) return null;
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `UPDATE provider_configs SET kind = ?, label = ?, base_url = ?, models_json = ?, api_key_encrypted = ?, enabled = ?, limits_json = ?, updated_at = ? WHERE id = ?`,
+      )
+      .run(
+        patch.kind ?? cur.kind,
+        patch.label ?? cur.label ?? null,
+        patch.baseUrl ?? cur.baseUrl ?? null,
+        JSON.stringify(patch.models ?? cur.models),
+        patch.apiKeyEncrypted ?? cur.apiKeyEncrypted ?? null,
+        (patch.enabled ?? cur.enabled) ? 1 : 0,
+        JSON.stringify(patch.limits ?? cur.limits ?? null),
+        ts,
+        id,
+      );
+    return this.getProvider(id);
+  }
+
+  deleteProvider(id: string, tenantId: string, userId: string): boolean {
+    const info = this.db
+      .prepare(`DELETE FROM provider_configs WHERE id = ? AND tenant_id = ? AND user_id = ?`)
+      .run(id, tenantId, userId);
+    return info.changes > 0;
+  }
+
+  // ---------- tasks ----------
+  createTask(input: {
+    tenantId: string;
+    userId: string;
+    title: string;
+    details?: string;
+    priority?: TaskRecord["priority"];
+    dueAt?: string;
+    timezone?: string;
+    source?: string;
+    conversationId?: string;
+  }): TaskRecord {
+    const id = shortId("task");
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO tasks (id, tenant_id, user_id, title, details, status, priority, due_at, timezone, source, conversation_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.tenantId,
+        input.userId,
+        input.title,
+        input.details ?? null,
+        input.priority ?? "normal",
+        input.dueAt ?? null,
+        input.timezone ?? DEFAULT_TIMEZONE,
+        input.source ?? "chat",
+        input.conversationId ?? null,
+        ts,
+        ts,
+      );
+    return this.getTask(id)!;
+  }
+
+  getTask(id: string): TaskRecord | null {
+    const row = this.db.prepare(`SELECT * FROM tasks WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? rowToTask(row) : null;
+  }
+
+  listTasks(tenantId: string, userId: string, status?: string): TaskRecord[] {
+    const rows = (status
+      ? this.db
+          .prepare(`SELECT * FROM tasks WHERE tenant_id = ? AND user_id = ? AND status = ? ORDER BY created_at DESC`)
+          .all(tenantId, userId, status)
+      : this.db
+          .prepare(`SELECT * FROM tasks WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC`)
+          .all(tenantId, userId)) as Array<Record<string, unknown>>;
+    return rows.map(rowToTask);
+  }
+
+  updateTask(id: string, tenantId: string, userId: string, patch: Partial<Pick<TaskRecord, "title" | "details" | "status" | "priority" | "dueAt">>): TaskRecord | null {
+    const cur = this.getTask(id);
+    if (!cur || cur.tenantId !== tenantId || cur.userId !== userId) return null;
+    const ts = this.nowIso;
+    const status = patch.status ?? cur.status;
+    this.db
+      .prepare(`UPDATE tasks SET title = ?, details = ?, status = ?, priority = ?, due_at = ?, updated_at = ?, completed_at = ? WHERE id = ?`)
+      .run(
+        patch.title ?? cur.title,
+        patch.details ?? cur.details ?? null,
+        status,
+        patch.priority ?? cur.priority ?? null,
+        patch.dueAt ?? cur.dueAt ?? null,
+        ts,
+        status === "done" ? cur.completedAt ?? ts : cur.completedAt ?? null,
+        id,
+      );
+    return this.getTask(id);
+  }
+
+  deleteTask(id: string, tenantId: string, userId: string): boolean {
+    return this.db.prepare(`DELETE FROM tasks WHERE id = ? AND tenant_id = ? AND user_id = ?`).run(id, tenantId, userId).changes > 0;
+  }
+
+  // ---------- reminders ----------
+  createReminder(input: {
+    tenantId: string;
+    userId: string;
+    text: string;
+    schedule: ReminderSchedule;
+    timezone?: string;
+    channel?: ReminderRecord["channel"];
+    nextRunAt?: string;
+    taskId?: string;
+  }): ReminderRecord {
+    const id = shortId("rem");
+    const ts = this.nowIso;
+    const nextRunAt = input.nextRunAt ?? (input.schedule.kind === "once" ? input.schedule.at : input.schedule.dtstart);
+    this.db
+      .prepare(
+        `INSERT INTO reminders (id, tenant_id, user_id, task_id, text, schedule_json, timezone, channel, status, next_run_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.tenantId,
+        input.userId,
+        input.taskId ?? null,
+        input.text,
+        JSON.stringify(input.schedule),
+        input.timezone ?? DEFAULT_TIMEZONE,
+        input.channel ?? "both",
+        nextRunAt ?? null,
+        ts,
+        ts,
+      );
+    return this.getReminder(id)!;
+  }
+
+  getReminder(id: string): ReminderRecord | null {
+    const row = this.db.prepare(`SELECT * FROM reminders WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? rowToReminder(row) : null;
+  }
+
+  listReminders(tenantId: string, userId: string): ReminderRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM reminders WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC`)
+      .all(tenantId, userId) as Array<Record<string, unknown>>;
+    return rows.map(rowToReminder);
+  }
+
+  updateReminder(
+    id: string,
+    tenantId: string,
+    userId: string,
+    patch: Partial<Pick<ReminderRecord, "text" | "schedule" | "timezone" | "channel" | "status" | "nextRunAt" | "lastRunAt">>,
+  ): ReminderRecord | null {
+    const cur = this.getReminder(id);
+    if (!cur || cur.tenantId !== tenantId || cur.userId !== userId) return null;
+    const ts = this.nowIso;
+    this.db
+      .prepare(`UPDATE reminders SET text = ?, schedule_json = ?, timezone = ?, channel = ?, status = ?, next_run_at = ?, last_run_at = ?, updated_at = ? WHERE id = ?`)
+      .run(
+        patch.text ?? cur.text,
+        JSON.stringify(patch.schedule ?? cur.schedule),
+        patch.timezone ?? cur.timezone,
+        patch.channel ?? cur.channel,
+        patch.status ?? cur.status,
+        patch.nextRunAt ?? cur.nextRunAt ?? null,
+        patch.lastRunAt ?? cur.lastRunAt ?? null,
+        ts,
+        id,
+      );
+    return this.getReminder(id);
+  }
+
+  deleteReminder(id: string, tenantId: string, userId: string): boolean {
+    return this.db.prepare(`DELETE FROM reminders WHERE id = ? AND tenant_id = ? AND user_id = ?`).run(id, tenantId, userId).changes > 0;
+  }
+
+  dueReminders(now: string, limit = 50): ReminderRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM reminders WHERE status = 'active' AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC LIMIT ?`)
+      .all(now, limit) as Array<Record<string, unknown>>;
+    return rows.map(rowToReminder);
+  }
+
+  // ---------- notifications/push ----------
+  createNotification(input: {
+    tenantId: string;
+    userId: string;
+    kind: NotificationRecord["kind"];
+    channels: NotificationRecord["channels"];
+    payload: NotificationRecord["payload"];
+    idempotencyKey: string;
+  }): { notification: NotificationRecord; created: boolean } {
+    const existing = this.db
+      .prepare(`SELECT * FROM notifications WHERE tenant_id = ? AND idempotency_key = ?`)
+      .get(input.tenantId, input.idempotencyKey) as Record<string, unknown> | undefined;
+    if (existing) return { notification: rowToNotification(existing), created: false };
+    const id = shortId("notif");
+    this.db
+      .prepare(
+        `INSERT INTO notifications (id, tenant_id, user_id, kind, channels_json, payload_json, status, attempts, idempotency_key, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)`,
+      )
+      .run(id, input.tenantId, input.userId, input.kind, JSON.stringify(input.channels), JSON.stringify(input.payload), input.idempotencyKey, this.nowIso);
+    const row = this.db.prepare(`SELECT * FROM notifications WHERE id = ?`).get(id) as Record<string, unknown>;
+    return { notification: rowToNotification(row), created: true };
+  }
+
+  listNotifications(tenantId: string, userId: string, limit = 50): NotificationRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM notifications WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ?`)
+      .all(tenantId, userId, limit) as Array<Record<string, unknown>>;
+    return rows.map(rowToNotification);
+  }
+
+  markNotification(id: string, status: NotificationRecord["status"], error?: string): void {
+    const ts = this.nowIso;
+    this.db
+      .prepare(`UPDATE notifications SET status = ?, error = ?, delivered_at = CASE WHEN ? = 'delivered' THEN ? ELSE delivered_at END WHERE id = ?`)
+      .run(status, error ?? null, status, ts, id);
+  }
+
+  addPushSubscription(input: Omit<PushSubscriptionRecord, "id" | "createdAt">): PushSubscriptionRecord {
+    const existing = this.db
+      .prepare(`SELECT * FROM push_subscriptions WHERE user_id = ? AND endpoint = ?`)
+      .get(input.userId, input.endpoint) as Record<string, unknown> | undefined;
+    if (existing) return this.mapPush(existing);
+    const id = shortId("push");
+    this.db
+      .prepare(`INSERT INTO push_subscriptions (id, tenant_id, user_id, endpoint, p256dh, auth, user_agent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, input.tenantId, input.userId, input.endpoint, input.p256dh, input.auth, input.userAgent ?? null, this.nowIso);
+    return this.mapPush(this.db.prepare(`SELECT * FROM push_subscriptions WHERE id = ?`).get(id) as Record<string, unknown>);
+  }
+
+  private mapPush(row: Record<string, unknown>): PushSubscriptionRecord {
+    return {
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      endpoint: String(row.endpoint),
+      p256dh: String(row.p256dh),
+      auth: String(row.auth),
+      ...(row.user_agent ? { userAgent: String(row.user_agent) } : {}),
+      createdAt: String(row.created_at),
+    };
+  }
+
+  listPushSubscriptions(userId: string): PushSubscriptionRecord[] {
+    const rows = this.db.prepare(`SELECT * FROM push_subscriptions WHERE user_id = ?`).all(userId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapPush(r));
+  }
+
+  deletePushSubscription(id: string, userId: string): boolean {
+    return this.db.prepare(`DELETE FROM push_subscriptions WHERE id = ? AND user_id = ?`).run(id, userId).changes > 0;
+  }
+
+  // ---------- memory ----------
+  addMemory(input: {
+    tenantId: string;
+    userId: string;
+    kind: MemoryKind;
+    text: string;
+    status?: MemoryItem["status"];
+    confidence?: number;
+    importance?: number;
+    sourceChannel?: Channel;
+    sourceConversationId?: string;
+  }): MemoryItem {
+    const id = shortId("mem");
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO memory_items (id, tenant_id, user_id, kind, text, status, confidence, importance, source_channel, source_conversation_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.tenantId,
+        input.userId,
+        input.kind,
+        input.text,
+        input.status ?? "active",
+        input.confidence ?? 1,
+        input.importance ?? 0.5,
+        input.sourceChannel ?? null,
+        input.sourceConversationId ?? null,
+        ts,
+        ts,
+      );
+    return this.getMemory(id)!;
+  }
+
+  getMemory(id: string): MemoryItem | null {
+    const row = this.db.prepare(`SELECT * FROM memory_items WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? rowToMemory(row) : null;
+  }
+
+  listMemory(tenantId: string, userId: string, query?: string, kind?: MemoryKind): MemoryItem[] {
+    const q = (query ?? "").trim();
+    let rows: Array<Record<string, unknown>>;
+    if (q) {
+      const like = `%${q.replace(/[%_]/g, (m) => `\\${m}`)}%`;
+      rows = (kind
+        ? this.db
+            .prepare(`SELECT * FROM memory_items WHERE tenant_id = ? AND user_id = ? AND status != 'superseded' AND kind = ? AND text LIKE ? ESCAPE '\\' ORDER BY importance DESC, updated_at DESC LIMIT 50`)
+            .all(tenantId, userId, kind, like)
+        : this.db
+            .prepare(`SELECT * FROM memory_items WHERE tenant_id = ? AND user_id = ? AND status != 'superseded' AND text LIKE ? ESCAPE '\\' ORDER BY importance DESC, updated_at DESC LIMIT 50`)
+            .all(tenantId, userId, like)) as Array<Record<string, unknown>>;
+    } else {
+      rows = (kind
+        ? this.db
+            .prepare(`SELECT * FROM memory_items WHERE tenant_id = ? AND user_id = ? AND status != 'superseded' AND kind = ? ORDER BY updated_at DESC LIMIT 100`)
+            .all(tenantId, userId, kind)
+        : this.db
+            .prepare(`SELECT * FROM memory_items WHERE tenant_id = ? AND user_id = ? AND status != 'superseded' ORDER BY updated_at DESC LIMIT 100`)
+            .all(tenantId, userId)) as Array<Record<string, unknown>>;
+    }
+    return rows.map(rowToMemory);
+  }
+
+  updateMemory(id: string, tenantId: string, userId: string, patch: Partial<Pick<MemoryItem, "text" | "status" | "kind" | "importance" | "confidence">>): MemoryItem | null {
+    const cur = this.getMemory(id);
+    if (!cur || cur.tenantId !== tenantId || cur.userId !== userId) return null;
+    this.db
+      .prepare(`UPDATE memory_items SET text = ?, status = ?, kind = ?, importance = ?, confidence = ?, updated_at = ? WHERE id = ?`)
+      .run(
+        patch.text ?? cur.text,
+        patch.status ?? cur.status,
+        patch.kind ?? cur.kind,
+        patch.importance ?? cur.importance,
+        patch.confidence ?? cur.confidence,
+        this.nowIso,
+        id,
+      );
+    return this.getMemory(id);
+  }
+
+  deleteMemory(id: string, tenantId: string, userId: string): boolean {
+    return this.db.prepare(`DELETE FROM memory_items WHERE id = ? AND tenant_id = ? AND user_id = ?`).run(id, tenantId, userId).changes > 0;
+  }
+
+  // ---------- voice assets ----------
+  createVoiceAsset(input: Omit<VoiceAsset, "id" | "createdAt">): VoiceAsset {
+    const id = shortId("va");
+    this.db
+      .prepare(
+        `INSERT INTO voice_assets (id, tenant_id, user_id, conversation_id, turn_id, kind, mime, path, duration_ms, size_bytes, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.tenantId,
+        input.userId,
+        input.conversationId ?? null,
+        input.turnId ?? null,
+        input.kind,
+        input.mime,
+        input.path,
+        input.durationMs ?? null,
+        input.sizeBytes ?? null,
+        input.expiresAt ?? null,
+        this.nowIso,
+      );
+    return this.getVoiceAsset(id)!;
+  }
+
+  getVoiceAsset(id: string): VoiceAsset | null {
+    const row = this.db.prepare(`SELECT * FROM voice_assets WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      ...(row.conversation_id ? { conversationId: String(row.conversation_id) } : {}),
+      ...(row.turn_id ? { turnId: String(row.turn_id) } : {}),
+      kind: row.kind as VoiceAsset["kind"],
+      mime: String(row.mime),
+      path: String(row.path),
+      ...(row.duration_ms !== null && row.duration_ms !== undefined ? { durationMs: Number(row.duration_ms) } : {}),
+      ...(row.size_bytes !== null && row.size_bytes !== undefined ? { sizeBytes: Number(row.size_bytes) } : {}),
+      ...(row.expires_at ? { expiresAt: String(row.expires_at) } : {}),
+      createdAt: String(row.created_at),
+    };
+  }
+
+  deleteVoiceAsset(id: string): boolean {
+    return this.db.prepare(`DELETE FROM voice_assets WHERE id = ?`).run(id).changes > 0;
+  }
+
+  // ---------- audit/usage ----------
+  appendAudit(event: Omit<AuditEvent, "id" | "createdAt">): void {
+    this.db
+      .prepare(`INSERT INTO audit_events (tenant_id, user_id, action, target_type, target_id, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(
+        event.tenantId ?? null,
+        event.userId ?? null,
+        event.action,
+        event.targetType ?? null,
+        event.targetId ?? null,
+        event.meta ? JSON.stringify(event.meta) : null,
+        this.nowIso,
+      );
+  }
+
+  listAudit(limit = 100): AuditEvent[] {
+    const rows = this.db.prepare(`SELECT * FROM audit_events ORDER BY id DESC LIMIT ?`).all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: Number(r.id),
+      ...(r.tenant_id ? { tenantId: String(r.tenant_id) } : {}),
+      ...(r.user_id ? { userId: String(r.user_id) } : {}),
+      action: String(r.action),
+      ...(r.target_type ? { targetType: String(r.target_type) } : {}),
+      ...(r.target_id ? { targetId: String(r.target_id) } : {}),
+      ...(r.meta_json ? { meta: parseJson(r.meta_json as string, {}) } : {}),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  recordUsage(input: { tenantId: string; userId: string; providerConfigId?: string; model?: string; turnId?: string; inputTokens?: number; outputTokens?: number; costUsd?: number }): void {
+    this.db
+      .prepare(
+        `INSERT INTO provider_usage (tenant_id, user_id, provider_config_id, model, turn_id, input_tokens, output_tokens, cost_usd, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.tenantId,
+        input.userId,
+        input.providerConfigId ?? null,
+        input.model ?? null,
+        input.turnId ?? null,
+        input.inputTokens ?? 0,
+        input.outputTokens ?? 0,
+        input.costUsd ?? 0,
+        this.nowIso,
+      );
+  }
+}
+
+export function toPublicProvider(config: ProviderConfig): ProviderConfigPublic {
+  const { apiKeyEncrypted, ...rest } = config;
+  return {
+    ...rest,
+    hasApiKey: Boolean(apiKeyEncrypted),
+    ...(apiKeyEncrypted ? { keyHint: `••••${apiKeyEncrypted.slice(-4)}` } : {}),
+  };
+}
+
+export function openSecretaryStore(dbPath?: string, now?: () => Date): SecretaryStore {
+  return new SecretaryStore(dbPath, now);
+}

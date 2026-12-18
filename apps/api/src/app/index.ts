@@ -1,0 +1,148 @@
+import { Hono } from "hono";
+import { ROLE_CAPABILITIES, type User } from "@griha/secretary-core";
+import { openSecretaryStore, type SecretaryStore } from "@griha/secretary-data";
+import { createWidgetRepository, type WidgetRepository } from "@griha/widgets";
+import type { TtsProvider } from "@griha/tts";
+import { resolveSecretaryConfig, type SecretaryAppConfig, type SecretaryConfigOverrides } from "./config.js";
+import { AppError, appErrorResponse } from "./errors.js";
+import { requireAppSession, appUser } from "./auth/middleware.js";
+import { createAuthRoutes } from "./auth/routes.js";
+import { ProviderService } from "./providers/service.js";
+import { createProviderRoutes } from "./providers/routes.js";
+import { TurnWorker } from "./turns/worker.js";
+import { createChatRoutes } from "../routes/app/chat.js";
+import { createVoiceRoutes } from "../routes/app/voice.js";
+import { createMemoryRoutes } from "../routes/app/memory.js";
+import { createTaskRoutes } from "../routes/app/tasks.js";
+import { createAppWidgetRoutes } from "../routes/app/widgets.js";
+import { createPushRoutes } from "../routes/app/push.js";
+
+export interface SecretaryRuntimeOptions {
+  store?: SecretaryStore;
+  config?: SecretaryConfigOverrides;
+  fetchImpl?: typeof fetch;
+  transcribe?: (audio: Buffer, mime: string, opts: { language?: string }) => Promise<string>;
+  tts?: TtsProvider;
+  widgetRepo?: WidgetRepository;
+  now?: () => Date;
+}
+
+export interface SecretaryRuntime {
+  routes: Hono;
+  worker: TurnWorker;
+  store: SecretaryStore;
+  config: SecretaryAppConfig;
+  providers: ProviderService;
+}
+
+export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): SecretaryRuntime {
+  const now = options.now ?? (() => new Date());
+  const store = options.store ?? openSecretaryStore(undefined, now);
+  const config = resolveSecretaryConfig(options.config);
+  const providers = new ProviderService(store, config, options.fetchImpl);
+  const worker = new TurnWorker(store, providers, now);
+  const widgetRepo = options.widgetRepo ?? createWidgetRepository(undefined, now);
+  const routes = new Hono();
+
+  routes.get("/meta", (c) =>
+    c.json({
+      ok: true,
+      name: "griha-secretary",
+      version: "0.1.0",
+      features: {
+        pwa: true,
+        voice: true,
+        providers: true,
+        push: Boolean(process.env.GRIHA_VAPID_PUBLIC_KEY),
+        widgets: true,
+      },
+      devLogin: config.devMode,
+      ownerConfigured: Boolean(config.ownerTelegramId),
+      appBaseUrl: config.appBaseUrl,
+    }),
+  );
+  routes.route("/auth", createAuthRoutes(store, config));
+
+  const sessionMiddleware = requireAppSession(store);
+  routes.use("*", async (c, next) => {
+    const path = c.req.path;
+    if (path.endsWith("/meta") || path.includes("/auth/")) {
+      await next();
+      return;
+    }
+    return sessionMiddleware(c, next);
+  });
+
+  routes.get("/me", (c) => {
+    try {
+      const user = appUser(c);
+      return c.json({ ok: true, user, capabilities: ROLE_CAPABILITIES[user.role] ?? [] });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  routes.patch("/me", async (c) => {
+    try {
+      const user = appUser(c);
+      const body = await c.req.json().catch(() => ({}));
+      const patch: { displayName?: string; timezone?: string } = {};
+      if (typeof body.displayName === "string") patch.displayName = body.displayName.slice(0, 120);
+      if (typeof body.timezone === "string") patch.timezone = body.timezone.slice(0, 80);
+      const updated = store.updateUser(user.id, patch);
+      return c.json({ ok: true, user: updated });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  routes.route("/providers", createProviderRoutes(providers));
+  routes.route("/chat", createChatRoutes(store));
+  routes.route("/voice", createVoiceRoutes({
+    store,
+    config,
+    ...(options.transcribe ? { transcribe: options.transcribe } : {}),
+    ...(options.tts ? { tts: options.tts } : {}),
+  }));
+  routes.route("/memory", createMemoryRoutes(store));
+  routes.route("/", createTaskRoutes(store));
+  routes.route("/widgets", createAppWidgetRoutes(store, widgetRepo));
+  routes.route("/push", createPushRoutes(store));
+
+  routes.get("/audit", (c) => {
+    try {
+      const user = appUser(c);
+      const entries = store.listAudit(100).filter((e) => !e.tenantId || e.tenantId === user.tenantId);
+      return c.json({ ok: true, entries });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  routes.post("/dev/tick", async (c) => {
+    try {
+      if (!config.devMode) throw new AppError(404, "not_found");
+      const processed = await worker.tick();
+      return c.json({ ok: true, processed });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  routes.post("/dev/reminders/dispatch", (c) => {
+    try {
+      if (!config.devMode) throw new AppError(404, "not_found");
+      // tick() also claims turns; expose only reminder side via worker.tick? keep simple: run tick.
+      void worker.tick();
+      return c.json({ ok: true });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  if (config.autoStartWorker) worker.start();
+
+  return { routes, worker, store, config, providers };
+}
+
+export type { User };

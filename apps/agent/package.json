@@ -40,7 +40,9 @@
     "react": "^19.2.8",
     "sqlite-vec": "^0.1.9",
     "typebox": "^1.3.28",
-    "zod": "^4.5.4"
+    "zod": "^4.5.4",
+    "@griha/secretary-data": "*",
+    "@griha/secretary-core": "*"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",

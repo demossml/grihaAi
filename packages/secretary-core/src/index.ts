@@ -1,0 +1,257 @@
+/**
+ * Shared domain contracts for "Гриша-Секретарь" (PWA + Telegram + voice).
+ * Pure types/constants - no DB, HTTP or UI dependencies.
+ */
+export type Channel = "telegram" | "pwa" | "voice" | "system";
+export type Role = "owner" | "admin" | "member" | "viewer";
+export type ConversationChannel = "pwa" | "telegram" | "voice";
+
+export interface Tenant {
+  id: string;
+  name?: string;
+  plan: "free" | "pro" | "team";
+  status: "active" | "suspended";
+  createdAt: string;
+}
+
+export interface User {
+  id: string;
+  tenantId: string;
+  telegramId?: string;
+  displayName?: string;
+  role: Role;
+  timezone?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Conversation {
+  id: string;
+  tenantId: string;
+  userId: string;
+  channel: ConversationChannel;
+  chatId?: string;
+  title?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Message {
+  id: string;
+  conversationId: string;
+  turnId?: string;
+  role: "user" | "assistant" | "system" | "tool";
+  content: string;
+  attachments?: Array<{ id: string; kind: string; mime?: string; url?: string }>;
+  createdAt: string;
+}
+
+export type TurnStatus = "queued" | "running" | "waiting_approval" | "completed" | "failed" | "cancelled";
+
+export interface Turn {
+  id: string;
+  conversationId: string;
+  userId: string;
+  tenantId: string;
+  channel: Channel;
+  status: TurnStatus;
+  idempotencyKey: string;
+  modelConfigId?: string;
+  error?: string;
+  attempts: number;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export type TurnEventType =
+  | "turn.started"
+  | "message.delta"
+  | "message.completed"
+  | "tool.started"
+  | "tool.finished"
+  | "approval.required"
+  | "turn.failed"
+  | "done";
+
+export interface TurnEvent {
+  id?: number;
+  turnId: string;
+  seq: number;
+  type: TurnEventType;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export type ProviderKind =
+  | "deepseek"
+  | "openai"
+  | "openai_compatible"
+  | "anthropic"
+  | "gemini"
+  | "ollama"
+  | "mock";
+
+export type ModelRole = "fast" | "main" | "reasoning" | "vision" | "realtime";
+
+export interface ProviderModels {
+  fast?: string;
+  main: string;
+  reasoning?: string;
+  vision?: string;
+  realtime?: string;
+}
+
+export interface ProviderConfig {
+  id: string;
+  tenantId: string;
+  userId: string;
+  kind: ProviderKind;
+  label?: string;
+  baseUrl?: string;
+  models: ProviderModels;
+  apiKeyEncrypted?: string;
+  enabled: boolean;
+  limits?: { rpm?: number; dailyTokens?: number; monthlyCostUsd?: number };
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProviderConfigPublic extends Omit<ProviderConfig, "apiKeyEncrypted"> {
+  hasApiKey: boolean;
+  keyHint?: string;
+}
+
+export type TaskStatus = "open" | "in_progress" | "done" | "cancelled";
+export interface TaskRecord {
+  id: string;
+  tenantId: string;
+  userId: string;
+  title: string;
+  details?: string;
+  status: TaskStatus;
+  priority?: "low" | "normal" | "high";
+  dueAt?: string;
+  timezone: string;
+  source: string;
+  conversationId?: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+}
+
+export type ReminderSchedule =
+  | { kind: "once"; at: string }
+  | { kind: "rrule"; rrule: string; dtstart: string };
+
+export interface ReminderRecord {
+  id: string;
+  tenantId: string;
+  userId: string;
+  taskId?: string;
+  text: string;
+  schedule: ReminderSchedule;
+  timezone: string;
+  channel: "telegram" | "webpush" | "both";
+  status: "active" | "paused" | "done" | "cancelled";
+  nextRunAt?: string;
+  lastRunAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NotificationRecord {
+  id: string;
+  tenantId: string;
+  userId: string;
+  kind: "reminder" | "approval" | "task" | "digest" | "system" | "chat";
+  channels: Array<"telegram" | "webpush">;
+  payload: { title: string; body: string; url?: string; tag?: string; data?: Record<string, unknown> };
+  status: "pending" | "delivered" | "partial" | "failed" | "cancelled";
+  attempts: number;
+  nextAttemptAt?: string;
+  deliveredAt?: string;
+  error?: string;
+  idempotencyKey: string;
+  createdAt: string;
+}
+
+export interface PushSubscriptionRecord {
+  id: string;
+  tenantId: string;
+  userId: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  userAgent?: string;
+  createdAt: string;
+}
+
+export type MemoryKind = "preference" | "fact" | "decision" | "task_context" | "contact" | "summary" | "lesson";
+export interface MemoryItem {
+  id: string;
+  tenantId: string;
+  userId: string;
+  kind: MemoryKind;
+  text: string;
+  status: "active" | "candidate" | "archived" | "superseded";
+  confidence: number;
+  importance: number;
+  sourceChannel?: Channel;
+  sourceConversationId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VoiceAsset {
+  id: string;
+  tenantId: string;
+  userId: string;
+  conversationId?: string;
+  turnId?: string;
+  kind: "input" | "output";
+  mime: string;
+  path: string;
+  durationMs?: number;
+  sizeBytes?: number;
+  expiresAt?: string;
+  createdAt: string;
+}
+
+export interface AuditEvent {
+  id?: number;
+  tenantId?: string;
+  userId?: string;
+  action: string;
+  targetType?: string;
+  targetId?: string;
+  meta?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface AuthSession {
+  id: string;
+  userId: string;
+  tenantId: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export const ROLE_CAPABILITIES: Record<Role, string[]> = {
+  owner: ["*"],
+  admin: ["chat", "tasks", "memory", "providers.manage", "integrations", "widgets", "notifications.manage"],
+  member: ["chat", "tasks", "memory.read", "widgets.read"],
+  viewer: ["chat", "memory.read"],
+};
+
+export function hasCapability(role: Role, capability: string): boolean {
+  const caps = ROLE_CAPABILITIES[role] ?? [];
+  if (caps.includes("*")) return true;
+  return caps.includes(capability);
+}
+
+export const DEFAULT_TIMEZONE = "Europe/Moscow";
+
+export function nowIso(now: () => Date = () => new Date()): string {
+  return now().toISOString();
+}

@@ -18,6 +18,8 @@ import { createMiniRoutes, miniStaticRoutes } from "./routes/mini.js";
 import { createDefaultMiniProvider } from "./mini-app/provider.js";
 import { createWidgetRoutes } from "./routes/widgets.js";
 import { createWidgetRepository } from "@griha/widgets";
+import { createSecretaryRuntime } from "./app/index.js";
+import { appStaticRoutes } from "./routes/app-static.js";
 
 export { type AgentStatusProvider, type CreateAppOptions } from "./types.js";
 
@@ -60,6 +62,14 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   app.route("/api/widgets", createWidgetRoutes(widgetRoutesOptions));
   app.route("/pult/api/mini", createMiniRoutes(miniRoutesOptions));
   app.route("/pult/api/widgets", createWidgetRoutes(widgetRoutesOptions));
+  const secretaryRequested = options.secretary !== undefined && options.secretary !== null;
+  const secretaryEnabled = secretaryRequested ? (options.secretary?.config?.enabled ?? true) : process.env.GRIHA_SECRETARY_PWA === "1";
+  if (options.secretary !== null && secretaryEnabled) {
+    const secretaryRuntime = createSecretaryRuntime({ ...(options.secretary ?? {}), widgetRepo });
+    app.route("/api/app", secretaryRuntime.routes);
+    app.route("/pult/api/app", secretaryRuntime.routes);
+    app.route("/", appStaticRoutes());
+  }
   app.route("/", miniStaticRoutes());
   app.route("/api", eventsRoutes(controlProvider, apiKey, authStore, options.environment));
   app.route("/mcp", mcpRoutes(controlProvider, apiKey, authStore));

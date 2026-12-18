@@ -1,0 +1,319 @@
+import type { ReminderRecord, Turn, User } from "@griha/secretary-core";
+import type { SecretaryStore } from "@griha/secretary-data";
+import {
+  createProviderAdapter,
+  ProviderError,
+  type ChatMessage,
+  type ToolDefinition,
+} from "@griha/providers";
+import type { ProviderService } from "../providers/service.js";
+
+const TOOLS: ToolDefinition[] = [
+  {
+    type: "function",
+    function: {
+      name: "task_create",
+      description: "Создать задачу пользователя.",
+      parameters: {
+        type: "object",
+        properties: {
+          title: { type: "string" },
+          details: { type: "string" },
+          dueAt: { type: "string", description: "ISO 8601 due date/time" },
+          priority: { type: "string", enum: ["low", "normal", "high"] },
+        },
+        required: ["title"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "task_list",
+      description: "Показать задачи пользователя.",
+      parameters: { type: "object", properties: { status: { type: "string" } } },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "reminder_create",
+      description: "Создать напоминание на конкретное время (ISO 8601).",
+      parameters: {
+        type: "object",
+        properties: {
+          text: { type: "string" },
+          at: { type: "string", description: "ISO 8601 datetime" },
+        },
+        required: ["text", "at"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "memory_save",
+      description: "Сохранить долговременный факт/предпочтение пользователя.",
+      parameters: {
+        type: "object",
+        properties: {
+          text: { type: "string" },
+          kind: { type: "string", enum: ["preference", "fact", "decision", "task_context", "contact", "lesson"] },
+        },
+        required: ["text"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "memory_search",
+      description: "Найти факты в памяти пользователя.",
+      parameters: { type: "object", properties: { query: { type: "string" } } },
+    },
+  },
+];
+
+
+function nextRecurrence(schedule: ReminderRecord["schedule"], fromIso: string): string | undefined {
+  if (schedule.kind !== "rrule") return undefined;
+  const parts = Object.fromEntries(schedule.rrule.split(";").map((part) => part.split("=", 2) as [string, string]));
+  const freq = (parts.FREQ ?? "").toUpperCase();
+  const interval = Math.max(1, Number(parts.INTERVAL ?? "1") || 1);
+  if (freq !== "DAILY" && freq !== "WEEKLY" && freq !== "MONTHLY") return undefined;
+  const base = new Date(fromIso);
+  if (!Number.isFinite(base.getTime())) return undefined;
+  const next = new Date(base.getTime());
+  if (freq === "DAILY") next.setUTCDate(next.getUTCDate() + interval);
+  else if (freq === "WEEKLY") next.setUTCDate(next.getUTCDate() + 7 * interval);
+  else next.setUTCMonth(next.getUTCMonth() + interval);
+  return next.toISOString();
+}
+
+export class TurnWorker {
+  private timer: NodeJS.Timeout | null = null;
+  private running = false;
+  private readonly workerId = `worker_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
+
+  constructor(
+    private readonly store: SecretaryStore,
+    private readonly providers: ProviderService,
+    private readonly now: () => Date = () => new Date(),
+  ) {}
+
+  start(intervalMs = 500): void {
+    if (this.timer) return;
+    this.timer = setInterval(() => {
+      void this.tick().catch((err: unknown) => console.error("[app-worker]", err instanceof Error ? err.message : String(err)));
+    }, intervalMs);
+    this.timer.unref?.();
+  }
+
+  stop(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  async tick(): Promise<boolean> {
+    if (this.running) return false;
+    this.running = true;
+    try {
+      this.dispatchDueReminders();
+      this.store.requeueStaleTurns();
+      const turn = this.store.claimNextTurn(this.workerId);
+      if (!turn) return false;
+      await this.executeTurn(turn);
+      return true;
+    } finally {
+      this.running = false;
+    }
+  }
+
+  private dispatchDueReminders(): void {
+    const nowIso = this.now().toISOString();
+    const due = this.store.dueReminders(nowIso, 50);
+    for (const reminder of due) {
+      const runAt = reminder.nextRunAt ?? nowIso;
+      const idempotencyKey = `reminder:${reminder.id}:${runAt}`;
+      this.store.createNotification({
+        tenantId: reminder.tenantId,
+        userId: reminder.userId,
+        kind: "reminder",
+        channels: reminder.channel === "both" ? ["telegram", "webpush"] : [reminder.channel],
+        payload: { title: "Напоминание", body: reminder.text, ...(reminder.channel !== "webpush" ? { tag: `reminder:${reminder.id}` } : {}) },
+        idempotencyKey,
+      });
+      const next = nextRecurrence(reminder.schedule, runAt);
+      this.store.updateReminder(reminder.id, reminder.tenantId, reminder.userId, {
+        lastRunAt: nowIso,
+        ...(next ? { nextRunAt: next } : { status: "done", nextRunAt: undefined }),
+      });
+    }
+  }
+
+  private buildMessages(turn: Turn, user: User): ChatMessage[] {
+    const history = this.store.listMessages(turn.conversationId, { limit: 20 });
+    const memory = this.store.listMemory(turn.tenantId, turn.userId, undefined).slice(0, 5);
+    const memoryLines = memory.length ? `\nИзвестные факты о пользователе:\n${memory.map((m) => `- ${m.text}`).join("\n")}` : "";
+    const now = this.now().toISOString();
+    const system = `Ты Гриша - персональный AI-секретарь. Отвечай кратко, по делу, на языке пользователя.
+Сейчас: ${now}. Часовой пояс: ${user.timezone ?? "Europe/Moscow"}. Канал: ${turn.channel}.
+Если пользователь просит создать задачу, напоминание, сохранить факт или найти в памяти - используй соответствующие инструменты. Не выдумывай данные.${memoryLines}`;
+    return [
+      { role: "system", content: system },
+      ...history.map((m) => ({ role: m.role === "tool" ? "assistant" : m.role, content: m.content } as ChatMessage)),
+    ];
+  }
+
+  private executeTool(turn: Turn, name: string, args: Record<string, unknown>): unknown {
+    if (name === "task_create") {
+      const title = typeof args.title === "string" ? args.title.trim() : "";
+      if (!title) return { ok: false, error: "title_required" };
+      const task = this.store.createTask({
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        title,
+        ...(typeof args.details === "string" ? { details: args.details } : {}),
+        ...(typeof args.dueAt === "string" ? { dueAt: args.dueAt } : {}),
+        ...(args.priority === "low" || args.priority === "normal" || args.priority === "high" ? { priority: args.priority } : {}),
+        source: "chat",
+        conversationId: turn.conversationId,
+      });
+      return { ok: true, task };
+    }
+    if (name === "task_list") {
+      const status = typeof args.status === "string" ? args.status : undefined;
+      return { ok: true, tasks: this.store.listTasks(turn.tenantId, turn.userId, status) };
+    }
+    if (name === "reminder_create") {
+      const text = typeof args.text === "string" ? args.text.trim() : "";
+      const at = typeof args.at === "string" ? args.at.trim() : "";
+      if (!text || !at || !Number.isFinite(Date.parse(at))) return { ok: false, error: "text_and_iso_at_required" };
+      const reminder = this.store.createReminder({
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        text,
+        schedule: { kind: "once", at },
+        nextRunAt: at,
+      });
+      return { ok: true, reminder };
+    }
+    if (name === "memory_save") {
+      const text = typeof args.text === "string" ? args.text.trim() : "";
+      if (!text) return { ok: false, error: "text_required" };
+      if (/sk-[a-z0-9_-]{8,}|пароль|password|api[_ -]?key/i.test(text)) return { ok: false, error: "secret_not_allowed" };
+      const kind = args.kind === "preference" || args.kind === "decision" || args.kind === "task_context" || args.kind === "contact" || args.kind === "lesson" || args.kind === "fact" ? args.kind : "fact";
+      const item = this.store.addMemory({ tenantId: turn.tenantId, userId: turn.userId, kind, text, sourceChannel: turn.channel, sourceConversationId: turn.conversationId });
+      return { ok: true, memory: item };
+    }
+    if (name === "memory_search") {
+      const query = typeof args.query === "string" ? args.query : undefined;
+      return { ok: true, items: this.store.listMemory(turn.tenantId, turn.userId, query) };
+    }
+    return { ok: false, error: "unknown_tool" };
+  }
+
+  private async executeTurn(turn: Turn): Promise<void> {
+    const user = this.store.getUser(turn.userId);
+    if (!user) {
+      this.store.appendEvent(turn.id, "turn.failed", { error: "user_not_found" });
+      this.store.appendEvent(turn.id, "done", { status: "failed" });
+      this.store.finishTurn(turn.id, "failed", "user_not_found");
+      return;
+    }
+    const runtime = this.providers.getRuntime(user);
+    if (!runtime) {
+      const message = "Провайдер не настроен: добавьте DeepSeek API-ключ в разделе «Провайдеры».";
+      this.store.appendEvent(turn.id, "message.delta", { text: message });
+      const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "assistant", content: message });
+      this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content: message });
+      this.store.appendEvent(turn.id, "done", { status: "completed" });
+      this.store.finishTurn(turn.id, "completed");
+      return;
+    }
+    const messages = this.buildMessages(turn, user);
+    const adapter = createProviderAdapter(runtime.config);
+    const controller = new AbortController();
+    this.store.appendEvent(turn.id, "turn.started", { model: runtime.config.models.main, provider: runtime.config.kind });
+    const MAX_ITER = 4;
+    let finalText = "";
+    try {
+      for (let iteration = 0; iteration < MAX_ITER; iteration++) {
+        this.store.heartbeatTurn(turn.id, this.workerId);
+        if (this.store.getTurn(turn.id)?.status === "cancelled") return;
+        const texts: string[] = [];
+        const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
+        for await (const chunk of adapter.chat({
+          config: runtime.config,
+          apiKey: runtime.apiKey,
+          role: iteration === 0 ? "main" : "main",
+          messages,
+          tools: TOOLS,
+          signal: controller.signal,
+        })) {
+          if (this.store.getTurn(turn.id)?.status === "cancelled") {
+            controller.abort();
+            return;
+          }
+          if (chunk.type === "text" && chunk.text) {
+            texts.push(chunk.text);
+            this.store.appendEvent(turn.id, "message.delta", { text: chunk.text });
+          } else if (chunk.type === "tool_call" && chunk.toolCall) {
+            toolCalls.push(chunk.toolCall);
+          } else if (chunk.type === "usage" && chunk.usage) {
+            this.store.recordUsage({
+              tenantId: turn.tenantId,
+              userId: turn.userId,
+              providerConfigId: runtime.config.id,
+              model: runtime.config.models.main,
+              turnId: turn.id,
+              ...(chunk.usage.inputTokens !== undefined ? { inputTokens: chunk.usage.inputTokens } : {}),
+              ...(chunk.usage.outputTokens !== undefined ? { outputTokens: chunk.usage.outputTokens } : {}),
+            });
+          }
+        }
+        const text = texts.join("");
+        if (toolCalls.length === 0) {
+          finalText = text;
+          break;
+        }
+        messages.push({
+          role: "assistant",
+          content: text,
+          tool_calls: toolCalls.map((tc) => ({ id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments } })),
+        });
+        for (const tc of toolCalls) {
+          this.store.appendEvent(turn.id, "tool.started", { id: tc.id, name: tc.name });
+          let result: unknown;
+          try {
+            const parsedArgs = JSON.parse(tc.arguments || "{}") as unknown;
+            const args = parsedArgs && typeof parsedArgs === "object" && !Array.isArray(parsedArgs) ? (parsedArgs as Record<string, unknown>) : {};
+            result = this.executeTool(turn, tc.name, args);
+          } catch (error) {
+            result = { ok: false, error: error instanceof Error ? error.message : "tool_error" };
+          }
+          const ok = Boolean(result && typeof result === "object" && "ok" in result && result.ok === true);
+          this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok });
+          messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
+        }
+      }
+      if (this.store.getTurn(turn.id)?.status === "cancelled") return;
+      const content = finalText.trim() || "Готово.";
+      const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "assistant", content });
+      this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content });
+      this.store.appendEvent(turn.id, "done", { status: "completed" });
+      this.store.finishTurn(turn.id, "completed");
+    } catch (error) {
+      if (this.store.getTurn(turn.id)?.status === "cancelled") return;
+      const message = error instanceof ProviderError ? error.message : error instanceof Error ? error.message : "turn_failed";
+      this.store.appendEvent(turn.id, "turn.failed", { error: message });
+      this.store.appendEvent(turn.id, "done", { status: "failed", error: message });
+      this.store.finishTurn(turn.id, "failed", message);
+      if (error instanceof ProviderError) {
+        this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "turn.failed", targetType: "turn", targetId: turn.id, meta: { errorClass: error.errorClass } });
+      }
+    }
+  }
+}

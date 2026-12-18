@@ -1,0 +1,91 @@
+import { Hono } from "hono";
+import { z } from "zod";
+import { ROLE_CAPABILITIES } from "@griha/secretary-core";
+import type { SecretaryStore } from "@griha/secretary-data";
+import type { User } from "@griha/secretary-core";
+import type { SecretaryAppConfig } from "../config.js";
+import { AppError, appErrorResponse } from "../errors.js";
+import { clearSessionCookie, setSessionCookie } from "./middleware.js";
+
+function ensureOwner(store: SecretaryStore, config: SecretaryAppConfig): User {
+  if (!config.ownerTelegramId) {
+    throw new AppError(503, "owner_not_configured", { message: "GRIHA_MINI_OWNER_IDS or config.ownerUserId is required" });
+  }
+  return store.ensureOwner(config.ownerTelegramId);
+}
+
+export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConfig): Hono {
+  const app = new Hono();
+
+  app.post("/pair/claim", async (c) => {
+    try {
+      const body = await c.req.json().catch(() => ({}));
+      const parsed = z.object({ code: z.string().min(4).max(32) }).safeParse(body);
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const user = store.claimPairCode(parsed.data.code);
+      if (!user) throw new AppError(400, "pairing_invalid");
+      const session = store.createSession(user.id);
+      setSessionCookie(c, session.token, session.expiresAt);
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "auth.pair.claim" });
+      return c.json({ ok: true, user, expiresAt: session.expiresAt });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/pair/request", async (c) => {
+    try {
+      if (!config.devMode) throw new AppError(404, "not_found");
+      const user = ensureOwner(store, config);
+      const pair = store.createPairCode(user.id);
+      return c.json({ ok: true, code: pair.code, expiresAt: pair.expiresAt, user });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/dev-login", async (c) => {
+    try {
+      if (!config.devMode) throw new AppError(404, "not_found");
+      const user = ensureOwner(store, config);
+      const session = store.createSession(user.id);
+      setSessionCookie(c, session.token, session.expiresAt);
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "auth.dev_login" });
+      return c.json({ ok: true, user, expiresAt: session.expiresAt });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/claims", async (c) => {
+    try {
+      if (!config.devMode) throw new AppError(404, "not_found");
+      const user = ensureOwner(store, config);
+      const pair = store.createPairCode(user.id);
+      return c.json({ ok: true, code: pair.code, expiresAt: pair.expiresAt });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/sessions", (c) => {
+    const user = c.get("appUser");
+    if (!user) return c.json({ ok: false, error: "app_auth_required" }, 401);
+    return c.json({ ok: true, sessions: store.listSessions(user.id).map((s) => ({ ...s })) });
+  });
+
+  app.post("/logout", (c) => {
+    const user = c.get("appUser");
+    if (user) {
+      const all = store.listSessions(user.id);
+      for (const s of all) store.revokeSession(s.id);
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "auth.logout" });
+    }
+    clearSessionCookie(c);
+    return c.json({ ok: true });
+  });
+
+  return app;
+}
+
+export { ensureOwner };
