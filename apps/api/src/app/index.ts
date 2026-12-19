@@ -100,6 +100,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         tokenUsage: true,
         serverStt: Boolean(options.transcribe || stt),
         serverTts: Boolean(tts),
+        continuousVoice: config.continuousVoice,
         embeddings: Boolean(embeddings),
         connectors: true,
         environments: true,

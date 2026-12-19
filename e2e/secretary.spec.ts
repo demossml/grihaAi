@@ -151,17 +151,14 @@ test("shared chat is mention-only and call-grisha triggers a reply", async ({ pa
   await expect(page.locator(".msg.assistant")).toContainText("Mock-ответ", { timeout: 10_000 });
 });
 
-test("continuous voice mode toggles hands-free listening without page errors", async ({ page }) => {
+test("continuous voice is disabled by default", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await loginDev(page);
 
-  const toggle = page.locator('[data-action="toggle-continuous"]');
-  await toggle.click();
-  await expect(toggle).toContainText("Автоголос ✓");
-  await expect(page.locator(".recording-strip")).toBeVisible({ timeout: 5_000 });
-  await toggle.click();
-  await expect(page.locator(".recording-strip")).toBeHidden({ timeout: 10_000 });
+  await expect(page.locator('[data-action="toggle-continuous"]')).toHaveCount(0);
+  const meta = await page.evaluate(async () => (await (await fetch("/api/app/meta")).json()) as unknown);
+  expect(meta).toMatchObject({ features: { continuousVoice: false } });
   expect(pageErrors).toEqual([]);
 });
 

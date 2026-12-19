@@ -33,6 +33,7 @@ interface MetaInfo {
     tokenUsage?: boolean;
     serverStt?: boolean;
     serverTts?: boolean;
+    continuousVoice?: boolean;
     embeddings?: boolean;
     connectors?: boolean;
     environments?: boolean;
@@ -227,6 +228,7 @@ interface AppState {
   voiceTimer: number | null;
   voiceTimerLabel: string;
   voiceTranscribing: boolean;
+  microphoneError: string | null;
   continuousVoice: boolean;
   voiceActive: boolean;
   searchQuery: string;
@@ -298,7 +300,8 @@ const state: AppState = {
   voiceTimer: null,
   voiceTimerLabel: "0:00",
   voiceTranscribing: false,
-  continuousVoice: localStorage.getItem("griha_continuous_voice") === "1",
+  microphoneError: null,
+  continuousVoice: false,
   voiceActive: false,
   searchQuery: "",
   searchResults: null,
@@ -443,6 +446,14 @@ async function boot(): Promise<void> {
     state.meta = await apiFetch<MetaInfo>("/meta");
   } catch {
     state.meta = null;
+  }
+  if (state.meta?.features.continuousVoice && localStorage.getItem("griha_continuous_voice") === "1") {
+    state.continuousVoice = true;
+    state.voiceActive = true;
+  } else {
+    state.continuousVoice = false;
+    state.voiceActive = false;
+    localStorage.removeItem("griha_continuous_voice");
   }
   try {
     const me = await apiFetch<{ ok: true; user: AppUser; capabilities: string[]; permissionMode?: PermissionMode; dailyTokenBudget?: number }>("/me");
@@ -917,6 +928,25 @@ function formatVoiceDuration(startedAt: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+function preferredAudioMime(): string | undefined {
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") return undefined;
+  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const candidates = ios
+    ? ["audio/mp4;codecs=mp4a.40.2", "audio/mp4", "audio/webm;codecs=opus", "audio/webm"]
+    : ["audio/webm;codecs=opus", "audio/webm", "audio/mp4;codecs=mp4a.40.2", "audio/mp4"];
+  return candidates.find((type) => MediaRecorder.isTypeSupported(type));
+}
+
+function microphoneErrorMessage(error: unknown): string {
+  const name = error && typeof error === "object" && "name" in error ? String(error.name) : "";
+  if (name === "NotAllowedError" || name === "SecurityError") {
+    return "Доступ к микрофону запрещён. Разрешите микрофон для mini.67coffee.ru в настройках Safari/PWA и перезагрузите приложение.";
+  }
+  if (name === "NotFoundError") return "Микрофон не найден на устройстве.";
+  if (name === "NotReadableError" || name === "AbortError") return "Микрофон занят другим приложением. Закройте его и попробуйте снова.";
+  return "Не удалось получить доступ к микрофону.";
+}
+
 function stopVoiceTimer(): void {
   if (state.voiceTimer !== null) {
     clearInterval(state.voiceTimer);
@@ -1127,8 +1157,10 @@ async function startMediaRecorder(continuousSession = false): Promise<void> {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
+    state.microphoneError = null;
     const chunks: Blob[] = [];
-    const rec = new MediaRecorder(stream);
+    const mime = preferredAudioMime();
+    const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
     state.mediaRecorder = rec;
     state.mediaStream = stream;
     state.recording = true;
@@ -1149,7 +1181,7 @@ async function startMediaRecorder(continuousSession = false): Promise<void> {
       stream.getTracks().forEach((t) => t.stop());
       state.mediaStream = null;
       const activeContinuous = state.voiceActive || continuousSession;
-      const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+      const blob = new Blob(chunks, { type: rec.mimeType || mime || "audio/webm" });
       if (activeContinuous && !spoke) {
         render();
         scheduleContinuousResume(250);
@@ -1189,7 +1221,7 @@ async function startMediaRecorder(continuousSession = false): Promise<void> {
       }
     };
     rec.start();
-  } catch {
+  } catch (error) {
     stopVad();
     stopVoiceTimer();
     state.recording = false;
@@ -1197,7 +1229,8 @@ async function startMediaRecorder(continuousSession = false): Promise<void> {
     state.mediaStream?.getTracks().forEach((t) => t.stop());
     state.mediaStream = null;
     state.voiceActive = false;
-    toast("Нет доступа к микрофону", "error");
+    state.microphoneError = microphoneErrorMessage(error);
+    toast(state.microphoneError, "error");
   }
 }
 
@@ -1220,6 +1253,10 @@ function stopCurrentRecording(): void {
 }
 
 function toggleContinuousVoice(): void {
+  if (!state.meta?.features.continuousVoice) {
+    toast("Автоголос временно отключён", "error");
+    return;
+  }
   if (state.continuousVoice) {
     state.continuousVoice = false;
     state.voiceActive = false;
@@ -1261,6 +1298,11 @@ function toggleVoice(): void {
   stopSpeech();
   state.speakNextReply = false;
   if (state.sending) void cancelTurn();
+  if ((/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) && !state.meta?.features.serverStt) {
+    state.microphoneError = "На iPhone голосовой ввод требует серверный STT. Попросите инженера включить GRIHA_STT_PROVIDER=local.";
+    toast(state.microphoneError, "error");
+    return;
+  }
   if (state.meta?.features.serverStt && typeof MediaRecorder !== "undefined") {
     void startMediaRecorder(false);
     return;
@@ -1717,13 +1759,14 @@ function threadComposerHtml(): string {
       </div>` : ""}
       <textarea id="composer-input" rows="1" placeholder="${isGroup ? "Сообщение... (Гриша, ...)" : "Сообщение..."}" data-input="composer" aria-label="Сообщение">${esc(state.composerText)}</textarea>
       ${voiceStatus}
+      ${state.microphoneError ? `<div class="error-banner" role="alert" style="margin-bottom:6px">${esc(state.microphoneError)} <button type="button" class="icon-btn" data-action="clear-microphone-error" aria-label="Скрыть">×</button></div>` : ""}
       <div class="composer-toolbar">
         <div class="composer-left">
           <label class="tool-btn attach-btn" role="button" aria-label="Вложение" title="Прикрепить файл"><input id="attachment-input" type="file" multiple aria-label="Прикрепить файл" />${icon("attach")}</label>
           <button class="tool-btn" type="button" data-action="slash-help" title="Быстрые команды" aria-label="Быстрые команды">/</button>
           ${isGroup ? `<button class="mode-chip" type="button" data-action="call-grisha" title="Обратиться к Грише">Гриша</button>` : ""}
           <button class="mode-chip ${state.dialogueMode}" type="button" data-action="cycle-dialogue-mode" title="Режим диалога" aria-label="Режим диалога">${state.dialogueMode === "chat" ? "Диалог" : state.dialogueMode === "agent" ? "Секретарь" : "Авто"}</button>
-          <button class="mode-chip continuous ${state.continuousVoice ? "active" : ""}" type="button" data-action="toggle-continuous" title="Автоголос: слушать и отвечать без нажатия микрофона" aria-label="Автоголос">${state.continuousVoice ? "Автоголос ✓" : "Автоголос"}</button>
+          ${state.meta?.features.continuousVoice ? `<button class="mode-chip continuous ${state.continuousVoice ? "active" : ""}" type="button" data-action="toggle-continuous" title="Автоголос: слушать и отвечать без нажатия микрофона" aria-label="Автоголос">${state.continuousVoice ? "Автоголос ✓" : "Автоголос"}</button>` : ""}
           ${streaming && state.composerText.trim() ? `<button class="mode-chip" type="button" data-action="send-message" title="Добавить уточнение к текущему ответу">Уточнить</button>` : ""}
           <span class="composer-model">${esc(activeModelLabel())}</span>
         </div>
@@ -3109,6 +3152,11 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       }
       case "toggle-continuous": {
         toggleContinuousVoice();
+        return;
+      }
+      case "clear-microphone-error": {
+        state.microphoneError = null;
+        render();
         return;
       }
       case "speak": {
