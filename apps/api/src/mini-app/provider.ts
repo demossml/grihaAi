@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
+import { assertCrossDbFileAllowed } from "../app/cross-db-policy.js";
 import { getConfigDir, loadConfig } from "@griha/config";
 import type { PublicSettings, SettingsProvider } from "../settings.js";
 import { SettingsError } from "../settings.js";
@@ -349,6 +350,8 @@ function exists(name: string): boolean {
 }
 
 function openDb(file: string, readonly: boolean): Database.Database | null {
+  // R-37 / ADR-001: cross-DB files must be allowlisted.
+  assertCrossDbFileAllowed(file, readonly ? "readonly" : "readwrite");
   if (!fs.existsSync(file)) return null;
   try {
     return new Database(file, { readonly, fileMustExist: true });
@@ -512,6 +515,7 @@ function rulesDbPath(): string {
 
 function ensureRulesDb(): Database.Database {
   const p = rulesDbPath();
+  assertCrossDbFileAllowed(p, "readwrite");
   fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
   const db = new Database(p);
   db.exec(RULES_SCHEMA_SQL);
@@ -520,6 +524,7 @@ function ensureRulesDb(): Database.Database {
 
 function ensureMemoryDb(): Database.Database {
   const p = filePath("group-memory.sqlite");
+  assertCrossDbFileAllowed(p, "readwrite");
   fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
   const db = new Database(p);
   db.exec(MEMORY_SCHEMA_SQL);

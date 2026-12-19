@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
+import { assertCrossDbFileAllowed } from "./app/cross-db-policy.js";
 import { getConfigDir, getConfigPath, loadConfig, saveConfig } from "@griha/config";
 import type { AssistantStyleConfig, GrishAiConfig, GrishAiProvider } from "@griha/shared-types";
 
@@ -433,7 +434,8 @@ export function createDefaultSettingsProvider(): SettingsProvider {
       const dbPath = path.join(getConfigDir(), "telegram.sqlite");
       if (fs.existsSync(dbPath)) {
         try {
-          const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+          assertCrossDbFileAllowed(dbPath);
+        const db = new Database(dbPath, { readonly: true, fileMustExist: true });
           try {
             const rows = db
               .prepare(
@@ -515,6 +517,7 @@ export function createDefaultSettingsProvider(): SettingsProvider {
       const nextStatus = assertEnum(status, MEMORY_STATUSES, "memory_status_invalid");
       const dbPath = path.join(getConfigDir(), "group-memory.sqlite");
       if (!fs.existsSync(dbPath)) return null;
+      assertCrossDbFileAllowed(dbPath, "readwrite");
       const db = new Database(dbPath, { fileMustExist: true });
       try {
         const now = new Date().toISOString();

@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { getConfigDir } from "@griha/config";
+import { assertCrossDbFileAllowed } from "./app/cross-db-policy.js";
 import type { GrihaStreamEventContract } from "@griha/shared-types";
 import { loadEnvironment } from "./environment.js";
 import type {
@@ -21,6 +22,8 @@ function proposalsDir(): string {
 }
 
 function openReadOnly(file: string): Database.Database | null {
+  // R-37 / ADR-001: only allowlisted cross-DB files may be opened (read-only diagnostics).
+  assertCrossDbFileAllowed(file);
   if (!fs.existsSync(file)) return null;
   try {
     return new Database(file, { readonly: true, fileMustExist: true });
