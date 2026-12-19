@@ -152,6 +152,16 @@ CREATE TABLE IF NOT EXISTS messages (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conversation_id, created_at);
+CREATE TABLE IF NOT EXISTS conversation_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(conversation_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_conv_events ON conversation_events(conversation_id, seq);
 CREATE TABLE IF NOT EXISTS turns (
   id TEXT PRIMARY KEY,
   conversation_id TEXT NOT NULL,
@@ -512,6 +522,10 @@ function rowToUser(row: Record<string, unknown>): User {
 }
 
 function rowToConversation(row: Record<string, unknown>): Conversation {
+  const kind = row.kind === "group" ? "group" : "personal";
+  const aiMode = row.ai_mode === "always" || row.ai_mode === "mention_only" || row.ai_mode === "silent"
+    ? row.ai_mode
+    : kind === "group" ? "mention_only" : "always";
   return {
     id: String(row.id),
     tenantId: String(row.tenant_id),
@@ -520,6 +534,12 @@ function rowToConversation(row: Record<string, unknown>): Conversation {
     ...(row.chat_id ? { chatId: String(row.chat_id) } : {}),
     ...(row.title ? { title: String(row.title) } : {}),
     ...(row.visibility === "shared" ? { visibility: "shared" as const } : {}),
+    kind,
+    aiMode,
+    passiveContext: Number(row.passive_context ?? 1) !== 0,
+    proactiveReminders: Number(row.proactive_reminders ?? 1) !== 0,
+    tokenBudgetDaily: Number(row.token_budget_daily ?? 0),
+    ...(row.created_by ? { createdBy: String(row.created_by) } : {}),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -531,8 +551,11 @@ function rowToMessage(row: Record<string, unknown>): Message {
     conversationId: String(row.conversation_id),
     ...(row.turn_id ? { turnId: String(row.turn_id) } : {}),
     role: row.role as Message["role"],
+    kind: row.kind === "reminder" || row.kind === "system" ? row.kind : "text",
     ...(row.author_id ? { authorId: String(row.author_id) } : {}),
     content: String(row.content),
+    ...(Number(row.addressed_to_ai ?? 0) !== 0 ? { addressedToAi: true } : {}),
+    ...(row.reply_to_message_id ? { replyToMessageId: String(row.reply_to_message_id) } : {}),
     ...(row.attachments_json ? { attachments: parseJson(row.attachments_json as string, []) } : {}),
     createdAt: String(row.created_at),
   };
@@ -622,6 +645,9 @@ function rowToReminder(row: Record<string, unknown>): ReminderRecord {
     tenantId: String(row.tenant_id),
     userId: String(row.user_id),
     ...(row.task_id ? { taskId: String(row.task_id) } : {}),
+    ...(row.conversation_id ? { conversationId: String(row.conversation_id) } : {}),
+    ...(row.scope === "chat" ? { scope: "chat" as const } : {}),
+    ...(row.created_by ? { createdBy: String(row.created_by) } : {}),
     text: String(row.text),
     schedule: parseJson(row.schedule_json as string, { kind: "once", at: String(row.next_run_at ?? "") }),
     timezone: String(row.timezone),
@@ -779,9 +805,22 @@ export class SecretaryStore {
     this.ensureColumn("provider_usage", "tool_schema_tokens", "INTEGER");
     this.ensureColumn("user_settings", "daily_token_budget", "INTEGER");
     this.ensureColumn("conversations", "visibility", "TEXT NOT NULL DEFAULT 'private'");
+    this.ensureColumn("conversations", "kind", "TEXT NOT NULL DEFAULT 'personal'");
+    this.ensureColumn("conversations", "ai_mode", "TEXT NOT NULL DEFAULT 'always'");
+    this.ensureColumn("conversations", "passive_context", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("conversations", "proactive_reminders", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("conversations", "token_budget_daily", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("conversations", "created_by", "TEXT");
     this.ensureColumn("messages", "author_id", "TEXT");
+    this.ensureColumn("messages", "kind", "TEXT NOT NULL DEFAULT 'text'");
+    this.ensureColumn("messages", "addressed_to_ai", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("messages", "reply_to_message_id", "TEXT");
+    this.ensureColumn("reminders", "conversation_id", "TEXT");
+    this.ensureColumn("reminders", "scope", "TEXT NOT NULL DEFAULT 'personal'");
+    this.ensureColumn("reminders", "created_by", "TEXT");
     this.ensureColumn("invites", "conversation_id", "TEXT");
     this.ensureColumn("invites", "conversation_role", "TEXT");
+    this.db.exec("UPDATE conversations SET kind = 'group', ai_mode = 'mention_only' WHERE visibility = 'shared' AND kind = 'personal'");
     this.db.exec(
       `INSERT OR IGNORE INTO conversation_members (conversation_id, tenant_id, user_id, role, created_at)
        SELECT id, tenant_id, user_id, 'owner', created_at FROM conversations`,
@@ -1037,13 +1076,28 @@ export class SecretaryStore {
   }
 
   // ---------- conversations/messages ----------
-  createConversation(input: { tenantId: string; userId: string; channel: ConversationChannel; chatId?: string; title?: string; visibility?: "private" | "shared" }): Conversation {
+  createConversation(input: {
+    tenantId: string;
+    userId: string;
+    channel: ConversationChannel;
+    chatId?: string;
+    title?: string;
+    visibility?: "private" | "shared";
+    kind?: "personal" | "group";
+    aiMode?: "always" | "mention_only" | "silent";
+    passiveContext?: boolean;
+    proactiveReminders?: boolean;
+    tokenBudgetDaily?: number;
+    createdBy?: string;
+  }): Conversation {
     const id = shortId("c");
     const ts = this.nowIso;
-    const visibility = input.visibility === "shared" ? "shared" : "private";
+    const kind = input.kind === "group" ? "group" : "personal";
+    const visibility = input.visibility === "shared" || kind === "group" ? "shared" : "private";
+    const aiMode = input.aiMode ?? (kind === "group" ? "mention_only" : "always");
     this.db
-      .prepare(`INSERT INTO conversations (id, tenant_id, user_id, channel, chat_id, title, visibility, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, input.tenantId, input.userId, input.channel, input.chatId ?? null, input.title ?? null, visibility, ts, ts);
+      .prepare(`INSERT INTO conversations (id, tenant_id, user_id, channel, chat_id, title, visibility, kind, ai_mode, passive_context, proactive_reminders, token_budget_daily, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, input.tenantId, input.userId, input.channel, input.chatId ?? null, input.title ?? null, visibility, kind, aiMode, input.passiveContext === false ? 0 : 1, input.proactiveReminders === false ? 0 : 1, input.tokenBudgetDaily ?? 0, input.createdBy ?? input.userId, ts, ts);
     this.db
       .prepare(`INSERT OR IGNORE INTO conversation_members (conversation_id, tenant_id, user_id, role, created_at) VALUES (?, ?, ?, 'owner', ?)`)
       .run(id, input.tenantId, input.userId, ts);
@@ -1096,6 +1150,30 @@ export class SecretaryStore {
     this.db.prepare(`UPDATE conversations SET visibility = 'shared', updated_at = ? WHERE id = ? AND tenant_id = ?`).run(this.nowIso, input.conversationId, input.tenantId);
   }
 
+  updateConversationSettings(
+    conversationId: string,
+    tenantId: string,
+    patch: Partial<Pick<Conversation, "title" | "aiMode" | "passiveContext" | "proactiveReminders" | "tokenBudgetDaily">>,
+  ): Conversation | null {
+    const cur = this.getConversation(conversationId);
+    if (!cur || cur.tenantId !== tenantId) return null;
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `UPDATE conversations SET title = ?, ai_mode = ?, passive_context = ?, proactive_reminders = ?, token_budget_daily = ?, updated_at = ? WHERE id = ?`,
+      )
+      .run(
+        patch.title ?? cur.title ?? null,
+        patch.aiMode ?? cur.aiMode ?? "always",
+        patch.passiveContext === undefined ? (cur.passiveContext === false ? 0 : 1) : patch.passiveContext ? 1 : 0,
+        patch.proactiveReminders === undefined ? (cur.proactiveReminders === false ? 0 : 1) : patch.proactiveReminders ? 1 : 0,
+        patch.tokenBudgetDaily ?? cur.tokenBudgetDaily ?? 0,
+        ts,
+        conversationId,
+      );
+    return this.getConversation(conversationId);
+  }
+
   removeConversationMember(conversationId: string, tenantId: string, userId: string): boolean {
     const conv = this.getConversation(conversationId);
     if (!conv || conv.tenantId !== tenantId || conv.userId === userId) return false;
@@ -1137,14 +1215,86 @@ export class SecretaryStore {
     else this.db.prepare(`UPDATE conversations SET updated_at = ? WHERE id = ?`).run(ts, id);
   }
 
-  appendMessage(input: { conversationId: string; turnId?: string; role: Message["role"]; authorId?: string; content: string; attachments?: Message["attachments"] }): Message {
+  appendMessage(input: {
+    conversationId: string;
+    turnId?: string;
+    role: Message["role"];
+    kind?: Message["kind"];
+    authorId?: string;
+    content: string;
+    addressedToAi?: boolean;
+    replyToMessageId?: string;
+    attachments?: Message["attachments"];
+  }): Message {
     const id = shortId("m");
     this.db
-      .prepare(`INSERT INTO messages (id, conversation_id, turn_id, role, author_id, content, attachments_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, input.conversationId, input.turnId ?? null, input.role, input.authorId ?? null, input.content, input.attachments ? JSON.stringify(input.attachments) : null, this.nowIso);
+      .prepare(
+        `INSERT INTO messages (id, conversation_id, turn_id, role, kind, author_id, content, addressed_to_ai, reply_to_message_id, attachments_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.conversationId,
+        input.turnId ?? null,
+        input.role,
+        input.kind ?? "text",
+        input.authorId ?? null,
+        input.content,
+        input.addressedToAi ? 1 : 0,
+        input.replyToMessageId ?? null,
+        input.attachments ? JSON.stringify(input.attachments) : null,
+        this.nowIso,
+      );
     this.touchConversation(input.conversationId);
     const row = this.db.prepare(`SELECT * FROM messages WHERE id = ?`).get(id) as Record<string, unknown>;
-    return rowToMessage(row);
+    const message = rowToMessage(row);
+    this.appendConversationEvent(input.conversationId, "message.created", {
+      messageId: message.id,
+      role: message.role,
+      kind: message.kind,
+      authorId: message.authorId,
+      content: message.content,
+    });
+    return message;
+  }
+
+  appendConversationEvent(conversationId: string, type: string, payload: Record<string, unknown>): { id: number; conversationId: string; seq: number; type: string; payload: Record<string, unknown>; createdAt: string } {
+    const tx = this.db.transaction(() => {
+      const row = this.db.prepare(`SELECT COALESCE(MAX(seq), 0) AS seq FROM conversation_events WHERE conversation_id = ?`).get(conversationId) as { seq: number };
+      const seq = Number(row.seq) + 1;
+      const ts = this.nowIso;
+      const info = this.db
+        .prepare(`INSERT INTO conversation_events (conversation_id, seq, type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)`)
+        .run(conversationId, seq, type, JSON.stringify(payload), ts);
+      return { id: Number(info.lastInsertRowid), conversationId, seq, type, payload, createdAt: ts };
+    });
+    return tx();
+  }
+
+  listConversationEvents(conversationId: string, afterSeq = 0, limit = 100): Array<{ id: number; conversationId: string; seq: number; type: string; payload: Record<string, unknown>; createdAt: string }> {
+    const rows = this.db
+      .prepare(`SELECT * FROM conversation_events WHERE conversation_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`)
+      .all(conversationId, afterSeq, limit) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: Number(row.id),
+      conversationId: String(row.conversation_id),
+      seq: Number(row.seq),
+      type: String(row.type),
+      payload: parseJson(row.payload_json as string, {}),
+      createdAt: String(row.created_at),
+    }));
+  }
+
+  getConversationUsageToday(tenantId: string, conversationId: string): number {
+    const dayStart = new Date(this.now());
+    dayStart.setUTCHours(0, 0, 0, 0);
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(u.input_tokens + u.output_tokens), 0) AS total
+         FROM provider_usage u JOIN turns t ON t.id = u.turn_id
+         WHERE u.tenant_id = ? AND t.conversation_id = ? AND u.created_at >= ?`,
+      )
+      .get(tenantId, conversationId, dayStart.toISOString()) as { total?: number } | undefined;
+    return Number(row?.total ?? 0);
   }
 
   listMessages(conversationId: string, opts: { limit?: number; before?: string } = {}): Message[] {
@@ -1527,20 +1677,26 @@ export class SecretaryStore {
     channel?: ReminderRecord["channel"];
     nextRunAt?: string;
     taskId?: string;
+    conversationId?: string;
+    scope?: "personal" | "chat";
+    createdBy?: string;
   }): ReminderRecord {
     const id = shortId("rem");
     const ts = this.nowIso;
     const nextRunAt = input.nextRunAt ?? (input.schedule.kind === "once" ? input.schedule.at : input.schedule.dtstart);
     this.db
       .prepare(
-        `INSERT INTO reminders (id, tenant_id, user_id, task_id, text, schedule_json, timezone, channel, status, next_run_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+        `INSERT INTO reminders (id, tenant_id, user_id, task_id, conversation_id, scope, created_by, text, schedule_json, timezone, channel, status, next_run_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
       )
       .run(
         id,
         input.tenantId,
         input.userId,
         input.taskId ?? null,
+        input.conversationId ?? null,
+        input.scope ?? (input.conversationId ? "chat" : "personal"),
+        input.createdBy ?? input.userId,
         input.text,
         JSON.stringify(input.schedule),
         input.timezone ?? DEFAULT_TIMEZONE,
@@ -1550,6 +1706,13 @@ export class SecretaryStore {
         ts,
       );
     return this.getReminder(id)!;
+  }
+
+  listConversationReminders(tenantId: string, conversationId: string): ReminderRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM reminders WHERE tenant_id = ? AND conversation_id = ? ORDER BY created_at DESC`)
+      .all(tenantId, conversationId) as Array<Record<string, unknown>>;
+    return rows.map(rowToReminder);
   }
 
   getReminder(id: string): ReminderRecord | null {

@@ -135,6 +135,22 @@ test("attaches a text file and opens the skills catalog", async ({ page }) => {
   expect(pageErrors).toEqual([]);
 });
 
+test("shared chat is mention-only and call-grisha triggers a reply", async ({ page }) => {
+  await loginDev(page);
+  await page.locator('[data-action="chat-back"]').click();
+  await page.locator('[data-action="new-shared-chat"]').click();
+  await expect(page.locator(".thread-subtitle")).toContainText("Гриша: по имени");
+  await page.locator("#composer-input").fill("Привет команде");
+  await page.locator("#send-btn").click();
+  await expect(page.locator(".msg.user")).toContainText("Привет команде");
+  await expect(page.locator(".msg.assistant")).toHaveCount(0);
+  await page.locator('[data-action="call-grisha"]').click();
+  await expect(page.locator("#composer-input")).toHaveValue("Гриша, ");
+  await page.locator("#composer-input").fill("Гриша, что нового?");
+  await page.locator("#send-btn").click();
+  await expect(page.locator(".msg.assistant")).toContainText("Mock-ответ", { timeout: 10_000 });
+});
+
 test("continuous voice mode toggles hands-free listening without page errors", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));

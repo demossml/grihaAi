@@ -1,4 +1,4 @@
-import type { DialogueMode, Message, Turn, User } from "@griha/secretary-core";
+import { detectGrishaAddress, type DialogueMode, type Message, type Turn, type User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import type { ChatImage, ChatMessage } from "@griha/providers";
 
@@ -111,7 +111,7 @@ function staticSystemPrompt(mode: "chat" | "agent", user: User, turn: Turn): str
 function historyMessages(store: SecretaryStore, turn: Turn, userMessage: string, budget: DialogueContextBudget): { messages: Message[]; tokens: number } {
   const all = store.listMessages(turn.conversationId, { limit: Math.max(budget.maxRecentMessages + 4, 16) });
   const last = all[all.length - 1];
-  const withoutCurrent = last && last.role === "user" && last.content === userMessage ? all.slice(0, -1) : all;
+  const withoutCurrent = last && last.role === "user" && (last.content === userMessage || detectGrishaAddress(last.content).cleaned === userMessage) ? all.slice(0, -1) : all;
   const candidates = withoutCurrent.filter((m) => m.role === "user" || m.role === "assistant").slice(-budget.maxRecentMessages);
   const picked: Message[] = [];
   let tokens = 0;
@@ -145,7 +145,16 @@ export function buildDialogueContext(input: {
   const state = store.getDialogueState(turn.conversationId);
   const summaryRaw = state?.summary?.trim() ?? "";
   const summary = summaryRaw ? clampText(summaryRaw, budget.summary * 4) : "";
-  const history = historyMessages(store, turn, userMessage, budget);
+  const conversation = store.getConversation(turn.conversationId);
+  const isGroupChat = conversation?.kind === "group";
+  const history = historyMessages(
+    store,
+    turn,
+    userMessage,
+    isGroupChat
+      ? { ...budget, recentMessages: Math.max(budget.recentMessages, 900), maxRecentMessages: Math.max(budget.maxRecentMessages, 24) }
+      : budget,
+  );
   const words = Array.from(new Set((userMessage.toLowerCase().match(/[a-zа-яё0-9]{3,}/gi) ?? []).slice(0, 4)));
   const memoryCandidates = new Map<string, string>();
   for (const word of words) {
@@ -170,6 +179,9 @@ export function buildDialogueContext(input: {
     ? `Активные поручения сотрудника (работай строго в их рамках):\n${activeAssignments.map((a) => `- ${a.title}: ${clampText(a.instructions, 500)} (разрешённые инструменты: ${a.allowedTools.join(", ") || "нет"})`).join("\n")}`
     : "";
   const dynamicParts: string[] = [];
+  if (isGroupChat) {
+    dynamicParts.push("Ты находишься в общем рабочем чате компании. Отвечай только когда к тебе прямо обратились (Гриша, @griha, reply на твоё сообщение). Не отвечай на обычные сообщения сотрудников. Не раскрывай личные чаты других сотрудников. Используй историю этого чата и активные поручения; отвечай кратко и по делу.");
+  }
   if (summary) dynamicParts.push(`Краткая сводка предыдущего диалога:\n${summary}`);
   if (memoryText) dynamicParts.push(memoryText);
   if (assignmentText) dynamicParts.push(assignmentText);

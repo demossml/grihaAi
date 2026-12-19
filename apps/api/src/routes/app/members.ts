@@ -9,7 +9,7 @@ export function createMemberRoutes(store: SecretaryStore): Hono {
   app.get("/", (c) => {
     try {
       const user = appUser(c);
-      return c.json({ ok: true, members: store.listUsers(user.tenantId).map((m) => ({ id: m.id, displayName: m.displayName, telegramId: m.telegramId, role: m.role, timezone: m.timezone, capabilities: store.listCapabilityOverrides(m.id), createdAt: m.createdAt })) });
+      return c.json({ ok: true, members: store.listUsers(user.tenantId).map((m) => ({ id: m.id, displayName: m.displayName, telegramId: m.telegramId, role: m.role, timezone: m.timezone, capabilities: store.listCapabilityOverrides(m.id), dailyTokenBudget: store.getDailyTokenBudget(m.id), createdAt: m.createdAt })) });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -22,9 +22,10 @@ export function createMemberRoutes(store: SecretaryStore): Hono {
         .object({
           role: z.enum(["admin", "employee", "member", "viewer"]).optional(),
           capabilities: z.array(z.object({ capability: z.string().min(1).max(80), effect: z.enum(["allow", "deny"]) })).max(100).optional(),
+          dailyTokenBudget: z.number().int().nonnegative().optional(),
         })
         .safeParse(await c.req.json().catch(() => null));
-      if (!parsed.success || (!parsed.data.role && !parsed.data.capabilities)) throw new AppError(400, "validation_error");
+      if (!parsed.success || (!parsed.data.role && !parsed.data.capabilities && parsed.data.dailyTokenBudget === undefined)) throw new AppError(400, "validation_error");
       const target = store.getUser(c.req.param("id"));
       if (!target || target.tenantId !== user.tenantId) throw new AppError(404, "user_not_found");
       if (target.role === "owner") throw new AppError(403, "owner_role_immutable");
@@ -32,8 +33,9 @@ export function createMemberRoutes(store: SecretaryStore): Hono {
       if (parsed.data.capabilities && user.role !== "owner") throw new AppError(403, "capabilities_require_owner");
       const updated = parsed.data.role ? store.updateUser(target.id, { role: parsed.data.role }) : target;
       if (parsed.data.capabilities) store.replaceCapabilityOverrides(target.id, parsed.data.capabilities);
+      if (parsed.data.dailyTokenBudget !== undefined) store.setDailyTokenBudget(target.id, parsed.data.dailyTokenBudget);
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "member.role.update", targetType: "user", targetId: target.id, meta: { role: parsed.data.role ?? target.role, capabilities: parsed.data.capabilities?.length ?? 0 } });
-      return c.json({ ok: true, member: updated, capabilities: store.listCapabilityOverrides(target.id) });
+      return c.json({ ok: true, member: updated, capabilities: store.listCapabilityOverrides(target.id), dailyTokenBudget: store.getDailyTokenBudget(target.id) });
     } catch (error) {
       return appErrorResponse(error);
     }

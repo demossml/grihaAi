@@ -227,7 +227,8 @@ export class NotificationDispatcher {
     }
     for (const channel of notification.channels) {
       if (channel === "telegram") {
-        const telegramId = user.telegramId?.trim();
+        const chatTarget = typeof notification.payload.data?.chatId === "string" ? notification.payload.data.chatId.trim() : "";
+        const telegramId = chatTarget || user.telegramId?.trim();
         if (!telegramId) {
           results.push({ channel, ok: false, error: "telegram_target_missing", retryable: false });
           continue;

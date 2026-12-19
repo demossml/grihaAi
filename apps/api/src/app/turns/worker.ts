@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { actionHash, hasCapability, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
+import { actionHash, detectGrishaAddress, hasCapability, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import {
   createProviderAdapter,
@@ -226,12 +226,31 @@ export class TurnWorker {
     for (const reminder of due) {
       const runAt = reminder.nextRunAt ?? nowIso;
       const idempotencyKey = `reminder:${reminder.id}:${runAt}`;
+      let chatIdForNotification: string | undefined;
+      if (reminder.scope === "chat" && reminder.conversationId) {
+        const conv = this.store.getConversation(reminder.conversationId);
+        if (conv && conv.tenantId === reminder.tenantId) {
+          chatIdForNotification = conv.chatId;
+          this.store.appendMessage({
+            conversationId: conv.id,
+            role: "assistant",
+            kind: "reminder",
+            authorId: "grisha",
+            content: `⏰ Напоминание: ${reminder.text}`,
+          });
+        }
+      }
       this.store.createNotification({
         tenantId: reminder.tenantId,
         userId: reminder.userId,
         kind: "reminder",
         channels: reminder.channel === "both" ? ["telegram", "webpush"] : [reminder.channel],
-        payload: { title: "Напоминание", body: reminder.text, ...(reminder.channel !== "webpush" ? { tag: `reminder:${reminder.id}` } : {}) },
+        payload: {
+          title: "Напоминание",
+          body: reminder.text,
+          ...(reminder.channel !== "webpush" ? { tag: `reminder:${reminder.id}` } : {}),
+          ...(reminder.conversationId ? { data: { conversationId: reminder.conversationId, ...(chatIdForNotification ? { chatId: chatIdForNotification } : {}) } } : {}),
+        },
         idempotencyKey,
       });
       const next = nextRecurrence(reminder.schedule, runAt);
@@ -279,7 +298,8 @@ export class TurnWorker {
       }
       attachmentParts.push(`[Вложение: ${name}${attachment.mime ? ` (${attachment.mime})` : ""}]`);
     }
-    const userMessage = [lastUser?.content ?? "", ...attachmentParts].filter(Boolean).join("\n\n");
+    const lastContent = detectGrishaAddress(lastUser?.content ?? "").cleaned;
+    const userMessage = [lastContent, ...attachmentParts].filter(Boolean).join("\n\n");
     return buildDialogueContext({
       store: this.store,
       turn,
@@ -450,9 +470,13 @@ export class TurnWorker {
       const text = typeof args.text === "string" ? args.text.trim() : "";
       const at = typeof args.at === "string" ? args.at.trim() : "";
       if (!text || !at || !Number.isFinite(Date.parse(at))) return { ok: false, error: "text_and_iso_at_required" };
+      const conversation = this.store.getConversation(turn.conversationId);
+      const isChatRequest = conversation?.kind === "group" && /в этом чате|в чате|сюда/i.test(text);
       const reminder = this.store.createReminder({
         tenantId: turn.tenantId,
         userId: turn.userId,
+        createdBy: turn.userId,
+        ...(isChatRequest ? { conversationId: turn.conversationId, scope: "chat" as const } : { scope: "personal" as const }),
         text,
         schedule: { kind: "once", at },
         nextRunAt: at,
@@ -707,6 +731,20 @@ export class TurnWorker {
         clearInterval(leaseWatch);
         return;
       }
+    }
+    const activeConversation = this.store.getConversation(turn.conversationId);
+    const chatBudget = activeConversation?.kind === "group" ? activeConversation.tokenBudgetDaily ?? 0 : 0;
+    if (chatBudget > 0 && this.store.getConversationUsageToday(turn.tenantId, turn.conversationId) >= chatBudget) {
+      const message = "Дневной лимит токенов общего чата исчерпан.";
+      this.store.appendEvent(turn.id, "message.delta", { text: message });
+      const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "assistant", content: message });
+      this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content: message });
+      this.store.appendEvent(turn.id, "done", { status: "completed", budgetExceeded: true });
+      this.store.finishTurn(turn.id, "completed");
+      this.recordAssignmentProgress(turn.id, "completed");
+      clearInterval(cancelWatch);
+      clearInterval(leaseWatch);
+      return;
     }
     const hasImages = context.messages.some((message) => Boolean(message.images?.length));
     const providerRole: "fast" | "main" | "vision" = hasImages ? "vision" : context.mode === "chat" ? "fast" : "main";

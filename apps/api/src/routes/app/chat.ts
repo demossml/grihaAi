@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import type { SecretaryStore } from "@griha/secretary-data";
+import { detectGrishaAddress } from "@griha/secretary-core";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 import { addStreamPayload, createStreamBudget } from "../../app/turns/stream-budget.js";
@@ -11,6 +12,7 @@ const MessageSchema = z.object({
   clientMessageId: z.string().max(120).optional(),
   mode: z.enum(["normal", "queue", "steer", "interrupt", "chat", "agent", "auto"]).optional(),
   dialogueMode: z.enum(["chat", "agent", "auto"]).optional(),
+  replyToMessageId: z.string().min(1).optional(),
 });
 const SteerSchema = z.object({ text: z.string().trim().min(1).max(8_000) });
 
@@ -33,6 +35,11 @@ export function createChatRoutes(store: SecretaryStore): Hono {
           title: z.string().max(120).optional(),
           channel: z.enum(["pwa", "telegram", "voice"]).optional(),
           visibility: z.enum(["private", "shared"]).optional(),
+          kind: z.enum(["personal", "group"]).optional(),
+          aiMode: z.enum(["always", "mention_only", "silent"]).optional(),
+          passiveContext: z.boolean().optional(),
+          proactiveReminders: z.boolean().optional(),
+          tokenBudgetDaily: z.number().int().nonnegative().optional(),
         })
         .safeParse(body);
       if (!parsed.success) throw new AppError(400, "validation_error");
@@ -42,6 +49,12 @@ export function createChatRoutes(store: SecretaryStore): Hono {
         channel: parsed.data.channel ?? "pwa",
         ...(parsed.data.title ? { title: parsed.data.title } : {}),
         ...(parsed.data.visibility ? { visibility: parsed.data.visibility } : {}),
+        ...(parsed.data.kind ? { kind: parsed.data.kind } : {}),
+        ...(parsed.data.aiMode ? { aiMode: parsed.data.aiMode } : {}),
+        ...(parsed.data.passiveContext !== undefined ? { passiveContext: parsed.data.passiveContext } : {}),
+        ...(parsed.data.proactiveReminders !== undefined ? { proactiveReminders: parsed.data.proactiveReminders } : {}),
+        ...(parsed.data.tokenBudgetDaily !== undefined ? { tokenBudgetDaily: parsed.data.tokenBudgetDaily } : {}),
+        createdBy: user.id,
       });
       return c.json({ ok: true, conversation: conv });
     } catch (error) {
@@ -115,6 +128,26 @@ export function createChatRoutes(store: SecretaryStore): Hono {
       }));
       const rawMode = parsed.data.mode ?? "normal";
       const mode = rawMode === "queue" || rawMode === "steer" || rawMode === "interrupt" ? rawMode : "normal";
+      const replyToMessageId = parsed.data.replyToMessageId;
+      const parentMessage = replyToMessageId ? store.getConversation(c.req.param("id")) ? store.listMessages(conv.id, { limit: 200 }).find((m) => m.id === replyToMessageId) : undefined : undefined;
+      const address = detectGrishaAddress(text);
+      const replyToGrisha = Boolean(parentMessage && parentMessage.role === "assistant");
+      const isGroup = conv.kind === "group";
+      const addressed = !isGroup || conv.aiMode === "always" || (conv.aiMode !== "silent" && (address.addressed || replyToGrisha));
+      if (!addressed) {
+        if (replyToMessageId && !parentMessage) throw new AppError(404, "reply_message_not_found");
+        const message = store.appendMessage({
+          conversationId: conv.id,
+          role: "user",
+          authorId: user.id,
+          content: text,
+          addressedToAi: false,
+          ...(replyToMessageId ? { replyToMessageId } : {}),
+          ...(messageAttachments.length ? { attachments: messageAttachments } : {}),
+        });
+        return c.json({ ok: true, stored: true, aiTriggered: false, conversationId: conv.id, message }, 202);
+      }
+      if (replyToMessageId && !parentMessage) throw new AppError(404, "reply_message_not_found");
       const dialogueMode = parsed.data.dialogueMode ?? (rawMode === "chat" || rawMode === "agent" || rawMode === "auto" ? rawMode : undefined);
       const active = activeTurn(conv.id);
       if (mode === "steer" && active) {
@@ -140,12 +173,14 @@ export function createChatRoutes(store: SecretaryStore): Hono {
         ...(dialogueMode ? { mode: dialogueMode } : {}),
       });
       if (created.created) {
-        store.appendMessage({ conversationId: conv.id, turnId: created.turn.id, role: "user", authorId: user.id, content: text, ...(messageAttachments.length ? { attachments: messageAttachments } : {}) });
+        store.appendMessage({ conversationId: conv.id, turnId: created.turn.id, role: "user", authorId: user.id, content: text, addressedToAi: true, ...(replyToMessageId ? { replyToMessageId } : {}), ...(messageAttachments.length ? { attachments: messageAttachments } : {}) });
         store.appendEvent(created.turn.id, "turn.queued", { conversationId: conv.id, mode, ...(dialogueMode ? { dialogueMode } : {}) });
         store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.created", targetType: "turn", targetId: created.turn.id });
       }
       return c.json({
         ok: true,
+        stored: true,
+        aiTriggered: true,
         turnId: created.turn.id,
         conversationId: conv.id,
         status: created.turn.status,
@@ -342,6 +377,128 @@ export function createChatRoutes(store: SecretaryStore): Hono {
         cancel() {
           closed = true;
           release();
+        },
+      });
+      return new Response(stream, {
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-store, no-transform",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        },
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/:id/settings", (c) => {
+    try {
+      const user = appUser(c);
+      const conv = store.getConversation(c.req.param("id"));
+      if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      return c.json({ ok: true, conversation: conv, role: store.getConversationRole(conv.id, user.id) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.patch("/:id/settings", async (c) => {
+    try {
+      const user = appUser(c);
+      const conv = store.getConversation(c.req.param("id"));
+      if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      const convRole = store.getConversationRole(conv.id, user.id);
+      if (convRole !== "owner" && user.role !== "owner" && user.role !== "admin") throw new AppError(403, "conversation_manage_forbidden");
+      const parsed = z.object({
+        title: z.string().max(120).optional(),
+        aiMode: z.enum(["always", "mention_only", "silent"]).optional(),
+        passiveContext: z.boolean().optional(),
+        proactiveReminders: z.boolean().optional(),
+        tokenBudgetDaily: z.number().int().nonnegative().optional(),
+      }).safeParse(await c.req.json().catch(() => ({})));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const updated = store.updateConversationSettings(conv.id, user.tenantId, parsed.data);
+      if (!updated) throw new AppError(404, "conversation_not_found");
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "conversation.settings.update", targetType: "conversation", targetId: conv.id, meta: parsed.data });
+      return c.json({ ok: true, conversation: updated });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/:id/reminders", (c) => {
+    try {
+      const user = appUser(c);
+      const conv = store.getConversation(c.req.param("id"));
+      if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      return c.json({ ok: true, reminders: store.listConversationReminders(user.tenantId, conv.id) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/:id/reminders", async (c) => {
+    try {
+      const user = appUser(c);
+      const conv = store.getConversation(c.req.param("id"));
+      if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      const role = store.getConversationRole(conv.id, user.id);
+      if (role === "viewer") throw new AppError(403, "conversation_read_only");
+      if (conv.proactiveReminders === false) throw new AppError(409, "chat_reminders_disabled");
+      const parsed = z.object({ text: z.string().trim().min(1).max(1000), at: z.string().datetime(), timezone: z.string().max(80).optional() }).safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const reminder = store.createReminder({
+        tenantId: user.tenantId,
+        userId: user.id,
+        createdBy: user.id,
+        conversationId: conv.id,
+        scope: "chat",
+        text: parsed.data.text,
+        schedule: { kind: "once", at: parsed.data.at },
+        ...(parsed.data.timezone ? { timezone: parsed.data.timezone } : {}),
+        channel: "both",
+      });
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "chat.reminder.create", targetType: "reminder", targetId: reminder.id, meta: { conversationId: conv.id } });
+      return c.json({ ok: true, reminder }, 201);
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/:id/events", (c) => {
+    try {
+      const user = appUser(c);
+      const conv = store.getConversation(c.req.param("id"));
+      if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      const fromQuery = c.req.query("afterSeq");
+      const encoder = new TextEncoder();
+      let closed = false;
+      const stream = new ReadableStream<Uint8Array>({
+        start: async (controller) => {
+          let seq = Math.max(0, Number(fromQuery ?? "0") || 0);
+          let lastPing = Date.now();
+          controller.enqueue(encoder.encode("retry: 2000\n\n"));
+          try {
+            while (!closed) {
+              const events = store.listConversationEvents(conv.id, seq);
+              for (const event of events) {
+                controller.enqueue(encoder.encode(`id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event.payload)}\n\n`));
+                seq = event.seq;
+              }
+              if (Date.now() - lastPing > 20_000) {
+                controller.enqueue(encoder.encode(": ping\n\n"));
+                lastPing = Date.now();
+              }
+              await new Promise((resolve) => setTimeout(resolve, 300));
+            }
+            controller.close();
+          } catch (err) {
+            controller.error(err);
+          }
+        },
+        cancel() {
+          closed = true;
         },
       });
       return new Response(stream, {

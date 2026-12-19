@@ -62,6 +62,8 @@ export interface UserCapabilityOverride {
 export type ConversationVisibility = "private" | "shared";
 export type ConversationMemberRole = "owner" | "editor" | "viewer";
 
+export type ConversationAiMode = "always" | "mention_only" | "silent";
+
 export interface Conversation {
   id: string;
   tenantId: string;
@@ -70,6 +72,12 @@ export interface Conversation {
   chatId?: string;
   title?: string;
   visibility?: ConversationVisibility;
+  kind?: "personal" | "group";
+  aiMode?: ConversationAiMode;
+  passiveContext?: boolean;
+  proactiveReminders?: boolean;
+  tokenBudgetDaily?: number;
+  createdBy?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -89,9 +97,12 @@ export interface Message {
   conversationId: string;
   turnId?: string;
   role: "user" | "assistant" | "system" | "tool";
+  kind?: "text" | "reminder" | "system";
   authorId?: string;
   authorName?: string;
   content: string;
+  addressedToAi?: boolean;
+  replyToMessageId?: string;
   attachments?: Array<{ id: string; kind: string; mime?: string; url?: string; name?: string; sizeBytes?: number }>;
   createdAt: string;
 }
@@ -232,6 +243,9 @@ export interface ReminderRecord {
   tenantId: string;
   userId: string;
   taskId?: string;
+  conversationId?: string;
+  scope?: "personal" | "chat";
+  createdBy?: string;
   text: string;
   schedule: ReminderSchedule;
   timezone: string;
@@ -436,3 +450,11 @@ export function nowIso(now: () => Date = () => new Date()): string {
 
 export * from "./canonical-json.js";
 export * from "./mode-limit.js";
+
+export function detectGrishaAddress(text: string): { addressed: boolean; cleaned: string } {
+  const trimmed = text.trim();
+  const match = trimmed.match(/^(@griha(?![a-z0-9_])|гр[ие]ш(?:а|е|у)?(?=$|[\s,:!—–-]))[\s,:!—–-]*/i);
+  if (!match) return { addressed: false, cleaned: text };
+  const cleaned = trimmed.slice(match[0].length).trim();
+  return { addressed: true, cleaned: cleaned || trimmed };
+}

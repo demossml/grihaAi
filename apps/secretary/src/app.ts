@@ -43,12 +43,35 @@ interface MetaInfo {
   appBaseUrl: string;
   botUsername?: string;
 }
-interface Conversation { id: string; title?: string; channel: string; visibility?: "private" | "shared"; updatedAt: string; }
+interface Conversation {
+  id: string;
+  title?: string;
+  channel: string;
+  visibility?: "private" | "shared";
+  kind?: "personal" | "group";
+  aiMode?: "always" | "mention_only" | "silent";
+  passiveContext?: boolean;
+  proactiveReminders?: boolean;
+  tokenBudgetDaily?: number;
+  updatedAt: string;
+}
 interface MemberSummary { id: string; displayName?: string; telegramId?: string; role: string; }
 interface AssignmentSummary { id: string; title: string; instructions: string; status: string; allowedTools: string[]; assigneeUserId: string; assigneeName?: string; eventsCount?: number; createdAt: string; updatedAt: string; }
 interface AssignmentEvent { id: number; type: string; actorUserId: string; payload: Record<string, unknown>; createdAt: string; }
 interface AttachmentMeta { id: string; name: string; mime?: string; kind?: string; sizeBytes?: number; url?: string; }
-interface ChatMessage { id: string; role: string; content: string; createdAt: string; turnId?: string; authorId?: string; authorName?: string; attachments?: AttachmentMeta[]; }
+interface ChatMessage {
+  id: string;
+  role: string;
+  kind?: "text" | "reminder" | "system";
+  content: string;
+  createdAt: string;
+  turnId?: string;
+  authorId?: string;
+  authorName?: string;
+  addressedToAi?: boolean;
+  replyToMessageId?: string;
+  attachments?: AttachmentMeta[];
+}
 interface SkillSummary { name: string; description: string; version?: string; tags?: string[]; commands?: string[]; autoCreated?: boolean; }
 interface ProviderPublic { id: string; kind: string; label?: string; baseUrl?: string; models: { main: string; fast?: string; reasoning?: string }; enabled: boolean; hasApiKey: boolean; keyHint?: string; }
 interface TaskItem { id: string; title: string; details?: string; status: string; dueAt?: string; priority?: string; timezone: string; }
@@ -455,13 +478,21 @@ async function sendMessage(): Promise<void> {
       state.conversations.unshift(conv.conversation);
       state.conversationId = conv.conversation.id;
     }
-    const res = await apiFetch<{ turnId: string }>(`/chat/${encodeURIComponent(state.conversationId)}/messages`, {
+    const res = await apiFetch<{ turnId?: string; aiTriggered?: boolean; stored?: boolean }>(`/chat/${encodeURIComponent(state.conversationId)}/messages`, {
       method: "POST",
       headers: { "Idempotency-Key": makeIdempotencyKey() },
       body: JSON.stringify({ text, dialogueMode: state.dialogueMode, ...(pendingAttachments.length ? { attachments: pendingAttachments.map((a) => ({ id: a.id })) } : {}) }),
     });
     state.messages.push({ id: `local-${Date.now()}`, role: "user", content: text, createdAt: new Date().toISOString(), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}) });
     localUserAdded = true;
+    if (res.aiTriggered === false || !res.turnId) {
+      state.sending = false;
+      state.turnId = null;
+      render();
+      scrollThreadToBottom(false);
+      focusComposer();
+      return;
+    }
     state.turnId = res.turnId;
     render();
     scrollThreadToBottom(false);
@@ -1329,7 +1360,14 @@ function activeModelLabel(): string {
   return `Гриша · ${name}${model}`;
 }
 
+function activeConversation(): Conversation | undefined {
+  return state.conversations.find((c) => c.id === state.conversationId);
+}
+
 function threadAppBarHtml(): string {
+  const conv = activeConversation();
+  const group = conv?.kind === "group";
+  const modeLabel = conv?.aiMode === "always" ? "Гриша: всегда" : conv?.aiMode === "silent" ? "Гриша: выкл" : "Гриша: по имени";
   const convOptions = state.conversations
     .map((c) => `<option value="${esc(c.id)}" ${c.id === state.conversationId ? "selected" : ""}>${c.visibility === "shared" ? "[общий] " : ""}${esc(c.title || `Чат от ${fmtDate(c.updatedAt)}`)}</option>`)
     .join("");
@@ -1339,8 +1377,9 @@ function threadAppBarHtml(): string {
       <select id="conv-select" class="thread-conv-select" data-change="select-conversation" aria-label="Диалог">
         ${state.conversations.length ? convOptions : `<option value="">Новый чат</option>`}
       </select>
-      <div class="thread-subtitle">${esc(activeModelLabel())}</div>
+      <div class="thread-subtitle">${esc(activeModelLabel())}${group ? ` · ${esc(modeLabel)}` : ""}</div>
     </div>
+    ${group ? `<button class="icon-btn" type="button" data-action="cycle-chat-ai-mode" aria-label="Режим Гриши" title="${esc(modeLabel)}">${icon("more")}</button>` : ""}
     ${state.conversationId ? `<button class="icon-btn" type="button" data-action="share-chat" aria-label="Поделиться" title="Поделиться чатом">${icon("copy")}</button>` : ""}
     <button class="icon-btn" type="button" data-action="new-chat" aria-label="Новый чат">${icon("plus")}</button>
     <button class="icon-btn" type="button" data-action="toggle-theme" aria-label="Тема">${state.theme === "dark" ? icon("sun") : icon("moon")}</button>
@@ -1362,15 +1401,18 @@ function threadComposerHtml(): string {
       : state.continuousVoice && state.voiceActive
         ? `<div class="recording-strip listening"><span class="spinner-dot"></span>${state.sending ? "Думаю…" : "Слушаю…"}</div>`
         : "";
+  const active = activeConversation();
+  const isGroup = active?.kind === "group";
   return `<div class="composer-dock" id="composer-dock">
     ${state.shareInviteUrl ? `<div class="share-banner"><span>Приглашение:</span><code>${esc(state.shareInviteUrl)}</code>${state.shareTelegramUrl ? `<a class="btn small sec" href="${esc(state.shareTelegramUrl)}" target="_blank" rel="noopener">Telegram</a>` : ""}<button type="button" class="btn small" data-action="copy-share">Копировать</button><button type="button" class="icon-btn" data-action="dismiss-share" aria-label="Закрыть">×</button></div>` : ""}
     <form id="composer-form" class="composer-card" autocomplete="off" data-form="composer">
       ${state.pendingAttachments.length ? `<div class="attachment-chips">${state.pendingAttachments.map((a) => `<span class="attachment-chip">${esc(a.name)}<button type="button" data-action="remove-attachment" data-id="${esc(a.id)}" aria-label="Удалить вложение">×</button></span>`).join("")}</div>` : ""}
-      <textarea id="composer-input" rows="1" placeholder="Сообщение..." data-input="composer" aria-label="Сообщение">${esc(state.composerText)}</textarea>
+      <textarea id="composer-input" rows="1" placeholder="${isGroup ? "Сообщение... (Гриша, ...)" : "Сообщение..."}" data-input="composer" aria-label="Сообщение">${esc(state.composerText)}</textarea>
       ${voiceStatus}
       <div class="composer-toolbar">
         <div class="composer-left">
           <label class="tool-btn attach-btn" role="button" aria-label="Вложение" title="Прикрепить файл"><input id="attachment-input" type="file" multiple aria-label="Прикрепить файл" />${icon("attach")}</label>
+          ${isGroup ? `<button class="mode-chip" type="button" data-action="call-grisha" title="Обратиться к Грише">Гриша</button>` : ""}
           <button class="mode-chip ${state.dialogueMode}" type="button" data-action="cycle-dialogue-mode" title="Режим диалога" aria-label="Режим диалога">${state.dialogueMode === "chat" ? "Диалог" : state.dialogueMode === "agent" ? "Секретарь" : "Авто"}</button>
           <button class="mode-chip continuous ${state.continuousVoice ? "active" : ""}" type="button" data-action="toggle-continuous" title="Автоголос: слушать и отвечать без нажатия микрофона" aria-label="Автоголос">${state.continuousVoice ? "Автоголос ✓" : "Автоголос"}</button>
           <span class="composer-model">${esc(activeModelLabel())}</span>
@@ -1390,7 +1432,7 @@ function threadTimelineHtml(): string {
       const role = m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "system";
       const attachments = (m.attachments ?? []).map((a) => `<a class="attachment-chip" href="${esc(a.url ?? `/api/app/attachments/${a.id}`)}" target="_blank" rel="noopener">${esc(a.name ?? a.kind ?? "Файл")}</a>`).join("");
       const authorLabel = role === "user" && m.authorName && m.authorId !== state.me?.user.id ? `<div class="tiny" style="margin-bottom:4px;color:var(--muted-foreground)">${esc(m.authorName)}</div>` : "";
-      return `<div class="msg ${role}"><div class="msg-content">${authorLabel}${m.content ? esc(m.content) : ""}${attachments ? `<div class="msg-attachments">${attachments}</div>` : ""}</div>
+      return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}"><div class="msg-content">${authorLabel}${m.content ? esc(m.content) : ""}${attachments ? `<div class="msg-attachments">${attachments}</div>` : ""}</div>
         <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span>${role === "assistant" ? `<span class="msg-actions"><button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button></span>` : ""}</div></div>`;
     })
     .join("");
@@ -2373,10 +2415,33 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         return;
       }
       case "new-shared-chat": {
-        const res = await apiFetch<{ conversation: Conversation }>("/chat", { method: "POST", body: JSON.stringify({ title: "Общий чат", visibility: "shared" }) });
+        const res = await apiFetch<{ conversation: Conversation }>("/chat", { method: "POST", body: JSON.stringify({ title: "Общий чат", kind: "group", aiMode: "mention_only", proactiveReminders: true }) });
         state.conversations.unshift(res.conversation);
         state.conversationId = res.conversation.id;
         await openScreen("chat");
+        return;
+      }
+      case "cycle-chat-ai-mode": {
+        if (!state.conversationId) return;
+        const current = activeConversation();
+        if (!current || current.kind !== "group") return;
+        const next = current.aiMode === "mention_only" ? "always" : current.aiMode === "always" ? "silent" : "mention_only";
+        try {
+          const res = await apiFetch<{ conversation: Conversation }>(`/chat/${encodeURIComponent(state.conversationId)}/settings`, { method: "PATCH", body: JSON.stringify({ aiMode: next }) });
+          const idx = state.conversations.findIndex((c) => c.id === res.conversation.id);
+          if (idx >= 0) state.conversations[idx] = res.conversation;
+          toast(next === "always" ? "Гриша отвечает на всё" : next === "silent" ? "Гриша выключен" : "Гриша отвечает по имени");
+          render();
+        } catch (error) {
+          handleError(error);
+        }
+        return;
+      }
+      case "call-grisha": {
+        const current = state.composerText.trim();
+        setComposerText(current ? `Гриша, ${current}` : "Гриша, ");
+        const input = document.getElementById("composer-input") as HTMLTextAreaElement | null;
+        input?.focus();
         return;
       }
       case "share-chat": {
