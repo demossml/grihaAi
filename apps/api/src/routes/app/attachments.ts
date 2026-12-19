@@ -25,12 +25,34 @@ function safeFileName(raw: string): string {
   return cleaned || "file";
 }
 
-function extractText(mime: string, name: string, data: Buffer): string | undefined {
+async function extractText(mime: string, name: string, data: Buffer): Promise<string | undefined> {
   const textLike = mime.startsWith("text/") || mime === "application/json" || mime === "text/csv" || /\.(txt|md|markdown|csv|json|log)$/i.test(name);
-  if (!textLike) return undefined;
-  const text = data.toString("utf8").replace(/\u0000/g, "").trim();
-  if (!text) return undefined;
-  return text.slice(0, 8000);
+  if (textLike) {
+    const text = data.toString("utf8").replace(/\u0000/g, "").trim();
+    return text ? text.slice(0, 8000) : undefined;
+  }
+  if (mime.includes("pdf") || /\.pdf$/i.test(name)) {
+    try {
+      const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+      const task = pdfjs.getDocument({ data: new Uint8Array(data), useWorkerFetch: false, stopAtErrors: true });
+      const doc = await task.promise;
+      try {
+        const parts: string[] = [];
+        for (let i = 1; i <= Math.min(doc.numPages, 20); i++) {
+          const page = await doc.getPage(i);
+          const content = await page.getTextContent();
+          parts.push(content.items.map((item) => ("str" in item ? String(item.str) : "")).join(" "));
+        }
+        const text = parts.join("\n").trim();
+        return text ? text.slice(0, 8000) : undefined;
+      } finally {
+        await task.destroy();
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 function publicAttachment(record: {
@@ -73,7 +95,7 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
       fs.mkdirSync(config.attachmentsDir, { recursive: true, mode: 0o700 });
       const filePath = path.join(config.attachmentsDir, `${id}${ext}`);
       fs.writeFileSync(filePath, data, { mode: 0o600 });
-      const textContent = extractText(mime, name, data);
+      const textContent = await extractText(mime, name, data);
       let record;
       try {
         record = store.createAttachment({
