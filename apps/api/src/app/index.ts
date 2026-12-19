@@ -22,6 +22,8 @@ import { createPushRoutes } from "../routes/app/push.js";
 import { createApprovalRoutes } from "../routes/app/approvals.js";
 import { createJobRoutes } from "../routes/app/jobs.js";
 import { createRateLimiter } from "./rate-limit.js";
+import { ConnectorService } from "./connectors/service.js";
+import { createConnectorRoutes } from "../routes/app/connectors.js";
 import { NotificationDispatcher, type NotificationDispatcherOptions } from "./notifications/dispatcher.js";
 
 export interface SecretaryRuntimeOptions {
@@ -32,6 +34,7 @@ export interface SecretaryRuntimeOptions {
   stt?: SttProvider;
   tts?: TtsProvider;
   embeddings?: EmbeddingProvider;
+  connectors?: ConnectorService;
   widgetRepo?: WidgetRepository;
   notifications?: NotificationDispatcherOptions;
   now?: () => Date;
@@ -44,6 +47,7 @@ export interface SecretaryRuntime {
   config: SecretaryAppConfig;
   providers: ProviderService;
   embeddings: EmbeddingProvider;
+  connectors: ConnectorService;
 }
 
 export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): SecretaryRuntime {
@@ -54,8 +58,9 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   const stt = options.stt ?? createSttProviderFromEnv(process.env, options.fetchImpl);
   const tts = options.tts ?? createTtsProviderFromEnv(process.env, options.fetchImpl);
   const embeddings = options.embeddings ?? createEmbeddingProviderFromEnv(process.env, options.fetchImpl);
+  const connectors = options.connectors ?? new ConnectorService(store, config, { fetchImpl: options.fetchImpl, now });
   const notifications = new NotificationDispatcher(store, options.notifications ?? {}, now);
-  const worker = new TurnWorker(store, providers, now, notifications, embeddings);
+  const worker = new TurnWorker(store, providers, now, notifications, embeddings, connectors);
   const widgetRepo = options.widgetRepo ?? createWidgetRepository(undefined, now);
   const routes = new Hono();
   routes.use("*", createRateLimiter());
@@ -76,6 +81,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         serverStt: Boolean(options.transcribe || stt),
         serverTts: Boolean(tts),
         embeddings: Boolean(embeddings),
+        connectors: true,
       },
       devLogin: config.devMode,
       ownerConfigured: Boolean(config.ownerTelegramId),
@@ -157,6 +163,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     ...(tts ? { tts } : {}),
   }));
   routes.route("/memory", createMemoryRoutes(store, { embeddings }));
+  routes.route("/connectors", createConnectorRoutes(connectors));
   routes.route("/", createTaskRoutes(store));
   routes.route("/widgets", createAppWidgetRoutes(store, widgetRepo));
   routes.route("/push", createPushRoutes(store));
@@ -221,7 +228,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
 
   if (config.autoStartWorker) worker.start();
 
-  return { routes, worker, store, config, providers, embeddings };
+  return { routes, worker, store, config, providers, embeddings, connectors };
 }
 
 export type { User };

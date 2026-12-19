@@ -9,6 +9,7 @@ import {
 import type { ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
 import type { EmbeddingProvider } from "@griha/embeddings";
+import type { ConnectorService } from "../connectors/service.js";
 import { buildDialogueContext, estimateTokens, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
 
 const TOOLS: ToolDefinition[] = [
@@ -75,6 +76,32 @@ const TOOLS: ToolDefinition[] = [
       parameters: { type: "object", properties: { query: { type: "string" } } },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "calendar_list",
+      description: "Показать события подключённого календаря.",
+      parameters: {
+        type: "object",
+        properties: {
+          from: { type: "string", description: "ISO 8601 start" },
+          to: { type: "string", description: "ISO 8601 end" },
+          limit: { type: "number" },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "email_summary",
+      description: "Показать сводку последних писем подключённой почты.",
+      parameters: {
+        type: "object",
+        properties: { query: { type: "string" }, limit: { type: "number" } },
+      },
+    },
+  },
 ];
 
 
@@ -84,6 +111,8 @@ const TOOL_META: Record<string, { risk: "low" | "medium" | "high"; write: boolea
   memory_save: { risk: "medium", write: true },
   task_list: { risk: "low", write: false },
   memory_search: { risk: "low", write: false },
+  calendar_list: { risk: "low", write: false },
+  email_summary: { risk: "low", write: false },
 };
 
 function parseToolArgs(raw: string): Record<string, unknown> {
@@ -131,6 +160,7 @@ export class TurnWorker {
     private readonly now: () => Date = () => new Date(),
     private readonly notifications?: NotificationDispatcher,
     private readonly embeddings?: EmbeddingProvider,
+    private readonly connectors?: ConnectorService,
   ) {}
 
   start(intervalMs = 500): void {
@@ -351,7 +381,7 @@ export class TurnWorker {
     }
   }
 
-  private executeTool(turn: Turn, name: string, args: Record<string, unknown>): unknown {
+  private async executeTool(turn: Turn, name: string, args: Record<string, unknown>): Promise<unknown> {
     if (name === "task_create") {
       const title = typeof args.title === "string" ? args.title.trim() : "";
       if (!title) return { ok: false, error: "title_required" };
@@ -390,21 +420,80 @@ export class TurnWorker {
       if (/sk-[a-z0-9_-]{8,}|пароль|password|api[_ -]?key/i.test(text)) return { ok: false, error: "secret_not_allowed" };
       const kind = args.kind === "preference" || args.kind === "decision" || args.kind === "task_context" || args.kind === "contact" || args.kind === "lesson" || args.kind === "fact" ? args.kind : "fact";
       const item = this.store.addMemory({ tenantId: turn.tenantId, userId: turn.userId, kind, text, sourceChannel: turn.channel, sourceConversationId: turn.conversationId });
+      if (this.embeddings) {
+        try {
+          const vector = await this.embeddings.embed(item.text);
+          this.store.saveMemoryEmbedding({
+            memoryId: item.id,
+            tenantId: item.tenantId,
+            userId: item.userId,
+            model: this.embeddings.model,
+            vector,
+          });
+        } catch {
+          // Keep lexical search available; worker completion reindexes missing memories.
+        }
+      }
       return { ok: true, memory: item };
     }
     if (name === "memory_search") {
       const query = typeof args.query === "string" ? args.query : undefined;
+      if (query && this.embeddings) {
+        try {
+          const vector = await this.embeddings.embed(query);
+          const hits = this.store.searchMemoryByVector({
+            tenantId: turn.tenantId,
+            userId: turn.userId,
+            queryVector: vector,
+            model: this.embeddings.model,
+            limit: 10,
+            minScore: 0.1,
+          });
+          if (hits.length > 0) return { ok: true, items: hits.map((hit) => hit.item) };
+        } catch {
+          // fallback to lexical search
+        }
+      }
       return { ok: true, items: this.store.listMemory(turn.tenantId, turn.userId, query) };
+    }
+    if (name === "calendar_list") {
+      if (!this.connectors) return { ok: false, error: "connector_not_configured" };
+      const user = this.store.getUser(turn.userId);
+      if (!user) return { ok: false, error: "user_not_found" };
+      try {
+        const result = await this.connectors.calendarEvents(user, {
+          ...(typeof args.from === "string" ? { from: args.from } : {}),
+          ...(typeof args.to === "string" ? { to: args.to } : {}),
+          ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+        });
+        return { ok: true, ...result };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : "connector_error" };
+      }
+    }
+    if (name === "email_summary") {
+      if (!this.connectors) return { ok: false, error: "connector_not_configured" };
+      const user = this.store.getUser(turn.userId);
+      if (!user) return { ok: false, error: "user_not_found" };
+      try {
+        const result = await this.connectors.emailSummary(user, {
+          ...(typeof args.query === "string" ? { query: args.query } : {}),
+          ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+        });
+        return { ok: true, ...result };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : "connector_error" };
+      }
     }
     return { ok: false, error: "unknown_tool" };
   }
 
-  private processToolBatch(
+  private async processToolBatch(
     turn: Turn,
     messages: ChatMessage[],
     toolCalls: Array<{ id: string; name: string; arguments: string }>,
     pendingApprovalId?: string,
-  ): "continue" | "waiting" {
+  ): Promise<"continue" | "waiting"> {
     const mode = this.store.getPermissionMode(turn.userId);
     let approvalId = pendingApprovalId;
     for (let i = 0; i < toolCalls.length; i++) {
@@ -423,7 +512,7 @@ export class TurnWorker {
         if (approved) {
           this.store.appendEvent(turn.id, "tool.started", { id: tc.id, name: tc.name, argsDigest: digest });
           try {
-            result = this.executeTool(turn, tc.name, args);
+            result = await this.executeTool(turn, tc.name, args);
           } catch (error) {
             result = { ok: false, error: error instanceof Error ? error.message : "tool_error" };
           }
@@ -483,7 +572,7 @@ export class TurnWorker {
       }
       this.store.appendEvent(turn.id, "tool.started", { id: tc.id, name: tc.name, argsDigest: digest });
       try {
-        result = this.executeTool(turn, tc.name, args);
+        result = await this.executeTool(turn, tc.name, args);
       } catch (error) {
         result = { ok: false, error: error instanceof Error ? error.message : "tool_error" };
       }
@@ -528,7 +617,7 @@ export class TurnWorker {
       messages = pending.messages as ChatMessage[];
       selectedToolNames = [...new Set([...selectedToolNames, ...pending.remaining.map((tc) => tc.name)])];
       this.store.appendEvent(turn.id, "turn.resumed", { approvalId: pending.approvalId });
-      const outcome = this.processToolBatch(turn, messages, pending.remaining, pending.approvalId);
+      const outcome = await this.processToolBatch(turn, messages, pending.remaining, pending.approvalId);
       if (outcome === "waiting") {
         clearInterval(cancelWatch);
         clearInterval(leaseWatch);
@@ -616,7 +705,7 @@ export class TurnWorker {
           content: text,
           tool_calls: toolCalls.map((tc) => ({ id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments } })),
         });
-        const outcome = this.processToolBatch(turn, messages, toolCalls);
+        const outcome = await this.processToolBatch(turn, messages, toolCalls);
         if (outcome === "waiting") return;
       }
       if (this.store.getTurn(turn.id)?.status === "cancelled") return;

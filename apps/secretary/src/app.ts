@@ -9,7 +9,7 @@ const API_BASE = (() => {
   return "/api/app";
 })();
 
-type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "more" | "settings";
+type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "more" | "settings";
 
 interface AppUser {
   id: string;
@@ -33,6 +33,8 @@ interface MetaInfo {
     tokenUsage?: boolean;
     serverStt?: boolean;
     serverTts?: boolean;
+    embeddings?: boolean;
+    connectors?: boolean;
   };
   devLogin: boolean;
   ownerConfigured: boolean;
@@ -45,6 +47,7 @@ interface TaskItem { id: string; title: string; details?: string; status: string
 interface ReminderItem { id: string; text: string; nextRunAt?: string; status: string; timezone: string; channel: string; schedule: { kind: string; at?: string; dtstart?: string; rrule?: string }; }
 interface MemoryItem { id: string; kind: string; text: string; status: string; importance: number; updatedAt: string; }
 interface WidgetSummary { id: string; title: string; description?: string; kind: string; status: string; version: number; updatedAt: string; }
+interface ConnectorSummary { provider: string; title: string; description: string; configured: boolean; connected: boolean; status: string; scopes: string[]; accountLabel?: string; supportsCalendar: boolean; supportsEmail: boolean; }
 interface WidgetBlock {
   type: string;
   id?: string;
@@ -141,6 +144,8 @@ interface AppState {
   usage: UsageSummary | null;
   dailyTokenBudget: number;
   jobs: BackgroundJob[];
+  connectors: ConnectorSummary[];
+  connectorResult: { title: string; lines: string[] } | null;
   // widgets
   widgets: WidgetSummary[];
   widgetDoc: WidgetDetail | null;
@@ -190,6 +195,8 @@ const state: AppState = {
   usage: null,
   dailyTokenBudget: 0,
   jobs: [],
+  connectors: [],
+  connectorResult: null,
   widgets: [],
   widgetDoc: null,
   recording: false,
@@ -342,6 +349,7 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "widgets") await loadWidgets();
     else if (state.screen === "approvals") await loadApprovals();
     else if (state.screen === "jobs") await loadJobs();
+    else if (state.screen === "connectors") await loadConnectors();
     else if (state.screen === "settings") await loadUsage();
   } catch (error) {
     handleError(error);
@@ -1035,6 +1043,7 @@ function screenTitle(): string {
     widgets: "Виджеты",
     approvals: "Подтверждения",
     jobs: "Фоновые задачи",
+    connectors: "Коннекторы",
     more: "Ещё",
     settings: "Настройки",
   };
@@ -1524,10 +1533,47 @@ function moreHtml(): string {
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="approvals">Подтверждения</button>
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="widgets">Виджеты</button>
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="jobs">Фоновые задачи</button>
+      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="connectors">Коннекторы (календарь/почта)</button>
       <button class="btn sec" style="width:100%" data-action="go-screen" data-screen="settings">Настройки</button>
     </div>
     <div class="card flat"><div class="muted">Гриша-Секретарь: чат, голос, задачи, память, BYOK. Тот же агент, что в Telegram.</div></div>
   `;
+}
+
+async function loadConnectors(): Promise<void> {
+  const res = await apiFetch<{ connectors: ConnectorSummary[] }>("/connectors");
+  state.connectors = res.connectors;
+}
+
+function connectorsHtml(): string {
+  const cards = state.connectors.map((item) => {
+    const status = !item.configured ? "Не настроен на сервере" : item.connected ? "Подключён" : "Не подключён";
+    const actions: string[] = [];
+    if (!item.connected) {
+      actions.push(`<button class="btn small" data-action="connector-connect" data-provider="${esc(item.provider)}">Подключить</button>`);
+    } else {
+      actions.push(`<button class="btn small sec" data-action="connector-disconnect" data-provider="${esc(item.provider)}">Отключить</button>`);
+      if (item.supportsCalendar) {
+        actions.push(`<button class="btn small sec" data-action="connector-calendar" data-provider="${esc(item.provider)}">События</button>`);
+      }
+      if (item.supportsEmail) {
+        actions.push(`<button class="btn small sec" data-action="connector-email" data-provider="${esc(item.provider)}">Письма</button>`);
+      }
+    }
+    return `<div class="card flat" style="margin-bottom:8px">
+      <div class="card-title">${esc(item.title)}</div>
+      <div class="tiny">${esc(item.description)}</div>
+      <div class="kv-line"><span>Статус</span><span>${esc(status)}</span></div>
+      ${item.accountLabel ? `<div class="kv-line"><span>Аккаунт</span><span>${esc(item.accountLabel)}</span></div>` : ""}
+      <div class="btn-row" style="margin-top:8px">${actions.join("")}</div>
+    </div>`;
+  }).join("");
+  return `<div class="card">
+      <div class="card-title">OAuth-коннекторы</div>
+      <div class="tiny">Календарь и почта подключаются с OAuth; токены хранятся зашифрованно, доступ только на чтение.</div>
+      <div style="margin-top:10px">${cards || `<div class="empty"><div class="tiny">Коннекторы недоступны</div></div>`}</div>
+    </div>
+    ${state.connectorResult ? `<div class="card"><div class="card-title">${esc(state.connectorResult.title)}</div>${state.connectorResult.lines.map((line) => `<div class="kv-line"><span>${esc(line)}</span></div>`).join("")}</div>` : ""}`;
 }
 
 async function loadUsage(): Promise<void> {
@@ -1599,6 +1645,7 @@ function screenBodyHtml(): string {
     case "widgets": return widgetsHtml();
     case "approvals": return approvalsHtml();
     case "jobs": return jobsHtml();
+    case "connectors": return connectorsHtml();
     case "settings": return settingsHtml();
     case "more": return moreHtml();
   }
@@ -1616,7 +1663,7 @@ function render(): void {
     return;
   }
   const nav = NAV.map((item) => {
-    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals" || state.screen === "jobs"));
+    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals" || state.screen === "jobs" || state.screen === "connectors"));
     return `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
   }).join("");
   app.innerHTML = `<div class="mini-shell">
@@ -1671,6 +1718,40 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         await apiFetch(`/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" });
         toast("Отменено");
         await loadJobs();
+        render();
+        return;
+      }
+      case "connector-connect": {
+        const provider = el.dataset.provider ?? "";
+        const res = await apiFetch<{ url: string }>(`/connectors/${encodeURIComponent(provider)}/connect`, { method: "POST", body: "{}" });
+        window.location.href = res.url;
+        return;
+      }
+      case "connector-disconnect": {
+        const provider = el.dataset.provider ?? "";
+        await apiFetch(`/connectors/${encodeURIComponent(provider)}/disconnect`, { method: "POST", body: "{}" });
+        await loadConnectors();
+        render();
+        toast("Коннектор отключён");
+        return;
+      }
+      case "connector-calendar": {
+        const provider = el.dataset.provider ?? "";
+        const res = await apiFetch<{ events: Array<{ title: string; start: string; end: string; location?: string }> }>(`/connectors/${encodeURIComponent(provider)}/calendar/events`);
+        state.connectorResult = {
+          title: "События календаря",
+          lines: res.events.length ? res.events.map((event) => `${event.title} · ${event.start}${event.location ? ` · ${event.location}` : ""}`) : ["Событий нет"],
+        };
+        render();
+        return;
+      }
+      case "connector-email": {
+        const provider = el.dataset.provider ?? "";
+        const res = await apiFetch<{ messages: Array<{ subject: string; from: string; date: string }> }>(`/connectors/${encodeURIComponent(provider)}/email/summary`);
+        state.connectorResult = {
+          title: "Последние письма",
+          lines: res.messages.length ? res.messages.map((message) => `${message.subject} · ${message.from}`) : ["Писем нет"],
+        };
         render();
         return;
       }

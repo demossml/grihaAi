@@ -196,6 +196,31 @@ export interface NotificationRecord {
   createdAt: string;
 }
 
+export interface ConnectorRecord {
+  id: string;
+  tenantId: string;
+  userId: string;
+  provider: string;
+  status: "connected" | "error" | "disabled";
+  scopes: string[];
+  accessTokenEncrypted?: string;
+  refreshTokenEncrypted?: string;
+  tokenExpiresAt?: string;
+  accountLabel?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OAuthStateRecord {
+  state: string;
+  tenantId: string;
+  userId: string;
+  provider: string;
+  scopes: string[];
+  expiresAt: string;
+  createdAt: string;
+}
+
 export interface PushSubscriptionRecord {
   id: string;
   tenantId: string;

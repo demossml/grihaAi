@@ -11,12 +11,14 @@ import type {
   AuthSession,
   Channel,
   Conversation,
+  ConnectorRecord,
   ConversationChannel,
   DialogueMode,
   MemoryItem,
   MemoryKind,
   Message,
   NotificationRecord,
+  OAuthStateRecord,
   ProviderConfig,
   ProviderConfigPublic,
   PushSubscriptionRecord,
@@ -230,6 +232,30 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   user_agent TEXT,
   created_at TEXT NOT NULL,
   UNIQUE(user_id, endpoint)
+);
+CREATE TABLE IF NOT EXISTS connectors (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'connected',
+  scopes_json TEXT NOT NULL,
+  access_token_encrypted TEXT,
+  refresh_token_encrypted TEXT,
+  token_expires_at TEXT,
+  account_label TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(user_id, provider)
+);
+CREATE TABLE IF NOT EXISTS oauth_states (
+  state TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  scopes_json TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS memory_items (
   id TEXT PRIMARY KEY,
@@ -522,6 +548,23 @@ function rowToReminder(row: Record<string, unknown>): ReminderRecord {
     status: row.status as ReminderRecord["status"],
     ...(row.next_run_at ? { nextRunAt: String(row.next_run_at) } : {}),
     ...(row.last_run_at ? { lastRunAt: String(row.last_run_at) } : {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function rowToConnector(row: Record<string, unknown>): ConnectorRecord {
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    userId: String(row.user_id),
+    provider: String(row.provider),
+    status: row.status as ConnectorRecord["status"],
+    scopes: parseJson(row.scopes_json as string, []),
+    ...(row.access_token_encrypted ? { accessTokenEncrypted: String(row.access_token_encrypted) } : {}),
+    ...(row.refresh_token_encrypted ? { refreshTokenEncrypted: String(row.refresh_token_encrypted) } : {}),
+    ...(row.token_expires_at ? { tokenExpiresAt: String(row.token_expires_at) } : {}),
+    ...(row.account_label ? { accountLabel: String(row.account_label) } : {}),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -1599,6 +1642,114 @@ export class SecretaryStore {
       )
       .all(model, tenantId, userId, Math.max(1, Math.min(100, limit))) as Array<Record<string, unknown>>;
     return rows.map(rowToMemory);
+  }
+
+  // ---------- connectors / oauth ----------
+  createOAuthState(input: {
+    state: string;
+    tenantId: string;
+    userId: string;
+    provider: string;
+    scopes: string[];
+    expiresAt: string;
+  }): OAuthStateRecord {
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO oauth_states (state, tenant_id, user_id, provider, scopes_json, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(input.state, input.tenantId, input.userId, input.provider, JSON.stringify(input.scopes), input.expiresAt, ts);
+    return {
+      state: input.state,
+      tenantId: input.tenantId,
+      userId: input.userId,
+      provider: input.provider,
+      scopes: input.scopes,
+      expiresAt: input.expiresAt,
+      createdAt: ts,
+    };
+  }
+
+  consumeOAuthState(state: string): OAuthStateRecord | null {
+    const row = this.db.prepare(`SELECT * FROM oauth_states WHERE state = ?`).get(state) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    this.db.prepare(`DELETE FROM oauth_states WHERE state = ?`).run(state);
+    const record: OAuthStateRecord = {
+      state: String(row.state),
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      provider: String(row.provider),
+      scopes: parseJson(row.scopes_json as string, []),
+      expiresAt: String(row.expires_at),
+      createdAt: String(row.created_at),
+    };
+    return record.expiresAt > this.nowIso ? record : null;
+  }
+
+  upsertConnector(input: {
+    id?: string;
+    tenantId: string;
+    userId: string;
+    provider: string;
+    status?: ConnectorRecord["status"];
+    scopes: string[];
+    accessTokenEncrypted?: string;
+    refreshTokenEncrypted?: string;
+    tokenExpiresAt?: string;
+    accountLabel?: string;
+  }): ConnectorRecord {
+    const existing = this.getConnector(input.tenantId, input.userId, input.provider);
+    const id = existing?.id ?? input.id ?? shortId("cn");
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO connectors (id, tenant_id, user_id, provider, status, scopes_json, access_token_encrypted, refresh_token_encrypted, token_expires_at, account_label, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, provider) DO UPDATE SET
+           status = excluded.status,
+           scopes_json = excluded.scopes_json,
+           access_token_encrypted = excluded.access_token_encrypted,
+           refresh_token_encrypted = excluded.refresh_token_encrypted,
+           token_expires_at = excluded.token_expires_at,
+           account_label = excluded.account_label,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        id,
+        input.tenantId,
+        input.userId,
+        input.provider,
+        input.status ?? "connected",
+        JSON.stringify(input.scopes),
+        input.accessTokenEncrypted ?? null,
+        input.refreshTokenEncrypted ?? null,
+        input.tokenExpiresAt ?? null,
+        input.accountLabel ?? null,
+        existing?.createdAt ?? ts,
+        ts,
+      );
+    return this.getConnector(input.tenantId, input.userId, input.provider)!;
+  }
+
+  getConnector(tenantId: string, userId: string, provider: string): ConnectorRecord | null {
+    const row = this.db
+      .prepare(`SELECT * FROM connectors WHERE tenant_id = ? AND user_id = ? AND provider = ?`)
+      .get(tenantId, userId, provider) as Record<string, unknown> | undefined;
+    return row ? rowToConnector(row) : null;
+  }
+
+  listConnectors(tenantId: string, userId: string): ConnectorRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM connectors WHERE tenant_id = ? AND user_id = ? ORDER BY provider`)
+      .all(tenantId, userId) as Array<Record<string, unknown>>;
+    return rows.map(rowToConnector);
+  }
+
+  deleteConnector(tenantId: string, userId: string, provider: string): boolean {
+    return this.db
+      .prepare(`DELETE FROM connectors WHERE tenant_id = ? AND user_id = ? AND provider = ?`)
+      .run(tenantId, userId, provider).changes > 0;
   }
 
   // ---------- voice assets ----------
