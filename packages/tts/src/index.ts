@@ -66,6 +66,31 @@ export class MockTtsProvider implements TtsProvider {
   }
 }
 
+/**
+ * R-23: cap concurrent local Piper processes (default 2, GRIHA_LOCAL_TTS_CONCURRENCY)
+ * so parallel requests do not saturate CPU.
+ */
+const ttsSlots: { active: number; queue: Array<() => void> } = { active: 0, queue: [] };
+
+function ttsConcurrency(): number {
+  const raw = Number(process.env.GRIHA_LOCAL_TTS_CONCURRENCY ?? "");
+  return Number.isFinite(raw) && raw > 0 ? Math.min(8, Math.floor(raw)) : 2;
+}
+
+export async function withTtsSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (ttsSlots.active >= ttsConcurrency()) {
+    await new Promise<void>((resolve) => ttsSlots.queue.push(resolve));
+  }
+  ttsSlots.active++;
+  try {
+    return await fn();
+  } finally {
+    ttsSlots.active--;
+    const next = ttsSlots.queue.shift();
+    if (next) next();
+  }
+}
+
 /** Local Piper TTS adapter: stdin text -> WAV file. */
 export class LocalTtsProvider implements TtsProvider {
   readonly id = "local";
@@ -83,6 +108,10 @@ export class LocalTtsProvider implements TtsProvider {
   }
 
   async synthesize(req: TtsRequest): Promise<TtsResult> {
+    return withTtsSlot(() => this.synthesizeNow(req));
+  }
+
+  private async synthesizeNow(req: TtsRequest): Promise<TtsResult> {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "griha-tts-"));
     const outPath = path.join(dir, `${randomUUID()}.wav`);
     try {

@@ -113,6 +113,12 @@ export function createVoiceRoutes(options: VoiceRoutesOptions): Hono {
       if (!options.tts) throw new AppError(503, "tts_not_configured");
       const parsed = z.object({ text: z.string().trim().min(1).max(4000), voice: z.string().optional(), format: z.enum(["mp3", "opus", "wav"]).optional() }).safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
+      // R-23: daily TTS character quota (GRIHA_TTS_DAILY_CHARS, default 20 000 chars/day).
+      const chars = parsed.data.text.length;
+      const usedCharsToday = store.ttsCharsToday(user.tenantId, user.id);
+      if (config.ttsDailyChars > 0 && usedCharsToday + chars > config.ttsDailyChars) {
+        throw new AppError(429, "tts_daily_quota_exceeded", { limit: config.ttsDailyChars, used: usedCharsToday });
+      }
       const startedAt = Date.now();
       const result = await options.tts.synthesize({
         text: parsed.data.text,
@@ -120,13 +126,14 @@ export function createVoiceRoutes(options: VoiceRoutesOptions): Hono {
         ...(parsed.data.format ? { format: parsed.data.format } : {}),
       });
       const latencyMs = Date.now() - startedAt;
+      store.recordTtsChars(user.tenantId, user.id, chars);
       store.appendAudit({
         tenantId: user.tenantId,
         userId: user.id,
         action: "voice.tts",
         targetType: "tts",
         targetId: options.tts.id,
-        meta: { latencyMs, chars: parsed.data.text.length, mime: result.mime },
+        meta: { latencyMs, chars, mime: result.mime },
       });
       return new Response(new Uint8Array(result.audio), {
         headers: {

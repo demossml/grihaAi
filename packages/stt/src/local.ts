@@ -3,12 +3,41 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import type { SttOptions, TranscribeResult } from "@griha/shared-types";
 
+/** R-23: cap concurrent local STT processes (default 2, GRIHA_LOCAL_STT_CONCURRENCY). */
+const sttSlots: { active: number; queue: Array<() => void> } = { active: 0, queue: [] };
+
+function sttConcurrency(): number {
+  const raw = Number(process.env.GRIHA_LOCAL_STT_CONCURRENCY ?? "");
+  return Number.isFinite(raw) && raw > 0 ? Math.min(8, Math.floor(raw)) : 2;
+}
+
+async function withSttSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (sttSlots.active >= sttConcurrency()) {
+    await new Promise<void>((resolve) => sttSlots.queue.push(resolve));
+  }
+  sttSlots.active++;
+  try {
+    return await fn();
+  } finally {
+    sttSlots.active--;
+    const next = sttSlots.queue.shift();
+    if (next) next();
+  }
+}
+
 /**
  * Local voice transcription via a python3 script (faster-whisper bridge).
  * v1 backend: `python3 <script> <filePath>`, script prints a JSON
  * TranscribeResult to stdout. No hard dependency on pi.
  */
 export async function transcribeVoice(
+  filePath: string,
+  options: SttOptions = {},
+): Promise<TranscribeResult> {
+  return withSttSlot(() => transcribeVoiceNow(filePath, options));
+}
+
+async function transcribeVoiceNow(
   filePath: string,
   options: SttOptions = {},
 ): Promise<TranscribeResult> {

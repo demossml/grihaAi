@@ -10,6 +10,7 @@ import {
   OpenAiCompatibleTtsProvider,
   TtsProviderError,
   createTtsProviderFromEnv,
+  withTtsSlot,
 } from "./index.js";
 
 describe("TTS providers", () => {
@@ -94,5 +95,30 @@ describe("TTS providers", () => {
       () => createTtsProviderFromEnv({ GRIHA_TTS_BASE_URL: "http://127.0.0.1:9000/v1" }),
       (error: unknown) => error instanceof ProviderUrlError,
     );
+  });
+});
+
+describe("local TTS concurrency semaphore (R-23)", () => {
+  it("limits concurrent local processes to GRIHA_LOCAL_TTS_CONCURRENCY and runs all tasks", async () => {
+    process.env.GRIHA_LOCAL_TTS_CONCURRENCY = "2";
+    try {
+      let active = 0;
+      let maxActive = 0;
+      const tasks = Array.from({ length: 6 }, () =>
+        withTtsSlot(async () => {
+          active++;
+          maxActive = Math.max(maxActive, active);
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          active--;
+          return "ok";
+        }),
+      );
+      const results = await Promise.all(tasks);
+      assert.deepEqual(results, Array.from({ length: 6 }, () => "ok"));
+      assert.ok(maxActive <= 2, `expected at most 2 concurrent local TTS processes, got ${maxActive}`);
+      assert.equal(maxActive, 2, "slots must be used in parallel up to the limit");
+    } finally {
+      delete process.env.GRIHA_LOCAL_TTS_CONCURRENCY;
+    }
   });
 });

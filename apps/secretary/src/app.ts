@@ -1126,6 +1126,8 @@ async function speakQueueNext(): Promise<void> {
 
 function scheduleThinkingFiller(): void {
   if (!(state.speakNextReply || state.voiceActive || state.continuousVoice)) return;
+  // R-23: server TTS costs CPU/quota — never synthesize the filler phrase there.
+  if (state.meta?.features?.serverTts) return;
   if (fillerTimer !== null) clearTimeout(fillerTimer);
   fillerTimer = window.setTimeout(() => {
     fillerTimer = null;

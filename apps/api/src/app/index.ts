@@ -286,6 +286,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         ok: true,
         usage: store.getUsageSummary(user.tenantId, user.id),
         dailyTokenBudget: store.getDailyTokenBudget(user.id),
+        ttsCharsToday: store.ttsCharsToday(user.tenantId, user.id),
+        ttsDailyChars: config.ttsDailyChars,
       });
     } catch (error) {
       return appErrorResponse(error);

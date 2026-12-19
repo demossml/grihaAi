@@ -417,6 +417,15 @@ CREATE TABLE IF NOT EXISTS app_approvals (
   decided_by TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_app_approvals_user ON app_approvals(tenant_id, user_id, status, created_at DESC);
+CREATE TABLE IF NOT EXISTS tts_usage (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  chars INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tts_usage_user ON tts_usage(tenant_id, user_id, created_at);
+
 CREATE TABLE IF NOT EXISTS budget_reservations (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -2595,6 +2604,21 @@ export class SecretaryStore {
 
   deleteVoiceAsset(id: string): boolean {
     return this.db.prepare(`DELETE FROM voice_assets WHERE id = ?`).run(id).changes > 0;
+  }
+
+  // ---------- TTS accounting (R-23) ----------
+  recordTtsChars(tenantId: string, userId: string, chars: number): void {
+    if (!Number.isFinite(chars) || chars <= 0) return;
+    this.db.prepare(`INSERT INTO tts_usage (tenant_id, user_id, chars, created_at) VALUES (?, ?, ?, ?)`).run(tenantId, userId, Math.floor(chars), this.nowIso);
+  }
+
+  ttsCharsToday(tenantId: string, userId: string): number {
+    const tz = this.getUser(userId)?.timezone || undefined;
+    const dayStart = startOfDayInTimeZone(this.now(), tz);
+    const row = this.db
+      .prepare(`SELECT COALESCE(SUM(chars), 0) AS total FROM tts_usage WHERE tenant_id = ? AND user_id = ? AND created_at >= ?`)
+      .get(tenantId, userId, dayStart.toISOString()) as { total?: number } | undefined;
+    return Number(row?.total ?? 0);
   }
 
   voiceBytesSince(tenantId: string, userId: string, sinceIso: string): number {
