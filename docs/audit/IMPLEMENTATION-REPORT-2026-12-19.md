@@ -234,3 +234,19 @@ typecheck **37/37**, lint **PASS**, build **22/22**; secretary-core 6/6, secreta
 2. R-44: Redis 7 + MinIO (креды) → Redis rate-limit store (та же `RateLimitStore`), Redis pub/sub для SSE, S3-адаптер блобов.
 3. R-45: RLS-политики на PG (после R-43); согласовать лимиты tenant (сейчас только `GRIHA_TENANT_MAX_USERS=100`).
 4. R-46: повторный load-test/restore-drill на staging-копии (реальные 2 процесса, k6), приложить отчёт; решения по Wave 4 (R-47…R-50) — отдельные.
+
+---
+
+# ДОПОЛНЕНИЕ 4 — доработки после Wave 3 (закрытие остатков)
+
+**Дата:** 2026-12-19 · **HEAD кода:** `0eab18d` · **Push:** `BLOCKED`.
+
+| Пункт | Что сделано | Commit | Доказательство |
+|---|---|---|---|
+| **R-36 (AUD-BIZ-019)** `assignment.scope` | `assignmentAppliesToConversation` в `@griha/secretary-core` (`scope.conversationIds[]` / `scope.conversationId`; без scope — как раньше); применён в `worker.processToolBatch` (allowlist инструментов считается только по применимым поручениям) и в `context-builder` (текст поручения и схемы инструментов). R-36 теперь **done** полностью. | `d42eb41` | `packages/secretary-core/src/index.test.ts` (scope-кейсы), `apps/api/src/security-allowlist.test.ts` (задача в чате вне scope → `permission_denied`, в разрешённом чате → создаётся); secretary-core 7/7 |
+| **R-42** (продвижение) | Чат (`createChatRoutes`), approvals (`createApprovalRoutes`) и вложения (`createAttachmentRoutes`) переведены на репозитории (`conversations/messages/turns/attachments/approvals` — через `Repositories`, дефолт — SQLite-адаптер); `app/index.ts` передаёт `repositories`. | `b05158a` | `apps/api/src/repositories.test.ts`: подмена `conversations.get → null` даёт 404 в чат-роуте (доказывает, что роут читает через репозиторий); api 183/183 |
+| **R-33/R-40** виджеты PWA | Блок `calendar` в PWA-виджетах рендерится месячной сеткой (`.calendar-grid`, Пн–Вс, сегодня/вне месяца, до 3 событий + «+N», несортированные события списком) — паритет с Mini App; стили добавлены; пустой список — «Событий нет». | `0eab18d` | `typecheck`/`build` PWA; CSS `.calendar-card` (использует существующие `.calendar-grid/.calendar-cell/.calendar-daynum`) |
+
+**Проверки после последней правки (`0eab18d`):** typecheck 37/37, lint PASS, build 22/22; secretary-core 7/7, secretary-data 12/12, providers 16/16, tts 5/5, stt 12/12, **api 183/183**; eval 13/13; restore drill OK; load report генерируется; doc-check PASS; update-safe PASS; e2e — `BLOCKED` (libglib); audit — 0 high/critical.
+
+**Остаток после доработок:** R-42 — tasks/memory/worker по-прежнему напрямую через store (репозитории покрывают conversations/messages/turns/usage/approvals/notifications/attachments); R-33/R-40 — e2e-прогон (Playwright) и iPhone-чек-лист; R-40 — вкладки виджетов как отдельные табы (сейчас последовательные секции); внешние блокеры R-43/R-44/R-45(RLS)/R-46(staging) без изменений.
