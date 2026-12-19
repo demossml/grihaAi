@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import fs from "node:fs";
 import { getConfigDir, loadConfig } from "@griha/config";
@@ -98,6 +99,37 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       scopes_supported: ["read", "learning:approve", "mcp:call", "supervised", "full"],
     });
   });
+  // R-34: Prometheus-style metrics (queue depth/lag, memory, uptime, usage rows).
+  app.get("/metrics", async (c) => {
+    if (apiKey) {
+      const auth = c.req.header("Authorization") ?? "";
+      const bearer = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : undefined;
+      const provided = bearer ?? c.req.header("X-API-Key");
+      const expected = Buffer.from(apiKey);
+      const given = Buffer.from(provided ?? "");
+      if (!provided || given.length !== expected.length || !timingSafeEqual(given, expected)) {
+        return c.json({ ok: false, error: "Unauthorized" }, 401);
+      }
+    }
+    const lines: string[] = [];
+    const add = (name: string, value: number, help: string): void => {
+      lines.push(`# HELP ${name} ${help}`, `# TYPE ${name} gauge`, `${name} ${value}`);
+    };
+    add("griha_uptime_seconds", Math.round(process.uptime()), "Process uptime in seconds");
+    add("griha_process_resident_memory_bytes", process.memoryUsage().rss, "Resident set size in bytes");
+    if (secretaryRuntime) {
+      const queue = secretaryRuntime.store.queueStats();
+      add("griha_turns_queued", queue.queuedTurns, "Turns waiting in the queue");
+      add("griha_turns_running", queue.runningTurns, "Turns currently executing");
+      add("griha_turns_waiting_approval", queue.waitingApprovals, "Turns waiting for an approval decision");
+      add("griha_jobs_queued", queue.queuedJobs, "Background jobs waiting in the queue");
+      add("griha_oldest_queued_turn_age_seconds", queue.oldestQueuedTurnAt ? Math.max(0, Math.round((Date.now() - Date.parse(queue.oldestQueuedTurnAt)) / 1000)) : 0, "Age of the oldest queued turn");
+      const health = secretaryRuntime.store.healthCheck();
+      add("griha_db_healthy", health.ok ? 1 : 0, "1 when the SQLite quick_check passes");
+    }
+    return new Response(`${lines.join("\n")}\n`, { headers: { "Content-Type": "text/plain; version=0.0.4; charset=utf-8", "Cache-Control": "no-store" } });
+  });
+
   app.get("/ready", (c) => {
     try {
       const cfg = loadConfig();
@@ -132,6 +164,31 @@ export function createApp(options: CreateAppOptions = {}): Hono {
         checks.worker = { ok: workerOk, ...(workerOk ? {} : { detail: "worker_not_started" }) };
         const devOk = !(secretaryRuntime.config.devMode && process.env.NODE_ENV === "production");
         checks.devMode = { ok: devOk, ...(devOk ? {} : { detail: "dev_mode_in_production" }) };
+        // R-34: free disk space (refuse to accept updates/turn writes when the volume is full).
+        try {
+          const stat = fs.statfsSync(getConfigDir());
+          const freeBytes = Number(stat.bavail) * Number(stat.bsize);
+          const totalBytes = Number(stat.blocks) * Number(stat.bsize);
+          const minFree = Number(process.env.GRIHA_MIN_FREE_BYTES ?? 50 * 1024 * 1024);
+          const okDisk = freeBytes >= minFree || (totalBytes > 0 && freeBytes / totalBytes >= 0.02);
+          checks.disk = { ok: okDisk, detail: `free=${Math.round(freeBytes / 1024 / 1024)}MB` };
+        } catch (error) {
+          checks.disk = { ok: true, detail: `statfs_unavailable:${error instanceof Error ? error.message : "error"}` };
+        }
+        // R-34: queue lag (old queued turn stuck > 5 minutes → degraded detail, not fatal).
+        const queue = secretaryRuntime.store.queueStats();
+        const oldestAgeMs = queue.oldestQueuedTurnAt ? Date.now() - Date.parse(queue.oldestQueuedTurnAt) : 0;
+        checks.queue = {
+          ok: oldestAgeMs < 5 * 60_000,
+          detail: `queued=${queue.queuedTurns},running=${queue.runningTurns},jobs=${queue.queuedJobs}${queue.oldestQueuedTurnAt ? `,oldest=${Math.round(oldestAgeMs / 1000)}s` : ""}`,
+        };
+        // R-34: at least one usable LLM provider (devMode mock counts).
+        let providerOk = secretaryRuntime.config.devMode || Boolean(process.env.DEEPSEEK_API_KEY);
+        if (!providerOk && secretaryRuntime.config.ownerTelegramId) {
+          const owner = secretaryRuntime.store.getUserByTelegramId(secretaryRuntime.config.ownerTelegramId);
+          providerOk = Boolean(owner && secretaryRuntime.store.listProviders(owner.tenantId, owner.id).some((provider) => provider.enabled));
+        }
+        checks.provider = { ok: providerOk, ...(providerOk ? {} : { detail: "no_enabled_provider" }) };
       } else {
         let storageOk = true;
         try {
@@ -143,7 +200,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       }
       checks.time = { ok: true };
       const critical = Object.entries(checks)
-        .filter(([key]) => key !== "time" && key !== "vectorIndex")
+        .filter(([key]) => key !== "time" && key !== "vectorIndex" && key !== "queue")
         .every(([, check]) => check.ok);
       return c.json(
         {

@@ -31,6 +31,32 @@ jobs:
           npm test -w @griha/providers
           npm test -w @griha/api
           npm test -w @griha/agent
+          npm test -w @griha/tts
+          npm test -w @griha/stt
+          npm test -w @griha/embeddings
+          npm test -w @griha/observability
+          npm test -w @griha/skills
+          npm test -w @griha/render-contracts
+          npm test -w @griha/render-tools
+          npm test -w @griha/report-data
+          npm test -w @griha/telegram-doctor-core
+          npm test -w @griha/obs-cli
+          npm test -w @griha/render-cli
+          npm test -w @griha/telegram-cli
+
+      - name: Package coverage guard
+        run: |
+          # Every workspace package with a "test" script must be listed above (R-34).
+          missing=0
+          for pkg in apps/*/package.json packages/*/package.json; do
+            name=$(node -e "const j=require('./$pkg'); if (j.scripts && j.scripts.test) process.stdout.write(j.name)")
+            [ -z "$name" ] && continue
+            grep -q "npm test -w $name" .github/workflows/ci.yml || { echo "CI does not run tests for $name" >&2; missing=1; }
+          done
+          exit $missing
+
+      - name: Update-safe script tests
+        run: bash deploy/test-update-safe.sh
 
       - name: Production dependency audit
         run: npm audit --omit=dev --audit-level=high
@@ -57,6 +83,7 @@ jobs:
 
       - run: npm run build
 
+      - run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core
       - run: npx playwright install --with-deps chromium
 
       - run: npm run test:e2e

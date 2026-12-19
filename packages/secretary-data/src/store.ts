@@ -2777,6 +2777,24 @@ export class SecretaryStore {
     this.db.prepare(`DELETE FROM provider_cooldowns WHERE provider_config_id = ?`).run(providerConfigId);
   }
 
+  /** R-34: queue depth and lag for /ready and /metrics. */
+  queueStats(): { queuedTurns: number; runningTurns: number; waitingApprovals: number; queuedJobs: number; oldestQueuedTurnAt?: string } {
+    const count = (sql: string, ...params: unknown[]): number => {
+      const row = this.db.prepare(sql).get(...params) as { c?: number } | undefined;
+      return Number(row?.c ?? 0);
+    };
+    const oldest = this.db
+      .prepare(`SELECT MIN(created_at) AS oldest FROM turns WHERE status = 'queued'`)
+      .get() as { oldest?: string | null } | undefined;
+    return {
+      queuedTurns: count(`SELECT COUNT(*) AS c FROM turns WHERE status = 'queued'`),
+      runningTurns: count(`SELECT COUNT(*) AS c FROM turns WHERE status = 'running'`),
+      waitingApprovals: count(`SELECT COUNT(*) AS c FROM turns WHERE status = 'waiting_approval'`),
+      queuedJobs: count(`SELECT COUNT(*) AS c FROM background_jobs WHERE status = 'queued'`),
+      ...(oldest?.oldest ? { oldestQueuedTurnAt: String(oldest.oldest) } : {}),
+    };
+  }
+
   // ---------- TTS accounting (R-23) ----------
   recordTtsChars(tenantId: string, userId: string, chars: number): void {
     if (!Number.isFinite(chars) || chars <= 0) return;
