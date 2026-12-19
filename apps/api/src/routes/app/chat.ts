@@ -8,7 +8,8 @@ import { addStreamPayload, createStreamBudget } from "../../app/turns/stream-bud
 const MessageSchema = z.object({
   text: z.string().trim().min(1).max(20_000),
   clientMessageId: z.string().max(120).optional(),
-  mode: z.enum(["normal", "queue", "steer", "interrupt"]).optional(),
+  mode: z.enum(["normal", "queue", "steer", "interrupt", "chat", "agent", "auto"]).optional(),
+  dialogueMode: z.enum(["chat", "agent", "auto"]).optional(),
 });
 const SteerSchema = z.object({ text: z.string().trim().min(1).max(8_000) });
 
@@ -81,7 +82,9 @@ export function createChatRoutes(store: SecretaryStore): Hono {
       const body = await c.req.json().catch(() => null);
       const parsed = MessageSchema.safeParse(body);
       if (!parsed.success) throw new AppError(400, "validation_error");
-      const mode = parsed.data.mode ?? "normal";
+      const rawMode = parsed.data.mode ?? "normal";
+      const mode = rawMode === "queue" || rawMode === "steer" || rawMode === "interrupt" ? rawMode : "normal";
+      const dialogueMode = parsed.data.dialogueMode ?? (rawMode === "chat" || rawMode === "agent" || rawMode === "auto" ? rawMode : undefined);
       const active = activeTurn(conv.id);
       if (mode === "steer" && active) {
         const steer = store.addSteering(active.id, user.id, parsed.data.text);
@@ -103,10 +106,11 @@ export function createChatRoutes(store: SecretaryStore): Hono {
         tenantId: user.tenantId,
         channel: conv.channel,
         idempotencyKey,
+        ...(dialogueMode ? { mode: dialogueMode } : {}),
       });
       if (created.created) {
         store.appendMessage({ conversationId: conv.id, turnId: created.turn.id, role: "user", content: parsed.data.text });
-        store.appendEvent(created.turn.id, "turn.queued", { conversationId: conv.id, mode });
+        store.appendEvent(created.turn.id, "turn.queued", { conversationId: conv.id, mode, ...(dialogueMode ? { dialogueMode } : {}) });
         store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.created", targetType: "turn", targetId: created.turn.id });
       }
       return c.json({

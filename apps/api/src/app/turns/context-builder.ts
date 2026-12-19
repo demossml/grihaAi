@@ -1,0 +1,217 @@
+import type { DialogueMode, Message, Turn, User } from "@griha/secretary-core";
+import type { SecretaryStore } from "@griha/secretary-data";
+import type { ChatMessage } from "@griha/providers";
+
+export interface DialogueContextBudget {
+  staticPrefix: number;
+  recentMessages: number;
+  summary: number;
+  memory: number;
+  userMessage: number;
+  maxOutputChat: number;
+  maxOutputAgent: number;
+  maxRecentMessages: number;
+  maxMemoryItems: number;
+  maxToolSchemas: number;
+}
+
+export interface DialogueContextBreakdown {
+  staticPrefixTokens: number;
+  recentMessagesTokens: number;
+  summaryTokens: number;
+  memoryTokens: number;
+  userMessageTokens: number;
+  toolSchemaTokens: number;
+  totalEstimatedTokens: number;
+}
+
+export interface DialogueContext {
+  mode: "chat" | "agent";
+  requestedMode: DialogueMode;
+  messages: ChatMessage[];
+  selectedToolNames: string[];
+  maxOutputTokens: number;
+  breakdown: DialogueContextBreakdown;
+}
+
+export function estimateTokens(text: string): number {
+  return Math.max(1, Math.ceil(text.length / 4));
+}
+
+function clampText(text: string, maxChars: number): string {
+  return text.length <= maxChars ? text : text.slice(0, Math.max(0, maxChars - 1)).trimEnd() + "…";
+}
+
+function numberEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export function resolveDialogueBudget(overrides: Partial<DialogueContextBudget> = {}): DialogueContextBudget {
+  return {
+    staticPrefix: overrides.staticPrefix ?? numberEnv("GRIHA_DIALOGUE_BUDGET_STATIC", 350),
+    recentMessages: overrides.recentMessages ?? numberEnv("GRIHA_DIALOGUE_BUDGET_RECENT", 600),
+    summary: overrides.summary ?? numberEnv("GRIHA_DIALOGUE_BUDGET_SUMMARY", 180),
+    memory: overrides.memory ?? numberEnv("GRIHA_DIALOGUE_BUDGET_MEMORY", 120),
+    userMessage: overrides.userMessage ?? numberEnv("GRIHA_DIALOGUE_BUDGET_USER", 250),
+    maxOutputChat: overrides.maxOutputChat ?? numberEnv("GRIHA_DIALOGUE_MAX_OUTPUT_CHAT", 300),
+    maxOutputAgent: overrides.maxOutputAgent ?? numberEnv("GRIHA_DIALOGUE_MAX_OUTPUT_AGENT", 600),
+    maxRecentMessages: overrides.maxRecentMessages ?? numberEnv("GRIHA_DIALOGUE_MAX_RECENT", 8),
+    maxMemoryItems: overrides.maxMemoryItems ?? numberEnv("GRIHA_DIALOGUE_MAX_MEMORY", 3),
+    maxToolSchemas: overrides.maxToolSchemas ?? numberEnv("GRIHA_DIALOGUE_MAX_TOOLS", 2),
+  };
+}
+
+const ACTION_PATTERN =
+  /напомн|напомин|созда|добав|запиш|запиши|сохран|постав|удал|перенес|измен|покаж|список|найд|вспомн|что\s+у\s+меня|табел|отч[её]т|календар|задач|напиши\s+заметк/i;
+
+export function resolveDialogueMode(requested: DialogueMode | undefined, userText: string): "chat" | "agent" {
+  const mode = requested ?? "auto";
+  if (mode === "chat") return "chat";
+  if (mode === "agent") return "agent";
+  return ACTION_PATTERN.test(userText) ? "agent" : "chat";
+}
+
+export function selectToolNames(mode: "chat" | "agent", userText: string, maxTools = 2): string[] {
+  if (mode === "chat") return [];
+  const selected: string[] = [];
+  const add = (name: string) => {
+    if (!selected.includes(name) && selected.length < maxTools) selected.push(name);
+  };
+  if (/напомн|напомин|remind/i.test(userText)) add("reminder_create");
+  if (/созда|добав|постав|надо\s+сделать|задач/i.test(userText)) add("task_create");
+  if (/список|покаж|что\s+у\s+меня|какие\s+задач|задач/i.test(userText)) add("task_list");
+  if (/запомн|предпочт|помни\s+обо\s+мне|заметк/i.test(userText)) add("memory_save");
+  if (/найд|вспомн|из\s+памяти|что\s+ты\s+помн/i.test(userText)) add("memory_search");
+  if (!selected.length) {
+    add("task_create");
+    add("task_list");
+  }
+  return selected;
+}
+
+function staticSystemPrompt(mode: "chat" | "agent", user: User, turn: Turn): string {
+  if (mode === "chat") {
+    return `Ты Гриша - персональный AI-секретарь. Режим: диалог.
+Отвечай коротко: 1-3 предложениями, без таблиц и markdown, на языке пользователя.
+Не вызывай инструменты без явной просьбы. Если нужно действие (напомнить, создать задачу, запомнить), скажи, что переключаешься в режим секретаря.
+Часовой пояс пользователя: ${user.timezone ?? "Europe/Moscow"}. Канал: ${turn.channel}.`;
+  }
+  return `Ты Гриша - персональный AI-секретарь. Режим: секретарь.
+Отвечай кратко и по делу, на языке пользователя.
+Для действий используй только доступные в этом запросе инструменты. Не выдумывай данные; если аргументов не хватает, задай один уточняющий вопрос.
+Часовой пояс пользователя: ${user.timezone ?? "Europe/Moscow"}. Канал: ${turn.channel}.`;
+}
+
+function historyMessages(store: SecretaryStore, turn: Turn, userMessage: string, budget: DialogueContextBudget): { messages: Message[]; tokens: number } {
+  const all = store.listMessages(turn.conversationId, { limit: Math.max(budget.maxRecentMessages + 4, 16) });
+  const last = all[all.length - 1];
+  const withoutCurrent = last && last.role === "user" && last.content === userMessage ? all.slice(0, -1) : all;
+  const candidates = withoutCurrent.filter((m) => m.role === "user" || m.role === "assistant").slice(-budget.maxRecentMessages);
+  const picked: Message[] = [];
+  let tokens = 0;
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const msg = candidates[i]!;
+    const text = clampText(msg.content, 900);
+    const msgTokens = estimateTokens(text);
+    if (picked.length > 0 && tokens + msgTokens > budget.recentMessages) break;
+    picked.unshift(msg);
+    tokens += msgTokens;
+  }
+  return { messages: picked, tokens };
+}
+
+export function buildDialogueContext(input: {
+  store: SecretaryStore;
+  turn: Turn;
+  user: User;
+  userMessage: string;
+  requestedMode?: DialogueMode;
+  budget?: Partial<DialogueContextBudget>;
+}): DialogueContext {
+  const { store, turn, user, userMessage } = input;
+  const budget = resolveDialogueBudget(input.budget);
+  const requestedMode = input.requestedMode ?? turn.mode ?? "auto";
+  const mode = resolveDialogueMode(requestedMode, userMessage);
+  const system = staticSystemPrompt(mode, user, turn);
+  const state = store.getDialogueState(turn.conversationId);
+  const summaryRaw = state?.summary?.trim() ?? "";
+  const summary = summaryRaw ? clampText(summaryRaw, budget.summary * 4) : "";
+  const history = historyMessages(store, turn, userMessage, budget);
+  const words = Array.from(new Set((userMessage.toLowerCase().match(/[a-zа-яё0-9]{3,}/gi) ?? []).slice(0, 4)));
+  const memoryCandidates = new Map<string, string>();
+  for (const word of words) {
+    for (const item of store.listMemory(turn.tenantId, turn.userId, word)) memoryCandidates.set(item.id, item.text);
+  }
+  if (memoryCandidates.size === 0) {
+    for (const item of store.listMemory(turn.tenantId, turn.userId, undefined)) memoryCandidates.set(item.id, item.text);
+  }
+  const memoryItems: string[] = [];
+  let memoryChars = 0;
+  const memoryLimitChars = budget.memory * 4;
+  for (const text of memoryCandidates.values()) {
+    if (memoryItems.length >= budget.maxMemoryItems) break;
+    const clipped = clampText(text, 220);
+    if (memoryItems.length > 0 && memoryChars + clipped.length > memoryLimitChars) break;
+    memoryItems.push(clipped);
+    memoryChars += clipped.length;
+  }
+  const memoryText = memoryItems.length ? `Память о пользователе (только релевантные факты):\n${memoryItems.map((m) => `- ${m}`).join("\n")}` : "";
+  const dynamicParts: string[] = [];
+  if (summary) dynamicParts.push(`Краткая сводка предыдущего диалога:\n${summary}`);
+  if (memoryText) dynamicParts.push(memoryText);
+  const dynamic = dynamicParts.join("\n\n");
+  const userText = clampText(userMessage, budget.userMessage * 4);
+  const selectedToolNames = selectToolNames(mode, userMessage, budget.maxToolSchemas);
+  const messages: ChatMessage[] = [{ role: "system", content: system }];
+  if (dynamic) messages.push({ role: "system", content: dynamic });
+  for (const m of history.messages) messages.push({ role: m.role === "assistant" ? "assistant" : "user", content: clampText(m.content, 900) });
+  messages.push({ role: "user", content: userText });
+  const staticPrefixTokens = estimateTokens(system);
+  const summaryTokens = summary ? estimateTokens(summary) : 0;
+  const memoryTokens = memoryText ? estimateTokens(memoryText) : 0;
+  const userMessageTokens = estimateTokens(userText);
+  const toolSchemaTokens = selectedToolNames.length * 180;
+  const breakdown: DialogueContextBreakdown = {
+    staticPrefixTokens,
+    recentMessagesTokens: history.tokens,
+    summaryTokens,
+    memoryTokens,
+    userMessageTokens,
+    toolSchemaTokens,
+    totalEstimatedTokens: staticPrefixTokens + history.tokens + summaryTokens + memoryTokens + userMessageTokens + toolSchemaTokens,
+  };
+  return {
+    mode,
+    requestedMode,
+    messages,
+    selectedToolNames,
+    maxOutputTokens: mode === "chat" ? budget.maxOutputChat : budget.maxOutputAgent,
+    breakdown,
+  };
+}
+
+/**
+ * Extractive local summary: no extra LLM call (saves tokens).
+ * Triggered only after enough history; keeps the last 8 messages untouched.
+ */
+export function maybeSummarizeDialogue(store: SecretaryStore, conversationId: string): { summarized: boolean; tokens: number } {
+  const all = store.listMessages(conversationId, { limit: 120 });
+  if (all.length <= 12) return { summarized: false, tokens: 0 };
+  const old = all.slice(0, -8);
+  const lastOld = old[old.length - 1];
+  if (!lastOld) return { summarized: false, tokens: 0 };
+  const current = store.getDialogueState(conversationId);
+  if (current?.lastSummarizedMessageId === lastOld.id) return { summarized: false, tokens: current.summaryTokens };
+  const previous = current?.summary ? `${current.summary}\n` : "";
+  const lines = old
+    .filter((m) => m.role === "user" || m.role === "assistant")
+    .slice(-12)
+    .map((m) => `${m.role === "user" ? "Пользователь" : "Гриша"}: ${clampText(m.content.replace(/\s+/g, " "), 160)}`);
+  const summary = clampText(`${previous}${lines.join("\n")}`, 1200);
+  const summaryTokens = estimateTokens(summary);
+  store.upsertDialogueState({ conversationId, summary, summaryTokens, lastSummarizedMessageId: lastOld.id });
+  return { summarized: true, tokens: summaryTokens };
+}

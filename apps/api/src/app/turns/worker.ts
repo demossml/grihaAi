@@ -7,6 +7,7 @@ import {
   type ToolDefinition,
 } from "@griha/providers";
 import type { ProviderService } from "../providers/service.js";
+import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
 
 const TOOLS: ToolDefinition[] = [
   {
@@ -202,18 +203,35 @@ export class TurnWorker {
     return pending.length;
   }
 
-  private buildMessages(turn: Turn, user: User): ChatMessage[] {
-    const history = this.store.listMessages(turn.conversationId, { limit: 20 });
-    const memory = this.store.listMemory(turn.tenantId, turn.userId, undefined).slice(0, 5);
-    const memoryLines = memory.length ? `\nИзвестные факты о пользователе:\n${memory.map((m) => `- ${m.text}`).join("\n")}` : "";
-    const now = this.now().toISOString();
-    const system = `Ты Гриша - персональный AI-секретарь. Отвечай кратко, по делу, на языке пользователя.
-Сейчас: ${now}. Часовой пояс: ${user.timezone ?? "Europe/Moscow"}. Канал: ${turn.channel}.
-Если пользователь просит создать задачу, напоминание, сохранить факт или найти в памяти - используй соответствующие инструменты. Не выдумывай данные.${memoryLines}`;
-    return [
-      { role: "system", content: system },
-      ...history.map((m) => ({ role: m.role === "tool" ? "assistant" : m.role, content: m.content } as ChatMessage)),
-    ];
+  private buildContext(turn: Turn, user: User): DialogueContext {
+    const all = this.store.listMessages(turn.conversationId, { limit: 60 });
+    const turnUser = [...all].reverse().find((m) => m.role === "user" && m.turnId === turn.id);
+    const lastUser = turnUser ?? [...all].reverse().find((m) => m.role === "user");
+    return buildDialogueContext({
+      store: this.store,
+      turn,
+      user,
+      userMessage: lastUser?.content ?? "",
+      requestedMode: turn.mode ?? "auto",
+    });
+  }
+
+  private recordDialogueUsage(turn: Turn, runtime: { config: { id: string; models: { main: string } } }, context: DialogueContext, inputTokens: number, outputTokens: number, actualToolTokens: number): void {
+    if (inputTokens <= 0 && outputTokens <= 0) return;
+    this.store.recordUsage({
+      tenantId: turn.tenantId,
+      userId: turn.userId,
+      providerConfigId: runtime.config.id,
+      model: runtime.config.models.main,
+      turnId: turn.id,
+      inputTokens,
+      outputTokens,
+      mode: context.mode,
+      contextTokens: context.breakdown.totalEstimatedTokens,
+      summaryTokens: context.breakdown.summaryTokens,
+      memoryTokens: context.breakdown.memoryTokens,
+      toolSchemaTokens: actualToolTokens,
+    });
   }
 
   private async executeJob(job: BackgroundJob): Promise<void> {
@@ -467,10 +485,13 @@ export class TurnWorker {
     const leaseWatch = setInterval(() => {
       if (this.store.getTurn(turn.id)?.status === "running") this.store.heartbeatTurn(turn.id, this.workerId);
     }, 10_000);
-    let messages: ChatMessage[];
     const pending = this.store.getPendingTool(turn.id);
+    const context = this.buildContext(turn, user);
+    let messages: ChatMessage[];
+    let selectedToolNames = [...context.selectedToolNames];
     if (pending) {
       messages = pending.messages as ChatMessage[];
+      selectedToolNames = [...new Set([...selectedToolNames, ...pending.remaining.map((tc) => tc.name)])];
       this.store.appendEvent(turn.id, "turn.resumed", { approvalId: pending.approvalId });
       const outcome = this.processToolBatch(turn, messages, pending.remaining, pending.approvalId);
       if (outcome === "waiting") {
@@ -479,11 +500,38 @@ export class TurnWorker {
         return;
       }
     } else {
-      messages = this.buildMessages(turn, user);
-      this.store.appendEvent(turn.id, "turn.started", { model: runtime.config.models.main, provider: runtime.config.kind });
+      messages = context.messages;
+      this.store.appendEvent(turn.id, "turn.started", {
+        model: runtime.config.models.main,
+        provider: runtime.config.kind,
+        mode: context.mode,
+        requestedMode: context.requestedMode,
+        selectedTools: selectedToolNames,
+        contextTokens: context.breakdown.totalEstimatedTokens,
+      });
     }
-    const MAX_ITER = 4;
+    const selectedTools = TOOLS.filter((tool) => selectedToolNames.includes(tool.function.name));
+    const toolSchemaTokens = selectedTools.length ? Math.max(context.breakdown.toolSchemaTokens, Math.ceil(JSON.stringify(selectedTools).length / 4)) : 0;
+    const dailyBudget = this.store.getDailyTokenBudget(user.id);
+    if (dailyBudget > 0) {
+      const usageToday = this.store.getUsageSummary(turn.tenantId, user.id).today.totalTokens;
+      if (usageToday >= dailyBudget) {
+        const message = "Дневной лимит токенов исчерпан. Увеличьте лимит в настройках или попробуйте завтра.";
+        this.store.appendEvent(turn.id, "message.delta", { text: message });
+        const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "assistant", content: message });
+        this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content: message });
+        this.store.appendEvent(turn.id, "done", { status: "completed", budgetExceeded: true });
+        this.store.finishTurn(turn.id, "completed");
+        clearInterval(cancelWatch);
+        clearInterval(leaseWatch);
+        return;
+      }
+    }
+    const providerRole = context.mode === "chat" ? "fast" : "main";
+    const MAX_ITER = context.mode === "chat" ? 1 : 4;
     let finalText = "";
+    let usageInput = 0;
+    let usageOutput = 0;
     try {
       for (let iteration = 0; iteration < MAX_ITER; iteration++) {
         this.store.heartbeatTurn(turn.id, this.workerId);
@@ -494,9 +542,11 @@ export class TurnWorker {
         for await (const chunk of adapter.chat({
           config: runtime.config,
           apiKey: runtime.apiKey,
-          role: iteration === 0 ? "main" : "main",
+          role: providerRole,
           messages,
-          tools: TOOLS,
+          ...(selectedTools.length ? { tools: selectedTools } : {}),
+          ...(context.mode === "chat" ? { temperature: 0.5 } : { temperature: 0.2 }),
+          maxTokens: context.maxOutputTokens,
           signal: controller.signal,
           timeoutMs: Number(process.env.GRIHA_PROVIDER_TIMEOUT_MS ?? 120_000),
           idleTimeoutMs: Number(process.env.GRIHA_PROVIDER_IDLE_TIMEOUT_MS ?? 30_000),
@@ -512,15 +562,8 @@ export class TurnWorker {
           } else if (chunk.type === "tool_call" && chunk.toolCall) {
             toolCalls.push(chunk.toolCall);
           } else if (chunk.type === "usage" && chunk.usage) {
-            this.store.recordUsage({
-              tenantId: turn.tenantId,
-              userId: turn.userId,
-              providerConfigId: runtime.config.id,
-              model: runtime.config.models.main,
-              turnId: turn.id,
-              ...(chunk.usage.inputTokens !== undefined ? { inputTokens: chunk.usage.inputTokens } : {}),
-              ...(chunk.usage.outputTokens !== undefined ? { outputTokens: chunk.usage.outputTokens } : {}),
-            });
+            usageInput += chunk.usage.inputTokens ?? 0;
+            usageOutput += chunk.usage.outputTokens ?? 0;
           }
         }
         const text = texts.join("");
@@ -544,6 +587,8 @@ export class TurnWorker {
       if (this.store.getTurn(turn.id)?.status === "cancelled") return;
       const content = finalText.trim() || "Готово.";
       const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "assistant", content });
+      this.recordDialogueUsage(turn, runtime, context, usageInput, usageOutput, toolSchemaTokens);
+      maybeSummarizeDialogue(this.store, turn.conversationId);
       this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content });
       this.store.appendEvent(turn.id, "done", { status: "completed" });
       this.store.finishTurn(turn.id, "completed");

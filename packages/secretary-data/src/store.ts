@@ -11,6 +11,7 @@ import type {
   Channel,
   Conversation,
   ConversationChannel,
+  DialogueMode,
   MemoryItem,
   MemoryKind,
   Message,
@@ -126,6 +127,13 @@ CREATE TABLE IF NOT EXISTS turn_steering (
   consumed_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_turn_steering_turn ON turn_steering(turn_id, status, created_at);
+CREATE TABLE IF NOT EXISTS dialogue_state (
+  conversation_id TEXT PRIMARY KEY,
+  summary TEXT NOT NULL DEFAULT '',
+  summary_tokens INTEGER NOT NULL DEFAULT 0,
+  last_summarized_message_id TEXT,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS turn_pending_tools (
   turn_id TEXT PRIMARY KEY,
   messages_json TEXT NOT NULL,
@@ -431,6 +439,7 @@ function rowToTurn(row: Record<string, unknown>): Turn {
     userId: String(row.user_id),
     tenantId: String(row.tenant_id),
     channel: row.channel as Channel,
+    ...(row.mode === "chat" || row.mode === "agent" || row.mode === "auto" ? { mode: row.mode } : {}),
     status: row.status as TurnStatus,
     idempotencyKey: String(row.idempotency_key),
     ...(row.model_config_id ? { modelConfigId: String(row.model_config_id) } : {}),
@@ -562,6 +571,21 @@ export class SecretaryStore {
       }
     }
     this.db.exec(SCHEMA);
+    this.ensureColumn("turns", "mode", "TEXT");
+    this.ensureColumn("provider_usage", "mode", "TEXT");
+    this.ensureColumn("provider_usage", "cache_hit_tokens", "INTEGER");
+    this.ensureColumn("provider_usage", "context_tokens", "INTEGER");
+    this.ensureColumn("provider_usage", "summary_tokens", "INTEGER");
+    this.ensureColumn("provider_usage", "memory_tokens", "INTEGER");
+    this.ensureColumn("provider_usage", "tool_schema_tokens", "INTEGER");
+    this.ensureColumn("user_settings", "daily_token_budget", "INTEGER");
+  }
+
+  private ensureColumn(table: string, column: string, definition: string): void {
+    const cols = this.db.pragma(`table_info(${table})`) as Array<{ name?: string }>;
+    if (!cols.some((c) => c.name === column)) {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
   }
 
   healthCheck(): { ok: boolean; quickCheck?: string; error?: string } {
@@ -791,7 +815,7 @@ export class SecretaryStore {
   }
 
   // ---------- turns/events ----------
-  createTurn(input: { conversationId: string; userId: string; tenantId: string; channel: Channel; idempotencyKey: string; modelConfigId?: string }): { turn: Turn; created: boolean } {
+  createTurn(input: { conversationId: string; userId: string; tenantId: string; channel: Channel; idempotencyKey: string; modelConfigId?: string; mode?: DialogueMode }): { turn: Turn; created: boolean } {
     const existing = this.db
       .prepare(`SELECT * FROM turns WHERE conversation_id = ? AND idempotency_key = ?`)
       .get(input.conversationId, input.idempotencyKey) as Record<string, unknown> | undefined;
@@ -799,10 +823,10 @@ export class SecretaryStore {
     const id = shortId("t");
     this.db
       .prepare(
-        `INSERT INTO turns (id, conversation_id, user_id, tenant_id, channel, status, idempotency_key, model_config_id, attempts, created_at)
-         VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, 0, ?)`,
+        `INSERT INTO turns (id, conversation_id, user_id, tenant_id, channel, status, idempotency_key, model_config_id, mode, attempts, created_at)
+         VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, 0, ?)`,
       )
-      .run(id, input.conversationId, input.userId, input.tenantId, input.channel, input.idempotencyKey, input.modelConfigId ?? null, this.nowIso);
+      .run(id, input.conversationId, input.userId, input.tenantId, input.channel, input.idempotencyKey, input.modelConfigId ?? null, input.mode ?? "auto", this.nowIso);
     return { turn: this.getTurn(id)!, created: true };
   }
 
@@ -1655,11 +1679,26 @@ export class SecretaryStore {
     }));
   }
 
-  recordUsage(input: { tenantId: string; userId: string; providerConfigId?: string; model?: string; turnId?: string; inputTokens?: number; outputTokens?: number; costUsd?: number }): void {
+  recordUsage(input: {
+    tenantId: string;
+    userId: string;
+    providerConfigId?: string;
+    model?: string;
+    turnId?: string;
+    inputTokens?: number;
+    outputTokens?: number;
+    costUsd?: number;
+    mode?: string;
+    cacheHitTokens?: number;
+    contextTokens?: number;
+    summaryTokens?: number;
+    memoryTokens?: number;
+    toolSchemaTokens?: number;
+  }): void {
     this.db
       .prepare(
-        `INSERT INTO provider_usage (tenant_id, user_id, provider_config_id, model, turn_id, input_tokens, output_tokens, cost_usd, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO provider_usage (tenant_id, user_id, provider_config_id, model, turn_id, input_tokens, output_tokens, cost_usd, mode, cache_hit_tokens, context_tokens, summary_tokens, memory_tokens, tool_schema_tokens, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.tenantId,
@@ -1670,8 +1709,87 @@ export class SecretaryStore {
         input.inputTokens ?? 0,
         input.outputTokens ?? 0,
         input.costUsd ?? 0,
+        input.mode ?? null,
+        input.cacheHitTokens ?? 0,
+        input.contextTokens ?? 0,
+        input.summaryTokens ?? 0,
+        input.memoryTokens ?? 0,
+        input.toolSchemaTokens ?? 0,
         this.nowIso,
       );
+  }
+
+  getUsageSummary(tenantId: string, userId: string): {
+    today: { inputTokens: number; outputTokens: number; totalTokens: number; costUsd: number; calls: number };
+    month: { inputTokens: number; outputTokens: number; totalTokens: number; costUsd: number; calls: number };
+    breakdown: { contextTokens: number; summaryTokens: number; memoryTokens: number; toolSchemaTokens: number; cacheHitTokens: number };
+  } {
+    const now = this.now();
+    const dayStart = new Date(now);
+    dayStart.setUTCHours(0, 0, 0, 0);
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const agg = (since: string) => {
+      const row = this.db
+        .prepare(
+          `SELECT COALESCE(SUM(input_tokens),0) AS input, COALESCE(SUM(output_tokens),0) AS output, COALESCE(SUM(cost_usd),0) AS cost, COUNT(*) AS calls
+           FROM provider_usage WHERE tenant_id = ? AND user_id = ? AND created_at >= ?`,
+        )
+        .get(tenantId, userId, since) as { input?: number; output?: number; cost?: number; calls?: number } | undefined;
+      const input = Number(row?.input ?? 0);
+      const output = Number(row?.output ?? 0);
+      return { inputTokens: input, outputTokens: output, totalTokens: input + output, costUsd: Number(row?.cost ?? 0), calls: Number(row?.calls ?? 0) };
+    };
+    const breakdownRow = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(context_tokens),0) AS context, COALESCE(SUM(summary_tokens),0) AS summary, COALESCE(SUM(memory_tokens),0) AS memory, COALESCE(SUM(tool_schema_tokens),0) AS tools, COALESCE(SUM(cache_hit_tokens),0) AS cache
+         FROM provider_usage WHERE tenant_id = ? AND user_id = ? AND created_at >= ?`,
+      )
+      .get(tenantId, userId, monthStart.toISOString()) as { context?: number; summary?: number; memory?: number; tools?: number; cache?: number } | undefined;
+    return {
+      today: agg(dayStart.toISOString()),
+      month: agg(monthStart.toISOString()),
+      breakdown: {
+        contextTokens: Number(breakdownRow?.context ?? 0),
+        summaryTokens: Number(breakdownRow?.summary ?? 0),
+        memoryTokens: Number(breakdownRow?.memory ?? 0),
+        toolSchemaTokens: Number(breakdownRow?.tools ?? 0),
+        cacheHitTokens: Number(breakdownRow?.cache ?? 0),
+      },
+    };
+  }
+
+  getDialogueState(conversationId: string): { conversationId: string; summary: string; summaryTokens: number; lastSummarizedMessageId?: string; updatedAt: string } | null {
+    const row = this.db.prepare(`SELECT * FROM dialogue_state WHERE conversation_id = ?`).get(conversationId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      conversationId: String(row.conversation_id),
+      summary: String(row.summary ?? ""),
+      summaryTokens: Number(row.summary_tokens ?? 0),
+      ...(row.last_summarized_message_id ? { lastSummarizedMessageId: String(row.last_summarized_message_id) } : {}),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  upsertDialogueState(input: { conversationId: string; summary: string; summaryTokens: number; lastSummarizedMessageId?: string }): void {
+    this.db
+      .prepare(
+        `INSERT INTO dialogue_state (conversation_id, summary, summary_tokens, last_summarized_message_id, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(conversation_id) DO UPDATE SET summary = excluded.summary, summary_tokens = excluded.summary_tokens, last_summarized_message_id = excluded.last_summarized_message_id, updated_at = excluded.updated_at`,
+      )
+      .run(input.conversationId, input.summary, input.summaryTokens, input.lastSummarizedMessageId ?? null, this.nowIso);
+  }
+
+  getDailyTokenBudget(userId: string): number {
+    const row = this.db.prepare(`SELECT daily_token_budget FROM user_settings WHERE user_id = ?`).get(userId) as { daily_token_budget?: number | null } | undefined;
+    const value = Number(row?.daily_token_budget ?? 0);
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  }
+
+  setDailyTokenBudget(userId: string, budget: number): void {
+    this.db
+      .prepare(`INSERT INTO user_settings (user_id, permission_mode, daily_token_budget, updated_at) VALUES (?, 'default', ?, ?) ON CONFLICT(user_id) DO UPDATE SET daily_token_budget = excluded.daily_token_budget, updated_at = excluded.updated_at`)
+      .run(userId, Math.max(0, Math.floor(budget)), this.nowIso);
   }
 }
 

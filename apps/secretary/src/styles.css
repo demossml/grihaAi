@@ -547,3 +547,8 @@ input:focus, select:focus, textarea:focus, .search:focus { border-color: var(--r
   .thread-subtitle, .composer-model { display: none; }
   .composer-card { padding: 6px 8px; }
 }
+
+.mode-chip { border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); border-radius: 999px; padding: 4px 8px; font-size: 10.5px; line-height: 1; white-space: nowrap; }
+.mode-chip.chat { background: color-mix(in oklab, var(--primary) 12%, var(--background)); border-color: color-mix(in oklab, var(--primary) 35%, var(--border)); }
+.mode-chip.agent { background: color-mix(in oklab, var(--warning) 12%, var(--background)); border-color: color-mix(in oklab, var(--warning) 35%, var(--border)); }
+@media (max-width: 350px) { .mode-chip { padding: 3px 6px; font-size: 10px; } }

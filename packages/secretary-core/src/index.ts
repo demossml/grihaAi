@@ -5,6 +5,7 @@
 export type Channel = "telegram" | "pwa" | "voice" | "system";
 export type Role = "owner" | "admin" | "member" | "viewer";
 export type ConversationChannel = "pwa" | "telegram" | "voice";
+export type DialogueMode = "chat" | "agent" | "auto";
 
 export interface Tenant {
   id: string;
@@ -54,6 +55,7 @@ export interface Turn {
   userId: string;
   tenantId: string;
   channel: Channel;
+  mode?: DialogueMode;
   status: TurnStatus;
   idempotencyKey: string;
   modelConfigId?: string;
@@ -322,9 +324,10 @@ export const ROLE_CAPABILITIES: Record<Role, string[]> = {
     "jobs.subagent",
     "remote.control",
     "audit.read",
+    "usage.read",
   ],
   member: ["chat", "voice", "voice.read", "tasks", "memory.write", "memory.read", "widgets.read", "notifications.read",
-    "jobs.read", "jobs.write"],
+    "jobs.read", "jobs.write", "usage.read"],
   viewer: ["chat", "memory.read", "voice.read", "notifications.read"],
 };
 

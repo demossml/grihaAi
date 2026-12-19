@@ -75,6 +75,12 @@ type ApprovalItem = {
 };
 
 type PermissionMode = "readonly" | "strict" | "default" | "auto_safe";
+type DialogueMode = "auto" | "chat" | "agent";
+interface UsageSummary {
+  today: { inputTokens: number; outputTokens: number; totalTokens: number; costUsd: number; calls: number };
+  month: { inputTokens: number; outputTokens: number; totalTokens: number; costUsd: number; calls: number };
+  breakdown: { contextTokens: number; summaryTokens: number; memoryTokens: number; toolSchemaTokens: number; cacheHitTokens: number };
+}
 interface BackgroundJob {
   id: string;
   kind: string;
@@ -118,6 +124,12 @@ interface AppState {
   providers: ProviderPublic[];
   approvals: ApprovalItem[];
   permissionMode: PermissionMode;
+  dialogueMode: DialogueMode;
+  speakNextReply: boolean;
+  ttsBuffer: string;
+  ttsHadDelta: boolean;
+  usage: UsageSummary | null;
+  dailyTokenBudget: number;
   jobs: BackgroundJob[];
   // widgets
   widgets: WidgetSummary[];
@@ -161,6 +173,12 @@ const state: AppState = {
   providers: [],
   approvals: [],
   permissionMode: "default",
+  dialogueMode: ((localStorage.getItem("griha_dialogue_mode") as DialogueMode) || "auto"),
+  speakNextReply: false,
+  ttsBuffer: "",
+  ttsHadDelta: false,
+  usage: null,
+  dailyTokenBudget: 0,
   jobs: [],
   widgets: [],
   widgetDoc: null,
@@ -276,9 +294,10 @@ async function boot(): Promise<void> {
     state.meta = null;
   }
   try {
-    const me = await apiFetch<{ ok: true; user: AppUser; capabilities: string[]; permissionMode?: PermissionMode }>("/me");
+    const me = await apiFetch<{ ok: true; user: AppUser; capabilities: string[]; permissionMode?: PermissionMode; dailyTokenBudget?: number }>("/me");
     state.me = { user: me.user, capabilities: me.capabilities };
     state.permissionMode = me.permissionMode ?? "default";
+    state.dailyTokenBudget = me.dailyTokenBudget ?? 0;
     state.authError = null;
     state.booting = false;
     await loadCurrent();
@@ -313,6 +332,7 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "widgets") await loadWidgets();
     else if (state.screen === "approvals") await loadApprovals();
     else if (state.screen === "jobs") await loadJobs();
+    else if (state.screen === "settings") await loadUsage();
   } catch (error) {
     handleError(error);
   }
@@ -349,6 +369,7 @@ function makeIdempotencyKey(): string {
 async function sendMessage(): Promise<void> {
   const text = state.composerText.trim();
   if (!text || state.sending || state.recording || state.voiceTranscribing) return;
+  stopSpeech();
   state.sending = true;
   state.error = null;
   state.composerText = "";
@@ -365,7 +386,7 @@ async function sendMessage(): Promise<void> {
     const res = await apiFetch<{ turnId: string }>(`/chat/${encodeURIComponent(state.conversationId)}/messages`, {
       method: "POST",
       headers: { "Idempotency-Key": makeIdempotencyKey() },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({ text, dialogueMode: state.dialogueMode }),
     });
     state.messages.push({ id: `local-${Date.now()}`, role: "user", content: text, createdAt: new Date().toISOString() });
     localUserAdded = true;
@@ -402,11 +423,23 @@ function subscribeTurn(turnId: string): void {
   es.addEventListener("message.delta", (ev) => {
     const payload = JSON.parse((ev as MessageEvent).data) as { text?: string };
     state.streamingText += payload.text ?? "";
+    if (state.speakNextReply && payload.text) {
+      state.ttsHadDelta = true;
+      state.ttsBuffer += payload.text;
+      flushTtsBuffer(false);
+    }
     updateStreamingDOM();
   });
   es.addEventListener("message.completed", (ev) => {
     const payload = JSON.parse((ev as MessageEvent).data) as { content?: string };
     state.streamingText = payload.content ?? state.streamingText;
+    if (state.speakNextReply) {
+      if (!state.ttsHadDelta && state.streamingText.trim()) queueSpeech(state.streamingText.trim());
+      else flushTtsBuffer(true);
+      state.speakNextReply = false;
+      state.ttsHadDelta = false;
+      state.ttsBuffer = "";
+    }
     updateStreamingDOM();
   });
   es.addEventListener("tool.started", (ev) => {
@@ -432,6 +465,11 @@ function subscribeTurn(turnId: string): void {
     }
   });
   es.addEventListener("done", () => {
+    if (state.speakNextReply) {
+      flushTtsBuffer(true);
+      state.speakNextReply = false;
+      state.ttsHadDelta = false;
+    }
     es.close();
     state.eventSource = null;
     state.sending = false;
@@ -457,6 +495,8 @@ async function finishTurnRefresh(): Promise<void> {
 }
 
 async function cancelTurn(): Promise<void> {
+  stopSpeech();
+  state.speakNextReply = false;
   if (!state.turnId) return;
   const turnId = state.turnId;
   try {
@@ -474,6 +514,8 @@ async function cancelTurn(): Promise<void> {
 }
 
 function newChat(): void {
+  stopSpeech();
+  state.speakNextReply = false;
   cleanupVoice();
   state.eventSource?.close();
   state.eventSource = null;
@@ -568,7 +610,14 @@ function startBrowserRecognition(): boolean {
   startVoiceTimer();
   rec.onresult = (ev) => {
     const text = Array.from({ length: ev.results.length }, (_, i) => ev.results[i]?.[0]?.transcript ?? "").join(" ").trim();
-    if (text) setComposerText((state.composerText ? `${state.composerText} ` : "") + text);
+    if (text) {
+      state.speakNextReply = true;
+      stopVoiceTimer();
+      state.recording = false;
+      state.recognition = null;
+      setComposerText((state.composerText ? `${state.composerText} ` : "") + text);
+      if (state.dialogueMode === "chat") void sendMessage();
+    }
   };
   rec.onend = () => {
     stopVoiceTimer();
@@ -628,7 +677,10 @@ async function startMediaRecorder(): Promise<void> {
         const form = new FormData();
         form.append("audio", blob, "voice.webm");
         const res = await apiFetch<{ text: string }>("/voice/transcribe", { method: "POST", body: form });
-        if (res.text) setComposerText((state.composerText ? `${state.composerText} ` : "") + res.text);
+        if (res.text) {
+          state.speakNextReply = true;
+          setComposerText((state.composerText ? `${state.composerText} ` : "") + res.text);
+        }
       } catch (error) {
         if (error instanceof ApiError && error.code === "stt_not_configured") {
           toast("Голосовой ввод на сервере не настроен. Используйте Chrome или клавиатуру.", "error");
@@ -638,6 +690,7 @@ async function startMediaRecorder(): Promise<void> {
       } finally {
         state.voiceTranscribing = false;
         render();
+        if (state.speakNextReply && state.composerText.trim() && state.dialogueMode === "chat") void sendMessage();
       }
     };
     rec.start();
@@ -674,6 +727,9 @@ function toggleVoice(): void {
     render();
     return;
   }
+  stopSpeech();
+  state.speakNextReply = false;
+  if (state.sending) void cancelTurn();
   if (startBrowserRecognition()) {
     render();
     return;
@@ -681,17 +737,78 @@ function toggleVoice(): void {
   void startMediaRecorder();
 }
 
-function speak(text: string): void {
+let speechQueue: string[] = [];
+let speechBusy = false;
+
+function stopSpeech(): void {
+  speechQueue = [];
+  speechBusy = false;
+  state.ttsBuffer = "";
   try {
-    if (!("speechSynthesis" in window)) {
-      toast("Озвучивание недоступно", "error");
-      return;
-    }
-    speechSynthesis.cancel();
-    speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+    if ("speechSynthesis" in window) speechSynthesis.cancel();
   } catch {
-    toast("Не удалось озвучить", "error");
+    /* ignore */
   }
+}
+
+function speakQueueNext(): void {
+  if (speechBusy) return;
+  const next = speechQueue.shift();
+  if (!next) {
+    speechBusy = false;
+    return;
+  }
+  speechBusy = true;
+  try {
+    const utterance = new SpeechSynthesisUtterance(next);
+    utterance.onend = () => {
+      speechBusy = false;
+      speakQueueNext();
+    };
+    utterance.onerror = () => {
+      speechBusy = false;
+      speakQueueNext();
+    };
+    speechSynthesis.speak(utterance);
+  } catch {
+    speechBusy = false;
+  }
+}
+
+function queueSpeech(text: string): void {
+  if (!text.trim()) return;
+  if (!("speechSynthesis" in window)) return;
+  speechQueue.push(text.trim());
+  if (!speechBusy) speakQueueNext();
+}
+
+function flushTtsBuffer(force: boolean): void {
+  if (!state.speakNextReply) {
+    state.ttsBuffer = "";
+    return;
+  }
+  const buf = state.ttsBuffer;
+  if (!buf.trim() && !force) return;
+  let cut = -1;
+  for (let i = 0; i < buf.length; i++) {
+    if (/[.!?…\n]/.test(buf[i]!)) {
+      cut = i;
+      break;
+    }
+  }
+  if (cut < 0 && !force) return;
+  const chunk = force ? buf : buf.slice(0, cut + 1);
+  state.ttsBuffer = force ? "" : buf.slice(cut + 1);
+  queueSpeech(chunk);
+}
+
+function speak(text: string): void {
+  if (!("speechSynthesis" in window)) {
+    toast("Озвучивание недоступно", "error");
+    return;
+  }
+  stopSpeech();
+  queueSpeech(text);
 }
 
 // ---------- tasks/memory/providers/widgets ----------
@@ -929,6 +1046,7 @@ function threadComposerHtml(): string {
       <div class="composer-toolbar">
         <div class="composer-left">
           <button class="tool-btn" type="button" data-action="attach" aria-label="Вложение" title="Вложения скоро" disabled>${icon("attach")}</button>
+          <button class="mode-chip ${state.dialogueMode}" type="button" data-action="cycle-dialogue-mode" title="Режим диалога" aria-label="Режим диалога">${state.dialogueMode === "chat" ? "Диалог" : state.dialogueMode === "agent" ? "Секретарь" : "Авто"}</button>
           <span class="composer-model">${esc(activeModelLabel())}</span>
         </div>
         <div class="composer-right">
@@ -1350,6 +1468,12 @@ function moreHtml(): string {
   `;
 }
 
+async function loadUsage(): Promise<void> {
+  const res = await apiFetch<{ usage: UsageSummary; dailyTokenBudget: number }>("/usage");
+  state.usage = res.usage;
+  state.dailyTokenBudget = res.dailyTokenBudget;
+}
+
 function settingsHtml(): string {
   const user = state.me?.user;
   return `
@@ -1373,6 +1497,15 @@ function settingsHtml(): string {
         <button class="btn small" data-action="profile-save">Сохранить профиль</button>
         <button class="btn small sec" data-action="save-permission-mode">Сохранить режим</button>
       </div>
+    </div>
+    <div class="card">
+      <div class="card-title">Расход токенов (экономный диалог)</div>
+      ${state.usage ? `<div class="kv-line"><span>Сегодня</span><span>${state.usage.today.totalTokens} ток. (${state.usage.today.calls} вызовов)</span></div>
+      <div class="kv-line"><span>За месяц</span><span>${state.usage.month.totalTokens} ток.</span></div>
+      <div class="kv-line"><span>Контекст/сводка/память/инструменты</span><span>${state.usage.breakdown.contextTokens}/${state.usage.breakdown.summaryTokens}/${state.usage.breakdown.memoryTokens}/${state.usage.breakdown.toolSchemaTokens}</span></div>` : `<div class="tiny">Нет данных расхода</div>`}
+      <label class="field-label" style="margin-top:8px">Дневной лимит токенов (0 — без лимита)</label>
+      <input id="daily-budget" type="number" min="0" step="1000" value="${esc(state.dailyTokenBudget || 0)}" />
+      <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="save-budget">Сохранить лимит</button></div>
     </div>
     <div class="card">
       <div class="card-title">Приложение</div>
@@ -1520,6 +1653,23 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         await loadApprovals();
         render();
         toast("Отклонено");
+        return;
+      }
+      case "cycle-dialogue-mode": {
+        const next: DialogueMode = state.dialogueMode === "auto" ? "chat" : state.dialogueMode === "chat" ? "agent" : "auto";
+        state.dialogueMode = next;
+        localStorage.setItem("griha_dialogue_mode", next);
+        render();
+        toast(next === "chat" ? "Режим: Диалог — короткие ответы, голос" : next === "agent" ? "Режим: Секретарь — инструменты" : "Режим: Авто — по запросу");
+        return;
+      }
+      case "save-budget": {
+        const budget = Number(readValue("daily-budget") || "0");
+        const res = await apiFetch<{ dailyTokenBudget: number }>("/me", { method: "PATCH", body: JSON.stringify({ dailyTokenBudget: Number.isFinite(budget) ? budget : 0 }) });
+        state.dailyTokenBudget = res.dailyTokenBudget;
+        await loadUsage();
+        render();
+        toast("Лимит сохранён");
         return;
       }
       case "save-permission-mode": {

@@ -60,6 +60,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         providers: true,
         push: Boolean(process.env.GRIHA_VAPID_PUBLIC_KEY),
         widgets: true,
+        dialogueMode: true,
+        tokenUsage: true,
       },
       devLogin: config.devMode,
       ownerConfigured: Boolean(config.ownerTelegramId),
@@ -90,7 +92,13 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.get("/me", (c) => {
     try {
       const user = appUser(c);
-      return c.json({ ok: true, user, capabilities: ROLE_CAPABILITIES[user.role] ?? [], permissionMode: store.getPermissionMode(user.id) });
+      return c.json({
+        ok: true,
+        user,
+        capabilities: ROLE_CAPABILITIES[user.role] ?? [],
+        permissionMode: store.getPermissionMode(user.id),
+        dailyTokenBudget: store.getDailyTokenBudget(user.id),
+      });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -109,8 +117,17 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         store.setPermissionMode(user.id, mode);
         store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "permission_mode.update", targetType: "user", targetId: user.id, meta: { mode } });
       }
+      if (typeof body.dailyTokenBudget === "number" && Number.isFinite(body.dailyTokenBudget)) {
+        store.setDailyTokenBudget(user.id, body.dailyTokenBudget);
+        store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "usage_budget.update", targetType: "user", targetId: user.id, meta: { dailyTokenBudget: body.dailyTokenBudget } });
+      }
       const updated = store.updateUser(user.id, patch);
-      return c.json({ ok: true, user: updated, permissionMode: store.getPermissionMode(user.id) });
+      return c.json({
+        ok: true,
+        user: updated,
+        permissionMode: store.getPermissionMode(user.id),
+        dailyTokenBudget: store.getDailyTokenBudget(user.id),
+      });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -130,6 +147,19 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/push", createPushRoutes(store));
   routes.route("/approvals", createApprovalRoutes(store));
   routes.route("/jobs", createJobRoutes(store));
+
+  routes.get("/usage", (c) => {
+    try {
+      const user = appUser(c);
+      return c.json({
+        ok: true,
+        usage: store.getUsageSummary(user.tenantId, user.id),
+        dailyTokenBudget: store.getDailyTokenBudget(user.id),
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
 
   routes.get("/audit", (c) => {
     try {
