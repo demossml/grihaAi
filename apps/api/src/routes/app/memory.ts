@@ -64,7 +64,7 @@ export function createMemoryRoutes(store: SecretaryStore, options: MemoryRoutesO
       }
       try {
         const queryVector = await options.embeddings.embed(query);
-        const vectorHits = store.searchMemoryByVector({
+        const vectorHits = await store.searchMemoryByVectorAsync({
           tenantId: user.tenantId,
           userId: user.id,
           queryVector,

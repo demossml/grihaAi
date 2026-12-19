@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { GrishAiConfig } from "@griha/shared-types";
 
@@ -55,4 +56,34 @@ export function saveConfig(cfg: GrishAiConfig): void {
   // mode в writeFileSync не меняет права УЖЕ существующего файла — явный chmod.
   // В файле лежат API-ключ провайдера и Telegram bot token: только владелец.
   fs.chmodSync(getConfigPath(), 0o600);
+}
+
+/**
+ * R-13: migrate a file from the legacy `~/.grish-ai/<relativePath>` location into
+ * the configured directory (getConfigDir()). Only copies when the target is
+ * missing and the legacy source exists; never overwrites. No-op in single-host
+ * installs where getConfigDir() === ~/.grish-ai.
+ */
+export function migrateLegacyConfigFile(relativePath: string): void {
+  try {
+    const target = path.join(getConfigDir(), relativePath);
+    if (fs.existsSync(target)) return;
+    const legacy = path.join(os.homedir(), CONFIG_DIR_NAME, relativePath);
+    if (legacy === target || !fs.existsSync(legacy)) return;
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    fs.copyFileSync(legacy, target);
+    try {
+      fs.chmodSync(target, 0o600);
+    } catch {
+      /* best effort on filesystems without chmod */
+    }
+  } catch {
+    /* migration is best-effort; callers fall back to a fresh file */
+  }
+}
+
+/** Resolve a path inside the config dir, migrating legacy single-host state first. */
+export function resolveConfigPath(relativePath: string, options: { migrate?: boolean } = {}): string {
+  if (options.migrate !== false) migrateLegacyConfigFile(relativePath);
+  return path.join(getConfigDir(), relativePath);
 }

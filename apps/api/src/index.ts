@@ -116,6 +116,15 @@ export function createApp(options: CreateAppOptions = {}): Hono {
           storageOk = false;
         }
         checks.storage = { ok: storageOk };
+        const vectorIndex = secretaryRuntime.store.vectorIndexStatus();
+        if (!vectorIndex.vecEnabled || vectorIndex.driftCount > 0) {
+          checks.vectorIndex = {
+            ok: false,
+            detail: !vectorIndex.vecEnabled ? "sqlite-vec disabled (cosine fallback)" : `vector_index_drift:${vectorIndex.driftCount}`,
+          };
+        } else {
+          checks.vectorIndex = { ok: true, detail: `sqlite-vec dim=${vectorIndex.dim}` };
+        }
         const workerOk = !secretaryRuntime.config.autoStartWorker || secretaryRuntime.worker.isStarted();
         checks.worker = { ok: workerOk, ...(workerOk ? {} : { detail: "worker_not_started" }) };
         const devOk = !(secretaryRuntime.config.devMode && process.env.NODE_ENV === "production");
@@ -131,7 +140,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       }
       checks.time = { ok: true };
       const critical = Object.entries(checks)
-        .filter(([key]) => key !== "time")
+        .filter(([key]) => key !== "time" && key !== "vectorIndex")
         .every(([, check]) => check.ok);
       return c.json(
         {

@@ -1,8 +1,7 @@
 import path from "node:path";
-import { homedir } from "node:os";
+import { resolveConfigPath, loadConfig } from "@griha/config";
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { loadConfig } from "@griha/config";
 import { getSkillsRoot } from "@griha/skills";
 import { UserProfileService } from "../sqlite-rag-memory/UserProfileService.js";
 import { ClientNotesService } from "../sqlite-rag-memory/ClientNotesService.js";
@@ -28,7 +27,7 @@ import {
 import { formatPersonalContext } from "../../../src/utils/learning/personal-context.js";
 import type { ClientNote, UserProfile } from "../../../src/types/index.js";
 
-const DB_PATH = path.join(homedir(), ".grish-ai", "memory.sqlite");
+const DB_PATH = resolveConfigPath("memory.sqlite");
 const OWNER_ID = "owner";
 
 let autoLearnInProgress = false;

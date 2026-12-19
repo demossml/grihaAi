@@ -1,5 +1,5 @@
 import path from "node:path";
-import { homedir } from "node:os";
+import { resolveConfigPath } from "@griha/config";
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { CronService, type CronRunner } from "./CronService.js";
@@ -18,7 +18,7 @@ import {
   type OrchestrationService,
 } from "../../../src/runtime/orchestration/index.js";
 
-const DB_PATH = path.join(homedir(), ".grish-ai", "memory.sqlite");
+const DB_PATH = resolveConfigPath("memory.sqlite");
 
 let service: CronService | null = null;
 let ticker: ReturnType<typeof setInterval> | null = null;

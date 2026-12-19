@@ -1,5 +1,5 @@
 import path from "node:path";
-import { homedir } from "node:os";
+import { resolveConfigPath, loadConfig } from "@griha/config";
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { BotRegistry } from "./BotRegistry.js";
@@ -7,11 +7,10 @@ import { SubAgentManager, type SubAgentRunner, type SubAgentResult } from "./Sub
 import { createRealSubAgentRunner } from "./RealSubAgentRunner.js";
 import { SqliteRagMemoryService } from "../sqlite-rag-memory/MemoryService.js";
 import { createEmbeddingService } from "../../../src/utils/memory/embeddings.js";
-import { loadConfig } from "@griha/config";
 import type { SearchResult, SubAgentState, SubAgentTask } from "../../../src/types/index.js";
 
 const BOTS_DIR = path.join(process.cwd(), ".grish-ai", "bots");
-const MEMORY_DB_PATH = path.join(homedir(), ".grish-ai", "memory.sqlite");
+const MEMORY_DB_PATH = resolveConfigPath("memory.sqlite");
 
 let registry: BotRegistry | null = null;
 

@@ -8,7 +8,7 @@
 import ExcelJS from "exceljs";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
-import { homedir } from "node:os";
+import { resolveConfigPath } from "@griha/config";
 import path from "node:path";
 
 export const EXCEL_COLORS = {
@@ -23,7 +23,7 @@ export const EXCEL_COLORS = {
   white: "FFFFFFFF",
 } as const;
 
-export const EXPORTS_DIR = path.join(homedir(), ".grish-ai", "exports");
+export const EXPORTS_DIR = resolveConfigPath("exports");
 
 export type ExcelCellType = "text" | "number" | "money" | "date" | "percent";
 

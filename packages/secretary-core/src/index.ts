@@ -121,7 +121,7 @@ export interface AttachmentRecord {
   expiresAt?: string;
 }
 
-export type TurnStatus = "queued" | "running" | "waiting_approval" | "completed" | "failed" | "cancelled";
+export type TurnStatus = "queued" | "running" | "waiting_approval" | "completed" | "failed" | "cancelled" | "interrupted";
 
 export interface Turn {
   id: string;
@@ -154,6 +154,7 @@ export type TurnEventType =
   | "queue.updated"
   | "approval.required"
   | "approval.resolved"
+  | "approval.expired"
   | "turn.resumed"
   | "turn.failed"
   | "done";
@@ -373,6 +374,7 @@ export interface BackgroundJob {
   updatedAt: string;
   finishedAt?: string;
   parentJobId?: string;
+  leaseUntil?: string;
 }
 
 export interface AppApproval {

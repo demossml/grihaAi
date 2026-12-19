@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { homedir } from "node:os";
+import { resolveConfigPath } from "@griha/config";
 import type { ReportType } from "./report-schemas.js";
 import { buildReportSpec, type ReportSpec } from "./report-specs.js";
 
@@ -17,7 +17,7 @@ import { buildReportSpec, type ReportSpec } from "./report-specs.js";
  */
 
 /** Output directory for generated files. */
-export const REPORTS_DIR = path.join(homedir(), ".grish-ai", "reports");
+export const REPORTS_DIR = resolveConfigPath("reports");
 
 export interface PresentationSlide {
   title: string;

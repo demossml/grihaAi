@@ -185,10 +185,57 @@ export class TurnWorker {
     }
   }
 
+  private concurrency(): number {
+    const raw = Number(process.env.GRIHA_WORKER_CONCURRENCY ?? "");
+    if (!Number.isFinite(raw) || raw <= 0) return 2;
+    return Math.min(8, Math.max(1, Math.floor(raw)));
+  }
+
+  /**
+   * R-10: expire stale approvals (TTL 10 min) and finish the waiting turn so it
+   * never stays in waiting_approval forever.
+   */
+  private expireApprovalsInTick(): void {
+    this.store.expireApprovals({
+      onExpired: ({ approvalId, turnId }) => {
+        if (!turnId) return;
+        const turn = this.store.getTurn(turnId);
+        if (!turn || turn.status !== "waiting_approval") return;
+        const message = "Подтверждение истекло (10 минут). Повторите запрос.";
+        this.store.appendEvent(turnId, "approval.expired", { approvalId });
+        this.store.appendEvent(turnId, "message.delta", { text: message });
+        const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId, role: "assistant", content: message });
+        this.store.appendEvent(turnId, "message.completed", { messageId: saved.id, content: message });
+        this.store.appendEvent(turnId, "turn.failed", { error: "approval_expired" });
+        this.store.appendEvent(turnId, "done", { status: "failed", error: "approval_expired" });
+        this.store.finishTurn(turnId, "failed", "approval_expired");
+        this.recordAssignmentProgress(turnId, "failed");
+      },
+    });
+  }
+
   async tick(): Promise<boolean> {
     if (this.running) return false;
     this.running = true;
     try {
+      this.store.requeueStaleTurns();
+      this.store.requeueStaleJobs();
+      this.expireApprovalsInTick();
+      // R-15: claim first, run up to K turn slots concurrently, then do housekeeping.
+      const concurrency = this.concurrency();
+      const work: Array<Promise<unknown>> = [];
+      while (work.length < concurrency) {
+        const turn = this.store.claimNextTurn(this.workerId);
+        if (!turn) break;
+        work.push(this.executeTurn(turn));
+      }
+      if (work.length === 0) {
+        while (work.length < concurrency) {
+          const job = this.store.claimNextJob(this.workerId, this.jobLeaseMs());
+          if (!job) break;
+          work.push(this.executeJob(job));
+        }
+      }
       const nowMs = this.now().getTime();
       if (nowMs - this.lastCleanupAt > 60 * 60_000) {
         this.lastCleanupAt = nowMs;
@@ -196,16 +243,8 @@ export class TurnWorker {
       }
       this.dispatchDueReminders();
       const notificationResult = this.notifications ? await this.notifications.dispatchDue(20) : undefined;
-      this.store.requeueStaleTurns();
-      this.store.requeueStaleJobs();
-      const turn = this.store.claimNextTurn(this.workerId);
-      if (turn) {
-        await this.executeTurn(turn);
-        return true;
-      }
-      const job = this.store.claimNextJob(this.workerId);
-      if (job) {
-        await this.executeJob(job);
+      if (work.length > 0) {
+        await Promise.allSettled(work);
         return true;
       }
       return Boolean(
@@ -218,6 +257,11 @@ export class TurnWorker {
     } finally {
       this.running = false;
     }
+  }
+
+  private jobLeaseMs(): number {
+    const timeout = Number(process.env.GRIHA_PROVIDER_TIMEOUT_MS ?? 120_000);
+    return (Number.isFinite(timeout) && timeout > 0 ? timeout : 120_000) + 30_000;
   }
 
   private dispatchDueReminders(): void {
@@ -397,6 +441,9 @@ export class TurnWorker {
         const cancelWatch = setInterval(() => {
           if (this.store.getJob(job.id)?.status === "cancelled") controller.abort();
         }, 200);
+        const leaseWatch = setInterval(() => {
+          if (this.store.getJob(job.id)?.status === "running") this.store.heartbeatJob(job.id, this.workerId, this.jobLeaseMs());
+        }, 10_000);
         let text = "";
         try {
           const subagentMaxTokensRaw = Number(process.env.GRIHA_SUBAGENT_MAX_TOKENS ?? "");
@@ -438,6 +485,7 @@ export class TurnWorker {
           throw error;
         } finally {
           clearInterval(cancelWatch);
+          clearInterval(leaseWatch);
         }
         if (this.store.getJob(job.id)?.status === "cancelled") return;
         this.store.finishJob(job.id, "completed", { result: { ok: true, text } });
@@ -524,7 +572,7 @@ export class TurnWorker {
       if (query && this.embeddings) {
         try {
           const vector = await this.embeddings.embed(query);
-          const hits = this.store.searchMemoryByVector({
+          const hits = await this.store.searchMemoryByVectorAsync({
             tenantId: turn.tenantId,
             userId: turn.userId,
             queryVector: vector,
@@ -571,6 +619,37 @@ export class TurnWorker {
     return { ok: false, error: "unknown_tool" };
   }
 
+  /**
+   * R-14: execute a tool at most once per (turn, tool_call_id). A stored effect
+   * (e.g. after a crash) is replayed from the ledger instead of re-running the
+   * side-effect (task/reminder creation) or paying the provider again.
+   */
+  private async runToolOnce(
+    turn: Turn,
+    tc: { id: string; name: string; arguments: string },
+    args: Record<string, unknown>,
+    digest: string,
+  ): Promise<{ result: unknown; ok: boolean; replayed: boolean }> {
+    const existing = this.store.getToolEffect(turn.id, tc.id);
+    if (existing) {
+      const stored = existing.result as Record<string, unknown> | null;
+      const ok = Boolean(stored && typeof stored === "object" && stored.ok === true);
+      this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest, replayed: true });
+      return { result: existing.result, ok, replayed: true };
+    }
+    this.store.appendEvent(turn.id, "tool.started", { id: tc.id, name: tc.name, argsDigest: digest });
+    let result: unknown;
+    try {
+      result = await this.executeTool(turn, tc.name, args);
+    } catch (error) {
+      result = { ok: false, error: error instanceof Error ? error.message : "tool_error" };
+    }
+    this.store.recordToolEffect({ tenantId: turn.tenantId, turnId: turn.id, toolCallId: tc.id, toolName: tc.name, result });
+    const ok = Boolean(result && typeof result === "object" && "ok" in result && (result as { ok?: unknown }).ok === true);
+    this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest });
+    return { result, ok, replayed: false };
+  }
+
   private async processToolBatch(
     turn: Turn,
     messages: ChatMessage[],
@@ -613,14 +692,8 @@ export class TurnWorker {
           approval.actionHash === digest &&
           this.store.consumeApproval(approval.id, digest);
         if (approved) {
-          this.store.appendEvent(turn.id, "tool.started", { id: tc.id, name: tc.name, argsDigest: digest });
-          try {
-            result = await this.executeTool(turn, tc.name, args);
-          } catch (error) {
-            result = { ok: false, error: error instanceof Error ? error.message : "tool_error" };
-          }
-          const ok = Boolean(result && typeof result === "object" && "ok" in result && result.ok === true);
-          this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest });
+          const run = await this.runToolOnce(turn, tc, args, digest);
+          result = run.result;
         } else {
           const status = approval?.status ?? "missing";
           const error = status === "rejected" ? "approval_rejected" : status === "expired" ? "approval_expired" : "approval_required";
@@ -673,14 +746,8 @@ export class TurnWorker {
         this.store.waitTurnForApproval(turn.id);
         return "waiting";
       }
-      this.store.appendEvent(turn.id, "tool.started", { id: tc.id, name: tc.name, argsDigest: digest });
-      try {
-        result = await this.executeTool(turn, tc.name, args);
-      } catch (error) {
-        result = { ok: false, error: error instanceof Error ? error.message : "tool_error" };
-      }
-      const ok = Boolean(result && typeof result === "object" && "ok" in result && result.ok === true);
-      this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest });
+      const run = await this.runToolOnce(turn, tc, args, digest);
+      result = run.result;
       messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
     }
     return "continue";
@@ -811,6 +878,19 @@ export class TurnWorker {
     const visionModelOverride = hasImages && runtime.config.kind === "deepseek" && !runtime.config.models.vision ? "deepseek-flash" : undefined;
     const MAX_ITER = context.mode === "chat" ? 1 : 4;
     let finalText = "";
+    // R-15: batch message.delta events (default 60 ms) instead of one SQL write per chunk.
+    const batchEnv = (process.env.GRIHA_STREAM_BATCH_MS ?? "").trim();
+    const batchRaw = batchEnv === "" ? Number.NaN : Number(batchEnv);
+    const batchMs = Number.isFinite(batchRaw) && batchRaw >= 0 ? batchRaw : 60;
+    let pendingDelta = "";
+    let lastFlushAt = Date.now();
+    let lastCancelCheck = 0;
+    const flushDelta = () => {
+      if (!pendingDelta) return;
+      this.store.appendEvent(turn.id, "message.delta", { text: pendingDelta });
+      pendingDelta = "";
+      lastFlushAt = Date.now();
+    };
     try {
       for (let iteration = 0; iteration < MAX_ITER; iteration++) {
         this.store.heartbeatTurn(turn.id, this.workerId);
@@ -844,14 +924,25 @@ export class TurnWorker {
             toolSchemaTokens,
           },
           onText: (chunkText) => {
-            if (this.store.getTurn(turn.id)?.status === "cancelled") {
-              controller.abort();
+            const nowMs = Date.now();
+            // Check for cancel at most every 200 ms (cancelWatch also aborts in the background).
+            if (nowMs - lastCancelCheck >= 200) {
+              lastCancelCheck = nowMs;
+              if (this.store.getTurn(turn.id)?.status === "cancelled") {
+                controller.abort();
+                return;
+              }
+            }
+            if (batchMs <= 0) {
+              this.store.appendEvent(turn.id, "message.delta", { text: chunkText });
               return;
             }
-            this.store.appendEvent(turn.id, "message.delta", { text: chunkText });
+            pendingDelta += chunkText;
+            if (nowMs - lastFlushAt >= batchMs) flushDelta();
           },
           onToolCall: (toolCall) => toolCalls.push(toolCall),
         });
+        flushDelta();
         if (this.store.getTurn(turn.id)?.status === "cancelled") return;
         const text = call.text;
         const lateSteering = this.applyPendingSteering(turn, messages);
@@ -895,6 +986,7 @@ export class TurnWorker {
         this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "turn.failed", targetType: "turn", targetId: turn.id, meta: { errorClass: error.errorClass } });
       }
     } finally {
+      flushDelta();
       clearInterval(cancelWatch);
       clearInterval(leaseWatch);
     }

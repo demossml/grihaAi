@@ -417,6 +417,17 @@ CREATE TABLE IF NOT EXISTS app_approvals (
   decided_by TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_app_approvals_user ON app_approvals(tenant_id, user_id, status, created_at DESC);
+CREATE TABLE IF NOT EXISTS tool_effects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL,
+  turn_id TEXT NOT NULL,
+  tool_call_id TEXT NOT NULL,
+  tool_name TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(turn_id, tool_call_id)
+);
+CREATE INDEX IF NOT EXISTS idx_tool_effects_turn ON tool_effects(turn_id);
 CREATE TABLE IF NOT EXISTS background_jobs (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -484,6 +495,7 @@ function rowToJob(row: Record<string, unknown>): BackgroundJob {
     updatedAt: String(row.updated_at),
     ...(row.finished_at ? { finishedAt: String(row.finished_at) } : {}),
     ...(row.parent_job_id ? { parentJobId: String(row.parent_job_id) } : {}),
+    ...(row.lease_until ? { leaseUntil: String(row.lease_until) } : {}),
   };
 }
 
@@ -1429,6 +1441,28 @@ export class SecretaryStore {
     this.db.prepare(`DELETE FROM turn_pending_tools WHERE turn_id = ?`).run(turnId);
   }
 
+  // ---------- tool effects (R-14: idempotent side-effects on restart/lease reclaim) ----------
+  getToolEffect(turnId: string, toolCallId: string): { toolName: string; result: unknown } | null {
+    const row = this.db
+      .prepare(`SELECT tool_name, result_json FROM tool_effects WHERE turn_id = ? AND tool_call_id = ?`)
+      .get(turnId, toolCallId) as { tool_name?: string; result_json?: string } | undefined;
+    if (!row) return null;
+    return { toolName: String(row.tool_name ?? ""), result: parseJson(row.result_json, null) };
+  }
+
+  recordToolEffect(input: { tenantId: string; turnId: string; toolCallId: string; toolName: string; result: unknown }): void {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO tool_effects (tenant_id, turn_id, tool_call_id, tool_name, result_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(input.tenantId, input.turnId, input.toolCallId, input.toolName, JSON.stringify(input.result ?? null), this.nowIso);
+  }
+
+  countToolEffects(turnId: string): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS c FROM tool_effects WHERE turn_id = ?`).get(turnId) as { c?: number } | undefined;
+    return Number(row?.c ?? 0);
+  }
+
   finishTurn(turnId: string, status: TurnStatus, error?: string): void {
     const ts = this.nowIso;
     this.db
@@ -1446,7 +1480,13 @@ export class SecretaryStore {
     for (const row of stale) {
       const attempts = Number(row.attempts ?? 0);
       const next = new Date(this.now().getTime() + Math.min(60_000, 1000 * 2 ** attempts)).toISOString();
-      if (attempts >= maxAttempts) {
+      if (this.countToolEffects(String(row.id)) > 0) {
+        // A tool batch already produced side-effects: never replay it (no duplicate
+        // tasks/reminders, no second LLM payment). The user repeats the request.
+        this.finishTurn(String(row.id), "interrupted", "interrupted_after_tool_effects");
+        this.appendEvent(String(row.id), "turn.failed", { error: "interrupted_after_tool_effects" });
+        this.appendEvent(String(row.id), "done", { status: "interrupted" });
+      } else if (attempts >= maxAttempts) {
         this.finishTurn(String(row.id), "failed", "lease_expired_max_attempts");
       } else {
         this.db
@@ -1500,23 +1540,24 @@ export class SecretaryStore {
   }
 
   appendEvent(turnId: string, type: TurnEventType, payload: Record<string, unknown>): TurnEvent {
-    const tx = this.db.transaction(() => {
-      const row = this.db.prepare(`SELECT COALESCE(MAX(seq), 0) AS seq FROM turn_events WHERE turn_id = ?`).get(turnId) as { seq: number };
-      const seq = Number(row.seq) + 1;
-      const ts = this.nowIso;
-      const info = this.db
-        .prepare(`INSERT INTO turn_events (turn_id, seq, type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)`)
-        .run(turnId, seq, type, JSON.stringify(payload), ts);
-      return {
-        id: Number(info.lastInsertRowid),
-        turnId,
-        seq,
-        type,
-        payload,
-        createdAt: ts,
-      };
-    });
-    return tx();
+    const ts = this.nowIso;
+    // Single statement: seq is computed inside the INSERT and returned (R-15),
+    // instead of a MAX(seq) SELECT + transaction per chunk.
+    const row = this.db
+      .prepare(
+        `INSERT INTO turn_events (turn_id, seq, type, payload_json, created_at)
+         VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM turn_events WHERE turn_id = ?), ?, ?, ?)
+         RETURNING id, seq`,
+      )
+      .get(turnId, turnId, type, JSON.stringify(payload), ts) as { id?: number; seq?: number } | undefined;
+    return {
+      id: Number(row?.id ?? 0),
+      turnId,
+      seq: Number(row?.seq ?? 0),
+      type,
+      payload,
+      createdAt: ts,
+    };
   }
 
   listEvents(turnId: string, afterSeq = 0): TurnEvent[] {
@@ -2032,67 +2073,85 @@ export class SecretaryStore {
     this.db.prepare(`DELETE FROM memory_embeddings WHERE memory_id = ?`).run(memoryId);
   }
 
-  searchMemoryByVector(input: {
-    tenantId: string;
-    userId: string;
-    queryVector: number[];
-    model: string;
-    limit?: number;
-    minScore?: number;
-    kind?: MemoryKind;
-  }): Array<{ item: MemoryItem; score: number }> {
-    if (input.queryVector.length === 0) return [];
-    const query = new Float32Array(input.queryVector);
+  private normalizeQueryVector(queryVector: number[]): Float32Array | null {
+    if (queryVector.length === 0) return null;
+    const query = new Float32Array(queryVector);
     let norm = 0;
     for (let i = 0; i < query.length; i++) norm += query[i]! * query[i]!;
     norm = Math.sqrt(norm);
-    if (norm === 0) return [];
+    if (norm === 0) return null;
     for (let i = 0; i < query.length; i++) query[i] = query[i]! / norm;
-    const limit = Math.min(50, Math.max(1, Math.floor(input.limit ?? 10)));
-    const minScore = input.minScore ?? 0.15;
+    return query;
+  }
+
+  /**
+   * Query the sqlite-vec index. Returns null when the index cannot be used
+   * (disabled, dim mismatch, or error) so callers know to run the fallback.
+   * An empty Map means the index answered but found nothing — callers must NOT
+   * scan all vector blobs in that case (R-16).
+   */
+  private searchVecIndex(
+    query: Float32Array,
+    input: { tenantId: string; userId: string; model: string },
+    limit: number,
+    minScore: number,
+  ): Map<string, number> | null {
+    if (!this.vecEnabled || query.length !== this.embeddingDim) return null;
     const scored = new Map<string, number>();
-
-    if (this.vecEnabled && query.length === this.embeddingDim) {
-      try {
-        const rows = this.db
-          .prepare(
-            `SELECT memory_id, distance FROM memory_vec
-             WHERE embedding MATCH ? AND tenant_id = ? AND user_id = ? AND model = ?
-             ORDER BY distance LIMIT ?`,
-          )
-          .all(query, input.tenantId, input.userId, input.model, limit * 3) as Array<{ memory_id?: unknown; distance?: unknown }>;
-        for (const row of rows) {
-          const id = String(row.memory_id ?? "");
-          const distance = Number(row.distance ?? 0);
-          if (!id || !Number.isFinite(distance)) continue;
-          const score = 1 - (distance * distance) / 2;
-          if (score >= minScore) scored.set(id, score);
-        }
-      } catch {
-        this.vecEnabled = false;
-      }
-    }
-
-    if (scored.size === 0) {
+    try {
       const rows = this.db
-        .prepare(`SELECT memory_id, vector_blob FROM memory_embeddings WHERE tenant_id = ? AND user_id = ? AND model = ?`)
-        .all(input.tenantId, input.userId, input.model) as Array<{ memory_id?: unknown; vector_blob?: unknown }>;
+        .prepare(
+          `SELECT memory_id, distance FROM memory_vec
+           WHERE embedding MATCH ? AND tenant_id = ? AND user_id = ? AND model = ?
+           ORDER BY distance LIMIT ?`,
+        )
+        .all(query, input.tenantId, input.userId, input.model, limit * 3) as Array<{ memory_id?: unknown; distance?: unknown }>;
       for (const row of rows) {
         const id = String(row.memory_id ?? "");
-        if (!id || !Buffer.isBuffer(row.vector_blob)) continue;
-        const stored = new Float32Array(
-          row.vector_blob.buffer.slice(
-            row.vector_blob.byteOffset,
-            row.vector_blob.byteOffset + row.vector_blob.byteLength,
-          ),
-        );
-        if (stored.length !== query.length) continue;
-        let dot = 0;
-        for (let i = 0; i < query.length; i++) dot += query[i]! * stored[i]!;
-        if (dot >= minScore) scored.set(id, dot);
+        const distance = Number(row.distance ?? 0);
+        if (!id || !Number.isFinite(distance)) continue;
+        const score = 1 - (distance * distance) / 2;
+        if (score >= minScore) scored.set(id, score);
       }
+      return scored;
+    } catch {
+      this.vecEnabled = false;
+      return null;
     }
+  }
 
+  private fallbackVectorRows(input: { tenantId: string; userId: string; model: string }): Array<{ memory_id?: unknown; vector_blob?: unknown }> {
+    // Bounded: newest embeddings first, never a full-table blob scan (R-16).
+    const rawLimit = Number(process.env.GRIHA_VECTOR_FALLBACK_LIMIT ?? "");
+    const maxRows = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(5000, Math.floor(rawLimit)) : 500;
+    return this.db
+      .prepare(
+        `SELECT e.memory_id, e.vector_blob FROM memory_embeddings e
+         LEFT JOIN memory_items m ON m.id = e.memory_id
+         WHERE e.tenant_id = ? AND e.user_id = ? AND e.model = ?
+         ORDER BY COALESCE(m.updated_at, e.updated_at) DESC LIMIT ?`,
+      )
+      .all(input.tenantId, input.userId, input.model, maxRows) as Array<{ memory_id?: unknown; vector_blob?: unknown }>;
+  }
+
+  private scoreFallbackRows(query: Float32Array, rows: Array<{ memory_id?: unknown; vector_blob?: unknown }>, scored: Map<string, number>, minScore: number): void {
+    for (const row of rows) {
+      const id = String(row.memory_id ?? "");
+      if (!id || !Buffer.isBuffer(row.vector_blob)) continue;
+      const stored = new Float32Array(
+        row.vector_blob.buffer.slice(
+          row.vector_blob.byteOffset,
+          row.vector_blob.byteOffset + row.vector_blob.byteLength,
+        ),
+      );
+      if (stored.length !== query.length) continue;
+      let dot = 0;
+      for (let i = 0; i < query.length; i++) dot += query[i]! * stored[i]!;
+      if (dot >= minScore) scored.set(id, dot);
+    }
+  }
+
+  private vectorResults(scored: Map<string, number>, input: { tenantId: string; userId: string; kind?: MemoryKind }, limit: number): Array<{ item: MemoryItem; score: number }> {
     const results: Array<{ item: MemoryItem; score: number }> = [];
     for (const [id, score] of scored) {
       const item = this.getMemory(id);
@@ -2104,6 +2163,77 @@ export class SecretaryStore {
     }
     results.sort((a, b) => b.score - a.score || b.item.importance - a.item.importance);
     return results.slice(0, limit);
+  }
+
+  searchMemoryByVector(input: {
+    tenantId: string;
+    userId: string;
+    queryVector: number[];
+    model: string;
+    limit?: number;
+    minScore?: number;
+    kind?: MemoryKind;
+  }): Array<{ item: MemoryItem; score: number }> {
+    const query = this.normalizeQueryVector(input.queryVector);
+    if (!query) return [];
+    const limit = Math.min(50, Math.max(1, Math.floor(input.limit ?? 10)));
+    const minScore = input.minScore ?? 0.15;
+    const indexHits = this.searchVecIndex(query, input, limit, minScore);
+    let scored: Map<string, number>;
+    if (indexHits) {
+      // Index is authoritative for this model/dim: an empty result means "no match".
+      scored = indexHits;
+    } else {
+      scored = new Map<string, number>();
+      this.scoreFallbackRows(query, this.fallbackVectorRows(input), scored, minScore);
+    }
+    return this.vectorResults(scored, input, limit);
+  }
+
+  /**
+   * Async variant used by request/tool paths: the cosine fallback (when sqlite-vec
+   * is unavailable) yields to the event loop every 64 vectors (R-16).
+   */
+  async searchMemoryByVectorAsync(input: {
+    tenantId: string;
+    userId: string;
+    queryVector: number[];
+    model: string;
+    limit?: number;
+    minScore?: number;
+    kind?: MemoryKind;
+  }): Promise<Array<{ item: MemoryItem; score: number }>> {
+    const query = this.normalizeQueryVector(input.queryVector);
+    if (!query) return [];
+    const limit = Math.min(50, Math.max(1, Math.floor(input.limit ?? 10)));
+    const minScore = input.minScore ?? 0.15;
+    const indexHits = this.searchVecIndex(query, input, limit, minScore);
+    if (indexHits) return this.vectorResults(indexHits, input, limit);
+    const scored = new Map<string, number>();
+    const rows = this.fallbackVectorRows(input);
+    const batch = 64;
+    for (let i = 0; i < rows.length; i += batch) {
+      this.scoreFallbackRows(query, rows.slice(i, i + batch), scored, minScore);
+      if (i + batch < rows.length) await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    return this.vectorResults(scored, input, limit);
+  }
+
+  /** Diagnostic for /ready and logs: is the sqlite-vec index in sync with stored embeddings? */
+  vectorIndexStatus(): { vecEnabled: boolean; dim: number; driftCount: number } {
+    if (!this.vecEnabled) return { vecEnabled: false, dim: this.embeddingDim, driftCount: 0 };
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM memory_embeddings e
+           LEFT JOIN memory_vec v ON v.memory_id = e.memory_id
+           WHERE e.dim = ? AND v.memory_id IS NULL`,
+        )
+        .get(this.embeddingDim) as { c?: number } | undefined;
+      return { vecEnabled: true, dim: this.embeddingDim, driftCount: Number(row?.c ?? 0) };
+    } catch {
+      return { vecEnabled: false, dim: this.embeddingDim, driftCount: 0 };
+    }
   }
 
   listMemoryWithoutEmbedding(tenantId: string, userId: string, model: string, limit = 20): MemoryItem[] {
@@ -2476,7 +2606,7 @@ export class SecretaryStore {
     return rows.map(rowToApproval);
   }
 
-  expireApprovals(): number {
+  expireApprovals(options: { onExpired?: (approval: { approvalId: string; turnId?: string }) => void } = {}): number {
     const ts = this.nowIso;
     const rows = this.db
       .prepare(`SELECT id, turn_id FROM app_approvals WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?`)
@@ -2486,7 +2616,11 @@ export class SecretaryStore {
       const update = this.db.prepare(`UPDATE app_approvals SET status = 'expired', decided_at = ?, reason = COALESCE(reason, 'expired') WHERE id = ?`);
       for (const row of rows) {
         update.run(ts, row.id);
-        if (row.turn_id) this.resumeTurnAfterApproval(row.turn_id);
+        if (!row.turn_id) continue;
+        // R-10: the worker finishes expired turns itself; other callers keep the
+        // legacy resume behaviour.
+        if (options.onExpired) options.onExpired({ approvalId: String(row.id), turnId: String(row.turn_id) });
+        else this.resumeTurnAfterApproval(row.turn_id);
       }
     });
     tx();
@@ -2555,6 +2689,13 @@ export class SecretaryStore {
       .run(workerId, leaseUntil, ts, row.id);
     if (info.changes === 0) return null;
     return this.getJob(String(row.id));
+  }
+
+  heartbeatJob(jobId: string, workerId: string, leaseMs = 60_000): void {
+    const leaseUntil = new Date(this.now().getTime() + leaseMs).toISOString();
+    this.db
+      .prepare(`UPDATE background_jobs SET lease_until = ?, updated_at = ? WHERE id = ? AND worker_id = ? AND status = 'running'`)
+      .run(leaseUntil, this.nowIso, jobId, workerId);
   }
 
   finishJob(id: string, status: "completed" | "failed" | "cancelled", output: { result?: unknown; error?: string } = {}): BackgroundJob | null {

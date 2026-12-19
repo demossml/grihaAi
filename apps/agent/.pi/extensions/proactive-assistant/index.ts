@@ -1,8 +1,7 @@
 import path from "node:path";
-import { homedir } from "node:os";
+import { resolveConfigPath, getConfigDir } from "@griha/config";
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getConfigDir } from "@griha/config";
 import {
   AnomalyAckSchema,
   BriefingGenerateSchema,
@@ -38,7 +37,7 @@ const ANOMALIES_DB = path.join(getConfigDir(), "anomalies.sqlite");
 const BRIEFING_DB = path.join(getConfigDir(), "briefings.sqlite");
 const COMMITMENTS_DB = path.join(getConfigDir(), "commitments.sqlite");
 const APPROVALS_DB = path.join(getConfigDir(), "approvals.sqlite");
-const MEMORY_DB = path.join(homedir(), ".grish-ai", "memory.sqlite");
+const MEMORY_DB = resolveConfigPath("memory.sqlite");
 
 let calendar: CalendarService | null = null;
 let anomalies: AnomalyService | null = null;

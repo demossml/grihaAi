@@ -525,9 +525,22 @@ async function kickDevWorker(): Promise<void> {
 
 function subscribeTurn(turnId: string): void {
   if (state.eventSource) state.eventSource.close();
-  const es = new EventSource(`${API_BASE}/chat/turns/${encodeURIComponent(turnId)}/stream?afterSeq=0`);
+  // R-11: no ?afterSeq=0 — the browser sends Last-Event-ID on automatic reconnect,
+  // and the server resumes strictly after the last delivered event.
+  const es = new EventSource(`${API_BASE}/chat/turns/${encodeURIComponent(turnId)}/stream`);
   state.eventSource = es;
+  let lastSeq = 0;
+  const isDuplicate = (ev: MessageEvent): boolean => {
+    const seq = Number(ev.lastEventId || 0);
+    if (Number.isFinite(seq) && seq > 0) {
+      if (seq <= lastSeq) return true;
+      lastSeq = seq;
+      return false;
+    }
+    return false;
+  };
   es.addEventListener("message.delta", (ev) => {
+    if (isDuplicate(ev as MessageEvent)) return;
     const payload = JSON.parse((ev as MessageEvent).data) as { text?: string };
     if (fillerActive) {
       stopSpeech();
@@ -542,6 +555,7 @@ function subscribeTurn(turnId: string): void {
     updateStreamingDOM();
   });
   es.addEventListener("message.completed", (ev) => {
+    if (isDuplicate(ev as MessageEvent)) return;
     const payload = JSON.parse((ev as MessageEvent).data) as { content?: string };
     if (fillerActive) {
       stopSpeech();

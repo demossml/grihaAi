@@ -16,6 +16,19 @@ const MessageSchema = z.object({
 });
 const SteerSchema = z.object({ text: z.string().trim().min(1).max(8_000) });
 
+/**
+ * R-11: reconnect position. The browser's Last-Event-ID header takes priority over
+ * `?afterSeq=0` (which the PWA used to send on every subscribe and which replayed
+ * the whole stream). An explicit positive `afterSeq` still wins via max().
+ */
+export function resolveInitialEventSeq(queryAfterSeq: string | undefined, lastEventId: string | undefined): number {
+  const querySeq = Number(queryAfterSeq ?? "0");
+  const headerSeq = Number(lastEventId ?? "0");
+  const validQuery = Number.isFinite(querySeq) && querySeq > 0 ? Math.floor(querySeq) : 0;
+  const validHeader = Number.isFinite(headerSeq) && headerSeq > 0 ? Math.floor(headerSeq) : 0;
+  return Math.max(validQuery, validHeader);
+}
+
 export function createChatRoutes(store: SecretaryStore): Hono {
   const app = new Hono();
   const activeStreams = new Map<string, number>();
@@ -324,9 +337,7 @@ export function createChatRoutes(store: SecretaryStore): Hono {
         if (left <= 0) activeStreams.delete(user.id);
         else activeStreams.set(user.id, left);
       };
-      const afterHeader = c.req.header("Last-Event-ID");
-      const fromQuery = c.req.query("afterSeq");
-      const initialSeq = Math.max(0, Number(fromQuery ?? afterHeader ?? "0") || 0);
+      const initialSeq = resolveInitialEventSeq(c.req.query("afterSeq"), c.req.header("Last-Event-ID"));
       const encoder = new TextEncoder();
       const budget = createStreamBudget();
       let closed = false;
@@ -359,7 +370,7 @@ export function createChatRoutes(store: SecretaryStore): Hono {
               if (exhausted) break;
               if (sawDone) break;
               const current = store.getTurn(turn.id);
-              if (current && (current.status === "completed" || current.status === "failed" || current.status === "cancelled")) {
+              if (current && (current.status === "completed" || current.status === "failed" || current.status === "cancelled" || current.status === "interrupted")) {
                 if (events.length === 0) break;
               }
               if (Date.now() - lastPing > 20_000) {
@@ -472,12 +483,12 @@ export function createChatRoutes(store: SecretaryStore): Hono {
       const user = appUser(c);
       const conv = store.getConversation(c.req.param("id"));
       if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
-      const fromQuery = c.req.query("afterSeq");
+      const initialSeq = resolveInitialEventSeq(c.req.query("afterSeq"), c.req.header("Last-Event-ID"));
       const encoder = new TextEncoder();
       let closed = false;
       const stream = new ReadableStream<Uint8Array>({
         start: async (controller) => {
-          let seq = Math.max(0, Number(fromQuery ?? "0") || 0);
+          let seq = initialSeq;
           let lastPing = Date.now();
           controller.enqueue(encoder.encode("retry: 2000\n\n"));
           try {

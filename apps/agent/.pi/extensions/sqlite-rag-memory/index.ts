@@ -1,4 +1,4 @@
-import { homedir } from "node:os";
+import { resolveConfigPath, loadConfig } from "@griha/config";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -15,9 +15,8 @@ import {
 } from "../../../src/types/index.js";
 import { createEmbeddingService } from "../../../src/utils/memory/embeddings.js";
 import { detectSecret, secretReason } from "../../../src/utils/security/secret-filter.js";
-import { loadConfig } from "@griha/config";
 
-const DB_PATH = path.join(homedir(), ".grish-ai", "memory.sqlite");
+const DB_PATH = resolveConfigPath("memory.sqlite");
 
 let svc: SqliteRagMemoryService | null = null;
 
