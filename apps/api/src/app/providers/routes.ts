@@ -4,11 +4,11 @@ import type { User } from "@griha/secretary-core";
 import { AppError, appErrorResponse } from "../errors.js";
 import { appUser } from "../auth/middleware.js";
 import type { ProviderService } from "./service.js";
-import { PROVIDER_DESCRIPTORS, BUNDLED_MODEL_CATALOGS, bundledModelCatalog } from "@griha/providers";
+import { PROVIDER_DESCRIPTORS, bundledModelCatalog } from "@griha/providers";
 
 const ModelsSchema = z.record(z.string(), z.string().min(1));
 const ProviderCreateSchema = z.object({
-  kind: z.enum(["deepseek", "openai", "openai_compatible", "anthropic", "gemini", "ollama", "mock"]),
+  kind: z.enum(["deepseek", "openai", "openai_compatible", "ollama", "mock"]),
   label: z.string().max(80).optional(),
   baseUrl: z.string().url().optional(),
   models: ModelsSchema.optional(),
@@ -43,11 +43,12 @@ export function createProviderRoutes(service: ProviderService): Hono {
 
   app.get("/catalog", (c) => {
     try {
+      const available = Object.values(PROVIDER_DESCRIPTORS).filter((descriptor) => descriptor.capabilities.implemented);
       return c.json({
         ok: true,
-        providers: Object.values(PROVIDER_DESCRIPTORS),
+        providers: available,
         catalogs: Object.fromEntries(
-          Object.keys(PROVIDER_DESCRIPTORS).map((kind) => [kind, bundledModelCatalog(kind as keyof typeof BUNDLED_MODEL_CATALOGS)]),
+          available.map((descriptor) => [descriptor.kind, bundledModelCatalog(descriptor.kind)]),
         ),
       });
     } catch (error) {

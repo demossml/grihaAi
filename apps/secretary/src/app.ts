@@ -9,7 +9,7 @@ const API_BASE = (() => {
   return "/api/app";
 })();
 
-type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "more" | "settings";
+type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "more" | "settings";
 
 interface AppUser {
   id: string;
@@ -35,6 +35,8 @@ interface MetaInfo {
     serverTts?: boolean;
     embeddings?: boolean;
     connectors?: boolean;
+    environments?: boolean;
+    mcp?: boolean;
   };
   devLogin: boolean;
   ownerConfigured: boolean;
@@ -48,6 +50,8 @@ interface ReminderItem { id: string; text: string; nextRunAt?: string; status: s
 interface MemoryItem { id: string; kind: string; text: string; status: string; importance: number; updatedAt: string; }
 interface WidgetSummary { id: string; title: string; description?: string; kind: string; status: string; version: number; updatedAt: string; }
 interface ConnectorSummary { provider: string; title: string; description: string; configured: boolean; connected: boolean; status: string; scopes: string[]; accountLabel?: string; supportsCalendar: boolean; supportsEmail: boolean; }
+interface EnvironmentSummary { id: string; name: string; baseUrl: string; modeCeiling: string; scopes: string[]; hasToken: boolean; createdAt: string; }
+interface McpToolSummary { name: string; description: string; }
 interface WidgetBlock {
   type: string;
   id?: string;
@@ -146,6 +150,8 @@ interface AppState {
   jobs: BackgroundJob[];
   connectors: ConnectorSummary[];
   connectorResult: { title: string; lines: string[] } | null;
+  environments: EnvironmentSummary[];
+  mcpTools: McpToolSummary[];
   // widgets
   widgets: WidgetSummary[];
   widgetDoc: WidgetDetail | null;
@@ -197,6 +203,8 @@ const state: AppState = {
   jobs: [],
   connectors: [],
   connectorResult: null,
+  environments: [],
+  mcpTools: [],
   widgets: [],
   widgetDoc: null,
   recording: false,
@@ -350,6 +358,7 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "approvals") await loadApprovals();
     else if (state.screen === "jobs") await loadJobs();
     else if (state.screen === "connectors") await loadConnectors();
+    else if (state.screen === "environments") await loadEnvironments();
     else if (state.screen === "settings") await loadUsage();
   } catch (error) {
     handleError(error);
@@ -1044,6 +1053,7 @@ function screenTitle(): string {
     approvals: "Подтверждения",
     jobs: "Фоновые задачи",
     connectors: "Коннекторы",
+    environments: "Окружения и MCP",
     more: "Ещё",
     settings: "Настройки",
   };
@@ -1534,6 +1544,7 @@ function moreHtml(): string {
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="widgets">Виджеты</button>
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="jobs">Фоновые задачи</button>
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="connectors">Коннекторы (календарь/почта)</button>
+      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="environments">Окружения и MCP</button>
       <button class="btn sec" style="width:100%" data-action="go-screen" data-screen="settings">Настройки</button>
     </div>
     <div class="card flat"><div class="muted">Гриша-Секретарь: чат, голос, задачи, память, BYOK. Тот же агент, что в Telegram.</div></div>
@@ -1576,6 +1587,47 @@ function connectorsHtml(): string {
     ${state.connectorResult ? `<div class="card"><div class="card-title">${esc(state.connectorResult.title)}</div>${state.connectorResult.lines.map((line) => `<div class="kv-line"><span>${esc(line)}</span></div>`).join("")}</div>` : ""}`;
 }
 
+async function loadEnvironments(): Promise<void> {
+  const [envRes, mcpRes] = await Promise.allSettled([
+    apiFetch<{ environments: EnvironmentSummary[] }>("/environments"),
+    apiFetch<{ tools: McpToolSummary[] }>("/mcp"),
+  ]);
+  if (envRes.status === "fulfilled") state.environments = envRes.value.environments;
+  if (mcpRes.status === "fulfilled") state.mcpTools = mcpRes.value.tools;
+}
+
+function environmentsHtml(): string {
+  const envs = state.environments.length
+    ? state.environments.map((env) => `<div class="card flat" style="margin-bottom:8px">
+        <div class="row between"><b>${esc(env.name)}</b><span class="chip ok">${esc(env.modeCeiling)}</span></div>
+        <div class="tiny">${esc(env.baseUrl)}</div>
+        <div class="kv-line"><span>Scopes</span><span>${esc(env.scopes.join(", "))}</span></div>
+        <div class="row-actions"><button class="btn small sec" data-action="environment-revoke" data-id="${esc(env.id)}">Отключить</button></div>
+      </div>`).join("")
+    : `<div class="empty"><div class="tiny">Linked environments не добавлены</div></div>`;
+  const tools = state.mcpTools.length
+    ? state.mcpTools.map((tool) => `<div class="kv-line"><span>${esc(tool.name)}</span><span class="tiny">${esc(tool.description)}</span></div>`).join("")
+    : `<div class="tiny">MCP-каталог недоступен</div>`;
+  return `<div class="card">
+      <div class="card-title">Linked environments</div>
+      <div class="tiny">Другие инсталляции Гриши: связь по scoped-token и mode ceiling, токен хранится на сервере.</div>
+      <div style="margin-top:10px">${envs}</div>
+    </div>
+    <div class="card">
+      <label class="field-label">Название окружения</label><input id="env-name" type="text" placeholder="office-vps" />
+      <label class="field-label" style="margin-top:8px">Base URL</label><input id="env-url" type="url" placeholder="https://griha.example.com" />
+      <label class="field-label" style="margin-top:8px">Scoped token</label><input id="env-token" type="password" placeholder="token" autocomplete="off" />
+      <label class="field-label" style="margin-top:8px">Mode ceiling</label>
+      <select id="env-mode"><option value="standard">standard</option><option value="read">read</option><option value="supervised">supervised</option><option value="full">full</option></select>
+      <div class="btn-row" style="margin-top:10px"><button class="btn small" data-action="environment-add">Добавить окружение</button></div>
+    </div>
+    <div class="card">
+      <div class="card-title">MCP-инструменты</div>
+      <div class="tiny">JSON-RPC endpoint: <code>/mcp</code> · доступ по scoped OAuth/API key</div>
+      <div style="margin-top:8px">${tools}</div>
+    </div>`;
+}
+
 async function loadUsage(): Promise<void> {
   const res = await apiFetch<{ usage: UsageSummary; dailyTokenBudget: number }>("/usage");
   state.usage = res.usage;
@@ -1609,7 +1661,7 @@ function settingsHtml(): string {
     <div class="card">
       <div class="card-title">Расход токенов (экономный диалог)</div>
       ${state.usage ? `<div class="kv-line"><span>Сегодня</span><span>${state.usage.today.totalTokens} ток. (${state.usage.today.calls} вызовов)</span></div>
-      <div class="kv-line"><span>За месяц</span><span>${state.usage.month.totalTokens} ток.</span></div>
+      <div class="kv-line"><span>За месяц</span><span>${state.usage.month.totalTokens} ток. · $${state.usage.month.costUsd.toFixed(4)}</span></div>
       <div class="kv-line"><span>Контекст/сводка/память/инструменты</span><span>${state.usage.breakdown.contextTokens}/${state.usage.breakdown.summaryTokens}/${state.usage.breakdown.memoryTokens}/${state.usage.breakdown.toolSchemaTokens}</span></div>` : `<div class="tiny">Нет данных расхода</div>`}
       <label class="field-label" style="margin-top:8px">Дневной лимит токенов (0 — без лимита)</label>
       <input id="daily-budget" type="number" min="0" step="1000" value="${esc(state.dailyTokenBudget || 0)}" />
@@ -1646,6 +1698,7 @@ function screenBodyHtml(): string {
     case "approvals": return approvalsHtml();
     case "jobs": return jobsHtml();
     case "connectors": return connectorsHtml();
+    case "environments": return environmentsHtml();
     case "settings": return settingsHtml();
     case "more": return moreHtml();
   }
@@ -1663,7 +1716,7 @@ function render(): void {
     return;
   }
   const nav = NAV.map((item) => {
-    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals" || state.screen === "jobs" || state.screen === "connectors"));
+    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals" || state.screen === "jobs" || state.screen === "connectors" || state.screen === "environments"));
     return `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
   }).join("");
   app.innerHTML = `<div class="mini-shell">
@@ -1753,6 +1806,28 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
           lines: res.messages.length ? res.messages.map((message) => `${message.subject} · ${message.from}`) : ["Писем нет"],
         };
         render();
+        return;
+      }
+      case "environment-add": {
+        const name = readValue("env-name");
+        const baseUrl = readValue("env-url");
+        const token = readValue("env-token");
+        const modeCeiling = readValue("env-mode") || "standard";
+        if (!name || !baseUrl || !token) {
+          toast("Заполните название, URL и token", "error");
+          return;
+        }
+        await apiFetch("/environments", { method: "POST", body: JSON.stringify({ name, baseUrl, token, modeCeiling }) });
+        await loadEnvironments();
+        render();
+        toast("Окружение добавлено");
+        return;
+      }
+      case "environment-revoke": {
+        await apiFetch(`/environments/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "DELETE" });
+        await loadEnvironments();
+        render();
+        toast("Окружение отключено");
         return;
       }
       case "go-screen": {

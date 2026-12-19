@@ -23,6 +23,9 @@ import { createApprovalRoutes } from "../routes/app/approvals.js";
 import { createJobRoutes } from "../routes/app/jobs.js";
 import { createRateLimiter } from "./rate-limit.js";
 import { ConnectorService } from "./connectors/service.js";
+import { PeerLinkStore } from "../peer-links.js";
+import { createEnvironmentRoutes } from "../routes/app/environments.js";
+import { MCP_TOOLS } from "../routes/mcp.js";
 import { createConnectorRoutes } from "../routes/app/connectors.js";
 import { NotificationDispatcher, type NotificationDispatcherOptions } from "./notifications/dispatcher.js";
 
@@ -35,6 +38,7 @@ export interface SecretaryRuntimeOptions {
   tts?: TtsProvider;
   embeddings?: EmbeddingProvider;
   connectors?: ConnectorService;
+  peerStore?: PeerLinkStore;
   widgetRepo?: WidgetRepository;
   notifications?: NotificationDispatcherOptions;
   now?: () => Date;
@@ -59,6 +63,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   const tts = options.tts ?? createTtsProviderFromEnv(process.env, options.fetchImpl);
   const embeddings = options.embeddings ?? createEmbeddingProviderFromEnv(process.env, options.fetchImpl);
   const connectors = options.connectors ?? new ConnectorService(store, config, { fetchImpl: options.fetchImpl, now });
+  const peerStore = options.peerStore ?? new PeerLinkStore();
   const notifications = new NotificationDispatcher(store, options.notifications ?? {}, now);
   const worker = new TurnWorker(store, providers, now, notifications, embeddings, connectors);
   const widgetRepo = options.widgetRepo ?? createWidgetRepository(undefined, now);
@@ -82,6 +87,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         serverTts: Boolean(tts),
         embeddings: Boolean(embeddings),
         connectors: true,
+        environments: true,
+        mcp: true,
       },
       devLogin: config.devMode,
       ownerConfigured: Boolean(config.ownerTelegramId),
@@ -164,6 +171,20 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   }));
   routes.route("/memory", createMemoryRoutes(store, { embeddings }));
   routes.route("/connectors", createConnectorRoutes(connectors));
+  routes.route("/environments", createEnvironmentRoutes(peerStore, store));
+  routes.get("/mcp", (c) => {
+    try {
+      appUser(c);
+      return c.json({
+        ok: true,
+        endpoint: "/mcp",
+        tools: MCP_TOOLS,
+        scopes: ["read", "mcp:call", "learning:approve"],
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
   routes.route("/", createTaskRoutes(store));
   routes.route("/widgets", createAppWidgetRoutes(store, widgetRepo));
   routes.route("/push", createPushRoutes(store));

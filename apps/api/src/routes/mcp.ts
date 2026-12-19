@@ -10,7 +10,7 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
-const TOOLS = [
+export const MCP_TOOLS = [
   {
     name: "griha_status",
     description: "Read environment status, pending update and backends.",
@@ -60,7 +60,7 @@ export function mcpRoutes(
     c.json({
       name: "griha",
       protocol: "mcp-jsonrpc-2.0",
-      tools: TOOLS.map((t) => t.name),
+      tools: MCP_TOOLS.map((t) => t.name),
     }),
   );
 
@@ -80,7 +80,7 @@ export function mcpRoutes(
       });
     }
     if (req.method === "tools/list") {
-      return c.json({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
+      return c.json({ jsonrpc: "2.0", id, result: { tools: MCP_TOOLS } });
     }
     if (req.method === "tools/call") {
       const params = req.params ?? {};

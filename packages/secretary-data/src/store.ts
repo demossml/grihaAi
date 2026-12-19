@@ -1092,6 +1092,11 @@ export class SecretaryStore {
     return rows.map(rowToProvider);
   }
 
+  listAllProviders(): ProviderConfig[] {
+    const rows = this.db.prepare(`SELECT * FROM provider_configs ORDER BY created_at ASC`).all() as Array<Record<string, unknown>>;
+    return rows.map(rowToProvider);
+  }
+
   getProvider(id: string): ProviderConfig | null {
     const row = this.db.prepare(`SELECT * FROM provider_configs WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
     return row ? rowToProvider(row) : null;
@@ -1743,6 +1748,11 @@ export class SecretaryStore {
     const rows = this.db
       .prepare(`SELECT * FROM connectors WHERE tenant_id = ? AND user_id = ? ORDER BY provider`)
       .all(tenantId, userId) as Array<Record<string, unknown>>;
+    return rows.map(rowToConnector);
+  }
+
+  listAllConnectors(): ConnectorRecord[] {
+    const rows = this.db.prepare(`SELECT * FROM connectors ORDER BY created_at ASC`).all() as Array<Record<string, unknown>>;
     return rows.map(rowToConnector);
   }
 

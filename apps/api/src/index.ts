@@ -10,6 +10,7 @@ import { eventsRoutes } from "./routes/events.js";
 import { mcpRoutes } from "./routes/mcp.js";
 import { panelRoutes } from "./routes/panel.js";
 import { peerRoutes } from "./routes/peers.js";
+import { PeerLinkStore } from "./peer-links.js";
 import { AuthStore } from "./auth-store.js";
 import { createDefaultControlProvider } from "./control.js";
 import type { CreateAppOptions } from "./types.js";
@@ -65,10 +66,11 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   app.route("/api/widgets", createWidgetRoutes(widgetRoutesOptions));
   app.route("/pult/api/mini", createMiniRoutes(miniRoutesOptions));
   app.route("/pult/api/widgets", createWidgetRoutes(widgetRoutesOptions));
+  const peerStore = options.peerStore ?? new PeerLinkStore();
   const secretaryRequested = options.secretary !== undefined && options.secretary !== null;
   const secretaryEnabled = secretaryRequested ? (options.secretary?.config?.enabled ?? true) : process.env.GRIHA_SECRETARY_PWA === "1";
   if (options.secretary !== null && secretaryEnabled) {
-    secretaryRuntime = createSecretaryRuntime({ ...(options.secretary ?? {}), widgetRepo });
+    secretaryRuntime = createSecretaryRuntime({ ...(options.secretary ?? {}), widgetRepo, peerStore });
     app.route("/api/app", secretaryRuntime.routes);
     app.route("/pult/api/app", secretaryRuntime.routes);
     app.route("/", appStaticRoutes());
@@ -79,7 +81,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   app.route("/api/peers", peerRoutes({
     apiKey,
     authStore,
-    store: options.peerStore,
+    store: peerStore,
     relay: options.peerRelay,
   }));
   app.route("/api", control(controlProvider, apiKey, authStore));

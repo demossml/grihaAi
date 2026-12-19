@@ -11,6 +11,7 @@ import {
   DEFAULT_DEEPSEEK_BASE_URL,
   providerUrlPolicyForKind,
   validateProviderBaseUrl,
+  PROVIDER_DESCRIPTORS,
 } from "@griha/providers";
 import type { SecretaryAppConfig } from "../config.js";
 import { AppError } from "../errors.js";
@@ -79,6 +80,9 @@ export class ProviderService {
 
   create(user: User, input: ProviderCreateInput): ProviderConfigPublic {
     const kind = input.kind;
+    if (!PROVIDER_DESCRIPTORS[kind]?.capabilities.implemented) {
+      throw new AppError(400, "provider_not_supported", { kind });
+    }
     const models: ProviderModels = {
       ...defaultModels(kind),
       ...(input.models ?? {}),
@@ -175,6 +179,32 @@ export class ProviderService {
       if (error instanceof ProviderError) return { ok: false, message: error.errorClass };
       return { ok: false, message: error instanceof Error ? error.message : "test_failed" };
     }
+  }
+
+  private readonly rpmHits = new Map<string, number[]>();
+
+  checkLimits(user: User, config: ProviderConfig): string | null {
+    if (config.limits?.rpm) {
+      const key = `${user.id}:${config.id}`;
+      const now = Date.now();
+      const recent = (this.rpmHits.get(key) ?? []).filter((ts) => ts > now - 60_000);
+      if (recent.length >= config.limits.rpm) {
+        this.rpmHits.set(key, recent);
+        return "provider_rpm_limit_exceeded";
+      }
+      recent.push(now);
+      this.rpmHits.set(key, recent);
+    }
+    if (config.limits?.dailyTokens || config.limits?.monthlyCostUsd) {
+      const usage = this.store.getUsageSummary(user.tenantId, user.id);
+      if (config.limits.dailyTokens && usage.today.totalTokens >= config.limits.dailyTokens) {
+        return "provider_daily_limit_exceeded";
+      }
+      if (config.limits.monthlyCostUsd !== undefined && usage.month.costUsd >= config.limits.monthlyCostUsd) {
+        return "provider_monthly_cost_limit_exceeded";
+      }
+    }
+    return null;
   }
 
   getRuntime(user: User): ProviderRuntimeConfig | null {

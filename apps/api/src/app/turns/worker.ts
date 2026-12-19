@@ -601,6 +601,13 @@ export class TurnWorker {
       this.store.finishTurn(turn.id, "completed");
       return;
     }
+    const providerLimit = this.providers.checkLimits(user, runtime.config);
+    if (providerLimit) {
+      this.store.appendEvent(turn.id, "turn.failed", { error: providerLimit });
+      this.store.appendEvent(turn.id, "done", { status: "failed", error: providerLimit });
+      this.store.finishTurn(turn.id, "failed", providerLimit);
+      return;
+    }
     const adapter = createProviderAdapter(runtime.config);
     const controller = new AbortController();
     const cancelWatch = setInterval(() => {
