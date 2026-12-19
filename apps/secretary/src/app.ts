@@ -1364,11 +1364,11 @@ function threadComposerHtml(): string {
     <form id="composer-form" class="composer-card" autocomplete="off" data-form="composer">
       ${state.pendingAttachments.length ? `<div class="attachment-chips">${state.pendingAttachments.map((a) => `<span class="attachment-chip">${esc(a.name)}<button type="button" data-action="remove-attachment" data-id="${esc(a.id)}" aria-label="Удалить вложение">×</button></span>`).join("")}</div>` : ""}
       <textarea id="composer-input" rows="1" placeholder="Сообщение..." data-input="composer" aria-label="Сообщение">${esc(state.composerText)}</textarea>
-      <input id="attachment-input" type="file" multiple hidden accept=".pdf,.txt,.md,.markdown,.csv,.json,.log,.png,.jpg,.jpeg,.webp,.docx,.xlsx,.xls,.pptx,image/*,text/*,application/pdf" />
+      <input id="attachment-input" class="attachment-input-hidden" type="file" multiple />
       ${voiceStatus}
       <div class="composer-toolbar">
         <div class="composer-left">
-          <button class="tool-btn" type="button" data-action="attach" aria-label="Вложение" title="Прикрепить файл">${icon("attach")}</button>
+          <label class="tool-btn" for="attachment-input" role="button" aria-label="Вложение" title="Прикрепить файл">${icon("attach")}</label>
           <button class="mode-chip ${state.dialogueMode}" type="button" data-action="cycle-dialogue-mode" title="Режим диалога" aria-label="Режим диалога">${state.dialogueMode === "chat" ? "Диалог" : state.dialogueMode === "agent" ? "Секретарь" : "Авто"}</button>
           <button class="mode-chip continuous ${state.continuousVoice ? "active" : ""}" type="button" data-action="toggle-continuous" title="Автоголос: слушать и отвечать без нажатия микрофона" aria-label="Автоголос">${state.continuousVoice ? "Автоголос ✓" : "Автоголос"}</button>
           <span class="composer-model">${esc(activeModelLabel())}</span>

@@ -570,4 +570,6 @@ input:focus, select:focus, textarea:focus, .search:focus { border-color: var(--r
 .recording-strip.listening { color: var(--muted-foreground); }
 .share-banner { display: flex; align-items: center; gap: 8px; padding: 8px; margin: 0 8px 6px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); font-size: 12px; overflow: hidden; }
 .share-banner code { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-input-hidden { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+label.tool-btn { cursor: pointer; }
 @media (max-width: 350px) { .mode-chip { padding: 3px 6px; font-size: 10px; } }
