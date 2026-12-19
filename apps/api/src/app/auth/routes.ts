@@ -78,6 +78,13 @@ export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConf
     try {
       const parsed = z.object({ code: z.string().trim().min(4).max(64), displayName: z.string().trim().min(1).max(80).optional() }).safeParse(await c.req.json().catch(() => ({})));
       if (!parsed.success) throw new AppError(400, "validation_error");
+      // R-45: per-tenant user quota (GRIHA_TENANT_MAX_USERS, default 100; 0 = unlimited).
+      const invite = store.peekInvite(parsed.data.code);
+      const maxUsersRaw = Number(process.env.GRIHA_TENANT_MAX_USERS ?? "");
+      const maxUsers = Number.isFinite(maxUsersRaw) && maxUsersRaw >= 0 ? Math.floor(maxUsersRaw) : 100;
+      if (invite?.valid && maxUsers > 0 && store.tenantUserCount(invite.tenantId) >= maxUsers) {
+        throw new AppError(429, "tenant_user_quota_exceeded", { limit: maxUsers });
+      }
       const user = store.redeemInvite(parsed.data.code, null, parsed.data.displayName ?? "User");
       if (!user) throw new AppError(400, "invite_invalid");
       const session = store.createSession(user.id);

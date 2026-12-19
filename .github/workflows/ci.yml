@@ -64,6 +64,12 @@ jobs:
       - name: Golden-dialogue eval (mock provider)
         run: npx tsx scripts/eval.ts
 
+      - name: Restore drill (backup → restore → verify)
+        run: npx tsx scripts/restore-drill.ts
+
+      - name: Load harness (p50/p95 report)
+        run: npx tsx scripts/load-test.ts --out /tmp/load-report.json
+
       - name: Production dependency audit
         run: npm audit --omit=dev --audit-level=high
 

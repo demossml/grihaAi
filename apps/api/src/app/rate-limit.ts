@@ -58,21 +58,56 @@ const RULES: RateRule[] = [
   { id: "default-app", methods: ["*"], pattern: /^.*$/, limit: 300, windowMs: MINUTE },
 ];
 
+/**
+ * R-44: pluggable rate-limit counter store. The default is in-process memory
+ * (single-node); a Redis implementation can be injected without touching routes
+ * (same interface: read/write timestamps per key).
+ */
+export interface RateLimitStore {
+  get(key: string): number[];
+  set(key: string, timestamps: number[]): void;
+  keys(): Iterable<string>;
+  delete(key: string): void;
+  get size(): number;
+}
+
+export class MemoryRateLimitStore implements RateLimitStore {
+  private readonly buckets = new Map<string, number[]>();
+  get(key: string): number[] {
+    return this.buckets.get(key) ?? [];
+  }
+  set(key: string, timestamps: number[]): void {
+    this.buckets.set(key, timestamps);
+  }
+  keys(): Iterable<string> {
+    return this.buckets.keys();
+  }
+  delete(key: string): void {
+    this.buckets.delete(key);
+  }
+  get size(): number {
+    return this.buckets.size;
+  }
+}
+
 export interface RateLimiterOptions {
   rules?: RateRule[];
   now?: () => number;
+  /** Default: MemoryRateLimitStore (single process). Injection point for a Redis store. */
+  store?: RateLimitStore;
 }
 
 export function createRateLimiter(options: RateLimiterOptions = {}): MiddlewareHandler {
   const rules = options.rules ?? RULES;
   const now = options.now ?? Date.now;
-  const buckets = new Map<string, number[]>();
+  const buckets: RateLimitStore = options.store ?? new MemoryRateLimitStore();
   let lastSweep = now();
 
   const sweep = (ts: number) => {
     if (ts - lastSweep < 60_000) return;
     lastSweep = ts;
-    for (const [key, entries] of buckets) {
+    for (const key of buckets.keys()) {
+      const entries = buckets.get(key);
       if (!entries.length || ts - entries[entries.length - 1]! > 10 * MINUTE) buckets.delete(key);
     }
   };
@@ -98,7 +133,7 @@ export function createRateLimiter(options: RateLimiterOptions = {}): MiddlewareH
     const env = (c as { env?: { incoming?: { socket?: { remoteAddress?: string } } } }).env;
     const ip = resolveClientIp({ get: (name: string) => c.req.header(name) }, env?.incoming?.socket?.remoteAddress);
     const key = `${rule.id}:${ip}`;
-    const recent = (buckets.get(key) ?? []).filter((at) => ts - at < rule.windowMs);
+    const recent = buckets.get(key).filter((at) => ts - at < rule.windowMs);
     if (recent.length >= rule.limit) {
       const retryAfter = Math.max(1, Math.ceil((rule.windowMs - (ts - recent[0]!)) / 1000));
       c.header("Retry-After", String(retryAfter));
@@ -108,7 +143,8 @@ export function createRateLimiter(options: RateLimiterOptions = {}): MiddlewareH
     buckets.set(key, recent);
     // Bound memory: drop the oldest buckets if a flood of unique IPs appears.
     if (buckets.size > 10_000) {
-      const oldest = [...buckets.entries()].sort((a, b) => (a[1][0] ?? 0) - (b[1][0] ?? 0)).slice(0, 1_000);
+      const entries = [...buckets.keys()].map((entryKey) => [entryKey, buckets.get(entryKey)] as const);
+      const oldest = entries.sort((a, b) => (a[1][0] ?? 0) - (b[1][0] ?? 0)).slice(0, 1_000);
       for (const [oldKey] of oldest) buckets.delete(oldKey);
     }
     await next();

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Hono } from "hono";
 import { openSecretaryStore } from "@griha/secretary-data";
-import { AUTH_RATE_RULES, createRateLimiter, resolveClientIp, trustedProxyHops } from "./app/rate-limit.js";
+import { AUTH_RATE_RULES, createRateLimiter, MemoryRateLimitStore, resolveClientIp, trustedProxyHops, type RateLimitStore } from "./app/rate-limit.js";
 import { createSecretaryRuntime } from "./app/index.js";
 import { createApp } from "./index.js";
 import { AuthStore } from "./auth-store.js";
@@ -118,5 +118,32 @@ describe("auth hardening: pairing code entropy, timing-safe keys, dev-guard, pat
       delete process.env.GRISH_AI_HOME;
       fs.rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe("rate-limit store seam (R-44)", () => {
+  it("accepts an injected RateLimitStore (e.g. a future Redis adapter) without changing routes", async () => {
+    const memory = new MemoryRateLimitStore();
+    let setCalls = 0;
+    const custom: RateLimitStore = {
+      get: (key) => memory.get(key),
+      set: (key, timestamps) => {
+        setCalls++;
+        memory.set(key, timestamps);
+      },
+      keys: () => memory.keys(),
+      delete: (key) => memory.delete(key),
+      get size() {
+        return memory.size;
+      },
+    };
+    const app = new Hono();
+    app.use("*", createRateLimiter({ store: custom, rules: [{ id: "seam", methods: ["GET"], pattern: /^\/seam$/, limit: 2, windowMs: 60_000 }] }));
+    app.get("/seam", (c) => c.json({ ok: true }));
+    assert.equal((await app.request("/seam")).status, 200);
+    assert.equal((await app.request("/seam")).status, 200);
+    assert.equal((await app.request("/seam")).status, 429);
+    assert.ok(setCalls >= 2, "the injected store must receive counter updates");
+    assert.ok([...memory.keys()].some((key) => key.startsWith("seam:")));
   });
 });

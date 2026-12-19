@@ -1084,6 +1084,21 @@ export class SecretaryStore {
     return row ? rowToUser(row) : null;
   }
 
+  tenantUserCount(tenantId: string): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS c FROM users WHERE tenant_id = ?`).get(tenantId) as { c?: number } | undefined;
+    return Number(row?.c ?? 0);
+  }
+
+  /** R-45: inspect an invite without consuming it (quota checks before redeem). */
+  peekInvite(code: string): { id: string; tenantId: string; role: string; valid: boolean } | null {
+    const row = this.db
+      .prepare(`SELECT id, tenant_id, role, used_at, expires_at FROM invites WHERE code_hash = ?`)
+      .get(hash(code.trim().toUpperCase())) as { id?: string; tenant_id?: string; role?: string; used_at?: string | null; expires_at?: string } | undefined;
+    if (!row) return null;
+    const valid = !row.used_at && (!row.expires_at || String(row.expires_at) > this.nowIso);
+    return { id: String(row.id), tenantId: String(row.tenant_id), role: String(row.role), valid };
+  }
+
   listUsers(tenantId?: string): User[] {
     const rows = (tenantId
       ? this.db.prepare(`SELECT * FROM users WHERE tenant_id = ? ORDER BY created_at`).all(tenantId)

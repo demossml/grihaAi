@@ -18,7 +18,11 @@
     "smoke:deepseek": "node scripts/deepseek-smoke.mjs",
     "render": "npm run build -w @griha/render-cli && node apps/render-cli/dist/bin.js",
     "obs": "npm run build -w @griha/obs-cli && node apps/obs-cli/dist/bin.js",
-    "eval": "tsx scripts/eval.ts"
+    "eval": "tsx scripts/eval.ts",
+    "load-test": "tsx scripts/load-test.ts",
+    "restore-drill": "tsx scripts/restore-drill.ts",
+    "pg-export": "tsx scripts/pg-migration.ts export",
+    "pg-verify": "tsx scripts/pg-migration.ts verify"
   },
   "overrides": {
     "exceljs": {
