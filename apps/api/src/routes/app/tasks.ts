@@ -10,6 +10,7 @@ const TaskCreate = z.object({
   priority: z.enum(["low", "normal", "high"]).optional(),
   dueAt: z.string().datetime().optional(),
   timezone: z.string().max(80).optional(),
+  conversationId: z.string().min(1).optional(),
 });
 const TaskPatch = z.object({
   title: z.string().trim().min(1).max(300).optional(),
@@ -54,6 +55,11 @@ export function createTaskRoutes(store: SecretaryStore): Hono {
       const user = appUser(c);
       const parsed = TaskCreate.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
+      if (parsed.data.conversationId) {
+        const conv = store.getConversation(parsed.data.conversationId);
+        if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+        if (store.getConversationRole(conv.id, user.id) === "viewer") throw new AppError(403, "conversation_read_only");
+      }
       const task = store.createTask({
         tenantId: user.tenantId,
         userId: user.id,
@@ -63,6 +69,7 @@ export function createTaskRoutes(store: SecretaryStore): Hono {
         ...(parsed.data.dueAt ? { dueAt: parsed.data.dueAt } : {}),
         ...(parsed.data.timezone ? { timezone: parsed.data.timezone } : { timezone: user.timezone ?? "Europe/Moscow" }),
         source: "pwa",
+        ...(parsed.data.conversationId ? { conversationId: parsed.data.conversationId } : {}),
       });
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "task.create", targetType: "task", targetId: task.id });
       return c.json({ ok: true, task });

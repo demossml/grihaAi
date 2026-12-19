@@ -97,6 +97,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
       devLogin: config.devMode,
       ownerConfigured: Boolean(config.ownerTelegramId),
       appBaseUrl: config.appBaseUrl,
+    botUsername: process.env.GRIHA_BOT_USERNAME?.trim() ?? "",
     }),
   );
   routes.route("/auth", createAuthRoutes(store, config));

@@ -41,6 +41,7 @@ interface MetaInfo {
   devLogin: boolean;
   ownerConfigured: boolean;
   appBaseUrl: string;
+  botUsername?: string;
 }
 interface Conversation { id: string; title?: string; channel: string; visibility?: "private" | "shared"; updatedAt: string; }
 interface MemberSummary { id: string; displayName?: string; telegramId?: string; role: string; }
@@ -162,6 +163,7 @@ interface AppState {
   notifications: AppNotification[];
   members: MemberSummary[];
   shareInviteUrl: string | null;
+  shareTelegramUrl: string | null;
   inviteCode: string;
   jobs: BackgroundJob[];
   connectors: ConnectorSummary[];
@@ -224,6 +226,7 @@ const state: AppState = {
   notifications: [],
   members: [],
   shareInviteUrl: null,
+  shareTelegramUrl: null,
   inviteCode: new URLSearchParams(location.search).get("invite") ?? "",
   jobs: [],
   connectors: [],
@@ -1347,7 +1350,7 @@ function threadComposerHtml(): string {
         ? `<div class="recording-strip listening"><span class="spinner-dot"></span>${state.sending ? "Думаю…" : "Слушаю…"}</div>`
         : "";
   return `<div class="composer-dock" id="composer-dock">
-    ${state.shareInviteUrl ? `<div class="share-banner"><span>Приглашение:</span><code>${esc(state.shareInviteUrl)}</code><button type="button" class="btn small" data-action="copy-share">Копировать</button><button type="button" class="icon-btn" data-action="dismiss-share" aria-label="Закрыть">×</button></div>` : ""}
+    ${state.shareInviteUrl ? `<div class="share-banner"><span>Приглашение:</span><code>${esc(state.shareInviteUrl)}</code>${state.shareTelegramUrl ? `<a class="btn small sec" href="${esc(state.shareTelegramUrl)}" target="_blank" rel="noopener">Telegram</a>` : ""}<button type="button" class="btn small" data-action="copy-share">Копировать</button><button type="button" class="icon-btn" data-action="dismiss-share" aria-label="Закрыть">×</button></div>` : ""}
     <form id="composer-form" class="composer-card" autocomplete="off" data-form="composer">
       ${state.pendingAttachments.length ? `<div class="attachment-chips">${state.pendingAttachments.map((a) => `<span class="attachment-chip">${esc(a.name)}<button type="button" data-action="remove-attachment" data-id="${esc(a.id)}" aria-label="Удалить вложение">×</button></span>`).join("")}</div>` : ""}
       <textarea id="composer-input" rows="1" placeholder="Сообщение..." data-input="composer" aria-label="Сообщение">${esc(state.composerText)}</textarea>
@@ -2326,6 +2329,7 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         if (!state.conversationId) return;
         const res = await apiFetch<{ invite: { code: string } }>("/invites", { method: "POST", body: JSON.stringify({ conversationId: state.conversationId, role: "member", conversationRole: "editor", ttlHours: 24 }) });
         state.shareInviteUrl = `${location.origin}/app/?invite=${res.invite.code}`;
+        state.shareTelegramUrl = state.meta?.botUsername ? `https://t.me/${state.meta.botUsername}?start=inv_${res.invite.code}` : null;
         try { await navigator.clipboard.writeText(state.shareInviteUrl); toast("Ссылка-приглашение скопирована"); } catch { toast("Ссылка готова"); }
         render();
         return;
@@ -2337,6 +2341,7 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       }
       case "dismiss-share": {
         state.shareInviteUrl = null;
+        state.shareTelegramUrl = null;
         render();
         return;
       }

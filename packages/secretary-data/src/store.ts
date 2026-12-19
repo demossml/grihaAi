@@ -1405,19 +1405,31 @@ export class SecretaryStore {
   }
 
   listTasks(tenantId: string, userId: string, status?: string): TaskRecord[] {
-    const rows = (status
-      ? this.db
-          .prepare(`SELECT * FROM tasks WHERE tenant_id = ? AND user_id = ? AND status = ? ORDER BY created_at DESC`)
-          .all(tenantId, userId, status)
-      : this.db
-          .prepare(`SELECT * FROM tasks WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC`)
-          .all(tenantId, userId)) as Array<Record<string, unknown>>;
+    const params: unknown[] = [userId, tenantId, userId];
+    let sql = `SELECT DISTINCT t.* FROM tasks t
+      LEFT JOIN conversation_members m ON m.conversation_id = t.conversation_id AND m.user_id = ?
+      LEFT JOIN conversations c ON c.id = t.conversation_id
+      WHERE t.tenant_id = ? AND (t.user_id = ? OR (t.conversation_id IS NOT NULL AND c.visibility = 'shared' AND m.user_id IS NOT NULL))`;
+    if (status) {
+      sql += ` AND t.status = ?`;
+      params.push(status);
+    }
+    sql += ` ORDER BY t.created_at DESC`;
+    const rows = this.db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
     return rows.map(rowToTask);
+  }
+
+  canEditTask(task: TaskRecord, tenantId: string, userId: string): boolean {
+    if (task.tenantId !== tenantId) return false;
+    if (task.userId === userId) return true;
+    if (!task.conversationId) return false;
+    const role = this.getConversationRole(task.conversationId, userId);
+    return role === "owner" || role === "editor";
   }
 
   updateTask(id: string, tenantId: string, userId: string, patch: Partial<Pick<TaskRecord, "title" | "details" | "status" | "priority" | "dueAt">>): TaskRecord | null {
     const cur = this.getTask(id);
-    if (!cur || cur.tenantId !== tenantId || cur.userId !== userId) return null;
+    if (!cur || !this.canEditTask(cur, tenantId, userId)) return null;
     const ts = this.nowIso;
     const status = patch.status ?? cur.status;
     this.db
@@ -1436,7 +1448,9 @@ export class SecretaryStore {
   }
 
   deleteTask(id: string, tenantId: string, userId: string): boolean {
-    return this.db.prepare(`DELETE FROM tasks WHERE id = ? AND tenant_id = ? AND user_id = ?`).run(id, tenantId, userId).changes > 0;
+    const cur = this.getTask(id);
+    if (!cur || cur.tenantId !== tenantId || !this.canEditTask(cur, tenantId, userId)) return false;
+    return this.db.prepare(`DELETE FROM tasks WHERE id = ? AND tenant_id = ?`).run(id, tenantId).changes > 0;
   }
 
   // ---------- reminders ----------

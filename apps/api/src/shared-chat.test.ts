@@ -115,6 +115,32 @@ describe("shared workspace chats and permissions", () => {
     const hidden = await app.request(`/api/app/chat/${privateBody.conversation.id}/messages`, { headers: { Cookie: ownerCookie } });
     assert.equal(hidden.status, 404);
 
+    const sharedTaskRes = await app.request("/api/app/tasks", {
+      method: "POST",
+      headers: { Cookie: editorCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Общая задача", conversationId }),
+    });
+    assert.equal(sharedTaskRes.status, 200);
+    const sharedTaskBody: unknown = await sharedTaskRes.json();
+    assert.ok(sharedTaskBody && typeof sharedTaskBody === "object" && "task" in sharedTaskBody && sharedTaskBody.task && typeof sharedTaskBody.task === "object" && "id" in sharedTaskBody.task && typeof sharedTaskBody.task.id === "string");
+    const sharedTaskId = sharedTaskBody.task.id;
+    const ownerTasks = await app.request("/api/app/tasks", { headers: { Cookie: ownerCookie } });
+    const ownerTasksBody: unknown = await ownerTasks.json();
+    assert.ok(ownerTasksBody && typeof ownerTasksBody === "object" && "tasks" in ownerTasksBody && Array.isArray(ownerTasksBody.tasks));
+    assert.ok(ownerTasksBody.tasks.some((task: unknown) => task && typeof task === "object" && "id" in task && task.id === sharedTaskId));
+    const viewerPatch = await app.request(`/api/app/tasks/${sharedTaskId}`, {
+      method: "PATCH",
+      headers: { Cookie: viewerCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "done" }),
+    });
+    assert.equal(viewerPatch.status, 404);
+    const ownerPatch = await app.request(`/api/app/tasks/${sharedTaskId}`, {
+      method: "PATCH",
+      headers: { Cookie: ownerCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "done" }),
+    });
+    assert.equal(ownerPatch.status, 200);
+
     const members = await app.request("/api/app/members", { headers: { Cookie: ownerCookie } });
     assert.equal(members.status, 200);
     const membersBody: unknown = await members.json();

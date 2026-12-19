@@ -868,6 +868,25 @@ function getController(): TelegramBotController {
           return `Видимость чата ${ctx.chatId}: ${mode}.`;
         } : undefined,
         nativeCommandHandler: async (command, args, ctx) => {
+          if (command === "start" && args.trim().startsWith("inv_")) {
+            if (process.env.GRIHA_SECRETARY_PWA !== "1") return "PWA «Гриша-Секретарь» отключена.";
+            if (ctx.chatType !== "private") return "Команда /start работает только в личном чате с ботом.";
+            const code = args.trim().slice(4);
+            const store = openSecretaryStore();
+            try {
+              const telegramId = String(ctx.userId);
+              let user = store.getUserByTelegramId(telegramId);
+              if (!user) {
+                user = store.redeemInvite(code, telegramId, "User");
+                if (!user) return "Код приглашения недействителен или истёк.";
+              }
+              const pair = store.createPairCode(user.id);
+              const base = (process.env.GRIHA_APP_URL || `${process.env.GRIHA_MINI_APP_URL ?? ""}/app`.replace(/\/+$/, "") || "").replace(/\/+$/, "");
+              return `Гриша-Секретарь: ${base ? `${base}/` : "/app/"}\nОдноразовый код: ${pair.code} (действует 5 минут).`;
+            } finally {
+              store.close();
+            }
+          }
           if (command === "register") {
             if (process.env.GRIHA_SECRETARY_PWA !== "1") return "PWA «Гриша-Секретарь» отключена.";
             if (ctx.chatType !== "private") return "Команда /register работает только в личном чате с ботом.";
