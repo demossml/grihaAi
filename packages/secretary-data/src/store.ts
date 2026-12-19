@@ -651,6 +651,7 @@ function rowToProvider(row: Record<string, unknown>): ProviderConfig {
     ...(row.base_url ? { baseUrl: String(row.base_url) } : {}),
     models: parseJson(row.models_json as string, { main: "" }),
     ...(row.api_key_encrypted ? { apiKeyEncrypted: String(row.api_key_encrypted) } : {}),
+    ...(row.api_key_hint ? { keyHint: String(row.api_key_hint) } : {}),
     enabled: Number(row.enabled) !== 0,
     ...(row.limits_json ? { limits: parseJson(row.limits_json as string, {}) } : {}),
     createdAt: String(row.created_at),
@@ -867,6 +868,7 @@ export class SecretaryStore {
     this.ensureColumn("messages", "reply_to_message_id", "TEXT");
     this.ensureColumn("messages", "idempotency_key", "TEXT");
     this.ensureColumn("notifications", "delivered_channels_json", "TEXT");
+    this.ensureColumn("provider_configs", "api_key_hint", "TEXT");
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_idempotency ON messages(conversation_id, idempotency_key) WHERE idempotency_key IS NOT NULL");
     this.ensureColumn("reminders", "conversation_id", "TEXT");
     this.ensureColumn("reminders", "scope", "TEXT NOT NULL DEFAULT 'personal'");
@@ -885,7 +887,13 @@ export class SecretaryStore {
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_voice_assets_user ON voice_assets(tenant_id, user_id, created_at)");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_audit_events_user ON audit_events(tenant_id, user_id, id)");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_provider_usage_billing ON provider_usage(billing_user_id, created_at)");
-    this.db.exec("UPDATE conversations SET kind = 'group', ai_mode = 'mention_only' WHERE visibility = 'shared' AND kind = 'personal'");
+    // R-36: run the legacy shared→group data migration once (schema_meta marker).
+    this.db.exec("CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)");
+    const migrated = this.db.prepare(`SELECT value FROM schema_meta WHERE key = 'migration.shared_to_group_v1'`).get() as { value?: string } | undefined;
+    if (!migrated) {
+      this.db.exec("UPDATE conversations SET kind = 'group', ai_mode = 'mention_only' WHERE visibility = 'shared' AND kind = 'personal'");
+      this.db.prepare(`INSERT INTO schema_meta (key, value, updated_at) VALUES ('migration.shared_to_group_v1', 'done', ?)`).run(this.nowIso);
+    }
     this.db.exec(
       `INSERT OR IGNORE INTO conversation_members (conversation_id, tenant_id, user_id, role, created_at)
        SELECT id, tenant_id, user_id, 'owner', created_at FROM conversations`,
@@ -1127,6 +1135,29 @@ export class SecretaryStore {
         createdAt: String(row.session_created_at),
       },
     };
+  }
+
+  /** R-36: revoke one session of a user (other sessions stay logged in). */
+  revokeSessionById(sessionId: string, userId: string): boolean {
+    const info = this.db.prepare(`DELETE FROM sessions WHERE id = ? AND user_id = ?`).run(sessionId, userId);
+    return info.changes > 0;
+  }
+
+  /** R-36: an attachment is readable by its uploader or by members of a conversation it was shared in. */
+  canAccessAttachment(attachmentId: string, tenantId: string, userId: string): boolean {
+    const attachment = this.db.prepare(`SELECT user_id FROM attachments WHERE id = ? AND tenant_id = ?`).get(attachmentId, tenantId) as { user_id?: string } | undefined;
+    if (!attachment) return false;
+    if (attachment.user_id === userId) return true;
+    if (!/^[A-Za-z0-9_-]+$/.test(attachmentId)) return false;
+    const rows = this.db
+      .prepare(
+        `SELECT m.conversation_id FROM messages m
+         JOIN conversations c ON c.id = m.conversation_id
+         LEFT JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ?
+         WHERE c.tenant_id = ? AND m.attachments_json LIKE ? AND (c.user_id = ? OR cm.user_id IS NOT NULL)`,
+      )
+      .all(userId, tenantId, `%"id":"${attachmentId}"%`, userId) as Array<{ conversation_id?: string }>;
+    return rows.length > 0;
   }
 
   revokeSession(token: string): void {
@@ -1737,8 +1768,8 @@ export class SecretaryStore {
     const ts = this.nowIso;
     this.db
       .prepare(
-        `INSERT INTO provider_configs (id, tenant_id, user_id, kind, label, base_url, models_json, api_key_encrypted, enabled, limits_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO provider_configs (id, tenant_id, user_id, kind, label, base_url, models_json, api_key_encrypted, api_key_hint, enabled, limits_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1749,6 +1780,7 @@ export class SecretaryStore {
         input.baseUrl ?? null,
         JSON.stringify(input.models),
         input.apiKeyEncrypted ?? null,
+        input.keyHint ?? null,
         input.enabled ? 1 : 0,
         input.limits ? JSON.stringify(input.limits) : null,
         ts,
@@ -1763,7 +1795,7 @@ export class SecretaryStore {
     const ts = this.nowIso;
     this.db
       .prepare(
-        `UPDATE provider_configs SET kind = ?, label = ?, base_url = ?, models_json = ?, api_key_encrypted = ?, enabled = ?, limits_json = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE provider_configs SET kind = ?, label = ?, base_url = ?, models_json = ?, api_key_encrypted = ?, api_key_hint = ?, enabled = ?, limits_json = ?, updated_at = ? WHERE id = ?`,
       )
       .run(
         patch.kind ?? cur.kind,
@@ -1771,6 +1803,7 @@ export class SecretaryStore {
         patch.baseUrl ?? cur.baseUrl ?? null,
         JSON.stringify(patch.models ?? cur.models),
         patch.apiKeyEncrypted ?? cur.apiKeyEncrypted ?? null,
+        patch.keyHint ?? cur.keyHint ?? null,
         (patch.enabled ?? cur.enabled) ? 1 : 0,
         JSON.stringify(patch.limits ?? cur.limits ?? null),
         ts,
@@ -3306,11 +3339,12 @@ export class SecretaryStore {
 }
 
 export function toPublicProvider(config: ProviderConfig): ProviderConfigPublic {
-  const { apiKeyEncrypted, ...rest } = config;
+  const { apiKeyEncrypted, keyHint, ...rest } = config;
   return {
     ...rest,
     hasApiKey: Boolean(apiKeyEncrypted),
-    ...(apiKeyEncrypted ? { keyHint: `••••${apiKeyEncrypted.slice(-4)}` } : {}),
+    // R-36: hint comes from the plaintext key tail stored at creation, not from ciphertext bytes.
+    ...(apiKeyEncrypted ? { keyHint: keyHint ? `••••${keyHint}` : "••••" } : {}),
   };
 }
 

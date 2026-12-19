@@ -206,6 +206,8 @@ export interface ProviderConfig {
   baseUrl?: string;
   models: ProviderModels;
   apiKeyEncrypted?: string;
+  /** R-36: last 4 characters of the plaintext key (never the key itself). */
+  keyHint?: string;
   enabled: boolean;
   limits?: { rpm?: number; dailyTokens?: number; monthlyCostUsd?: number };
   createdAt: string;
@@ -501,7 +503,8 @@ export * from "./time.js";
 
 export function detectGrishaAddress(text: string): { addressed: boolean; cleaned: string } {
   const trimmed = text.trim();
-  const match = trimmed.match(/^(@griha(?![a-z0-9_])|гр[ие]ш(?:а|е|у)?(?=$|[\s,:!—–-]))[\s,:!—–-]*/i);
+  // R-36: also recognise "Гриша?" and "Гриша." as addressing the assistant.
+  const match = trimmed.match(/^(@griha(?![a-z0-9_])|гр[ие]ш(?:а|е|у)?(?=$|[\s,:!?.,—–-]))[\s,:!?.,—–-]*/i);
   if (!match) return { addressed: false, cleaned: text };
   const cleaned = trimmed.slice(match[0].length).trim();
   return { addressed: true, cleaned: cleaned || trimmed };

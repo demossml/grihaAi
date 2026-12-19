@@ -166,6 +166,10 @@ export function buildDialogueContext(input: {
   // R-09: group chats use the same bounded context budget as personal chats (600 tokens / 8 messages),
   // so a busy group does not inflate every turn by ~50% of context.
   const history = historyMessages(store, turn, userMessage, budget);
+  // R-36: passiveContext=false means the group's ambient messages are not fed to the model.
+  if (isGroupChat && conversation?.passiveContext === false) {
+    history.messages = history.messages.filter((m) => m.role === "assistant" || m.authorId === turn.userId);
+  }
   const words = Array.from(new Set((userMessage.toLowerCase().match(/[a-zа-яё0-9]{3,}/gi) ?? []).slice(0, 4)));
   // R-25: one SQL query for all words (was one query per word + a full fallback list).
   const memoryCandidates = new Map<string, string>();

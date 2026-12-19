@@ -131,6 +131,17 @@ export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConf
     return c.json({ ok: true, sessions: store.listSessions(found.user.id).map((s) => ({ ...s })) });
   });
 
+  app.post("/sessions/:id/revoke", (c) => {
+    const token = getCookie(c, APP_SESSION_COOKIE);
+    const found = token ? store.getSession(token) : null;
+    if (!found) return c.json({ ok: false, error: "app_auth_required" }, 401);
+    const sessionId = c.req.param("id");
+    const revoked = store.revokeSessionById(sessionId, found.user.id);
+    if (!revoked) return c.json({ ok: false, error: "session_not_found" }, 404);
+    store.appendAudit({ tenantId: found.user.tenantId, userId: found.user.id, action: "auth.session.revoke", targetType: "session", targetId: sessionId });
+    return c.json({ ok: true, revoked: sessionId });
+  });
+
   app.post("/logout", (c) => {
     const token = getCookie(c, APP_SESSION_COOKIE);
     const found = token ? store.getSession(token) : null;

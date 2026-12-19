@@ -156,6 +156,7 @@ export class ProviderService {
       ...(baseUrl ? { baseUrl } : {}),
       models,
       ...(encrypted ? { apiKeyEncrypted: encrypted } : {}),
+      ...(apiKey ? { keyHint: apiKey.slice(-4) } : {}),
       enabled: input.enabled ?? true,
       ...(input.limits ? { limits: input.limits } : {}),
     });
@@ -178,6 +179,7 @@ export class ProviderService {
       ...(baseUrl !== undefined ? { baseUrl } : {}),
       ...(input.models ? { models: { ...current.models, ...input.models, main: input.models.main?.trim() || current.models.main } } : {}),
       ...(encrypted ? { apiKeyEncrypted: encrypted } : {}),
+      ...(encrypted && typeof input.apiKey === "string" ? { keyHint: input.apiKey.trim().slice(-4) } : {}),
       ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
       ...(input.limits !== undefined ? { limits: input.limits } : {}),
     });
