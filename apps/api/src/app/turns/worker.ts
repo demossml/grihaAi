@@ -1054,12 +1054,20 @@ export class TurnWorker {
         if (outcome === "waiting") return;
       }
       if (this.store.getTurn(turn.id)?.status === "cancelled") return;
+      // R-33: the assistant's answer quotes the user message of this turn.
+      const turnUserMessage = [...this.store.listMessages(turn.conversationId, { limit: 20 })].reverse().find((m) => m.role === "user" && m.turnId === turn.id);
       const content = finalText.trim() || (budgetStopped
         ? (budgetSpec?.scope === "conversation"
           ? "Дневной лимит токенов общего чата исчерпан."
           : "Дневной лимит токенов исчерпан.")
         : "Готово.");
-      const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "assistant", content });
+      const saved = this.store.appendMessage({
+        conversationId: turn.conversationId,
+        turnId: turn.id,
+        role: "assistant",
+        content,
+        ...(turnUserMessage ? { replyToMessageId: turnUserMessage.id } : {}),
+      });
       maybeSummarizeDialogue(this.store, turn.conversationId);
       // R-25: hook the previously dead reindex so memories saved before embeddings existed get indexed.
       void this.indexMissingMemories(turn);

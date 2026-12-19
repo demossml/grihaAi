@@ -169,6 +169,8 @@ interface AppState {
   streamingText: string;
   activity: string | null;
   eventSource: EventSource | null;
+  conversationEvents: EventSource | null;
+  replyTo: { id: string; preview: string } | null;
   // tasks
   tasks: TaskItem[];
   reminders: ReminderItem[];
@@ -238,6 +240,8 @@ const state: AppState = {
   streamingText: "",
   activity: null,
   eventSource: null,
+  conversationEvents: null,
+  replyTo: null,
   tasks: [],
   reminders: [],
   memory: [],
@@ -473,7 +477,10 @@ async function loadChat(): Promise<void> {
   state.conversations = res.conversations;
   if (!state.conversationId && res.conversations.length > 0) state.conversationId = res.conversations[0]!.id;
   state.chatPinnedToBottom = true;
-  if (state.conversationId) await loadMessages();
+  if (state.conversationId) {
+    await loadMessages();
+    subscribeConversation(state.conversationId);
+  }
   await Promise.allSettled([loadProviders(), loadApprovals()]);
 }
 
@@ -484,6 +491,48 @@ async function loadMessages(): Promise<void> {
   }
   const res = await apiFetch<{ messages: ChatMessage[] }>(`/chat/${encodeURIComponent(state.conversationId)}/messages?limit=100`);
   state.messages = res.messages;
+}
+
+/**
+ * R-33: live updates for shared/group chats — subscribe to /chat/:id/events, dedupe by
+ * messageId and reload the thread (no full page reload, no duplicate rows).
+ */
+function subscribeConversation(conversationId: string | null): void {
+  if (state.conversationEvents) {
+    state.conversationEvents.close();
+    state.conversationEvents = null;
+  }
+  if (!conversationId) return;
+  const es = new EventSource(`${API_BASE}/chat/${encodeURIComponent(conversationId)}/events`);
+  state.conversationEvents = es;
+  let pendingReload: number | null = null;
+  const scheduleReload = (): void => {
+    if (pendingReload !== null) return;
+    pendingReload = window.setTimeout(() => {
+      pendingReload = null;
+      if (state.conversationId !== conversationId) return;
+      void loadMessages()
+        .then(() => {
+          render();
+          if (state.chatPinnedToBottom) scrollThreadToBottom(false);
+        })
+        .catch(() => undefined);
+    }, 200);
+  };
+  es.addEventListener("message.created", (ev) => {
+    const payload = (() => {
+      try {
+        return JSON.parse((ev as MessageEvent).data) as { messageId?: string; role?: string };
+      } catch {
+        return {};
+      }
+    })();
+    // Dedupe: our own optimistic/local messages and already-rendered rows are ignored.
+    if (payload.messageId && state.messages.some((m) => m.id === payload.messageId)) return;
+    // The streaming turn already renders the assistant reply live; only other messages need a reload.
+    if (state.sending && payload.role === "assistant") return;
+    scheduleReload();
+  });
 }
 
 function makeIdempotencyKey(): string {
@@ -498,6 +547,19 @@ function makeIdempotencyKey(): string {
 async function sendMessage(): Promise<void> {
   const text = state.composerText.trim();
   const pendingAttachments = [...state.pendingAttachments];
+  // R-33: while a turn is streaming, a new message becomes a steering note for that turn.
+  if (state.sending && state.turnId) {
+    if (!text || state.recording || state.voiceTranscribing) return;
+    try {
+      await apiFetch(`/chat/turns/${encodeURIComponent(state.turnId)}/steer`, { method: "POST", body: JSON.stringify({ text }) });
+      state.composerText = "";
+      toast("Уточнение отправлено");
+      render();
+    } catch (error) {
+      handleError(error);
+    }
+    return;
+  }
   if ((!text && pendingAttachments.length === 0) || state.sending || state.recording || state.voiceTranscribing) return;
   const wantsVoice = state.speakNextReply || state.voiceActive || state.continuousVoice;
   stopSpeech();
@@ -514,12 +576,19 @@ async function sendMessage(): Promise<void> {
       const conv = await apiFetch<{ conversation: Conversation }>("/chat", { method: "POST", body: JSON.stringify({ title: text.slice(0, 60) }) });
       state.conversations.unshift(conv.conversation);
       state.conversationId = conv.conversation.id;
+      subscribeConversation(state.conversationId);
     }
     const res = await apiFetch<{ turnId?: string; aiTriggered?: boolean; stored?: boolean }>(`/chat/${encodeURIComponent(state.conversationId)}/messages`, {
       method: "POST",
       headers: { "Idempotency-Key": makeIdempotencyKey() },
-      body: JSON.stringify({ text, dialogueMode: state.dialogueMode, ...(pendingAttachments.length ? { attachments: pendingAttachments.map((a) => ({ id: a.id })) } : {}) }),
+      body: JSON.stringify({
+        text,
+        dialogueMode: state.dialogueMode,
+        ...(state.replyTo ? { replyToMessageId: state.replyTo.id } : {}),
+        ...(pendingAttachments.length ? { attachments: pendingAttachments.map((a) => ({ id: a.id })) } : {}),
+      }),
     });
+    state.replyTo = null;
     state.messages.push({ id: `local-${Date.now()}`, role: "user", content: text, createdAt: new Date().toISOString(), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}) });
     localUserAdded = true;
     if (res.aiTriggered === false || !res.turnId) {
@@ -721,6 +790,9 @@ function newChat(): void {
   cleanupVoice();
   state.eventSource?.close();
   state.eventSource = null;
+  state.conversationEvents?.close();
+  state.conversationEvents = null;
+  state.replyTo = null;
   state.conversationId = null;
   state.messages = [];
   state.streamingText = "";
@@ -1503,6 +1575,7 @@ function threadComposerHtml(): string {
   return `<div class="composer-dock" id="composer-dock">
     ${state.shareInviteUrl ? `<div class="share-banner"><span>Приглашение:</span><code>${esc(state.shareInviteUrl)}</code>${state.shareTelegramUrl ? `<a class="btn small sec" href="${esc(state.shareTelegramUrl)}" target="_blank" rel="noopener">Telegram</a>` : ""}<button type="button" class="btn small" data-action="copy-share">Копировать</button><button type="button" class="icon-btn" data-action="dismiss-share" aria-label="Закрыть">×</button></div>` : ""}
     <form id="composer-form" class="composer-card" autocomplete="off" data-form="composer">
+      ${state.replyTo ? `<div class="reply-banner"><span>Ответ: «${esc(state.replyTo.preview)}»</span><button type="button" class="icon-btn" data-action="cancel-reply" aria-label="Отменить ответ">×</button></div>` : ""}
       ${state.pendingAttachments.length ? `<div class="attachment-chips">${state.pendingAttachments.map((a) => `<span class="attachment-chip">${esc(a.name)}<button type="button" data-action="remove-attachment" data-id="${esc(a.id)}" aria-label="Удалить вложение">×</button></span>`).join("")}</div>` : ""}
       <textarea id="composer-input" rows="1" placeholder="${isGroup ? "Сообщение... (Гриша, ...)" : "Сообщение..."}" data-input="composer" aria-label="Сообщение">${esc(state.composerText)}</textarea>
       ${voiceStatus}
@@ -1512,6 +1585,7 @@ function threadComposerHtml(): string {
           ${isGroup ? `<button class="mode-chip" type="button" data-action="call-grisha" title="Обратиться к Грише">Гриша</button>` : ""}
           <button class="mode-chip ${state.dialogueMode}" type="button" data-action="cycle-dialogue-mode" title="Режим диалога" aria-label="Режим диалога">${state.dialogueMode === "chat" ? "Диалог" : state.dialogueMode === "agent" ? "Секретарь" : "Авто"}</button>
           <button class="mode-chip continuous ${state.continuousVoice ? "active" : ""}" type="button" data-action="toggle-continuous" title="Автоголос: слушать и отвечать без нажатия микрофона" aria-label="Автоголос">${state.continuousVoice ? "Автоголос ✓" : "Автоголос"}</button>
+          ${streaming && state.composerText.trim() ? `<button class="mode-chip" type="button" data-action="send-message" title="Добавить уточнение к текущему ответу">Уточнить</button>` : ""}
           <span class="composer-model">${esc(activeModelLabel())}</span>
         </div>
         <div class="composer-right">
@@ -1529,8 +1603,12 @@ function threadTimelineHtml(): string {
       const role = m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "system";
       const attachments = (m.attachments ?? []).map((a) => `<a class="attachment-chip" href="${esc(a.url ?? `/api/app/attachments/${a.id}`)}" target="_blank" rel="noopener">${esc(a.name ?? a.kind ?? "Файл")}</a>`).join("");
       const authorLabel = role === "user" && m.authorName && m.authorId !== state.me?.user.id ? `<div class="tiny" style="margin-bottom:4px;color:var(--muted-foreground)">${esc(m.authorName)}</div>` : "";
-      return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}"><div class="msg-content">${authorLabel}${m.content ? esc(m.content) : ""}${attachments ? `<div class="msg-attachments">${attachments}</div>` : ""}</div>
-        <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span>${role === "assistant" ? `<span class="msg-actions"><button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button></span>` : ""}</div></div>`;
+      const quoted = m.replyToMessageId ? state.messages.find((candidate) => candidate.id === m.replyToMessageId) : undefined;
+      const quote = m.replyToMessageId
+        ? `<div class="reply-quote">↪ ${esc(quoted ? quoted.content.slice(0, 120) : "сообщение")}</div>`
+        : "";
+      return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}"><div class="msg-content">${authorLabel}${quote}${m.content ? esc(m.content) : ""}${attachments ? `<div class="msg-attachments">${attachments}</div>` : ""}</div>
+        <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${role === "user" ? `<button type="button" data-action="reply" data-index="${idx}" aria-label="Ответить">↪</button>` : ""}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>` : ""}</span></div></div>`;
     })
     .join("");
   const streaming = state.sending || state.streamingText
@@ -2506,6 +2584,21 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         setComposerText(el.dataset.text ?? "");
         return;
       }
+      case "reply": {
+        const idx = Number(el.dataset.index ?? "-1");
+        const msg = state.messages[idx];
+        if (!msg || msg.role !== "user") return;
+        state.replyTo = { id: msg.id, preview: msg.content.slice(0, 80) };
+        render();
+        focusComposer();
+        return;
+      }
+      case "cancel-reply": {
+        state.replyTo = null;
+        render();
+        focusComposer();
+        return;
+      }
       case "copy": {
         const idx = Number(el.dataset.index ?? "-1");
         const msg = state.messages[idx];
@@ -2795,6 +2888,7 @@ function handleChange(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaEle
     if (id) {
       state.conversationId = id;
       state.chatPinnedToBottom = true;
+      subscribeConversation(id);
       void loadMessages()
         .then(() => {
           render();

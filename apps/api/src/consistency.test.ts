@@ -8,6 +8,9 @@ import { openSecretaryStore } from "@griha/secretary-data";
 import { detectGrishaAddress } from "@griha/secretary-core";
 import { createSecretaryRuntime } from "./app/index.js";
 import { buildDialogueContext } from "./app/turns/context-builder.js";
+import { resolveSecretaryConfig } from "./app/config.js";
+import { ProviderService } from "./app/providers/service.js";
+import { TurnWorker } from "./app/turns/worker.js";
 
 const OWNER_TG = "777000111";
 
@@ -176,6 +179,36 @@ describe("business-logic consistency (R-36)", () => {
         third.close();
       }
     } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("assistant reply linking (R-33)", () => {
+  it("the assistant message points at the user message of its turn", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-reply-"));
+    process.env.GRISH_AI_HOME = home;
+    const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
+    try {
+      const owner = store.ensureOwner(OWNER_TG, "Owner");
+      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 91), voiceDir: path.join(home, "voice") });
+      const encoder = new TextEncoder();
+      const body = `data: ${JSON.stringify({ choices: [{ delta: { content: "Ответ Гриши." } }] })}\n\ndata: ${JSON.stringify({ usage: { prompt_tokens: 10, completion_tokens: 3 } })}\n\ndata: [DONE]\n\n`;
+      const fetchImpl: typeof fetch = async () => new Response(new ReadableStream({ start(c) { c.enqueue(encoder.encode(body)); c.close(); } }), { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      const providers = new ProviderService(store, config, fetchImpl);
+      providers.create(owner, { kind: "deepseek", apiKey: "sk-test" });
+      const worker = new TurnWorker(store, providers);
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "Reply" });
+      const turn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "reply-1" }).turn;
+      const userMessage = store.appendMessage({ conversationId: conv.id, turnId: turn.id, role: "user", authorId: owner.id, content: "Привет, Гриша" });
+      assert.equal(await worker.tick(), true);
+      const messages = store.listMessages(conv.id, { limit: 10 });
+      const reply = messages.find((m) => m.role === "assistant");
+      assert.ok(reply);
+      assert.equal(reply?.replyToMessageId, userMessage.id, "assistant reply quotes the user message");
+    } finally {
+      store.close();
+      delete process.env.GRISH_AI_HOME;
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
