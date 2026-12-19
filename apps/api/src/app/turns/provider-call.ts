@@ -74,14 +74,40 @@ export interface ProviderCallResult {
   estimated: boolean;
 }
 
-function estimateInputTokens(messages: ChatMessage[], tools: ToolDefinition[] | undefined): number {
-  let chars = 0;
+/** Conservative image token estimate (R-20/R-21): low detail ~300, default/high ~1100 tokens. */
+export function estimateImageTokens(messages: ChatMessage[]): number {
+  let tokens = 0;
   for (const message of messages) {
-    chars += message.content?.length ?? 0;
-    if (message.tool_calls) chars += JSON.stringify(message.tool_calls).length;
+    for (const image of message.images ?? []) {
+      tokens += image.detail === "low" ? 300 : 1100;
+    }
   }
-  if (tools?.length) chars += JSON.stringify(tools).length;
-  return Math.max(1, Math.ceil(chars / 4));
+  return tokens;
+}
+
+/**
+ * Estimate prompt tokens from the actual payload (all messages incl. tool results,
+ * tool schemas, images) — R-20. Async tools/results from later iterations are part of
+ * `messages` by the time each call is made, so every iteration is estimated separately.
+ */
+export function estimateInputTokens(messages: ChatMessage[], tools: ToolDefinition[] | undefined): number {
+  let cyrillic = 0;
+  let latin = 0;
+  let structural = 0;
+  const countText = (text: string) => {
+    for (const ch of text) {
+      if (/[А-Яа-яЁё]/.test(ch)) cyrillic++;
+      else latin++;
+    }
+  };
+  for (const message of messages) {
+    countText(message.content ?? "");
+    if (message.tool_calls) structural += JSON.stringify(message.tool_calls).length;
+  }
+  if (tools?.length) structural += JSON.stringify(tools).length;
+  // Cyrillic ~3 chars/token, Latin/JSON ~4 (conservative, R-20).
+  const tokens = Math.ceil(cyrillic / 3) + Math.ceil(latin / 4) + Math.ceil(structural / 4);
+  return Math.max(1, tokens) + estimateImageTokens(messages);
 }
 
 /**
@@ -143,6 +169,7 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
       const cacheHitTokens = usageReported ? reported.cacheHitTokens : 0;
       const costUsd = estimateCostUsd(model, { inputTokens, outputTokens, cacheHitTokens });
       const estimated = !usageReported || !isModelPriced(model);
+      const estimateMethod = usageReported ? "provider_usage" : "payload_estimate";
       try {
         store.recordUsage({
           tenantId: attribution.tenantId,
@@ -163,6 +190,7 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
           ...(attribution.memoryTokens !== undefined ? { memoryTokens: attribution.memoryTokens } : {}),
           ...(attribution.toolSchemaTokens !== undefined ? { toolSchemaTokens: attribution.toolSchemaTokens } : {}),
           estimated,
+          estimateMethod,
         });
       } catch (error) {
         // Usage recording must never mask the original call error.

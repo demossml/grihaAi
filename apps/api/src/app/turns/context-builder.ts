@@ -35,8 +35,16 @@ export interface DialogueContext {
   breakdown: DialogueContextBreakdown;
 }
 
+/**
+ * Token estimate used when the provider did not report usage (R-20).
+ * Russian/Cyrillic text tokenizes at ~3 chars/token (measured 3.89 on short
+ * phrases — rounding down is the conservative direction); Latin text ~4.
+ */
 export function estimateTokens(text: string): number {
-  return Math.max(1, Math.ceil(text.length / 4));
+  if (!text) return 1;
+  const cyrillic = (text.match(/[А-Яа-яЁё]/g) ?? []).length;
+  const charsPerToken = cyrillic / text.length > 0.3 ? 3 : 4;
+  return Math.max(1, Math.ceil(text.length / charsPerToken));
 }
 
 function clampText(text: string, maxChars: number): string {
@@ -111,8 +119,14 @@ function staticSystemPrompt(mode: "chat" | "agent", user: User, turn: Turn): str
 
 function historyMessages(store: SecretaryStore, turn: Turn, userMessage: string, budget: DialogueContextBudget): { messages: Message[]; tokens: number } {
   const all = store.listMessages(turn.conversationId, { limit: Math.max(budget.maxRecentMessages + 4, 16) });
-  const last = all[all.length - 1];
-  const withoutCurrent = last && last.role === "user" && (last.content === userMessage || detectGrishaAddress(last.content).cleaned === userMessage) ? all.slice(0, -1) : all;
+  // R-21: exclude the current turn's user message by turnId (the old string comparison
+  // broke as soon as attachments appended a "[Вложение…]" marker and duplicated the message).
+  const withoutCurrent = all.filter((m) => {
+    if (m.role !== "user") return true;
+    if (m.turnId && m.turnId === turn.id) return false;
+    if (!m.turnId && (m.content === userMessage || detectGrishaAddress(m.content).cleaned === userMessage)) return false;
+    return true;
+  });
   const candidates = withoutCurrent.filter((m) => m.role === "user" || m.role === "assistant").slice(-budget.maxRecentMessages);
   const picked: Message[] = [];
   let tokens = 0;

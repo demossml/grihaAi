@@ -417,6 +417,17 @@ CREATE TABLE IF NOT EXISTS app_approvals (
   decided_by TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_app_approvals_user ON app_approvals(tenant_id, user_id, status, created_at DESC);
+CREATE TABLE IF NOT EXISTS budget_reservations (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  conversation_id TEXT,
+  scope TEXT NOT NULL,
+  tokens INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_budget_reservations_scope ON budget_reservations(scope, tenant_id, user_id, conversation_id, expires_at);
 CREATE TABLE IF NOT EXISTS tool_effects (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id TEXT NOT NULL,
@@ -835,6 +846,7 @@ export class SecretaryStore {
     this.ensureColumn("provider_usage", "conversation_id", "TEXT");
     this.ensureColumn("provider_usage", "billing_user_id", "TEXT");
     this.ensureColumn("provider_usage", "job_id", "TEXT");
+    this.ensureColumn("provider_usage", "estimate_method", "TEXT");
     this.ensureColumn("provider_usage", "estimated", "INTEGER");
     this.ensureColumn("turn_pending_tools", "usage_json", "TEXT");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_provider_usage_conversation ON provider_usage(conversation_id, created_at)");
@@ -1456,6 +1468,52 @@ export class SecretaryStore {
         `INSERT OR IGNORE INTO tool_effects (tenant_id, turn_id, tool_call_id, tool_name, result_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
       )
       .run(input.tenantId, input.turnId, input.toolCallId, input.toolName, JSON.stringify(input.result ?? null), this.nowIso);
+  }
+
+  // ---------- budget reservations (R-22: no turn exceeds its daily/chat budget) ----------
+  /**
+   * Atomically reserve tokens against a daily budget before an LLM iteration.
+   * Returns the reservation id, or null when `used + reserved + tokens > budget`.
+   * `scope` is "personal" (user daily budget) or "conversation" (chat tokenBudgetDaily).
+   */
+  reserveBudget(input: {
+    tenantId: string;
+    userId: string;
+    conversationId?: string;
+    scope: "personal" | "conversation";
+    budget: number;
+    tokens: number;
+    ttlMs?: number;
+  }): { id: string } | null {
+    if (!(input.budget > 0)) return null;
+    const now = this.now();
+    const ts = now.toISOString();
+    const expiresAt = new Date(now.getTime() + (input.ttlMs ?? 5 * 60_000)).toISOString();
+    const reserve = this.db.transaction((): { id: string } | null => {
+      this.db.prepare(`DELETE FROM budget_reservations WHERE expires_at <= ?`).run(ts);
+      const used = input.scope === "conversation" && input.conversationId
+        ? this.getConversationUsageToday(input.tenantId, input.conversationId)
+        : this.getUsageSummary(input.tenantId, input.userId).today.totalTokens;
+      const reservedRow = input.scope === "conversation"
+        ? this.db
+            .prepare(`SELECT COALESCE(SUM(tokens), 0) AS total FROM budget_reservations WHERE scope = 'conversation' AND tenant_id = ? AND conversation_id = ?`)
+            .get(input.tenantId, input.conversationId ?? "") as { total?: number } | undefined
+        : this.db
+            .prepare(`SELECT COALESCE(SUM(tokens), 0) AS total FROM budget_reservations WHERE scope = 'personal' AND tenant_id = ? AND user_id = ?`)
+            .get(input.tenantId, input.userId) as { total?: number } | undefined;
+      const reserved = Number(reservedRow?.total ?? 0);
+      if (used + reserved + input.tokens > input.budget) return null;
+      const id = shortId("br");
+      this.db
+        .prepare(`INSERT INTO budget_reservations (id, tenant_id, user_id, conversation_id, scope, tokens, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, input.tenantId, input.userId, input.conversationId ?? null, input.scope, input.tokens, ts, expiresAt);
+      return { id };
+    });
+    return reserve();
+  }
+
+  releaseBudgetReservation(id: string): void {
+    this.db.prepare(`DELETE FROM budget_reservations WHERE id = ?`).run(id);
   }
 
   countToolEffects(turnId: string): number {
@@ -2806,11 +2864,12 @@ export class SecretaryStore {
     memoryTokens?: number;
     toolSchemaTokens?: number;
     estimated?: boolean;
+    estimateMethod?: string;
   }): void {
     this.db
       .prepare(
-        `INSERT INTO provider_usage (tenant_id, user_id, provider_config_id, model, turn_id, input_tokens, output_tokens, cost_usd, mode, cache_hit_tokens, context_tokens, summary_tokens, memory_tokens, tool_schema_tokens, conversation_id, billing_user_id, job_id, estimated, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO provider_usage (tenant_id, user_id, provider_config_id, model, turn_id, input_tokens, output_tokens, cost_usd, mode, cache_hit_tokens, context_tokens, summary_tokens, memory_tokens, tool_schema_tokens, conversation_id, billing_user_id, job_id, estimated, estimate_method, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.tenantId,
@@ -2831,6 +2890,7 @@ export class SecretaryStore {
         input.billingUserId ?? null,
         input.jobId ?? null,
         input.estimated ? 1 : 0,
+        input.estimateMethod ?? null,
         this.nowIso,
       );
   }
@@ -2838,7 +2898,10 @@ export class SecretaryStore {
   getUsageSummary(tenantId: string, userId: string): {
     today: { inputTokens: number; outputTokens: number; totalTokens: number; costUsd: number; calls: number };
     month: { inputTokens: number; outputTokens: number; totalTokens: number; costUsd: number; calls: number };
+    /** Breakdown for TODAY (same window as `today`). */
     breakdown: { contextTokens: number; summaryTokens: number; memoryTokens: number; toolSchemaTokens: number; cacheHitTokens: number };
+    /** Breakdown for the MONTH (same window as `month`) — R-19: windows are never mixed. */
+    breakdownMonth: { contextTokens: number; summaryTokens: number; memoryTokens: number; toolSchemaTokens: number; cacheHitTokens: number };
   } {
     const now = this.now();
     // Day/month boundaries roll over in the user's local timezone (GRIHA_TZ, default Europe/Moscow).
@@ -2856,22 +2919,26 @@ export class SecretaryStore {
       const output = Number(row?.output ?? 0);
       return { inputTokens: input, outputTokens: output, totalTokens: input + output, costUsd: Number(row?.cost ?? 0), calls: Number(row?.calls ?? 0) };
     };
-    const breakdownRow = this.db
-      .prepare(
-        `SELECT COALESCE(SUM(context_tokens),0) AS context, COALESCE(SUM(summary_tokens),0) AS summary, COALESCE(SUM(memory_tokens),0) AS memory, COALESCE(SUM(tool_schema_tokens),0) AS tools, COALESCE(SUM(cache_hit_tokens),0) AS cache
-         FROM provider_usage WHERE tenant_id = ? AND (user_id = ? OR billing_user_id = ?) AND created_at >= ?`,
-      )
-      .get(tenantId, userId, userId, monthStart.toISOString()) as { context?: number; summary?: number; memory?: number; tools?: number; cache?: number } | undefined;
-    return {
-      today: agg(dayStart.toISOString()),
-      month: agg(monthStart.toISOString()),
-      breakdown: {
+    const breakdownSince = (since: string) => {
+      const breakdownRow = this.db
+        .prepare(
+          `SELECT COALESCE(SUM(context_tokens),0) AS context, COALESCE(SUM(summary_tokens),0) AS summary, COALESCE(SUM(memory_tokens),0) AS memory, COALESCE(SUM(tool_schema_tokens),0) AS tools, COALESCE(SUM(cache_hit_tokens),0) AS cache
+           FROM provider_usage WHERE tenant_id = ? AND (user_id = ? OR billing_user_id = ?) AND created_at >= ?`,
+        )
+        .get(tenantId, userId, userId, since) as { context?: number; summary?: number; memory?: number; tools?: number; cache?: number } | undefined;
+      return {
         contextTokens: Number(breakdownRow?.context ?? 0),
         summaryTokens: Number(breakdownRow?.summary ?? 0),
         memoryTokens: Number(breakdownRow?.memory ?? 0),
         toolSchemaTokens: Number(breakdownRow?.tools ?? 0),
         cacheHitTokens: Number(breakdownRow?.cache ?? 0),
-      },
+      };
+    };
+    return {
+      today: agg(dayStart.toISOString()),
+      month: agg(monthStart.toISOString()),
+      breakdown: breakdownSince(dayStart.toISOString()),
+      breakdownMonth: breakdownSince(monthStart.toISOString()),
     };
   }
 

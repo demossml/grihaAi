@@ -126,6 +126,7 @@ interface UsageSummary {
   today: { inputTokens: number; outputTokens: number; totalTokens: number; costUsd: number; calls: number };
   month: { inputTokens: number; outputTokens: number; totalTokens: number; costUsd: number; calls: number };
   breakdown: { contextTokens: number; summaryTokens: number; memoryTokens: number; toolSchemaTokens: number; cacheHitTokens: number };
+  breakdownMonth?: { contextTokens: number; summaryTokens: number; memoryTokens: number; toolSchemaTokens: number; cacheHitTokens: number };
 }
 interface AppNotification {
   id: string;
@@ -2134,7 +2135,7 @@ function settingsHtml(): string {
       <div class="card-title">Расход токенов (экономный диалог)</div>
       ${state.usage ? `<div class="kv-line"><span>Сегодня</span><span>${state.usage.today.totalTokens} ток. (${state.usage.today.calls} вызовов)</span></div>
       <div class="kv-line"><span>За месяц</span><span>${state.usage.month.totalTokens} ток. · $${state.usage.month.costUsd.toFixed(4)} <span class="tiny">(оценка по прайсу peak)</span></span></div>
-      <div class="kv-line"><span>Контекст/сводка/память/инструменты</span><span>${state.usage.breakdown.contextTokens}/${state.usage.breakdown.summaryTokens}/${state.usage.breakdown.memoryTokens}/${state.usage.breakdown.toolSchemaTokens}</span></div>` : `<div class="tiny">Нет данных расхода</div>`}
+      <div class="kv-line"><span>Сегодня: контекст/сводка/память/инструменты/кэш</span><span>${state.usage.breakdown.contextTokens}/${state.usage.breakdown.summaryTokens}/${state.usage.breakdown.memoryTokens}/${state.usage.breakdown.toolSchemaTokens}/${state.usage.breakdown.cacheHitTokens}</span></div>${state.usage.breakdownMonth ? `<div class="kv-line"><span>За месяц: контекст/сводка/память/инструменты/кэш</span><span>${state.usage.breakdownMonth.contextTokens}/${state.usage.breakdownMonth.summaryTokens}/${state.usage.breakdownMonth.memoryTokens}/${state.usage.breakdownMonth.toolSchemaTokens}/${state.usage.breakdownMonth.cacheHitTokens}</span></div>` : ""}` : `<div class="tiny">Нет данных расхода</div>`}
       ${user?.role === "owner" || user?.role === "admin" ? `<label class="field-label" style="margin-top:8px">Дневной лимит токенов (0 — без лимита)</label>
       <input id="daily-budget" type="number" min="0" step="1000" value="${esc(state.dailyTokenBudget || 0)}" />
       <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="save-budget">Сохранить лимит</button></div>` : `<div class="tiny" style="margin-top:8px">Дневной лимит задаётся администратором: ${esc(state.dailyTokenBudget || 0)} ток.</div>`}

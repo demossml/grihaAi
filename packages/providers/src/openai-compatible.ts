@@ -19,6 +19,26 @@ function chatUrl(baseUrl: string): string {
   return `${baseUrl}/chat/completions`;
 }
 
+/** Cache-hit tokens as reported by DeepSeek (`prompt_cache_hit_tokens`) or OpenAI (`prompt_tokens_details.cached_tokens`). */
+function readCacheHitTokens(usage: Record<string, unknown>): number | undefined {
+  if (typeof usage.prompt_cache_hit_tokens === "number") return usage.prompt_cache_hit_tokens;
+  const details = usage.prompt_tokens_details as Record<string, unknown> | undefined;
+  if (details && typeof details.cached_tokens === "number") return details.cached_tokens;
+  return undefined;
+}
+
+/**
+ * R-19: DeepSeek thinking mode is ON by default for deepseek-flash (V4.1), which adds
+ * hidden reasoning output tokens to chat/fast/vision calls. Disable it explicitly for
+ * those roles; reasoning keeps the model default. Opt-out: GRIHA_THINKING_DISABLE=0.
+ */
+function thinkingPayload(config: ProviderConfig, role: ChatRequest["role"]): Record<string, unknown> {
+  if (config.kind !== "deepseek") return {};
+  if (process.env.GRIHA_THINKING_DISABLE === "0") return {};
+  if (role === "fast" || role === "vision") return { thinking: { type: "disabled" } };
+  return {};
+}
+
 function classifyStatus(status: number, body: string): ProviderError {
   const lower = body.toLowerCase();
   if (/context (length|window|overflow)|maximum context|too many tokens|prompt is too long/.test(lower)) {
@@ -85,6 +105,9 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
       model,
       messages: mapMessages(req.messages),
       stream: true,
+      // R-19: ask OpenAI-compatible streamers to emit the final usage chunk.
+      stream_options: { include_usage: true },
+      ...thinkingPayload(config, req.role),
       ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
       ...(req.maxTokens !== undefined ? { max_tokens: req.maxTokens } : {}),
       ...(req.tools && req.tools.length ? { tools: req.tools, tool_choice: "auto" } : {}),
@@ -180,7 +203,7 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
           usage: {
             inputTokens: typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : undefined,
             outputTokens: typeof usage.completion_tokens === "number" ? usage.completion_tokens : undefined,
-            ...(typeof usage.prompt_cache_hit_tokens === "number" ? { cacheHitTokens: usage.prompt_cache_hit_tokens } : {}),
+            ...(readCacheHitTokens(usage) !== undefined ? { cacheHitTokens: readCacheHitTokens(usage) } : {}),
           },
         };
       }
@@ -219,7 +242,7 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
             usageEmitted = {
               inputTokens: typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : undefined,
               outputTokens: typeof usage.completion_tokens === "number" ? usage.completion_tokens : undefined,
-              ...(typeof usage.prompt_cache_hit_tokens === "number" ? { cacheHitTokens: usage.prompt_cache_hit_tokens } : {}),
+              ...(readCacheHitTokens(usage) !== undefined ? { cacheHitTokens: readCacheHitTokens(usage) } : {}),
             };
           }
           const choices = Array.isArray(parsed.choices) ? parsed.choices : [];

@@ -12,7 +12,7 @@ import type { NotificationDispatcher } from "../notifications/dispatcher.js";
 import type { EmbeddingProvider } from "@griha/embeddings";
 import type { ConnectorService } from "../connectors/service.js";
 import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
-import { runProviderCall, ProviderLimitError } from "./provider-call.js";
+import { estimateInputTokens, runProviderCall, ProviderLimitError } from "./provider-call.js";
 
 const TOOLS: ToolDefinition[] = [
   {
@@ -124,6 +124,11 @@ function parseToolArgs(raw: string): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+function numberEnv(name: string, fallback: number): number {
+  const raw = Number(process.env[name] ?? "");
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : fallback;
 }
 
 function redactToolArgs(args: Record<string, unknown>): Record<string, unknown> {
@@ -315,12 +320,34 @@ export class TurnWorker {
     return pending.length;
   }
 
-  private buildContext(turn: Turn, user: User): DialogueContext {
+  private readonly imageCache = new Map<string, { dataUrl: string; bytes: number; detail?: "low" | "high" }>();
+
+  private async readImageAttachment(record: { id: string; path: string; mime: string; kind: string }, providerKind: string): Promise<{ dataUrl: string; bytes: number; detail?: "low" | "high" } | null> {
+    const cached = this.imageCache.get(record.id);
+    if (cached) return cached;
+    try {
+      const bytes = await fs.promises.readFile(record.path);
+      const maxImageBytes = numberEnv("GRIHA_VISION_MAX_IMAGE_BYTES", 8 * 1024 * 1024);
+      if (bytes.length > maxImageBytes) return null;
+      // R-21: without a native resizer, large images are requested at low detail to bound vision cost.
+      const detail: "low" | "high" | undefined = providerKind === "openai" ? (bytes.length > 400_000 ? "low" : "high") : undefined;
+      const entry = { dataUrl: `data:${record.mime};base64,${bytes.toString("base64")}`, bytes: bytes.length, ...(detail ? { detail } : {}) };
+      if (this.imageCache.size >= 32) this.imageCache.delete(this.imageCache.keys().next().value as string);
+      this.imageCache.set(record.id, entry);
+      return entry;
+    } catch {
+      return null;
+    }
+  }
+
+  private async buildContext(turn: Turn, user: User, providerKind: string): Promise<DialogueContext> {
     const all = this.store.listMessages(turn.conversationId, { limit: 60 });
     const turnUser = [...all].reverse().find((m) => m.role === "user" && m.turnId === turn.id);
     const lastUser = turnUser ?? [...all].reverse().find((m) => m.role === "user");
     const attachmentParts: string[] = [];
     const images: ChatImage[] = [];
+    const maxTurnBytes = numberEnv("GRIHA_VISION_MAX_TURN_BYTES", 12 * 1024 * 1024);
+    let turnBytes = 0;
     for (const attachment of lastUser?.attachments ?? []) {
       const record = this.store.getAttachment(attachment.id);
       const name = attachment.name ?? record?.name ?? attachment.id;
@@ -329,15 +356,12 @@ export class TurnWorker {
         continue;
       }
       if (record && (record.kind === "image" || record.mime.startsWith("image/"))) {
-        try {
-          const bytes = fs.readFileSync(record.path);
-          if (bytes.length <= 12 * 1024 * 1024) {
-            images.push({ dataUrl: `data:${record.mime};base64,${bytes.toString("base64")}` });
-            attachmentParts.push(`[Изображение: ${name}]`);
-            continue;
-          }
-        } catch {
-          /* fall back to metadata */
+        const image = await this.readImageAttachment(record, providerKind);
+        if (image && turnBytes + image.bytes <= maxTurnBytes) {
+          turnBytes += image.bytes;
+          images.push({ dataUrl: image.dataUrl, ...(image.detail ? { detail: image.detail } : {}) });
+          attachmentParts.push(`[Изображение: ${name}]`);
+          continue;
         }
       }
       attachmentParts.push(`[Вложение: ${name}${attachment.mime ? ` (${attachment.mime})` : ""}]`);
@@ -792,6 +816,16 @@ export class TurnWorker {
     return false;
   }
 
+  /** R-22: which budget applies to this turn (chat budget for groups, daily budget for personal chats). */
+  private turnBudget(turn: Turn, user: User, conversation: import("@griha/secretary-core").Conversation | null): { scope: "personal" | "conversation"; budget: number } | null {
+    if (conversation?.kind === "group") {
+      const budget = conversation.tokenBudgetDaily ?? 0;
+      return budget > 0 ? { scope: "conversation", budget } : null;
+    }
+    const budget = this.store.getDailyTokenBudget(user.id);
+    return budget > 0 ? { scope: "personal", budget } : null;
+  }
+
   private async executeTurn(turn: Turn): Promise<void> {
     const user = this.store.getUser(turn.userId);
     if (!user) {
@@ -847,7 +881,7 @@ export class TurnWorker {
       if (this.store.getTurn(turn.id)?.status === "running") this.store.heartbeatTurn(turn.id, this.workerId);
     }, 10_000);
     const pending = this.store.getPendingTool(turn.id);
-    const context = this.buildContext(turn, user);
+    const context = await this.buildContext(turn, user, runtime.config.kind);
     let messages: ChatMessage[];
     let selectedToolNames = [...context.selectedToolNames];
     if (pending) {
@@ -882,6 +916,8 @@ export class TurnWorker {
     const batchEnv = (process.env.GRIHA_STREAM_BATCH_MS ?? "").trim();
     const batchRaw = batchEnv === "" ? Number.NaN : Number(batchEnv);
     const batchMs = Number.isFinite(batchRaw) && batchRaw >= 0 ? batchRaw : 60;
+    const budgetSpec = this.turnBudget(turn, user, conversation);
+    let budgetStopped = false;
     let pendingDelta = "";
     let lastFlushAt = Date.now();
     let lastCancelCheck = 0;
@@ -897,7 +933,28 @@ export class TurnWorker {
         if (this.store.getTurn(turn.id)?.status === "cancelled") return;
         this.applyPendingSteering(turn, messages);
         const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
-        const call = await runProviderCall({
+        // R-22: reserve the estimated input + max output for THIS iteration before calling
+        // the provider, so MAX_ITER loops and parallel workers cannot overrun the budget.
+        let reservationId: string | undefined;
+        if (budgetSpec) {
+          const reserveTokens = estimateInputTokens(messages, selectedTools) + context.maxOutputTokens;
+          const reservation = this.store.reserveBudget({
+            tenantId: turn.tenantId,
+            userId: user.id,
+            scope: budgetSpec.scope,
+            budget: budgetSpec.budget,
+            tokens: reserveTokens,
+            ...(budgetSpec.scope === "conversation" ? { conversationId: turn.conversationId } : {}),
+          });
+          if (!reservation) {
+            budgetStopped = true;
+            break;
+          }
+          reservationId = reservation.id;
+        }
+        let call;
+        try {
+          call = await runProviderCall({
           providers: this.providers,
           store: this.store,
           config: runtime.config,
@@ -941,7 +998,10 @@ export class TurnWorker {
             if (nowMs - lastFlushAt >= batchMs) flushDelta();
           },
           onToolCall: (toolCall) => toolCalls.push(toolCall),
-        });
+          });
+        } finally {
+          if (reservationId) this.store.releaseBudgetReservation(reservationId);
+        }
         flushDelta();
         if (this.store.getTurn(turn.id)?.status === "cancelled") return;
         const text = call.text;
@@ -963,11 +1023,15 @@ export class TurnWorker {
         if (outcome === "waiting") return;
       }
       if (this.store.getTurn(turn.id)?.status === "cancelled") return;
-      const content = finalText.trim() || "Готово.";
+      const content = finalText.trim() || (budgetStopped
+        ? (budgetSpec?.scope === "conversation"
+          ? "Дневной лимит токенов общего чата исчерпан."
+          : "Дневной лимит токенов исчерпан.")
+        : "Готово.");
       const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "assistant", content });
       maybeSummarizeDialogue(this.store, turn.conversationId);
       this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content });
-      this.store.appendEvent(turn.id, "done", { status: "completed" });
+      this.store.appendEvent(turn.id, "done", { status: "completed", ...(budgetStopped ? { budgetExceeded: true } : {}) });
       this.store.finishTurn(turn.id, "completed");
       this.recordAssignmentProgress(turn.id, "completed");
     } catch (error) {

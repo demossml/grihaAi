@@ -121,6 +121,7 @@ describe("unified provider call: usage ledger, limits, cost (R-05, R-06, R-07)",
       assert.equal(row.cache_hit_tokens, 40);
       assert.equal(row.conversation_id, conv.id);
       assert.equal(row.estimated, 0);
+      assert.equal(row.estimate_method, "provider_usage");
       assert.equal(row.cost_usd, estimateCostUsd("deepseek-flash", { inputTokens: 100, outputTokens: 20, cacheHitTokens: 40 }));
       assert.ok(Number(row.cost_usd) > 0);
     } finally {
@@ -218,6 +219,7 @@ describe("unified provider call: usage ledger, limits, cost (R-05, R-06, R-07)",
       assert.ok(Number(rows[0]?.input_tokens) > 0);
       assert.ok(Number(rows[0]?.output_tokens) > 0);
       assert.equal(rows[0]?.estimated, 1);
+      assert.equal(rows[0]?.estimate_method, "payload_estimate");
     } finally {
       ctx.cleanup();
     }
