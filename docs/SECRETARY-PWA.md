@@ -1,5 +1,8 @@
 # Гриша-Секретарь (PWA) — реализация v0.1
 
+> **Статус на 2026-12-19 (после Wave 0 + Wave 1 дорожной карты):** добавлены права (tool allowlist, viewer read-only, /me без самоповышения), usage-ledger с `costUsd` и прайс-листом, бюджеты сотрудников/чата (TZ), unit-экономика (baseline в `docs/audit/IMPLEMENTATION-REPORT-2026-12-19.md`), надежность (expiry approvals, SSE reconnect/дедуп, push-доставка, идемпотентные tool-effects, батчинг), безопасность (CSP, SSRF/DNS, prompt-injection boundary, rate-limit по XFF, secret-фильтр), `/metrics` и `/ready` c диск/очередь/провайдер. См. `docs/audit/IMPLEMENTATION-REPORT-2026-12-19.md`.
+>
+
 Реализован вертикальный срез архитектуры из [docs/ARCHITECTURE-SECRETARY.md](./ARCHITECTURE-SECRETARY.md) без Telegram-секретов и без внешних API-ключей: чат, голос (браузерный STT + TTS), задачи/напоминания, память, BYOK-провайдеры (DeepSeek/OpenAI-compatible/mock), виджеты, PWA manifest/service worker.
 
 ## Компоненты

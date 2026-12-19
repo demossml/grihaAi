@@ -233,9 +233,9 @@ PWA push-to-talk → Web Speech API (или MediaRecorder + /voice/transcribe)
 
 Ограничения/tech debt:
 - PWA написан на vanilla TS, не React/Vite (план React+Vite не реализован).
-- Реальный push transport (web-push/VAPID sender) не реализован: хранятся subscriptions/notifications, endpoint VAPID-public-key есть.
-- Серверный STT/TTS не подключён по умолчанию (DeepSeek не даёт аудио API); браузерный Web Speech/MediaRecorder — fallback.
-- Вложения отсутствуют (кнопка-заглушка).
+- Web Push: sender `web-push` с VAPID реализован (`apps/api/src/app/notifications/dispatcher.ts`); без `GRIHA_VAPID_PUBLIC_KEY/PRIVATE_KEY` push выключен (degraded fallback на Telegram).
+- Серверный STT/TTS не подключён по умолчанию (DeepSeek не даёт аудио API); адаптеры `@griha/stt`/`@griha/tts` и `scripts/voice-smoke.sh` готовы; браузерный Web Speech/MediaRecorder — fallback (обновлено 2026-12-19, R-17).
+- Вложения реализованы: текст/PDF извлекаются, изображения уходят в DeepSeek Vision (`deepseek-flash`) с кэшем и лимитом байт на ход (обновлено 2026-12-19, R-21).
 - Реальные Telegram/HTTPS/мобильные проверки — на инженере.
 
 ### 5.5 API `/api/app/*` и доменные сервисы (`apps/api`, `@griha/secretary-*`)
@@ -292,9 +292,9 @@ PWA push-to-talk → Web Speech API (или MediaRecorder + /voice/transcribe)
 | Домен/HTTPS | BLOCKED | `mini.67coffee.ru` → `griha-api`, TLS, DNS/Caddy; инженер |
 | Реальный DeepSeek | PARTIAL | API-ключ; live latency/usage; ключ через PWA/env |
 | STT/TTS | PARTIAL | Web Speech/MediaRecorder fallback; серверные адаптеры готовы, провайдер/локальные модели не подключены |
-| Embeddings/RAG | PARTIAL | memory FTS/поиск; векторные эмбеддинги/провайдер не подключены; `sqlite-vec` есть в зависимостях |
-| Web Push | PARTIAL | subscriptions/VAPID endpoint/Service Worker; реальный sender `web-push` не реализован |
-| Уведомления/напоминания | PARTIAL | хранение/dispatch в notifications; Telegram/WebPush-доставка не подключена к боту |
+| Embeddings/RAG | PARTIAL | локальные эмбеддинги (`@griha/embeddings`) + `sqlite-vec` + bounded cosine fallback (R-16); live-качество/1000-векторный бенч — на инженере |
+| Web Push | PARTIAL | subscriptions/VAPID endpoint/Service Worker + sender `web-push` (R-28); нужны VAPID-ключи (`GRIHA_VAPID_PUBLIC_KEY/PRIVATE_KEY`) |
+| Уведомления/напоминания | PARTIAL | dispatch (Telegram + Web Push, per-channel retry, таймауты, fan-out участникам чата) реализован; нужны bot token/VAPID на сервере |
 | Календарь/почта/CRM | NOT IMPLEMENTED | OAuth-провайдеры/коннекторы (есть Noop providers) |
 | Multi-tenant/SaaS | PARTIAL | tenant_id/роли есть; Postgres/Redis/S3, quotas/billing, изоляция вложений не внедрены |
 | Billing | NOT IMPLEMENTED | платёжный провайдер, тарифы, лимиты |
@@ -632,17 +632,18 @@ SSE headers: `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: n
 - **Regression:** `npm run typecheck`, `npm run lint`, `npm run build`, package/API/agent tests; `npm audit --omit=dev`; `npm ci --ignore-scripts` проверка lockfile.
 - **Non-CI / manual:** Telegram BotFather `/app`/`/pult` pairing, group widget membership (strict token), mobile PWA install, HTTPS/SW/Web Push, real DeepSeek latency/cost, real STT/TTS, VPN/network faults, backup/restore on copy.
 
-### 14.2 Последние подтверждённые результаты (2026-12-19)
-- `npm run typecheck` — 35/35
+### 14.2 Последние подтверждённые результаты (2026-12-19, после Wave 0 + Wave 1)
+- `npm run typecheck` — 37/37
 - `npm run lint` — OK
-- `npm run build` — 21/21
-- `@griha/secretary-core` — 4/4
-- `@griha/secretary-data` — 4/4
-- `@griha/providers` — 9/9
-- `@griha/api` — 69/69
-- `@griha/agent` — 2032/2032
-- `npm audit --omit=dev` — 0 critical, 0 high, 8 moderate
-- Headless Chrome E2E PWA: T3 thread, mode toggle/chat, budget/settings, voice recording UI — OK (результаты локального прогона; production/Telegram не проверялись).
+- `npm run build` — 22/22
+- `@griha/secretary-core` — 6/6
+- `@griha/secretary-data` — 12/12
+- `@griha/providers` — 16/16
+- `@griha/api` — 174/174 (см. IMPLEMENTATION-REPORT-2026-12-19.md — точное число на момент отчёта)
+- `@griha/agent` — 2032/2032 (полный набор в CI; точечные unit-тесты 2026-12-19 — 21/21)
+- `npm audit --omit=dev` — 0 critical, 0 high, 9 moderate
+- E2E Playwright — `BLOCKED` в sandbox (нет `libglib-2.0.so.0`), выполняется в CI (R-34).
+- Подробности: `docs/audit/IMPLEMENTATION-REPORT-2026-12-19.md`.
 
 ### 14.3 Требования к новому коду
 - TypeScript strict; никаких `any` без обоснования; Zod/TypeBox на границах; ошибки классифицированы.

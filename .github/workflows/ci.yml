@@ -58,6 +58,9 @@ jobs:
       - name: Update-safe script tests
         run: bash deploy/test-update-safe.sh
 
+      - name: Documentation consistency
+        run: bash scripts/doc-check.sh
+
       - name: Production dependency audit
         run: npm audit --omit=dev --audit-level=high
 
