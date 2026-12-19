@@ -2439,13 +2439,30 @@ if ("serviceWorker" in navigator) {
 
 function initViewport(): void {
   const vv = window.visualViewport;
-  if (!vv) return;
   const sync = () => {
-    document.documentElement.style.setProperty("--app-height", `${Math.max(320, Math.round(vv.height))}px`);
+    const height = vv ? vv.height : window.innerHeight;
+    const offsetTop = vv ? vv.offsetTop : 0;
+    document.documentElement.style.setProperty("--app-height", `${Math.max(320, Math.round(height))}px`);
+    document.documentElement.style.setProperty("--app-offset-top", `${Math.max(0, Math.round(offsetTop))}px`);
+    if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0);
+    if (state.screen === "chat" && state.chatPinnedToBottom) {
+      requestAnimationFrame(() => scrollThreadToBottom(false));
+    }
   };
-  vv.addEventListener("resize", sync);
-  vv.addEventListener("scroll", sync);
+  if (vv) {
+    vv.addEventListener("resize", sync);
+    vv.addEventListener("scroll", sync);
+  }
   window.addEventListener("resize", sync);
+  window.addEventListener("orientationchange", sync);
+  document.addEventListener("focusin", () => {
+    requestAnimationFrame(sync);
+    window.setTimeout(sync, 120);
+    window.setTimeout(sync, 320);
+  });
+  document.addEventListener("focusout", () => {
+    window.setTimeout(sync, 120);
+  });
   sync();
 }
 

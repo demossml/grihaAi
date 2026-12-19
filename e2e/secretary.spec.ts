@@ -85,6 +85,25 @@ test("economy chat: mode, streaming response, usage and daily budget", async ({ 
   expect(pageErrors).toEqual([]);
 });
 
+test("thread layout stays fixed when composer is focused", async ({ page }) => {
+  await loginDev(page);
+  await page.locator("#composer-input").focus();
+  const layout = await page.evaluate(() => {
+    const shell = document.getElementById("app-shell")?.getBoundingClientRect();
+    return {
+      scrollY: window.scrollY,
+      shellTop: shell?.top ?? -1,
+      shellBottom: shell?.bottom ?? -1,
+      innerHeight: window.innerHeight,
+      pageOverflow: document.documentElement.scrollHeight - window.innerHeight,
+    };
+  });
+  expect(layout.scrollY).toBe(0);
+  expect(layout.shellTop).toBeGreaterThanOrEqual(0);
+  expect(layout.shellBottom).toBeLessThanOrEqual(layout.innerHeight + 1);
+  expect(layout.pageOverflow).toBeLessThanOrEqual(1);
+});
+
 test("continuous voice mode toggles hands-free listening without page errors", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));

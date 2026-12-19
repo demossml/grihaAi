@@ -71,25 +71,26 @@ body.dark {
   --owner: oklch(0.696 0.17 162.48);
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html, body { margin: 0; padding: 0; width: 100%; max-width: 100%; overflow-x: hidden; }
+html, body { margin: 0; padding: 0; width: 100%; max-width: 100%; height: 100%; overflow-x: hidden; overflow: hidden; overscroll-behavior: none; }
 body {
   font-family: ui-sans-serif, system-ui, -apple-system, "Geist", "Inter", "Segoe UI", sans-serif;
   background: var(--muted);
   color: var(--foreground);
-  min-height: 100dvh;
+  min-height: 0;
   display: block;
+  overflow: hidden;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 body.dark { background: oklch(0.1 0 0); }
-#app { width: 100%; max-width: 100%; min-width: 0; }
+#app { width: 100%; max-width: 100%; min-width: 0; height: 100%; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible {
   outline: 2px solid var(--ring); outline-offset: 2px;
 }
 .mini-shell {
-  width: 100%; max-width: 480px; min-width: 0; height: 100dvh; margin: 0 auto;
+  width: 100%; max-width: 480px; min-width: 0; height: var(--app-height, 100dvh); margin: 0 auto;
   background: var(--background); color: var(--foreground);
   display: flex; flex-direction: column; position: relative; overflow: hidden;
 }
@@ -460,6 +461,14 @@ input:focus, select:focus, textarea:focus, .search:focus { border-color: var(--r
 
 /* ---------- T3-style mobile thread ---------- */
 .mini-shell.thread-mode { height: var(--app-height, 100dvh); min-height: 0; }
+@media (max-width: 699px) {
+  .mini-shell.thread-mode {
+    position: fixed; top: var(--app-offset-top, 0px); left: 0; right: 0; margin: 0 auto;
+    width: 100%; max-width: 480px; height: var(--app-height, 100dvh);
+  }
+  input[type="text"], input[type="number"], select, textarea, .search, .thread-conv-select { font-size: 16px; }
+  .composer-card textarea { font-size: 16px; }
+}
 @media (min-width: 700px) { .mini-shell.thread-mode { height: min(880px, 94vh); } }
 .thread-appbar {
   flex: 0 0 auto; display: grid; grid-template-columns: 36px minmax(0, 1fr) 36px 36px;
