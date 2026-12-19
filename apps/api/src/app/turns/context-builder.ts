@@ -166,12 +166,13 @@ export function buildDialogueContext(input: {
   // so a busy group does not inflate every turn by ~50% of context.
   const history = historyMessages(store, turn, userMessage, budget);
   const words = Array.from(new Set((userMessage.toLowerCase().match(/[a-zа-яё0-9]{3,}/gi) ?? []).slice(0, 4)));
+  // R-25: one SQL query for all words (was one query per word + a full fallback list).
   const memoryCandidates = new Map<string, string>();
-  for (const word of words) {
-    for (const item of store.listMemory(turn.tenantId, turn.userId, word)) memoryCandidates.set(item.id, item.text);
+  for (const item of store.searchMemoryByWords({ tenantId: turn.tenantId, userId: turn.userId, words, limit: budget.maxMemoryItems * 4 })) {
+    memoryCandidates.set(item.id, item.text);
   }
   if (memoryCandidates.size === 0) {
-    for (const item of store.listMemory(turn.tenantId, turn.userId, undefined)) memoryCandidates.set(item.id, item.text);
+    for (const item of store.listMemory(turn.tenantId, turn.userId, undefined).slice(0, budget.maxMemoryItems * 2)) memoryCandidates.set(item.id, item.text);
   }
   const memoryItems: string[] = [];
   let memoryChars = 0;
@@ -184,7 +185,8 @@ export function buildDialogueContext(input: {
     memoryChars += clipped.length;
   }
   const memoryText = memoryItems.length ? `Память о пользователе (только релевантные факты):\n${memoryItems.map((m) => `- ${m}`).join("\n")}` : "";
-  const activeAssignments = store.listAssignmentsForUser(turn.tenantId, turn.userId, "active");
+  // R-25: assignments only exist for employees — skip the query for other roles.
+  const activeAssignments = user.role === "employee" ? store.listAssignmentsForUser(turn.tenantId, turn.userId, "active") : [];
   // "Права только сужаются": employee gets only tool schemas allowed by active assignments.
   const allowedToolNames = process.env.GRIHA_ENFORCE_TOOL_ALLOWLIST === "0"
     ? null
@@ -240,9 +242,13 @@ export function buildDialogueContext(input: {
  * Triggered only after enough history; keeps the last 8 messages untouched.
  */
 export function maybeSummarizeDialogue(store: SecretaryStore, conversationId: string): { summarized: boolean; tokens: number } {
+  // R-25: cheap gate first — do not read 200 messages when nothing new arrived.
+  const state = store.getDialogueState(conversationId);
+  const pending = store.countMessagesAfter(conversationId, state?.lastSummarizedMessageId);
+  if (pending <= 8) return { summarized: false, tokens: state?.summaryTokens ?? 0 };
   const all = store.listMessages(conversationId, { limit: 200 });
-  if (all.length <= 12) return { summarized: false, tokens: 0 };
-  const current = store.getDialogueState(conversationId);
+  if (all.length <= 12) return { summarized: false, tokens: state?.summaryTokens ?? 0 };
+  const current = state;
   let start = 0;
   if (current?.lastSummarizedMessageId) {
     const idx = all.findIndex((m) => m.id === current.lastSummarizedMessageId);

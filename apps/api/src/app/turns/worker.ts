@@ -245,6 +245,7 @@ export class TurnWorker {
       if (nowMs - this.lastCleanupAt > 60 * 60_000) {
         this.lastCleanupAt = nowMs;
         this.store.cleanupRetention({ now: this.now() });
+        this.store.checkpointWal();
       }
       this.dispatchDueReminders();
       const notificationResult = this.notifications ? await this.notifications.dispatchDue(20) : undefined;
@@ -1030,6 +1031,8 @@ export class TurnWorker {
         : "Готово.");
       const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "assistant", content });
       maybeSummarizeDialogue(this.store, turn.conversationId);
+      // R-25: hook the previously dead reindex so memories saved before embeddings existed get indexed.
+      void this.indexMissingMemories(turn);
       this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content });
       this.store.appendEvent(turn.id, "done", { status: "completed", ...(budgetStopped ? { budgetExceeded: true } : {}) });
       this.store.finishTurn(turn.id, "completed");

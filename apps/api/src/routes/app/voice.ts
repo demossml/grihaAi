@@ -50,7 +50,8 @@ export function createVoiceRoutes(options: VoiceRoutesOptions): Hono {
       const ext = mime.includes("wav") ? "wav" : mime.includes("ogg") ? "ogg" : mime.includes("mp3") ? "mp3" : mime.includes("mp4") || mime.includes("m4a") ? "m4a" : "webm";
       const assetId = `va_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
       const filePath = path.join(config.voiceDir, `${assetId}.${ext}`);
-      fs.writeFileSync(filePath, buf, { mode: 0o600 });
+      // R-24: async write — file I/O must not block the event loop.
+      await fs.promises.writeFile(filePath, buf, { mode: 0o600 });
       const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
       let stored: { id: string };
       try {
@@ -154,7 +155,7 @@ export function createVoiceRoutes(options: VoiceRoutesOptions): Hono {
     }
   });
 
-  app.get("/assets/:id", (c) => {
+  app.get("/assets/:id", async (c) => {
     try {
       const user = appUser(c);
       const asset = store.getVoiceAsset(c.req.param("id"));
@@ -167,8 +168,9 @@ export function createVoiceRoutes(options: VoiceRoutesOptions): Hono {
       const resolved = path.resolve(asset.path);
       const voiceRoot = path.resolve(config.voiceDir);
       if (!resolved.startsWith(`${voiceRoot}${path.sep}`)) throw new AppError(404, "asset_not_found");
-      if (!fs.existsSync(resolved)) throw new AppError(404, "asset_not_found");
-      return new Response(new Uint8Array(fs.readFileSync(resolved)), {
+      const audio = await fs.promises.readFile(resolved).catch(() => null);
+      if (!audio) throw new AppError(404, "asset_not_found");
+      return new Response(new Uint8Array(audio), {
         headers: { "Content-Type": asset.mime, "Cache-Control": "private, max-age=300" },
       });
     } catch (error) {

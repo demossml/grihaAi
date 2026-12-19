@@ -95,7 +95,8 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
       const ext = path.extname(name).slice(0, 16).replace(/[^a-zA-Z0-9.]/g, "");
       fs.mkdirSync(config.attachmentsDir, { recursive: true, mode: 0o700 });
       const filePath = path.join(config.attachmentsDir, `${id}${ext}`);
-      fs.writeFileSync(filePath, data, { mode: 0o600 });
+      // R-24: async write — large uploads must not block the event loop.
+      await fs.promises.writeFile(filePath, data, { mode: 0o600 });
       const textContent = await extractText(mime, name, data);
       let record;
       try {
@@ -128,13 +129,13 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
     }
   });
 
-  app.get("/:id", (c) => {
+  app.get("/:id", async (c) => {
     try {
       const user = appUser(c);
       const record = store.getAttachment(c.req.param("id"));
       if (!record || record.tenantId !== user.tenantId || record.userId !== user.id) throw new AppError(404, "attachment_not_found");
-      if (!fs.existsSync(record.path)) throw new AppError(404, "attachment_not_found");
-      const data = fs.readFileSync(record.path);
+      const data = await fs.promises.readFile(record.path).catch(() => null);
+      if (!data) throw new AppError(404, "attachment_not_found");
       const encoded = encodeURIComponent(record.name);
       return new Response(new Uint8Array(data), {
         headers: {

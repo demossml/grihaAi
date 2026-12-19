@@ -810,6 +810,15 @@ export class SecretaryStore {
     }
     this.db = new Database(resolved);
     this.db.pragma("busy_timeout = 10000");
+    // R-24: WAL + NORMAL is durable enough for a single host and much faster;
+    // larger page cache and mmap keep hot reads off the syscall path.
+    try {
+      this.db.pragma("synchronous = NORMAL");
+      this.db.pragma("cache_size = -16000");
+      if (resolved !== ":memory:") this.db.pragma("mmap_size = 134217728");
+    } catch {
+      // tuning is best-effort
+    }
     if (resolved !== ":memory:") {
       try {
         this.db.pragma("journal_mode = WAL");
@@ -865,6 +874,10 @@ export class SecretaryStore {
     this.ensureColumn("provider_usage", "estimated", "INTEGER");
     this.ensureColumn("turn_pending_tools", "usage_json", "TEXT");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_provider_usage_conversation ON provider_usage(conversation_id, created_at)");
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_provider_usage_user ON provider_usage(tenant_id, user_id, created_at)");
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_provider_usage_turn ON provider_usage(turn_id)");
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_voice_assets_user ON voice_assets(tenant_id, user_id, created_at)");
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_audit_events_user ON audit_events(tenant_id, user_id, id)");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_provider_usage_billing ON provider_usage(billing_user_id, created_at)");
     this.db.exec("UPDATE conversations SET kind = 'group', ai_mode = 'mention_only' WHERE visibility = 'shared' AND kind = 'personal'");
     this.db.exec(
@@ -2073,6 +2086,47 @@ export class SecretaryStore {
     return rows.map(rowToMemory);
   }
 
+  /**
+   * R-25: one SQL query for all context words (OR over LIKE) instead of one query per word.
+   * Returns the best matches by importance/recency; callers fall back to listMemory when empty.
+   */
+  searchMemoryByWords(input: { tenantId: string; userId: string; words: string[]; limit?: number; kind?: MemoryKind }): MemoryItem[] {
+    const words = input.words.map((w) => w.trim()).filter((w) => w.length >= 2).slice(0, 8);
+    if (words.length === 0) return [];
+    const limit = Math.min(50, Math.max(1, Math.floor(input.limit ?? 10)));
+    const params: unknown[] = [input.tenantId, input.userId];
+    if (input.kind) params.push(input.kind);
+    const clauses = words.map((word) => {
+      params.push(`%${word.replace(/[%_\\]/g, (m) => `\\${m}`)}%`);
+      return `text LIKE ? ESCAPE '\\'`;
+    });
+    params.push(limit);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM memory_items
+         WHERE tenant_id = ? AND user_id = ? AND status != 'superseded'${input.kind ? " AND kind = ?" : ""}
+           AND (${clauses.join(" OR ")})
+         ORDER BY importance DESC, updated_at DESC LIMIT ?`,
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map(rowToMemory);
+  }
+
+  /** R-25: how many messages exist after a given message (for cheap summarize gating). */
+  countMessagesAfter(conversationId: string, afterMessageId?: string): number {
+    if (!afterMessageId) {
+      const row = this.db.prepare(`SELECT COUNT(*) AS c FROM messages WHERE conversation_id = ?`).get(conversationId) as { c?: number } | undefined;
+      return Number(row?.c ?? 0);
+    }
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM messages
+         WHERE conversation_id = ? AND created_at > COALESCE((SELECT created_at FROM messages WHERE id = ? AND conversation_id = ?), '')`,
+      )
+      .get(conversationId, afterMessageId, conversationId) as { c?: number } | undefined;
+    return Number(row?.c ?? 0);
+  }
+
   updateMemory(id: string, tenantId: string, userId: string, patch: Partial<Pick<MemoryItem, "text" | "status" | "kind" | "importance" | "confidence">>): MemoryItem | null {
     const cur = this.getMemory(id);
     if (!cur || cur.tenantId !== tenantId || cur.userId !== userId) return null;
@@ -3030,7 +3084,23 @@ export class SecretaryStore {
     usageDays?: number;
     jobsDays?: number;
     notificationsDays?: number;
-  } = {}): { turnEvents: number; auditEvents: number; providerUsage: number; backgroundJobs: number; notifications: number; oauthStates: number } {
+    messagesDays?: number;
+    conversationEventsDays?: number;
+    turnsDays?: number;
+    attachmentsDays?: number;
+  } = {}): {
+    turnEvents: number;
+    auditEvents: number;
+    providerUsage: number;
+    backgroundJobs: number;
+    notifications: number;
+    oauthStates: number;
+    voiceAssets: number;
+    messages: number;
+    conversationEvents: number;
+    turns: number;
+    attachments: number;
+  } {
     const now = options.now ?? this.now();
     const nowIso = now.toISOString();
     const envDays = (name: string, fallback: number): number => {
@@ -3043,6 +3113,15 @@ export class SecretaryStore {
     const usageDays = options.usageDays ?? envDays("GRIHA_RETENTION_USAGE_DAYS", 180);
     const jobsDays = options.jobsDays ?? envDays("GRIHA_RETENTION_JOBS_DAYS", 30);
     const notificationsDays = options.notificationsDays ?? envDays("GRIHA_RETENTION_NOTIFICATIONS_DAYS", 30);
+    // R-24: conservative defaults for user data; 0/negative disables the category.
+    const messagesDays = options.messagesDays ?? envDays("GRIHA_RETENTION_MESSAGES_DAYS", 365);
+    const conversationEventsDays = options.conversationEventsDays ?? envDays("GRIHA_RETENTION_CONVERSATION_EVENTS_DAYS", 30);
+    const turnsDays = options.turnsDays ?? envDays("GRIHA_RETENTION_TURNS_DAYS", 90);
+    const attachmentsDays = options.attachmentsDays ?? envDays("GRIHA_RETENTION_ATTACHMENTS_DAYS", 30);
+    // Expired voice assets: rows are removed and their files unlinked (best-effort).
+    const expiredVoice = this.db
+      .prepare(`SELECT id, path FROM voice_assets WHERE expires_at IS NOT NULL AND expires_at < ?`)
+      .all(nowIso) as Array<{ id?: string; path?: string }>;
     const tx = this.db.transaction(() => {
       const turnEvents = this.db
         .prepare(
@@ -3058,9 +3137,47 @@ export class SecretaryStore {
         .prepare(`DELETE FROM notifications WHERE created_at < ? AND status IN ('delivered','failed','cancelled')`)
         .run(cutoff(notificationsDays)).changes;
       const oauthStates = this.db.prepare(`DELETE FROM oauth_states WHERE expires_at < ?`).run(nowIso).changes;
-      return { turnEvents, auditEvents, providerUsage, backgroundJobs, notifications, oauthStates };
+      const voiceAssets = expiredVoice.length;
+      if (voiceAssets > 0) {
+        this.db.prepare(`DELETE FROM voice_assets WHERE expires_at IS NOT NULL AND expires_at < ?`).run(nowIso);
+      }
+      const messages = messagesDays > 0
+        ? this.db.prepare(`DELETE FROM messages WHERE created_at < ?`).run(cutoff(messagesDays)).changes
+        : 0;
+      const conversationEvents = conversationEventsDays > 0
+        ? this.db.prepare(`DELETE FROM conversation_events WHERE created_at < ?`).run(cutoff(conversationEventsDays)).changes
+        : 0;
+      const turns = turnsDays > 0
+        ? this.db
+            .prepare(`DELETE FROM turns WHERE created_at < ? AND status IN ('completed','failed','cancelled','interrupted')`)
+            .run(cutoff(turnsDays)).changes
+        : 0;
+      const attachments = attachmentsDays > 0
+        ? this.db
+            .prepare(`DELETE FROM attachments WHERE COALESCE(expires_at, created_at) < ?`)
+            .run(cutoff(attachmentsDays)).changes
+        : 0;
+      return { turnEvents, auditEvents, providerUsage, backgroundJobs, notifications, oauthStates, voiceAssets, messages, conversationEvents, turns, attachments };
     });
-    return tx();
+    const result = tx();
+    for (const asset of expiredVoice) {
+      if (!asset.path) continue;
+      try {
+        fs.rmSync(asset.path, { force: true });
+      } catch {
+        /* file may already be gone */
+      }
+    }
+    return result;
+  }
+
+  /** R-24: truncate the WAL after retention runs (keeps the -wal file from growing forever). */
+  checkpointWal(): void {
+    try {
+      this.db.pragma("wal_checkpoint(TRUNCATE)");
+    } catch {
+      /* busy readers can block truncation; next run retries */
+    }
   }
 
   /**
