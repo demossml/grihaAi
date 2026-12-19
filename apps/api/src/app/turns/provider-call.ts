@@ -4,6 +4,7 @@ import {
   createProviderAdapter,
   estimateCostUsd,
   isModelPriced,
+  ProviderError,
   resolveModel,
   type ChatMessage,
   type ToolDefinition,
@@ -117,8 +118,20 @@ export function estimateInputTokens(messages: ChatMessage[], tools: ToolDefiniti
  * - computes costUsd (R-07) and marks estimated rows when usage was not reported;
  * - enforces maxTokens so no call falls back to the vendor default.
  */
+function providerRetries(): number {
+  const env = (process.env.GRIHA_PROVIDER_RETRIES ?? "").trim();
+  if (env === "") return 1;
+  const raw = Number(env);
+  if (!Number.isFinite(raw)) return 1;
+  return Math.min(2, Math.max(0, Math.floor(raw)));
+}
+
 export async function runProviderCall(options: RunProviderCallOptions): Promise<ProviderCallResult> {
   const { providers, store, config, apiKey, user, attribution } = options;
+  // R-27: a provider that hit 429/Retry-After stays in cooldown (persisted in SQLite)
+  // until the announced time — no request is attempted during cooldown.
+  const cooldown = store.getProviderCooldown(config.id);
+  if (cooldown) throw new ProviderLimitError("provider_cooldown");
   const limit = providers.checkLimits(user, config);
   if (limit) throw new ProviderLimitError(limit);
 
@@ -133,34 +146,77 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
   let recorded: { usage: ProviderCallUsage; costUsd: number; estimated: boolean } | null = null;
   try {
     attempted = true;
-    for await (const chunk of adapter.chat({
-      config,
-      apiKey,
-      ...(options.role ? { role: options.role } : {}),
-      model,
-      messages: options.messages,
-      ...(options.tools?.length ? { tools: options.tools } : {}),
-      ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
-      maxTokens: options.maxTokens,
-      ...(options.signal ? { signal: options.signal } : {}),
-      timeoutMs: options.timeoutMs ?? Number(process.env.GRIHA_PROVIDER_TIMEOUT_MS ?? 120_000),
-      idleTimeoutMs: options.idleTimeoutMs ?? Number(process.env.GRIHA_PROVIDER_IDLE_TIMEOUT_MS ?? 30_000),
-      fetchImpl: providers.getFetchImpl(),
-    })) {
-      if (chunk.type === "text" && chunk.text) {
-        text += chunk.text;
-        options.onText?.(chunk.text);
-      } else if (chunk.type === "tool_call" && chunk.toolCall) {
-        toolCalls.push(chunk.toolCall);
-        options.onToolCall?.(chunk.toolCall);
-      } else if (chunk.type === "usage" && chunk.usage) {
-        usageReported = true;
-        reported.inputTokens += chunk.usage.inputTokens ?? 0;
-        reported.outputTokens += chunk.usage.outputTokens ?? 0;
-        reported.cacheHitTokens += chunk.usage.cacheHitTokens ?? 0;
+    const maxRetries = providerRetries();
+    let attempt = 0;
+    for (;;) {
+      let started = false;
+      try {
+        for await (const chunk of adapter.chat({
+          config,
+          apiKey,
+          ...(options.role ? { role: options.role } : {}),
+          model,
+          messages: options.messages,
+          ...(options.tools?.length ? { tools: options.tools } : {}),
+          ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
+          maxTokens: options.maxTokens,
+          ...(options.signal ? { signal: options.signal } : {}),
+          timeoutMs: options.timeoutMs ?? Number(process.env.GRIHA_PROVIDER_TIMEOUT_MS ?? 120_000),
+          idleTimeoutMs: options.idleTimeoutMs ?? Number(process.env.GRIHA_PROVIDER_IDLE_TIMEOUT_MS ?? 30_000),
+          fetchImpl: providers.getFetchImpl(),
+        })) {
+          started = true;
+          if (chunk.type === "text" && chunk.text) {
+            text += chunk.text;
+            options.onText?.(chunk.text);
+          } else if (chunk.type === "tool_call" && chunk.toolCall) {
+            toolCalls.push(chunk.toolCall);
+            options.onToolCall?.(chunk.toolCall);
+          } else if (chunk.type === "usage" && chunk.usage) {
+            usageReported = true;
+            reported.inputTokens += chunk.usage.inputTokens ?? 0;
+            reported.outputTokens += chunk.usage.outputTokens ?? 0;
+            reported.cacheHitTokens += chunk.usage.cacheHitTokens ?? 0;
+          }
+        }
+        finished = true;
+        break;
+      } catch (error) {
+        const providerError = error instanceof ProviderError ? error : null;
+        // Rate limits persist a cooldown (Retry-After, or 60 s by default).
+        if (providerError && providerError.errorClass === "usage_limit") {
+          const seconds = providerError.retryAfterSec ?? 60;
+          const until = new Date(Date.now() + Math.max(1, seconds) * 1000).toISOString();
+          store.setProviderCooldown(config.id, until, providerError.message);
+          store.appendAudit({
+            tenantId: attribution.tenantId,
+            userId: attribution.userId,
+            action: "provider.cooldown",
+            targetType: "provider",
+            targetId: config.id,
+            meta: { until, seconds, reason: providerError.message },
+          });
+        }
+        const retryable = Boolean(providerError && (providerError.errorClass === "transient" || providerError.errorClass === "usage_limit"));
+        // Never retry after output started (would double-bill), after auth/context errors,
+        // or when the provider asked us to wait (long Retry-After → cooldown instead).
+        const longRetryAfter = providerError?.retryAfterSec !== undefined && providerError.retryAfterSec > 2;
+        if (!retryable || started || longRetryAfter || attempt >= maxRetries || options.signal?.aborted) {
+          throw error;
+        }
+        attempt++;
+        const delayMs = 250 * 2 ** (attempt - 1) + Math.floor(Math.random() * 100);
+        store.appendAudit({
+          tenantId: attribution.tenantId,
+          userId: attribution.userId,
+          action: "provider.retry",
+          targetType: "provider",
+          targetId: config.id,
+          meta: { attempt, delayMs, error: providerError?.message ?? "provider_error" },
+        });
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
     }
-    finished = true;
   } finally {
     const hasAnything = usageReported || finished || text.length > 0 || toolCalls.length > 0;
     if (attempted && hasAnything) {

@@ -237,7 +237,8 @@ export class ProviderService {
 
   checkLimits(user: User, config: ProviderConfig): string | null {
     if (config.limits?.rpm) {
-      const key = `${user.id}:${config.id}`;
+      // R-27: RPM is tracked per provider config (shared by all users of that config).
+      const key = config.id;
       const now = Date.now();
       const recent = (this.rpmHits.get(key) ?? []).filter((ts) => ts > now - 60_000);
       if (recent.length >= config.limits.rpm) {

@@ -417,6 +417,12 @@ CREATE TABLE IF NOT EXISTS app_approvals (
   decided_by TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_app_approvals_user ON app_approvals(tenant_id, user_id, status, created_at DESC);
+CREATE TABLE IF NOT EXISTS provider_cooldowns (
+  provider_config_id TEXT PRIMARY KEY,
+  until TEXT NOT NULL,
+  reason TEXT,
+  created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tts_usage (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id TEXT NOT NULL,
@@ -2604,6 +2610,29 @@ export class SecretaryStore {
 
   deleteVoiceAsset(id: string): boolean {
     return this.db.prepare(`DELETE FROM voice_assets WHERE id = ?`).run(id).changes > 0;
+  }
+
+  // ---------- provider cooldown (R-27) ----------
+  setProviderCooldown(providerConfigId: string, untilIso: string, reason?: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO provider_cooldowns (provider_config_id, until, reason, created_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(provider_config_id) DO UPDATE SET until = excluded.until, reason = excluded.reason, created_at = excluded.created_at`,
+      )
+      .run(providerConfigId, untilIso, reason ?? null, this.nowIso);
+  }
+
+  getProviderCooldown(providerConfigId: string): { until: string; reason?: string } | null {
+    const row = this.db
+      .prepare(`SELECT until, reason FROM provider_cooldowns WHERE provider_config_id = ?`)
+      .get(providerConfigId) as { until?: string; reason?: string } | undefined;
+    if (!row?.until) return null;
+    if (Date.parse(String(row.until)) <= this.now().getTime()) return null;
+    return { until: String(row.until), ...(row.reason ? { reason: String(row.reason) } : {}) };
+  }
+
+  clearProviderCooldown(providerConfigId: string): void {
+    this.db.prepare(`DELETE FROM provider_cooldowns WHERE provider_config_id = ?`).run(providerConfigId);
   }
 
   // ---------- TTS accounting (R-23) ----------

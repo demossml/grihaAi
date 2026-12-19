@@ -39,15 +39,25 @@ function thinkingPayload(config: ProviderConfig, role: ChatRequest["role"]): Rec
   return {};
 }
 
-function classifyStatus(status: number, body: string): ProviderError {
+function parseRetryAfter(header: string | null | undefined): number | undefined {
+  if (!header) return undefined;
+  const seconds = Number(header.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
+  const date = Date.parse(header);
+  if (Number.isFinite(date)) return Math.max(0, Math.ceil((date - Date.now()) / 1000));
+  return undefined;
+}
+
+function classifyStatus(status: number, body: string, retryAfterSec?: number): ProviderError {
   const lower = body.toLowerCase();
+  const options = { status, ...(retryAfterSec !== undefined ? { retryAfterSec } : {}) };
   if (/context (length|window|overflow)|maximum context|too many tokens|prompt is too long/.test(lower)) {
-    return new ProviderError("context_overflow", "context_overflow", { status });
+    return new ProviderError("context_overflow", "context_overflow", options);
   }
-  if (status === 401 || status === 403) return new ProviderError("provider_auth_failed", "auth", { status });
-  if (status === 429) return new ProviderError("provider_rate_limited", "usage_limit", { status });
-  if (status >= 500) return new ProviderError(`provider_http_${status}`, "transient", { status });
-  return new ProviderError(`provider_http_${status}`, "unknown", { status });
+  if (status === 401 || status === 403) return new ProviderError("provider_auth_failed", "auth", options);
+  if (status === 429) return new ProviderError("provider_rate_limited", "usage_limit", options);
+  if (status >= 500) return new ProviderError(`provider_http_${status}`, "transient", options);
+  return new ProviderError(`provider_http_${status}`, "unknown", options);
 }
 
 function mapMessages(messages: ChatMessage[]): Array<Record<string, unknown>> {
@@ -163,7 +173,7 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
     if (!res.ok) {
       const text = await res.text().catch(() => "");
       cleanup();
-      throw classifyStatus(res.status, text);
+      throw classifyStatus(res.status, text, parseRetryAfter(res.headers.get("retry-after")));
     }
 
     const contentType = res.headers.get("content-type") ?? "";
