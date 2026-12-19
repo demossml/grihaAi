@@ -20,4 +20,10 @@
 
 5. **Модели:** `deepseek-chat` для fast/main, `deepseek-reasoner` для reasoning.
 
-6. **Вне первого релиза:** realtime speech-to-speech, native iOS/Android, ACP/coding sandbox.
+ 6. **Вне первого релиза:** realtime speech-to-speech, native iOS/Android, ACP/coding sandbox.
+
+7. **База данных (принято 2026-12-19).**
+   - **Сейчас:** SQLite + WAL + `sqlite-vec`, без PostgreSQL/Redis.
+   - **SaaS-этап:** PostgreSQL + `pgvector`; Redis только при необходимости для очередей/кэша; S3/MinIO для файлов.
+   - MySQL/MongoDB как основную БД не используем; Qdrant/Chroma/Milvus не добавляем, пока хватает `sqlite-vec`/pgvector.
+   - Следующие технические шаги: retention/compaction событий и абстракция репозиториев под будущий PostgreSQL.
