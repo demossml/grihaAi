@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { ROLE_CAPABILITIES, type User } from "@griha/secretary-core";
 import { estimateCostUsd } from "@griha/providers";
-import { openSecretaryStore, type SecretaryStore } from "@griha/secretary-data";
+import { createSqliteRepositories, openSecretaryStore, withRepositoryOverrides, type Repositories, type RepositoryOverrides, type SecretaryStore } from "@griha/secretary-data";
 import { createWidgetRepository, type WidgetRepository } from "@griha/widgets";
 import { createSttProviderFromEnv, type SttProvider } from "@griha/stt";
 import { createTtsProviderFromEnv, type TtsProvider } from "@griha/tts";
@@ -51,6 +51,8 @@ export interface SecretaryRuntimeOptions {
   widgetRepo?: WidgetRepository;
   notifications?: NotificationDispatcherOptions;
   now?: () => Date;
+  /** R-42: repository overrides (default: SQLite adapter over the store). */
+  repositories?: RepositoryOverrides;
 }
 
 export interface SecretaryRuntime {
@@ -61,11 +63,13 @@ export interface SecretaryRuntime {
   providers: ProviderService;
   embeddings: EmbeddingProvider;
   connectors: ConnectorService;
+  repositories: Repositories;
 }
 
 export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): SecretaryRuntime {
   const now = options.now ?? (() => new Date());
   const store = options.store ?? openSecretaryStore(undefined, now);
+  const repositories = withRepositoryOverrides(createSqliteRepositories(store), options.repositories);
   const config = resolveSecretaryConfig(options.config);
   const providers = new ProviderService(store, config, options.fetchImpl);
   const stt = options.stt ?? createSttProviderFromEnv(process.env, options.fetchImpl);
@@ -291,7 +295,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
       const user = appUser(c);
       return c.json({
         ok: true,
-        usage: store.getUsageSummary(user.tenantId, user.id),
+        usage: repositories.usage.summary(user.tenantId, user.id),
         dailyTokenBudget: store.getDailyTokenBudget(user.id),
         ttsCharsToday: store.ttsCharsToday(user.tenantId, user.id),
         ttsDailyChars: config.ttsDailyChars,
@@ -346,7 +350,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
 
   if (config.autoStartWorker) worker.start();
 
-  return { routes, worker, store, config, providers, embeddings, connectors };
+  return { routes, worker, store, config, providers, embeddings, connectors, repositories };
 }
 
 export type { User };
