@@ -180,6 +180,7 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
           usage: {
             inputTokens: typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : undefined,
             outputTokens: typeof usage.completion_tokens === "number" ? usage.completion_tokens : undefined,
+            ...(typeof usage.prompt_cache_hit_tokens === "number" ? { cacheHitTokens: usage.prompt_cache_hit_tokens } : {}),
           },
         };
       }
@@ -191,7 +192,7 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
     const decoder = new TextDecoder();
     let buffer = "";
     const toolAcc = new Map<number, { id: string; name: string; arguments: string }>();
-    let usageEmitted: { inputTokens?: number; outputTokens?: number } | undefined;
+    let usageEmitted: { inputTokens?: number; outputTokens?: number; cacheHitTokens?: number } | undefined;
     let streamError: unknown;
     touchIdle();
     try {
@@ -218,6 +219,7 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
             usageEmitted = {
               inputTokens: typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : undefined,
               outputTokens: typeof usage.completion_tokens === "number" ? usage.completion_tokens : undefined,
+              ...(typeof usage.prompt_cache_hit_tokens === "number" ? { cacheHitTokens: usage.prompt_cache_hit_tokens } : {}),
             };
           }
           const choices = Array.isArray(parsed.choices) ? parsed.choices : [];

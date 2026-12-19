@@ -73,7 +73,7 @@ interface ChatMessage {
   attachments?: AttachmentMeta[];
 }
 interface SkillSummary { name: string; description: string; version?: string; tags?: string[]; commands?: string[]; autoCreated?: boolean; }
-interface ProviderPublic { id: string; kind: string; label?: string; baseUrl?: string; models: { main: string; fast?: string; reasoning?: string }; enabled: boolean; hasApiKey: boolean; keyHint?: string; }
+interface ProviderPublic { id: string; kind: string; label?: string; baseUrl?: string; models: { main: string; fast?: string; reasoning?: string; vision?: string }; enabled: boolean; hasApiKey: boolean; keyHint?: string; legacyModels?: string[]; }
 interface TaskItem { id: string; title: string; details?: string; status: string; dueAt?: string; priority?: string; timezone: string; }
 interface ReminderItem { id: string; text: string; nextRunAt?: string; status: string; timezone: string; channel: string; schedule: { kind: string; at?: string; dtstart?: string; rrule?: string }; }
 interface MemoryItem { id: string; kind: string; text: string; status: string; importance: number; updatedAt: string; }
@@ -1246,9 +1246,10 @@ async function createProvider(): Promise<void> {
   const kind = readValue("prov-kind") || "deepseek";
   const label = readValue("prov-label");
   const baseUrl = readValue("prov-baseurl");
-  const defaultMain = kind === "mock" ? "mock" : kind === "deepseek" ? "deepseek-chat" : "";
+  const defaultMain = kind === "mock" ? "mock" : kind === "deepseek" ? "deepseek-v4-pro" : "";
+  const defaultFast = kind === "mock" ? "mock" : kind === "deepseek" ? "deepseek-flash" : "";
   const main = readValue("prov-main") || defaultMain;
-  const fast = readValue("prov-fast") || main;
+  const fast = readValue("prov-fast") || (main === defaultMain ? defaultFast || main : main);
   const apiKey = readValue("prov-key");
   try {
     await apiFetch("/providers", {
@@ -1356,7 +1357,8 @@ function activeModelLabel(): string {
   const provider = state.providers.find((p) => p.enabled) ?? state.providers[0];
   if (!provider) return "Гриша · DeepSeek";
   const name = provider.label || (provider.kind === "deepseek" ? "DeepSeek" : provider.kind);
-  const model = provider.models?.main ? ` · ${provider.models.main}` : "";
+  const mainModel = provider.models?.main;
+  const model = mainModel ? ` · ${mainModel}${provider.legacyModels?.includes(mainModel) ? " (устарела)" : ""}` : "";
   return `Гриша · ${name}${model}`;
 }
 
@@ -1663,7 +1665,7 @@ function providersHtml(): string {
           (p) => `<div class="provider-item">
             <div class="row between"><b>${esc(p.label || p.kind)}</b><span class="chip ${p.enabled ? "ok" : ""}">${p.enabled ? "активен" : "выкл"}</span></div>
             <div class="kv-line"><span>Тип</span><span>${esc(p.kind)}</span></div>
-            <div class="kv-line"><span>Модель</span><span>${esc(p.models?.main ?? "")}</span></div>
+            <div class="kv-line"><span>Модель</span><span>${esc(p.models?.main ?? "")}${p.models?.main && p.legacyModels?.includes(p.models.main) ? " (устарела — выберите deepseek-flash / deepseek-v4-pro)" : ""}</span></div>
             <div class="kv-line"><span>Ключ</span><span>${p.hasApiKey ? esc(p.keyHint || "сохранён") : "не задан"}</span></div>
             <div class="row-actions">
               <button class="btn small sec" data-action="provider-test" data-id="${esc(p.id)}">Проверить</button>
@@ -1690,9 +1692,9 @@ function providersHtml(): string {
       <label class="field-label" style="margin-top:8px">Base URL (опционально)</label>
       <input id="prov-baseurl" type="url" placeholder="https://api.deepseek.com" />
       <label class="field-label" style="margin-top:8px">Модель main</label>
-      <input id="prov-main" type="text" placeholder="deepseek-chat" />
+      <input id="prov-main" type="text" placeholder="deepseek-v4-pro" />
       <label class="field-label" style="margin-top:8px">Модель fast</label>
-      <input id="prov-fast" type="text" placeholder="deepseek-chat" />
+      <input id="prov-fast" type="text" placeholder="deepseek-flash" />
       <label class="field-label" style="margin-top:8px">API-ключ</label>
       <input id="prov-key" type="password" placeholder="sk-..." autocomplete="off" />
       <div class="btn-row" style="margin-top:10px"><button class="btn small" data-action="provider-create">Добавить</button></div>
@@ -2117,11 +2119,11 @@ function settingsHtml(): string {
     <div class="card">
       <div class="card-title">Расход токенов (экономный диалог)</div>
       ${state.usage ? `<div class="kv-line"><span>Сегодня</span><span>${state.usage.today.totalTokens} ток. (${state.usage.today.calls} вызовов)</span></div>
-      <div class="kv-line"><span>За месяц</span><span>${state.usage.month.totalTokens} ток. · $${state.usage.month.costUsd.toFixed(4)}</span></div>
+      <div class="kv-line"><span>За месяц</span><span>${state.usage.month.totalTokens} ток. · $${state.usage.month.costUsd.toFixed(4)} <span class="tiny">(оценка по прайсу peak)</span></span></div>
       <div class="kv-line"><span>Контекст/сводка/память/инструменты</span><span>${state.usage.breakdown.contextTokens}/${state.usage.breakdown.summaryTokens}/${state.usage.breakdown.memoryTokens}/${state.usage.breakdown.toolSchemaTokens}</span></div>` : `<div class="tiny">Нет данных расхода</div>`}
-      <label class="field-label" style="margin-top:8px">Дневной лимит токенов (0 — без лимита)</label>
+      ${user?.role === "owner" || user?.role === "admin" ? `<label class="field-label" style="margin-top:8px">Дневной лимит токенов (0 — без лимита)</label>
       <input id="daily-budget" type="number" min="0" step="1000" value="${esc(state.dailyTokenBudget || 0)}" />
-      <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="save-budget">Сохранить лимит</button></div>
+      <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="save-budget">Сохранить лимит</button></div>` : `<div class="tiny" style="margin-top:8px">Дневной лимит задаётся администратором: ${esc(state.dailyTokenBudget || 0)} ток.</div>`}
     </div>
     <div class="card">
       <div class="card-title">Уведомления</div>

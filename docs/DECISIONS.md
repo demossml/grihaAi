@@ -18,7 +18,7 @@
 
 4. **Уведомления:** Telegram + Web Push (VAPID); без ключей - degraded fallback на Telegram.
 
-5. **Модели:** `deepseek-chat` для fast/main, `deepseek-reasoner` для reasoning.
+5. **Модели (обновлено 2026-12-19, R-05):** `deepseek-flash` для fast/vision, `deepseek-v4-pro` для main/reasoning. `deepseek-chat` и `deepseek-reasoner` объявлены DeepSeek retired (changelog 2026-04-24) и помечены в каталоге как `discontinued`; существующие конфиги получают предупреждение в UI/audit, авто-подстановка — по флагу `GRIHA_MIGRATE_LEGACY_MODELS=1`. Окончательный выбор `main` (pro vs flash) — за владельцем после live-проверки.
 
  6. **Вне первого релиза:** realtime speech-to-speech, native iOS/Android, ACP/coding sandbox.
 

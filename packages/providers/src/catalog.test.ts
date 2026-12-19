@@ -37,6 +37,12 @@ describe("model catalog", () => {
     assert.deepEqual(chat?.aliases, ["legacy-alias"]);
     assert.equal(result.find((m) => m.slug === "old-default")?.isDefault, undefined);
     assert.equal(result.find((m) => m.slug === "retired")?.isLegacy, true);
-    assert.equal(bundledModelCatalog("deepseek")?.defaultChatModel, "deepseek-chat");
+    // Bundled DeepSeek catalog now points at current slugs only (R-05).
+    const bundled = bundledModelCatalog("deepseek");
+    const current = (bundled?.models ?? []).filter((model) => model.status === "current").map((model) => model.slug).sort();
+    assert.deepEqual(current, ["deepseek-flash", "deepseek-v4-pro"]);
+    assert.equal(bundled?.models.find((model) => model.slug === "deepseek-chat")?.status, "discontinued");
+    assert.equal(bundled?.models.find((model) => model.slug === "deepseek-reasoner")?.status, "discontinued");
+    assert.equal(bundled?.models.find((model) => model.slug === "deepseek-flash")?.capabilities?.vision, true);
   });
 });

@@ -79,7 +79,7 @@ describe("role rights: /me self-escalation, viewer read-only, invite grants", ()
       const before = await request("/api/app/me", cookie);
       const beforeBody = (await before.json()) as { permissionMode: string; dailyTokenBudget: number };
       assert.notEqual(beforeBody.permissionMode, "auto_safe");
-      assert.equal(beforeBody.dailyTokenBudget, 0, "denied budget change must not be persisted");
+      assert.equal(beforeBody.dailyTokenBudget, role === "employee" ? 20_000 : 0, "denied budget change must not be persisted; employees get the R-09 default budget");
     }
     const deniedAudit = store.listAudit({ tenantId: store.getUser(ownerId)!.tenantId, limit: 200, action: "capability.denied" });
     assert.ok(deniedAudit.length >= 6);

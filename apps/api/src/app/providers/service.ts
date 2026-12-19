@@ -12,6 +12,8 @@ import {
   providerUrlPolicyForKind,
   validateProviderBaseUrl,
   PROVIDER_DESCRIPTORS,
+  defaultModelsFor,
+  legacyModelsFor,
 } from "@griha/providers";
 import type { SecretaryAppConfig } from "../config.js";
 import { AppError } from "../errors.js";
@@ -40,10 +42,8 @@ export interface ProviderRuntimeConfig {
   apiKey: string;
 }
 
-function defaultModels(kind: ProviderKind): ProviderModels {
-  if (kind === "mock") return { main: "mock", fast: "mock" };
-  if (kind === "deepseek") return { main: "deepseek-chat", fast: "deepseek-chat", reasoning: "deepseek-reasoner", vision: "deepseek-flash" };
-  return { main: "gpt-4o-mini" };
+export function defaultModels(kind: ProviderKind): ProviderModels {
+  return defaultModelsFor(kind);
 }
 
 function defaultBaseUrl(kind: ProviderKind): string | undefined {
@@ -75,7 +75,59 @@ export class ProviderService {
   }
 
   list(user: User): ProviderConfigPublic[] {
-    return this.store.listProviders(user.tenantId, user.id).map(toPublicProvider);
+    return this.store.listProviders(user.tenantId, user.id).map((config) => this.publicProvider(config));
+  }
+
+  private warnedLegacy = new Set<string>();
+
+  private publicProvider(config: ProviderConfig): ProviderConfigPublic {
+    const publicConfig = toPublicProvider(config);
+    const legacyModels = config.models ? legacyModelsFor(config.kind, config.models) : [];
+    return legacyModels.length ? { ...publicConfig, legacyModels } : publicConfig;
+  }
+
+  /**
+   * Existing configs created before the model catalog update may still point at
+   * retired slugs (deepseek-chat / deepseek-reasoner). Warn once per config; with
+   * GRIHA_MIGRATE_LEGACY_MODELS=1 substitute current defaults and persist.
+   */
+  private migrateLegacyModels(config: ProviderConfig): ProviderConfig {
+    if (!config.models) return config;
+    const legacy = legacyModelsFor(config.kind, config.models);
+    if (!legacy.length) return config;
+    if (process.env.GRIHA_MIGRATE_LEGACY_MODELS === "1") {
+      const defaults = defaultModels(config.kind);
+      const next: ProviderModels = { ...config.models, ...defaults, ...(config.models.main === undefined ? {} : { main: legacy.includes(config.models.main) ? defaults.main : config.models.main }) };
+      for (const role of ["fast", "reasoning", "vision"] as const) {
+        const current = config.models[role];
+        const fallback = defaults[role];
+        if (current && !legacy.includes(current)) next[role] = current;
+        else if (fallback) next[role] = fallback;
+        else delete next[role];
+      }
+      const updated = this.store.updateProvider(config.id, { models: next }) ?? config;
+      this.store.appendAudit({
+        tenantId: config.tenantId,
+        userId: config.userId,
+        action: "provider.models.migrated",
+        targetType: "provider",
+        targetId: config.id,
+        meta: { from: legacy, to: next },
+      });
+      return updated;
+    }
+    if (!this.warnedLegacy.has(config.id)) {
+      this.warnedLegacy.add(config.id);
+      this.store.appendAudit({
+        tenantId: config.tenantId,
+        userId: config.userId,
+        action: "provider.models.legacy_warning",
+        targetType: "provider",
+        targetId: config.id,
+        meta: { legacyModels: legacy },
+      });
+    }
+    return config;
   }
 
   create(user: User, input: ProviderCreateInput): ProviderConfigPublic {
@@ -210,7 +262,7 @@ export class ProviderService {
   getRuntime(user: User): ProviderRuntimeConfig | null {
     const configs = this.store.listProviders(user.tenantId, user.id).filter((p) => p.enabled);
     if (configs.length > 0) {
-      const config = configs[0]!;
+      const config = this.migrateLegacyModels(configs[0]!);
       let apiKey = "";
       if (config.apiKeyEncrypted) {
         try {

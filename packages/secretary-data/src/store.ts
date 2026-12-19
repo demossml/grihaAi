@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import Database from "better-sqlite3";
-import { hasCapability } from "@griha/secretary-core";
+import { hasCapability, startOfDayInTimeZone, startOfMonthInTimeZone } from "@griha/secretary-core";
 import * as sqliteVec from "sqlite-vec";
 import { getConfigDir } from "@griha/config";
 import type {
@@ -820,6 +820,13 @@ export class SecretaryStore {
     this.ensureColumn("reminders", "created_by", "TEXT");
     this.ensureColumn("invites", "conversation_id", "TEXT");
     this.ensureColumn("invites", "conversation_role", "TEXT");
+    this.ensureColumn("provider_usage", "conversation_id", "TEXT");
+    this.ensureColumn("provider_usage", "billing_user_id", "TEXT");
+    this.ensureColumn("provider_usage", "job_id", "TEXT");
+    this.ensureColumn("provider_usage", "estimated", "INTEGER");
+    this.ensureColumn("turn_pending_tools", "usage_json", "TEXT");
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_provider_usage_conversation ON provider_usage(conversation_id, created_at)");
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_provider_usage_billing ON provider_usage(billing_user_id, created_at)");
     this.db.exec("UPDATE conversations SET kind = 'group', ai_mode = 'mention_only' WHERE visibility = 'shared' AND kind = 'personal'");
     this.db.exec(
       `INSERT OR IGNORE INTO conversation_members (conversation_id, tenant_id, user_id, role, created_at)
@@ -892,6 +899,7 @@ export class SecretaryStore {
         ts,
         ts,
       );
+    this.applyDefaultEmployeeBudget(id, input.role);
     return this.getUser(id)!;
   }
 
@@ -947,6 +955,7 @@ export class SecretaryStore {
         const convRole = row.conversation_role === "viewer" ? "viewer" : "editor";
         this.addConversationMember({ conversationId: String(row.conversation_id), tenantId: String(row.tenant_id), userId: id, role: convRole });
       }
+      this.applyDefaultEmployeeBudget(id, String(row.role));
       claimed = true;
     });
     tx();
@@ -1293,15 +1302,19 @@ export class SecretaryStore {
   }
 
   getConversationUsageToday(tenantId: string, conversationId: string): number {
-    const dayStart = new Date(this.now());
-    dayStart.setUTCHours(0, 0, 0, 0);
+    // Roll over at local midnight of the conversation owner (fallback: GRIHA_TZ).
+    const conv = this.getConversation(conversationId);
+    const tz = (conv ? this.getUser(conv.userId)?.timezone : undefined) || undefined;
+    const dayStart = startOfDayInTimeZone(this.now(), tz);
+    // conversation_id is written by every call path (turn, subagent, approval); legacy rows
+    // without conversation_id still resolve through their turn/job join.
     const row = this.db
       .prepare(
         `SELECT COALESCE(SUM(u.input_tokens + u.output_tokens), 0) AS total
-         FROM provider_usage u JOIN turns t ON t.id = u.turn_id
-         WHERE u.tenant_id = ? AND t.conversation_id = ? AND u.created_at >= ?`,
+         FROM provider_usage u LEFT JOIN turns t ON t.id = u.turn_id
+         WHERE u.tenant_id = ? AND (u.conversation_id = ? OR t.conversation_id = ?) AND u.created_at >= ?`,
       )
-      .get(tenantId, conversationId, dayStart.toISOString()) as { total?: number } | undefined;
+      .get(tenantId, conversationId, conversationId, dayStart.toISOString()) as { total?: number } | undefined;
     return Number(row?.total ?? 0);
   }
 
@@ -2639,6 +2652,9 @@ export class SecretaryStore {
     providerConfigId?: string;
     model?: string;
     turnId?: string;
+    jobId?: string;
+    conversationId?: string;
+    billingUserId?: string;
     inputTokens?: number;
     outputTokens?: number;
     costUsd?: number;
@@ -2648,11 +2664,12 @@ export class SecretaryStore {
     summaryTokens?: number;
     memoryTokens?: number;
     toolSchemaTokens?: number;
+    estimated?: boolean;
   }): void {
     this.db
       .prepare(
-        `INSERT INTO provider_usage (tenant_id, user_id, provider_config_id, model, turn_id, input_tokens, output_tokens, cost_usd, mode, cache_hit_tokens, context_tokens, summary_tokens, memory_tokens, tool_schema_tokens, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO provider_usage (tenant_id, user_id, provider_config_id, model, turn_id, input_tokens, output_tokens, cost_usd, mode, cache_hit_tokens, context_tokens, summary_tokens, memory_tokens, tool_schema_tokens, conversation_id, billing_user_id, job_id, estimated, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.tenantId,
@@ -2669,6 +2686,10 @@ export class SecretaryStore {
         input.summaryTokens ?? 0,
         input.memoryTokens ?? 0,
         input.toolSchemaTokens ?? 0,
+        input.conversationId ?? null,
+        input.billingUserId ?? null,
+        input.jobId ?? null,
+        input.estimated ? 1 : 0,
         this.nowIso,
       );
   }
@@ -2679,16 +2700,17 @@ export class SecretaryStore {
     breakdown: { contextTokens: number; summaryTokens: number; memoryTokens: number; toolSchemaTokens: number; cacheHitTokens: number };
   } {
     const now = this.now();
-    const dayStart = new Date(now);
-    dayStart.setUTCHours(0, 0, 0, 0);
-    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    // Day/month boundaries roll over in the user's local timezone (GRIHA_TZ, default Europe/Moscow).
+    const tz = this.getUser(userId)?.timezone || undefined;
+    const dayStart = startOfDayInTimeZone(now, tz);
+    const monthStart = startOfMonthInTimeZone(now, tz);
     const agg = (since: string) => {
       const row = this.db
         .prepare(
           `SELECT COALESCE(SUM(input_tokens),0) AS input, COALESCE(SUM(output_tokens),0) AS output, COALESCE(SUM(cost_usd),0) AS cost, COUNT(*) AS calls
-           FROM provider_usage WHERE tenant_id = ? AND user_id = ? AND created_at >= ?`,
+           FROM provider_usage WHERE tenant_id = ? AND (user_id = ? OR billing_user_id = ?) AND created_at >= ?`,
         )
-        .get(tenantId, userId, since) as { input?: number; output?: number; cost?: number; calls?: number } | undefined;
+        .get(tenantId, userId, userId, since) as { input?: number; output?: number; cost?: number; calls?: number } | undefined;
       const input = Number(row?.input ?? 0);
       const output = Number(row?.output ?? 0);
       return { inputTokens: input, outputTokens: output, totalTokens: input + output, costUsd: Number(row?.cost ?? 0), calls: Number(row?.calls ?? 0) };
@@ -2696,9 +2718,9 @@ export class SecretaryStore {
     const breakdownRow = this.db
       .prepare(
         `SELECT COALESCE(SUM(context_tokens),0) AS context, COALESCE(SUM(summary_tokens),0) AS summary, COALESCE(SUM(memory_tokens),0) AS memory, COALESCE(SUM(tool_schema_tokens),0) AS tools, COALESCE(SUM(cache_hit_tokens),0) AS cache
-         FROM provider_usage WHERE tenant_id = ? AND user_id = ? AND created_at >= ?`,
+         FROM provider_usage WHERE tenant_id = ? AND (user_id = ? OR billing_user_id = ?) AND created_at >= ?`,
       )
-      .get(tenantId, userId, monthStart.toISOString()) as { context?: number; summary?: number; memory?: number; tools?: number; cache?: number } | undefined;
+      .get(tenantId, userId, userId, monthStart.toISOString()) as { context?: number; summary?: number; memory?: number; tools?: number; cache?: number } | undefined;
     return {
       today: agg(dayStart.toISOString()),
       month: agg(monthStart.toISOString()),
@@ -2778,6 +2800,18 @@ export class SecretaryStore {
       return { turnEvents, auditEvents, providerUsage, backgroundJobs, notifications, oauthStates };
     });
     return tx();
+  }
+
+  /**
+   * R-09: employees get a bounded daily token budget by default
+   * (GRIHA_DEFAULT_EMPLOYEE_DAILY_TOKENS, default 20 000). 0 still means
+   * "no limit", but only owner/admin keep that default.
+   */
+  private applyDefaultEmployeeBudget(userId: string, role: string): void {
+    if (role !== "employee") return;
+    const raw = Number(process.env.GRIHA_DEFAULT_EMPLOYEE_DAILY_TOKENS ?? "");
+    const budget = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 20_000;
+    this.setDailyTokenBudget(userId, budget);
   }
 
   setDailyTokenBudget(userId: string, budget: number): void {

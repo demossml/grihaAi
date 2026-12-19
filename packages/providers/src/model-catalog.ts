@@ -3,14 +3,14 @@
  * Adapted from T3 Code packages/provider-core/src/server/ModelCatalog.ts
  * (MIT, Copyright (c) 2026 T3 Tools Inc.) to plain TypeScript and Griha model types.
  */
-import type { ProviderKind } from "@griha/secretary-core";
+import type { ProviderKind, ProviderModels } from "@griha/secretary-core";
 
 export interface ModelCatalogEntry {
   slug: string;
   name: string;
   shortName?: string;
   aliases?: string[];
-  status: "current" | "legacy";
+  status: "current" | "legacy" | "discontinued";
   isDefault?: boolean;
   capabilities?: {
     streaming?: boolean;
@@ -41,12 +41,15 @@ export interface CatalogModel {
 export const BUNDLED_MODEL_CATALOGS: Partial<Record<ProviderKind, ModelCatalog>> = {
   deepseek: {
     provider: "deepseek",
-    updatedAt: "2026-12-18T00:00:00.000Z",
-    defaultChatModel: "deepseek-chat",
+    updatedAt: "2026-12-19T00:00:00.000Z",
+    // DeepSeek changelog 2026-04-24: deepseek-chat / deepseek-reasoner are retired
+    // for new traffic; current slugs are deepseek-flash and deepseek-v4-pro.
+    defaultChatModel: "deepseek-flash",
     models: [
-      { slug: "deepseek-chat", name: "DeepSeek Chat", shortName: "Chat", status: "current", isDefault: true, capabilities: { streaming: true, tools: true } },
-      { slug: "deepseek-reasoner", name: "DeepSeek Reasoner", shortName: "Reasoner", status: "current", capabilities: { streaming: true, tools: true, reasoning: true } },
-      { slug: "deepseek-flash", name: "DeepSeek Flash (vision)", shortName: "Flash", status: "current", capabilities: { streaming: true, tools: true, vision: true } },
+      { slug: "deepseek-flash", name: "DeepSeek V4.1 Flash", shortName: "Flash", status: "current", isDefault: true, capabilities: { streaming: true, tools: true, vision: true } },
+      { slug: "deepseek-v4-pro", name: "DeepSeek V4 Pro", shortName: "Pro", status: "current", capabilities: { streaming: true, tools: true, reasoning: true } },
+      { slug: "deepseek-chat", name: "DeepSeek Chat (устарела)", shortName: "Chat", status: "discontinued", capabilities: { streaming: true, tools: true } },
+      { slug: "deepseek-reasoner", name: "DeepSeek Reasoner (устарела)", shortName: "Reasoner", status: "discontinued", capabilities: { streaming: true, tools: true, reasoning: true } },
     ],
   },
   openai: {
@@ -69,12 +72,12 @@ export function bundledModelCatalog(kind: ProviderKind): ModelCatalog | undefine
   return BUNDLED_MODEL_CATALOGS[kind];
 }
 
-/** Mark models listed as legacy in the catalog; custom models are left untouched. */
+/** Mark models listed as legacy/discontinued in the catalog; custom models are left untouched. */
 export function classifyCatalogModels(models: readonly CatalogModel[], catalog: ModelCatalog | undefined): CatalogModel[] {
   return models.map((model) => {
     if (model.isCustom) return model;
     const entry = catalog?.models.find((candidate) => candidate.slug === model.slug);
-    if (entry?.status === "legacy") return model.isLegacy ? model : { ...model, isLegacy: true };
+    if (entry && entry.status !== "current") return model.isLegacy ? model : { ...model, isLegacy: true };
     if (!model.isLegacy) return model;
     const { isLegacy: _legacy, ...rest } = model;
     return rest;
@@ -109,4 +112,25 @@ export function applyModelCatalog(models: readonly CatalogModel[], catalog: Mode
 /** Safe default model id for a provider when the user did not select a model. */
 export function defaultModelForProvider(kind: ProviderKind): string | undefined {
   return bundledModelCatalog(kind)?.defaultChatModel;
+}
+
+/** Default model roles per provider kind (R-05). fast must be cheaper than main. */
+export function defaultModelsFor(kind: ProviderKind): ProviderModels {
+  if (kind === "mock") return { main: "mock", fast: "mock" };
+  if (kind === "deepseek") return { main: "deepseek-v4-pro", fast: "deepseek-flash", reasoning: "deepseek-v4-pro", vision: "deepseek-flash" };
+  return { main: "gpt-4o-mini" };
+}
+
+/** Slugs in the bundled catalog that are no longer current (legacy/discontinued). */
+export function legacyModelsFor(kind: ProviderKind, models: ProviderModels): string[] {
+  const catalog = bundledModelCatalog(kind);
+  if (!catalog) return [];
+  const legacy: string[] = [];
+  for (const role of ["main", "fast", "reasoning", "vision"] as const) {
+    const slug = models[role];
+    if (!slug) continue;
+    const entry = catalog.models.find((model) => model.slug === slug);
+    if (entry && entry.status !== "current") legacy.push(slug);
+  }
+  return [...new Set(legacy)];
 }

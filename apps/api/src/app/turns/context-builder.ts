@@ -148,14 +148,9 @@ export function buildDialogueContext(input: {
   const summary = summaryRaw ? clampText(summaryRaw, budget.summary * 4) : "";
   const conversation = store.getConversation(turn.conversationId);
   const isGroupChat = conversation?.kind === "group";
-  const history = historyMessages(
-    store,
-    turn,
-    userMessage,
-    isGroupChat
-      ? { ...budget, recentMessages: Math.max(budget.recentMessages, 900), maxRecentMessages: Math.max(budget.maxRecentMessages, 24) }
-      : budget,
-  );
+  // R-09: group chats use the same bounded context budget as personal chats (600 tokens / 8 messages),
+  // so a busy group does not inflate every turn by ~50% of context.
+  const history = historyMessages(store, turn, userMessage, budget);
   const words = Array.from(new Set((userMessage.toLowerCase().match(/[a-zа-яё0-9]{3,}/gi) ?? []).slice(0, 4)));
   const memoryCandidates = new Map<string, string>();
   for (const word of words) {

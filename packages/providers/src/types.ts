@@ -54,7 +54,7 @@ export interface ChatChunk {
   type: "text" | "tool_call" | "usage" | "done";
   text?: string;
   toolCall?: { id: string; name: string; arguments: string };
-  usage?: { inputTokens?: number; outputTokens?: number };
+  usage?: { inputTokens?: number; outputTokens?: number; cacheHitTokens?: number };
 }
 
 export interface ProviderAdapter {

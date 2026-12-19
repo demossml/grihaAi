@@ -2,7 +2,6 @@ import fs from "node:fs";
 import { actionHash, detectGrishaAddress, hasCapability, isToolAllowedForUser, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import {
-  createProviderAdapter,
   ProviderError,
   type ChatImage,
   type ChatMessage,
@@ -12,7 +11,8 @@ import type { ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
 import type { EmbeddingProvider } from "@griha/embeddings";
 import type { ConnectorService } from "../connectors/service.js";
-import { buildDialogueContext, estimateTokens, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
+import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
+import { runProviderCall, ProviderLimitError } from "./provider-call.js";
 
 const TOOLS: ToolDefinition[] = [
   {
@@ -310,26 +310,6 @@ export class TurnWorker {
     });
   }
 
-  private recordDialogueUsage(turn: Turn, runtime: { config: { id: string; models: { main: string; fast?: string; vision?: string } } }, context: DialogueContext, inputTokens: number, outputTokens: number, actualToolTokens: number, role: "fast" | "main" | "vision" = "main"): void {
-    const model = role === "vision"
-      ? runtime.config.models.vision ?? runtime.config.models.main
-      : role === "fast" ? runtime.config.models.fast ?? runtime.config.models.main : runtime.config.models.main;
-    this.store.recordUsage({
-      tenantId: turn.tenantId,
-      userId: turn.userId,
-      providerConfigId: runtime.config.id,
-      model,
-      turnId: turn.id,
-      inputTokens,
-      outputTokens,
-      mode: context.mode,
-      contextTokens: context.breakdown.totalEstimatedTokens,
-      summaryTokens: context.breakdown.summaryTokens,
-      memoryTokens: context.breakdown.memoryTokens,
-      toolSchemaTokens: actualToolTokens,
-    });
-  }
-
   private async indexMissingMemories(turn: Turn): Promise<void> {
     if (!this.embeddings) return;
     try {
@@ -395,33 +375,67 @@ export class TurnWorker {
           this.store.finishJob(job.id, "failed", { error: "prompt_too_long" });
           return;
         }
+        const conversationId = typeof job.input.conversationId === "string" ? job.input.conversationId : undefined;
+        const jobConversation = conversationId ? this.store.getConversation(conversationId) : null;
+        const linkedConversation = jobConversation && jobConversation.tenantId === job.tenantId ? jobConversation : null;
+        const dailyBudget = this.store.getDailyTokenBudget(user.id);
+        if (dailyBudget > 0 && this.store.getUsageSummary(job.tenantId, user.id).today.totalTokens >= dailyBudget) {
+          this.store.finishJob(job.id, "failed", { error: "daily_budget_exceeded" });
+          return;
+        }
+        if (linkedConversation?.kind === "group" && (linkedConversation.tokenBudgetDaily ?? 0) > 0
+          && this.store.getConversationUsageToday(job.tenantId, linkedConversation.id) >= (linkedConversation.tokenBudgetDaily ?? 0)) {
+          this.store.finishJob(job.id, "failed", { error: "conversation_budget_exceeded" });
+          return;
+        }
         const runtime = this.providers.getRuntime(user);
         if (!runtime) {
           this.store.finishJob(job.id, "failed", { error: "provider_not_configured" });
           return;
         }
-        const adapter = createProviderAdapter(runtime.config);
         const controller = new AbortController();
         const cancelWatch = setInterval(() => {
           if (this.store.getJob(job.id)?.status === "cancelled") controller.abort();
         }, 200);
         let text = "";
         try {
-          for await (const chunk of adapter.chat({
+          const subagentMaxTokensRaw = Number(process.env.GRIHA_SUBAGENT_MAX_TOKENS ?? "");
+          const subagentMaxTokens = Number.isFinite(subagentMaxTokensRaw) && subagentMaxTokensRaw > 0
+            ? Math.min(2000, Math.max(100, Math.floor(subagentMaxTokensRaw)))
+            : 600;
+          const call = await runProviderCall({
+            providers: this.providers,
+            store: this.store,
             config: runtime.config,
             apiKey: runtime.apiKey,
+            user,
             role: "fast",
             messages: [
               { role: "system", content: "Ты вспомогательный subagent Гриши. Выполни поручение кратко и по делу." },
               { role: "user", content: prompt },
             ],
+            maxTokens: subagentMaxTokens,
             signal: controller.signal,
-            timeoutMs: Number(process.env.GRIHA_PROVIDER_TIMEOUT_MS ?? 120_000),
-            idleTimeoutMs: Number(process.env.GRIHA_PROVIDER_IDLE_TIMEOUT_MS ?? 30_000),
-            fetchImpl: this.providers.getFetchImpl(),
-          })) {
-            if (chunk.type === "text" && chunk.text) text += chunk.text;
+            attribution: {
+              tenantId: job.tenantId,
+              userId: job.userId,
+              jobId: job.id,
+              ...(linkedConversation ? { conversationId: linkedConversation.id } : {}),
+              providerConfigId: runtime.config.id,
+              mode: "subagent",
+            },
+            onText: (chunkText) => {
+              text += chunkText;
+              if (this.store.getJob(job.id)?.status === "cancelled") controller.abort();
+            },
+          });
+          text = call.text;
+        } catch (error) {
+          if (error instanceof ProviderLimitError) {
+            this.store.finishJob(job.id, "failed", { error: error.limit });
+            return;
           }
+          throw error;
         } finally {
           clearInterval(cancelWatch);
         }
@@ -672,6 +686,45 @@ export class TurnWorker {
     return "continue";
   }
 
+  /**
+   * R-09 / R-18: daily personal budget (personal chats only) and group chat budget
+   * (conversation owner pays). Writes the assistant message and finishes the turn.
+   */
+  private budgetBlocked(turn: Turn, user: User, conversation: import("@griha/secretary-core").Conversation | null): boolean {
+    const isGroupChat = conversation?.kind === "group";
+    if (!isGroupChat) {
+      const dailyBudget = this.store.getDailyTokenBudget(user.id);
+      if (dailyBudget > 0) {
+        const usageToday = this.store.getUsageSummary(turn.tenantId, user.id).today.totalTokens;
+        if (usageToday >= dailyBudget) {
+          const message = user.role === "owner" || user.role === "admin"
+            ? "Дневной лимит токенов исчерпан. Увеличьте лимит в настройках или попробуйте завтра."
+            : "Дневной лимит токенов исчерпан. Обратитесь к администратору или попробуйте завтра.";
+          this.store.appendEvent(turn.id, "message.delta", { text: message });
+          const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "assistant", content: message });
+          this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content: message });
+          this.store.appendEvent(turn.id, "done", { status: "completed", budgetExceeded: true });
+          this.store.finishTurn(turn.id, "completed");
+          this.recordAssignmentProgress(turn.id, "completed");
+          return true;
+        }
+      }
+      return false;
+    }
+    const chatBudget = conversation?.tokenBudgetDaily ?? 0;
+    if (chatBudget > 0 && this.store.getConversationUsageToday(turn.tenantId, turn.conversationId) >= chatBudget) {
+      const message = "Дневной лимит токенов общего чата исчерпан.";
+      this.store.appendEvent(turn.id, "message.delta", { text: message });
+      const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "assistant", content: message });
+      this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content: message });
+      this.store.appendEvent(turn.id, "done", { status: "completed", budgetExceeded: true });
+      this.store.finishTurn(turn.id, "completed");
+      this.recordAssignmentProgress(turn.id, "completed");
+      return true;
+    }
+    return false;
+  }
+
   private async executeTurn(turn: Turn): Promise<void> {
     const user = this.store.getUser(turn.userId);
     if (!user) {
@@ -680,8 +733,29 @@ export class TurnWorker {
       this.store.finishTurn(turn.id, "failed", "user_not_found");
       return;
     }
-    const runtime = this.providers.getRuntime(user);
+    const conversation = this.store.getConversation(turn.conversationId);
+    const isGroupChat = conversation?.kind === "group";
+    // R-18: in a group chat the provider key and provider limits belong to the chat owner,
+    // not to the author of the message.
+    const groupBilling = isGroupChat && process.env.GRIHA_GROUP_BILLING !== "author";
+    const billingUser = groupBilling
+      ? this.store.getUser(conversation?.createdBy ?? conversation?.userId ?? user.id) ?? user
+      : user;
+    // Budgets are a hard gate: checked before the provider lookup so an exhausted
+    // personal/chat budget is reported even when no provider is configured.
+    if (this.budgetBlocked(turn, user, conversation)) return;
+    const runtime = this.providers.getRuntime(billingUser);
     if (!runtime) {
+      if (groupBilling) {
+        const message = "Провайдер чата не настроен: владельцу чата нужно добавить DeepSeek API-ключ в разделе «Провайдеры».";
+        this.store.appendEvent(turn.id, "message.delta", { text: message });
+        const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "assistant", content: message });
+        this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content: message });
+        this.store.appendEvent(turn.id, "done", { status: "completed" });
+        this.store.finishTurn(turn.id, "completed");
+        this.recordAssignmentProgress(turn.id, "completed");
+        return;
+      }
       const message = "Провайдер не настроен: добавьте DeepSeek API-ключ в разделе «Провайдеры».";
       this.store.appendEvent(turn.id, "message.delta", { text: message });
       const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "assistant", content: message });
@@ -691,14 +765,13 @@ export class TurnWorker {
       this.recordAssignmentProgress(turn.id, "completed");
       return;
     }
-    const providerLimit = this.providers.checkLimits(user, runtime.config);
+    const providerLimit = this.providers.checkLimits(billingUser, runtime.config);
     if (providerLimit) {
       this.store.appendEvent(turn.id, "turn.failed", { error: providerLimit });
       this.store.appendEvent(turn.id, "done", { status: "failed", error: providerLimit });
       this.store.finishTurn(turn.id, "failed", providerLimit);
       return;
     }
-    const adapter = createProviderAdapter(runtime.config);
     const controller = new AbortController();
     const cancelWatch = setInterval(() => {
       if (this.store.getTurn(turn.id)?.status === "cancelled") controller.abort();
@@ -733,81 +806,54 @@ export class TurnWorker {
     }
     const selectedTools = TOOLS.filter((tool) => selectedToolNames.includes(tool.function.name));
     const toolSchemaTokens = selectedTools.length ? Math.max(context.breakdown.toolSchemaTokens, Math.ceil(JSON.stringify(selectedTools).length / 4)) : 0;
-    const dailyBudget = this.store.getDailyTokenBudget(user.id);
-    if (dailyBudget > 0) {
-      const usageToday = this.store.getUsageSummary(turn.tenantId, user.id).today.totalTokens;
-      if (usageToday >= dailyBudget) {
-        const message = user.role === "owner" || user.role === "admin"
-          ? "Дневной лимит токенов исчерпан. Увеличьте лимит в настройках или попробуйте завтра."
-          : "Дневной лимит токенов исчерпан. Обратитесь к администратору или попробуйте завтра.";
-        this.store.appendEvent(turn.id, "message.delta", { text: message });
-        const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "assistant", content: message });
-        this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content: message });
-        this.store.appendEvent(turn.id, "done", { status: "completed", budgetExceeded: true });
-        this.store.finishTurn(turn.id, "completed");
-      this.recordAssignmentProgress(turn.id, "completed");
-        clearInterval(cancelWatch);
-        clearInterval(leaseWatch);
-        return;
-      }
-    }
-    const activeConversation = this.store.getConversation(turn.conversationId);
-    const chatBudget = activeConversation?.kind === "group" ? activeConversation.tokenBudgetDaily ?? 0 : 0;
-    if (chatBudget > 0 && this.store.getConversationUsageToday(turn.tenantId, turn.conversationId) >= chatBudget) {
-      const message = "Дневной лимит токенов общего чата исчерпан.";
-      this.store.appendEvent(turn.id, "message.delta", { text: message });
-      const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "assistant", content: message });
-      this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content: message });
-      this.store.appendEvent(turn.id, "done", { status: "completed", budgetExceeded: true });
-      this.store.finishTurn(turn.id, "completed");
-      this.recordAssignmentProgress(turn.id, "completed");
-      clearInterval(cancelWatch);
-      clearInterval(leaseWatch);
-      return;
-    }
     const hasImages = context.messages.some((message) => Boolean(message.images?.length));
     const providerRole: "fast" | "main" | "vision" = hasImages ? "vision" : context.mode === "chat" ? "fast" : "main";
     const visionModelOverride = hasImages && runtime.config.kind === "deepseek" && !runtime.config.models.vision ? "deepseek-flash" : undefined;
     const MAX_ITER = context.mode === "chat" ? 1 : 4;
     let finalText = "";
-    let usageInput = 0;
-    let usageOutput = 0;
     try {
       for (let iteration = 0; iteration < MAX_ITER; iteration++) {
         this.store.heartbeatTurn(turn.id, this.workerId);
         if (this.store.getTurn(turn.id)?.status === "cancelled") return;
         this.applyPendingSteering(turn, messages);
-        const texts: string[] = [];
         const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
-        for await (const chunk of adapter.chat({
+        const call = await runProviderCall({
+          providers: this.providers,
+          store: this.store,
           config: runtime.config,
           apiKey: runtime.apiKey,
+          user: billingUser,
           role: providerRole,
           ...(visionModelOverride ? { model: visionModelOverride } : {}),
           messages,
           ...(selectedTools.length ? { tools: selectedTools } : {}),
-          ...(context.mode === "chat" ? { temperature: 0.5 } : { temperature: 0.2 }),
+          temperature: context.mode === "chat" ? 0.5 : 0.2,
           maxTokens: context.maxOutputTokens,
           signal: controller.signal,
-          timeoutMs: Number(process.env.GRIHA_PROVIDER_TIMEOUT_MS ?? 120_000),
-          idleTimeoutMs: Number(process.env.GRIHA_PROVIDER_IDLE_TIMEOUT_MS ?? 30_000),
-          fetchImpl: this.providers.getFetchImpl(),
-        })) {
-          if (this.store.getTurn(turn.id)?.status === "cancelled") {
-            controller.abort();
-            return;
-          }
-          if (chunk.type === "text" && chunk.text) {
-            texts.push(chunk.text);
-            this.store.appendEvent(turn.id, "message.delta", { text: chunk.text });
-          } else if (chunk.type === "tool_call" && chunk.toolCall) {
-            toolCalls.push(chunk.toolCall);
-          } else if (chunk.type === "usage" && chunk.usage) {
-            usageInput += chunk.usage.inputTokens ?? 0;
-            usageOutput += chunk.usage.outputTokens ?? 0;
-          }
-        }
-        const text = texts.join("");
+          attribution: {
+            tenantId: turn.tenantId,
+            userId: turn.userId,
+            ...(billingUser.id !== turn.userId ? { billingUserId: billingUser.id } : {}),
+            conversationId: turn.conversationId,
+            turnId: turn.id,
+            providerConfigId: runtime.config.id,
+            mode: context.mode,
+            contextTokens: context.breakdown.totalEstimatedTokens,
+            summaryTokens: context.breakdown.summaryTokens,
+            memoryTokens: context.breakdown.memoryTokens,
+            toolSchemaTokens,
+          },
+          onText: (chunkText) => {
+            if (this.store.getTurn(turn.id)?.status === "cancelled") {
+              controller.abort();
+              return;
+            }
+            this.store.appendEvent(turn.id, "message.delta", { text: chunkText });
+          },
+          onToolCall: (toolCall) => toolCalls.push(toolCall),
+        });
+        if (this.store.getTurn(turn.id)?.status === "cancelled") return;
+        const text = call.text;
         const lateSteering = this.applyPendingSteering(turn, messages);
         if (toolCalls.length === 0 && lateSteering === 0) {
           finalText = text;
@@ -828,15 +874,6 @@ export class TurnWorker {
       if (this.store.getTurn(turn.id)?.status === "cancelled") return;
       const content = finalText.trim() || "Готово.";
       const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "assistant", content });
-      this.recordDialogueUsage(
-        turn,
-        runtime,
-        context,
-        usageInput > 0 ? usageInput : context.breakdown.totalEstimatedTokens,
-        usageOutput > 0 ? usageOutput : estimateTokens(content),
-        toolSchemaTokens,
-        providerRole,
-      );
       maybeSummarizeDialogue(this.store, turn.conversationId);
       this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content });
       this.store.appendEvent(turn.id, "done", { status: "completed" });
@@ -844,6 +881,12 @@ export class TurnWorker {
       this.recordAssignmentProgress(turn.id, "completed");
     } catch (error) {
       if (this.store.getTurn(turn.id)?.status === "cancelled") return;
+      if (error instanceof ProviderLimitError) {
+        this.store.appendEvent(turn.id, "turn.failed", { error: error.limit });
+        this.store.appendEvent(turn.id, "done", { status: "failed", error: error.limit });
+        this.store.finishTurn(turn.id, "failed", error.limit);
+        return;
+      }
       const message = error instanceof ProviderError ? error.message : error instanceof Error ? error.message : "turn_failed";
       this.store.appendEvent(turn.id, "turn.failed", { error: message });
       this.store.appendEvent(turn.id, "done", { status: "failed", error: message });

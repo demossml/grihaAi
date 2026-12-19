@@ -214,6 +214,8 @@ export interface ProviderConfig {
 export interface ProviderConfigPublic extends Omit<ProviderConfig, "apiKeyEncrypted"> {
   hasApiKey: boolean;
   keyHint?: string;
+  /** Slugs that are no longer current in the bundled model catalog. */
+  legacyModels?: string[];
 }
 
 export type TaskStatus = "open" | "in_progress" | "done" | "cancelled";
@@ -493,6 +495,7 @@ export function nowIso(now: () => Date = () => new Date()): string {
 
 export * from "./canonical-json.js";
 export * from "./mode-limit.js";
+export * from "./time.js";
 
 export function detectGrishaAddress(text: string): { addressed: boolean; cleaned: string } {
   const trimmed = text.trim();
