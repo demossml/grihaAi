@@ -1,4 +1,7 @@
+import fs from "node:fs/promises";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { HttpToolClient, HttpToolError, loadHttpToolPolicy } from "./index.js";
@@ -12,6 +15,11 @@ describe("HttpToolClient", () => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (url.pathname === "/redirect") {
         res.writeHead(302, { Location: "/json" });
+        res.end();
+        return;
+      }
+      if (url.pathname === "/to-other" && process.env.NOOP === undefined) {
+        res.writeHead(302, { Location: req.headers["x-other-location"] ?? "/json" });
         res.end();
         return;
       }
@@ -73,7 +81,7 @@ describe("HttpToolClient", () => {
 
   it("executes GET/POST, redacts secrets and strips sensitive response headers", async () => {
     const client = new HttpToolClient({
-      env: { TEST_TOKEN: "super-secret-token" },
+      env: { GRIHA_TEST_TOKEN: "super-secret-token" },
       policy: { allowHttp: true, allowPrivate: true, allowedPorts: [port] },
     });
     const get = await client.request({ url: `http://127.0.0.1:${port}/json`, query: { x: "1" } });
@@ -86,7 +94,7 @@ describe("HttpToolClient", () => {
       url: `http://127.0.0.1:${port}/echo`,
       method: "POST",
       json: { hello: "world" },
-      auth: { type: "bearer", secretRef: "env:TEST_TOKEN" },
+      auth: { type: "bearer", secretRef: "env:GRIHA_TEST_TOKEN" },
     });
     assert.equal(post.status, 200);
     assert.equal(post.body.includes("super-secret-token"), false);
@@ -116,6 +124,90 @@ describe("HttpToolClient", () => {
       () => allowlistedOnly.request({ url: `http://127.0.0.1:${port}/to-metadata`, followRedirects: true }),
       (error: unknown) => error instanceof HttpToolError && (error.code === "dns_private_forbidden" || error.code === "policy_denied"),
     );
+  });
+
+
+  it("strips auth headers on cross-origin redirects", async () => {
+    const other = http.createServer((req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ authorization: req.headers.authorization ?? "" }));
+    });
+    const listening = Promise.withResolvers<void>();
+    other.listen(0, "127.0.0.1", () => listening.resolve());
+    await listening.promise;
+    const otherAddress = other.address();
+    if (!otherAddress || typeof otherAddress === "string") throw new Error("other server address unavailable");
+    const otherPort = otherAddress.port;
+    const client = new HttpToolClient({
+      env: { GRIHA_TEST_TOKEN: "super-secret-token" },
+      policy: { allowHttp: true, allowPrivate: true, allowedPorts: [port, otherPort] },
+    });
+    const result = await client.request({
+      url: `http://127.0.0.1:${port}/to-other`,
+      headers: { "x-other-location": `http://127.0.0.1:${otherPort}/echo` },
+      auth: { type: "bearer", secretRef: "env:GRIHA_TEST_TOKEN" },
+      followRedirects: true,
+    });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.includes("super-secret-token"), false);
+    assert.equal(JSON.parse(result.body).authorization, "");
+    const closed = Promise.withResolvers<void>();
+    other.close(() => closed.resolve());
+    await closed.promise;
+  });
+
+  it("rejects raw sensitive headers, untrusted env secrets and IPv6-mapped private addresses", async () => {
+    const client = new HttpToolClient({
+      env: { GRIHA_TEST_TOKEN: "secret", DEEPSEEK_API_KEY: "do-not-leak" },
+      policy: { allowHttp: true, allowPrivate: true, allowedPorts: [port] },
+    });
+    await assert.rejects(
+      () => client.request({ url: `http://127.0.0.1:${port}/json`, headers: { Authorization: "Bearer raw" } }),
+      (error: unknown) => error instanceof HttpToolError && error.code === "policy_denied",
+    );
+    await assert.rejects(
+      () => client.request({
+        url: `http://127.0.0.1:${port}/echo`,
+        auth: { type: "bearer", secretRef: "env:DEEPSEEK_API_KEY" },
+      }),
+      (error: unknown) => error instanceof HttpToolError && error.code === "secret_not_allowed",
+    );
+    const mapped = new HttpToolClient({
+      env: {},
+      policy: { allowedPorts: [443] },
+      lookup: async () => [{ address: "::ffff:7f00:1", family: 6 }],
+    });
+    await assert.rejects(
+      () => mapped.request({ url: "https://mapped.test/" }),
+      (error: unknown) => error instanceof HttpToolError && error.code === "dns_private_forbidden",
+    );
+  });
+
+  it("restricts file secrets to configured roots", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "griha-http-secret-"));
+    const allowedDir = path.join(dir, "allowed");
+    await fs.mkdir(allowedDir);
+    const tokenFile = path.join(allowedDir, "token");
+    await fs.writeFile(tokenFile, "file-secret\n", { mode: 0o600 });
+    const outsideFile = path.join(dir, "outside");
+    await fs.writeFile(outsideFile, "outside-secret\n", { mode: 0o600 });
+    const client = new HttpToolClient({
+      env: {},
+      policy: { allowHttp: true, allowPrivate: true, allowedPorts: [port], allowedSecretRoots: [allowedDir] },
+    });
+    const result = await client.request({
+      url: `http://127.0.0.1:${port}/echo`,
+      auth: { type: "bearer", secretRef: `file:${tokenFile}` },
+    });
+    assert.equal(result.body.includes("file-secret"), false);
+    await assert.rejects(
+      () => client.request({
+        url: `http://127.0.0.1:${port}/echo`,
+        auth: { type: "bearer", secretRef: `file:${outsideFile}` },
+      }),
+      (error: unknown) => error instanceof HttpToolError && error.code === "secret_not_allowed",
+    );
+    await fs.rm(dir, { recursive: true, force: true });
   });
 
   it("enforces rate limit and parses policy env", async () => {

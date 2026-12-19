@@ -11,6 +11,8 @@ export interface HttpToolPolicy {
   allowedHosts: string[];
   allowedPrivateHosts: string[];
   allowedPrivateCidrs: string[];
+  allowedSecretRefs: string[];
+  allowedSecretRoots: string[];
   allowedPorts: number[];
   maxTimeoutMs: number;
   maxBytes: number;
@@ -75,6 +77,13 @@ export interface HttpToolClientOptions {
 }
 
 const ALLOWED_METHODS: Record<string, true> = { GET: true, POST: true, PUT: true, PATCH: true, DELETE: true, HEAD: true };
+const SENSITIVE_REQUEST_HEADERS: Record<string, true> = {
+  authorization: true,
+  cookie: true,
+  "proxy-authorization": true,
+  "x-api-key": true,
+  "api-key": true,
+};
 const FORBIDDEN_HEADERS: Record<string, true> = {
   host: true,
   "content-length": true,
@@ -114,6 +123,11 @@ export function loadHttpToolPolicy(env: NodeJS.ProcessEnv = process.env): HttpTo
     allowedHosts: listFromEnv(env.GRIHA_HTTP_ALLOWED_HOSTS),
     allowedPrivateHosts: listFromEnv(env.GRIHA_HTTP_ALLOWED_PRIVATE_HOSTS),
     allowedPrivateCidrs: listFromEnv(env.GRIHA_HTTP_ALLOWED_PRIVATE_CIDRS),
+    allowedSecretRefs: listFromEnv(env.GRIHA_HTTP_ALLOWED_SECRET_REFS),
+    allowedSecretRoots: (() => {
+      const configured = listFromEnv(env.GRIHA_HTTP_SECRET_ROOTS);
+      return (configured.length ? configured : ["/run/secrets"]).map((entry) => path.resolve(entry));
+    })(),
     allowedPorts: portsFromEnv(env.GRIHA_HTTP_ALLOWED_PORTS),
     maxTimeoutMs: defaultMax(env, "GRIHA_HTTP_MAX_TIMEOUT_MS", 30_000),
     maxBytes: defaultMax(env, "GRIHA_HTTP_MAX_RESPONSE_BYTES", 2_000_000),
@@ -155,12 +169,24 @@ function isPrivateIpv4(address: string): boolean {
   return false;
 }
 
+function mappedIpv4(value: string): string | null {
+  if (!value.startsWith("::ffff:")) return null;
+  const rest = value.slice("::ffff:".length);
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(rest)) return rest;
+  const parts = rest.split(":");
+  if (parts.length !== 2) return null;
+  const hi = Number.parseInt(parts[0]!, 16);
+  const lo = Number.parseInt(parts[1]!, 16);
+  if (!Number.isInteger(hi) || !Number.isInteger(lo) || hi < 0 || hi > 0xffff || lo < 0 || lo > 0xffff) return null;
+  return `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+}
+
 function isPrivateAddress(address: string): boolean {
   const value = address.toLowerCase();
   if (value === "::1" || value === "::" || value === "localhost") return true;
-  if (value.startsWith("fc") || value.startsWith("fd") || value.startsWith("fe80") || value.startsWith("ff")) return true;
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(value);
-  if (mapped) return isPrivateIpv4(mapped[1]!);
+  if (value.startsWith("fc") || value.startsWith("fd") || value.startsWith("fe") || value.startsWith("ff")) return true;
+  const mapped = mappedIpv4(value);
+  if (mapped) return isPrivateIpv4(mapped);
   return isPrivateIpv4(value);
 }
 
@@ -259,21 +285,47 @@ export class HttpToolClient {
   }
 
   private async resolveSecret(ref: string): Promise<string> {
+    if (this.policy.allowedSecretRefs.length > 0 && !this.policy.allowedSecretRefs.includes(ref)) {
+      throw new HttpToolError("secret_not_allowed", "Secret reference is not in GRIHA_HTTP_ALLOWED_SECRET_REFS");
+    }
     if (ref.startsWith("env:")) {
       const name = ref.slice(4).trim();
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new HttpToolError("invalid_secret_ref", "Invalid env secret ref");
+      if (this.policy.allowedSecretRefs.length === 0 && !name.startsWith("GRIHA_")) {
+        throw new HttpToolError("secret_not_allowed", "Env secret refs must start with GRIHA_ or be listed in GRIHA_HTTP_ALLOWED_SECRET_REFS");
+      }
       const value = this.env[name];
       if (!value) throw new HttpToolError("secret_not_found", `Secret env is not configured: ${name}`);
+      if (/[\r\n]/.test(value)) throw new HttpToolError("invalid_secret", "Secret contains forbidden control characters");
       return value;
     }
     if (ref.startsWith("file:")) {
       const filePath = ref.slice(5).trim();
       if (!path.isAbsolute(filePath)) throw new HttpToolError("invalid_secret_ref", "Secret file path must be absolute");
+      let realPath = path.resolve(filePath);
       try {
-        return (await fs.readFile(filePath, "utf8")).trim();
+        realPath = await fs.realpath(realPath);
       } catch {
         throw new HttpToolError("secret_not_found", "Secret file is not readable");
       }
+      let allowedRoot = false;
+      for (const root of this.policy.allowedSecretRoots) {
+        const lexical = path.resolve(root);
+        let realRoot = lexical;
+        try {
+          realRoot = await fs.realpath(lexical);
+        } catch {
+          /* root may not exist */
+        }
+        if (realPath === lexical || realPath === realRoot || realPath.startsWith(`${lexical}${path.sep}`) || realPath.startsWith(`${realRoot}${path.sep}`)) {
+          allowedRoot = true;
+          break;
+        }
+      }
+      if (!allowedRoot) throw new HttpToolError("secret_not_allowed", "Secret file is outside GRIHA_HTTP_SECRET_ROOTS");
+      const value = (await fs.readFile(realPath, "utf8")).trim();
+      if (/[\r\n]/.test(value)) throw new HttpToolError("invalid_secret", "Secret contains forbidden control characters");
+      return value;
     }
     throw new HttpToolError("invalid_secret_ref", "Use env:NAME or file:/absolute/path");
   }
@@ -357,22 +409,28 @@ export class HttpToolClient {
     const headers: Record<string, string> = {};
     for (const [key, value] of Object.entries(input.headers ?? {})) {
       if (!/^[A-Za-z0-9-]+$/.test(key) || /[\r\n]/.test(value)) throw new HttpToolError("invalid_header", `Invalid header: ${key}`);
-      if (FORBIDDEN_HEADERS[key.toLowerCase()]) throw new HttpToolError("policy_denied", `Header is forbidden: ${key}`);
+      if (FORBIDDEN_HEADERS[key.toLowerCase()] || SENSITIVE_REQUEST_HEADERS[key.toLowerCase()]) {
+        throw new HttpToolError("policy_denied", `Header is forbidden; use auth.secretRef instead: ${key}`);
+      }
       headers[key] = value;
     }
 
     const secrets: string[] = [];
+    const sensitiveHeaders = new Set<string>();
     if (input.auth) {
       if (input.auth.type !== "bearer" && input.auth.type !== "header") throw new HttpToolError("invalid_auth", "auth.type must be bearer or header");
       const secret = await this.resolveSecret(input.auth.secretRef);
       secrets.push(secret);
-      if (input.auth.type === "bearer") headers.Authorization = `Bearer ${secret}`;
-      else {
+      if (input.auth.type === "bearer") {
+        headers.Authorization = `Bearer ${secret}`;
+        sensitiveHeaders.add("authorization");
+      } else {
         const headerName = input.auth.header?.trim() ?? "";
         if (!/^[A-Za-z0-9-]+$/.test(headerName) || FORBIDDEN_HEADERS[headerName.toLowerCase()]) {
           throw new HttpToolError("invalid_auth", "auth.header is invalid");
         }
         headers[headerName] = secret;
+        sensitiveHeaders.add(headerName.toLowerCase());
       }
     }
 
@@ -402,6 +460,11 @@ export class HttpToolClient {
           throw new HttpToolError("redirect_blocked", `Too many redirects (max ${this.policy.maxRedirects})`);
         }
         const next = new URL(response.headers.location, current);
+        if (next.origin !== current.origin) {
+          for (const key of Object.keys(headers)) {
+            if (sensitiveHeaders.has(key.toLowerCase()) || SENSITIVE_REQUEST_HEADERS[key.toLowerCase()]) delete headers[key];
+          }
+        }
         redirects.push(next.href);
         if (response.status === 303 || ((response.status === 301 || response.status === 302) && method !== "GET" && method !== "HEAD")) {
           method = "GET";
@@ -427,12 +490,20 @@ export class HttpToolClient {
       for (const secret of secrets) {
         if (secret) outBody = outBody.split(secret).join("[REDACTED]");
       }
+      const outHeaders: Record<string, string> = {};
+      for (const [key, value] of Object.entries(response.headers)) {
+        let redacted = value;
+        for (const secret of secrets) {
+          if (secret) redacted = redacted.split(secret).join("[REDACTED]");
+        }
+        outHeaders[key] = redacted;
+      }
       return {
         ok: true,
         url: current.href,
         status: response.status,
         statusText: response.statusText,
-        headers: response.headers,
+        headers: outHeaders,
         body: outBody,
         bodyEncoding: encoding,
         truncated: false,
