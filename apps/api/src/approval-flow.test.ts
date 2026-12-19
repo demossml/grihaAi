@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Hono } from "hono";
 import { openSecretaryStore } from "@griha/secretary-data";
+import { createSecretaryRuntime } from "./app/index.js";
 import { resolveSecretaryConfig } from "./app/config.js";
 import { ProviderService } from "./app/providers/service.js";
 import { TurnWorker } from "./app/turns/worker.js";
@@ -88,6 +90,96 @@ describe("approval and permission flow", () => {
       assert.equal(store.getTurn(second.turn.id)?.status, "completed");
       assert.equal(store.listTasks(owner.tenantId, owner.id).length, 1);
       assert.equal(store.listApprovals(owner.tenantId, owner.id, "pending").length, 0);
+    } finally {
+      store.close();
+      delete process.env.GRISH_AI_HOME;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects an approval: the tool is not executed and the turn finishes with approval_rejected", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-approval-reject-"));
+    process.env.GRISH_AI_HOME = home;
+    const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
+    try {
+      const owner = store.ensureOwner("777000111", "Owner");
+      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 3), voiceDir: path.join(home, "voice") });
+      const fetchImpl: typeof fetch = async (_input, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { messages?: Array<{ role?: string }> };
+        const hasToolResult = (body.messages ?? []).some((m) => m.role === "tool");
+        if (hasToolResult) return sse([{ choices: [{ delta: { content: "Хорошо, не создаю." } }] }, { usage: { prompt_tokens: 12, completion_tokens: 4 } }]);
+        return sse([
+          {
+            choices: [
+              { delta: { tool_calls: [{ index: 0, id: "call_reject_1", function: { name: "task_create", arguments: JSON.stringify({ title: "Нельзя" }) } }] } },
+            ],
+          },
+          { usage: { prompt_tokens: 15, completion_tokens: 5 } },
+        ]);
+      };
+      const providers = new ProviderService(store, config, fetchImpl);
+      providers.create(owner, { kind: "deepseek", apiKey: "sk-test" });
+      const worker = new TurnWorker(store, providers);
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "Reject flow" });
+      const turn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "reject-1" }).turn;
+      store.appendMessage({ conversationId: conv.id, turnId: turn.id, role: "user", content: "Создай задачу нельзя" });
+      store.setPermissionMode(owner.id, "strict");
+      assert.equal(await worker.tick(), true);
+      assert.equal(store.getTurn(turn.id)?.status, "waiting_approval");
+      const approval = store.listApprovals(owner.tenantId, owner.id, "pending")[0]!;
+      store.decideApproval(approval.id, owner.tenantId, owner.id, "reject", "не сейчас", owner.id);
+      assert.equal(await worker.tick(), true);
+      assert.equal(store.getTurn(turn.id)?.status, "completed");
+      assert.equal(store.listTasks(owner.tenantId, owner.id).length, 0, "rejected tool must not execute");
+      const events = store.listEvents(turn.id, 0);
+      const finished = events.filter((event) => event.type === "tool.finished");
+      assert.equal(finished.length, 1);
+      assert.equal(finished[0]?.payload.ok, false);
+      assert.equal(finished[0]?.payload.error, "approval_rejected");
+      const started = events.filter((event) => event.type === "tool.started");
+      assert.equal(started.length, 0, "rejected tool never starts");
+      assert.equal(store.getApproval(approval.id)?.status, "rejected");
+    } finally {
+      store.close();
+      delete process.env.GRISH_AI_HOME;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("returns 409 when deciding an approval that is no longer pending", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-approval-409-"));
+    process.env.GRISH_AI_HOME = home;
+    const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
+    try {
+      const owner = store.ensureOwner("777000111", "Owner");
+      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 3), voiceDir: path.join(home, "voice") });
+      const runtime = createSecretaryRuntime({ store, config });
+      const app = new Hono().route("/api/app", runtime.routes);
+      const login = await app.request("/api/app/auth/dev-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+      const approval = store.createApproval({
+        tenantId: owner.tenantId,
+        userId: owner.id,
+        conversationId: store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "c" }).id,
+        toolName: "task_create",
+        actionHash: "hash",
+        argsRedacted: {},
+        risk: "medium",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+      const decide = (decision: string) =>
+        app.request(`/api/app/approvals/${approval.id}/decide`, {
+          method: "POST",
+          headers: { Cookie: cookie, "Content-Type": "application/json" },
+          body: JSON.stringify({ decision }),
+        });
+      const first = await decide("approve");
+      assert.equal(first.status, 200);
+      const second = await decide("approve");
+      assert.equal(second.status, 409);
+      assert.equal(((await second.json()) as { error: string }).error, "approval_not_pending");
+      const contradict = await decide("reject");
+      assert.equal(contradict.status, 409);
     } finally {
       store.close();
       delete process.env.GRISH_AI_HOME;

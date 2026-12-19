@@ -591,6 +591,37 @@ function subscribeTurn(turnId: string): void {
     }
     updateStreamingDOM();
   });
+  // R-39: approval lifecycle in the live stream — the card appears without a reload.
+  es.addEventListener("approval.required", (ev) => {
+    if (isDuplicate(ev as MessageEvent)) return;
+    let toolName = "";
+    try {
+      toolName = (JSON.parse((ev as MessageEvent).data) as { toolName?: string }).toolName ?? "";
+    } catch {
+      /* ignore malformed payloads */
+    }
+    state.activity = toolName ? `Нужно подтверждение: ${toolName}` : "Нужно подтверждение";
+    void loadApprovals().then(() => {
+      render();
+      if (state.chatPinnedToBottom) scrollThreadToBottom(false);
+    });
+  });
+  es.addEventListener("approval.resolved", (ev) => {
+    if (isDuplicate(ev as MessageEvent)) return;
+    let status = "";
+    try {
+      status = (JSON.parse((ev as MessageEvent).data) as { status?: string }).status ?? "";
+    } catch {
+      /* ignore */
+    }
+    state.activity = status === "rejected" ? "Действие отклонено" : "Подтверждение получено";
+    void loadApprovals().then(() => updateStreamingDOM());
+  });
+  es.addEventListener("approval.expired", (ev) => {
+    if (isDuplicate(ev as MessageEvent)) return;
+    state.activity = "Подтверждение истекло";
+    void loadApprovals().then(() => updateStreamingDOM());
+  });
   es.addEventListener("message.completed", (ev) => {
     if (isDuplicate(ev as MessageEvent)) return;
     const payload = JSON.parse((ev as MessageEvent).data) as { content?: string };
