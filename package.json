@@ -1,5 +1,6 @@
 {
   "name": "griha-ai",
+  "type": "module",
   "private": true,
   "packageManager": "npm@11.12.1",
   "workspaces": [
@@ -16,7 +17,8 @@
     "rotate-master-key": "node scripts/rotate-master-key.mjs",
     "smoke:deepseek": "node scripts/deepseek-smoke.mjs",
     "render": "npm run build -w @griha/render-cli && node apps/render-cli/dist/bin.js",
-    "obs": "npm run build -w @griha/obs-cli && node apps/obs-cli/dist/bin.js"
+    "obs": "npm run build -w @griha/obs-cli && node apps/obs-cli/dist/bin.js",
+    "eval": "tsx scripts/eval.ts"
   },
   "overrides": {
     "exceljs": {

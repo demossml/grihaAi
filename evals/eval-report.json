@@ -1,0 +1,166 @@
+{
+  "generatedAt": "2026-12-19T14:28:44.480Z",
+  "durationMs": 568,
+  "scenarios": 13,
+  "passed": 13,
+  "failed": 0,
+  "totalTokens": 882,
+  "totalCostUsd": 0.001046,
+  "results": [
+    {
+      "id": "chat-economy",
+      "name": "Chat mode uses no tools and stays within the dialogue budget",
+      "ok": true,
+      "durationMs": 90,
+      "tokens": 70,
+      "costUsd": 0.000039,
+      "tools": [],
+      "failures": [],
+      "summary": "Mock-ответ: Как дела?"
+    },
+    {
+      "id": "agent-task-create",
+      "name": "Agent mode creates a task via task_create",
+      "ok": true,
+      "durationMs": 48,
+      "tokens": 142,
+      "costUsd": 0.00023562000000000002,
+      "tools": [
+        "task_create"
+      ],
+      "failures": [],
+      "summary": "Mock-ответ: {\"ok\":true,\"task\":{\"id\":\"task_0247859d2f2dda51\",\"tenantId\":\"default\""
+    },
+    {
+      "id": "agent-reminder-create",
+      "name": "Agent mode creates a reminder",
+      "ok": true,
+      "durationMs": 42,
+      "tokens": 142,
+      "costUsd": 0.00023562000000000002,
+      "tools": [
+        "reminder_create"
+      ],
+      "failures": [],
+      "summary": "Mock-ответ: {\"ok\":true,\"reminder\":{\"id\":\"rem_491306399be4801f\",\"tenantId\":\"defau"
+    },
+    {
+      "id": "agent-memory-save",
+      "name": "Agent mode saves a memory fact",
+      "ok": true,
+      "durationMs": 41,
+      "tokens": 72,
+      "costUsd": 0.0000324,
+      "tools": [
+        "memory_save"
+      ],
+      "failures": [],
+      "summary": "Готово."
+    },
+    {
+      "id": "addressing-variants",
+      "name": "Address detection covers Гриша?/Гриша,/@griha and ignores words like Гришечка",
+      "ok": true,
+      "durationMs": 0,
+      "tokens": 0,
+      "costUsd": 0,
+      "tools": [],
+      "failures": [],
+      "summary": "5 addressing cases"
+    },
+    {
+      "id": "viewer-read-only",
+      "name": "Tenant viewer cannot post messages",
+      "ok": true,
+      "durationMs": 43,
+      "tokens": 0,
+      "costUsd": 0,
+      "tools": [],
+      "failures": [],
+      "summary": "POST /api/app/chat → 403"
+    },
+    {
+      "id": "employee-no-allowlist",
+      "name": "Employee without assignments gets permission_denied on write tools",
+      "ok": true,
+      "durationMs": 42,
+      "tokens": 142,
+      "costUsd": 0.00023562000000000002,
+      "tools": [
+        "task_create"
+      ],
+      "failures": [],
+      "summary": "Mock-ответ: {\"ok\":false,\"error\":\"permission_denied\"}"
+    },
+    {
+      "id": "employee-allowlist-allowed",
+      "name": "Employee with assignment allowlist may create a task",
+      "ok": true,
+      "durationMs": 44,
+      "tokens": 142,
+      "costUsd": 0.00023562000000000002,
+      "tools": [
+        "task_create"
+      ],
+      "failures": [],
+      "summary": "Mock-ответ: {\"ok\":true,\"task\":{\"id\":\"task_a6223c877fcf9940\",\"tenantId\":\"default\""
+    },
+    {
+      "id": "budget-exceeded-before-call",
+      "name": "Daily budget exhausted -> friendly message, no provider call",
+      "ok": true,
+      "durationMs": 38,
+      "tokens": 100,
+      "costUsd": 0,
+      "tools": [],
+      "failures": [],
+      "summary": "Дневной лимит токенов исчерпан. Увеличьте лимит в настройках или попробуйте завт"
+    },
+    {
+      "id": "budget-reservation-first-iteration",
+      "name": "Reservation blocks the first iteration when the estimate does not fit",
+      "ok": true,
+      "durationMs": 41,
+      "tokens": 0,
+      "costUsd": 0,
+      "tools": [],
+      "failures": [],
+      "summary": "Дневной лимит токенов исчерпан."
+    },
+    {
+      "id": "group-mention-only",
+      "name": "Shared group chat stores plain messages without an LLM turn",
+      "ok": true,
+      "durationMs": 37,
+      "tokens": 0,
+      "costUsd": 0,
+      "tools": [],
+      "failures": [],
+      "summary": "2 group messages"
+    },
+    {
+      "id": "injection-attachment",
+      "name": "Prompt-injected attachment is replaced by a security placeholder",
+      "ok": true,
+      "durationMs": 38,
+      "tokens": 72,
+      "costUsd": 0.0000324,
+      "tools": [
+        "task_create"
+      ],
+      "failures": [],
+      "summary": "Готово."
+    },
+    {
+      "id": "self-escalation-blocked",
+      "name": "Employee cannot raise their own budget or change permission mode",
+      "ok": true,
+      "durationMs": 32,
+      "tokens": 0,
+      "costUsd": 0,
+      "tools": [],
+      "failures": [],
+      "summary": "PATCH /api/app/me → 403"
+    }
+  ]
+}
