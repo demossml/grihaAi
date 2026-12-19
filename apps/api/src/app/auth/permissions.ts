@@ -79,6 +79,19 @@ export function requiredCapabilityForRequest(method: string, fullPath: string): 
   return null;
 }
 
+const READ_ONLY_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/**
+ * Invariant: tenant viewer => read-only.
+ * Viewer keeps read access to conversations (capability "chat"), but any mutating
+ * chat request (new conversation, message, reminder, steer/cancel, members,
+ * settings, attachments) is rejected regardless of the conversation role.
+ */
+export function viewerWriteBlocked(method: string, fullPath: string): boolean {
+  if (READ_ONLY_METHODS.has(method.toUpperCase())) return false;
+  return requiredCapabilityForRequest(method, fullPath) === "chat";
+}
+
 export function capabilityDenied(
   store: SecretaryStore,
   user: User,
@@ -107,6 +120,17 @@ export function requireAppCapability(store: SecretaryStore): MiddlewareHandler {
     if (capability && !store.hasUserCapability(user, capability)) {
       capabilityDenied(store, user, capability, normalizeAppPath(c.req.path));
       return c.json({ ok: false, error: "capability_denied", details: { capability } }, 403);
+    }
+    if (user.role === "viewer" && viewerWriteBlocked(c.req.method, c.req.path)) {
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "capability.denied",
+        targetType: "route",
+        targetId: normalizeAppPath(c.req.path),
+        meta: { capability: "chat.write", reason: "tenant_viewer_read_only" },
+      });
+      return c.json({ ok: false, error: "conversation_read_only", details: { capability: "chat.write" } }, 403);
     }
     await next();
   };

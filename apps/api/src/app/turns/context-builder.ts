@@ -1,4 +1,4 @@
-import { detectGrishaAddress, type DialogueMode, type Message, type Turn, type User } from "@griha/secretary-core";
+import { allowedToolsForUser, detectGrishaAddress, type DialogueMode, type Message, type Turn, type User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import type { ChatImage, ChatMessage } from "@griha/providers";
 
@@ -75,10 +75,11 @@ export function resolveDialogueMode(requested: DialogueMode | undefined, userTex
   return ACTION_PATTERN.test(userText) ? "agent" : "chat";
 }
 
-export function selectToolNames(mode: "chat" | "agent", userText: string, maxTools = 2): string[] {
+export function selectToolNames(mode: "chat" | "agent", userText: string, maxTools = 2, allowed?: ReadonlySet<string> | null): string[] {
   if (mode === "chat") return [];
   const selected: string[] = [];
   const add = (name: string) => {
+    if (allowed && !allowed.has(name)) return;
     if (!selected.includes(name) && selected.length < maxTools) selected.push(name);
   };
   if (/напомн|напомин|remind/i.test(userText)) add("reminder_create");
@@ -175,6 +176,10 @@ export function buildDialogueContext(input: {
   }
   const memoryText = memoryItems.length ? `Память о пользователе (только релевантные факты):\n${memoryItems.map((m) => `- ${m}`).join("\n")}` : "";
   const activeAssignments = store.listAssignmentsForUser(turn.tenantId, turn.userId, "active");
+  // "Права только сужаются": employee gets only tool schemas allowed by active assignments.
+  const allowedToolNames = process.env.GRIHA_ENFORCE_TOOL_ALLOWLIST === "0"
+    ? null
+    : allowedToolsForUser({ role: user.role, assignments: activeAssignments });
   const assignmentText = activeAssignments.length
     ? `Активные поручения сотрудника (работай строго в их рамках):\n${activeAssignments.map((a) => `- ${a.title}: ${clampText(a.instructions, 500)} (разрешённые инструменты: ${a.allowedTools.join(", ") || "нет"})`).join("\n")}`
     : "";
@@ -187,7 +192,7 @@ export function buildDialogueContext(input: {
   if (assignmentText) dynamicParts.push(assignmentText);
   const dynamic = dynamicParts.join("\n\n");
   const userText = clampText(userMessage, budget.userMessage * 4);
-  const selectedToolNames = selectToolNames(mode, userMessage, budget.maxToolSchemas);
+  const selectedToolNames = selectToolNames(mode, userMessage, budget.maxToolSchemas, allowedToolNames);
   const messages: ChatMessage[] = [{ role: "system", content: system }];
   if (dynamic) messages.push({ role: "system", content: dynamic });
   for (const m of history.messages) messages.push({ role: m.role === "assistant" ? "assistant" : "user", content: clampText(m.content, 900) });

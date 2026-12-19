@@ -29,6 +29,7 @@ export function createChatRoutes(store: SecretaryStore): Hono {
   app.post("/", async (c) => {
     try {
       const user = appUser(c);
+      if (user.role === "viewer") throw new AppError(403, "conversation_read_only");
       const body = await c.req.json().catch(() => ({}));
       const parsed = z
         .object({
@@ -107,7 +108,7 @@ export function createChatRoutes(store: SecretaryStore): Hono {
       const conv = store.getConversation(c.req.param("id"));
       if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
       const convRole = store.getConversationRole(conv.id, user.id);
-      if (convRole === "viewer") throw new AppError(403, "conversation_read_only");
+      if (user.role === "viewer" || convRole === "viewer") throw new AppError(403, "conversation_read_only");
       const body = await c.req.json().catch(() => null);
       const parsed = MessageSchema.safeParse(body);
       if (!parsed.success) throw new AppError(400, "validation_error");
@@ -274,7 +275,7 @@ export function createChatRoutes(store: SecretaryStore): Hono {
       const turn = store.getTurn(c.req.param("turnId"));
       const conv = turn ? store.getConversation(turn.conversationId) : null;
       if (!turn || !conv || turn.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "turn_not_found");
-      if (store.getConversationRole(conv.id, user.id) === "viewer") throw new AppError(403, "conversation_read_only");
+      if (user.role === "viewer" || store.getConversationRole(conv.id, user.id) === "viewer") throw new AppError(403, "conversation_read_only");
       if (turn.status !== "queued" && turn.status !== "running" && turn.status !== "waiting_approval") {
         throw new AppError(409, "turn_not_active");
       }
@@ -295,7 +296,7 @@ export function createChatRoutes(store: SecretaryStore): Hono {
       const turn = store.getTurn(c.req.param("turnId"));
       const conv = turn ? store.getConversation(turn.conversationId) : null;
       if (!turn || !conv || turn.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "turn_not_found");
-      if (store.getConversationRole(conv.id, user.id) === "viewer") throw new AppError(403, "conversation_read_only");
+      if (user.role === "viewer" || store.getConversationRole(conv.id, user.id) === "viewer") throw new AppError(403, "conversation_read_only");
       const cancelled = store.cancelTurn(turn.id);
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.cancelled", targetType: "turn", targetId: turn.id });
       return c.json({ ok: true, turn: cancelled });
@@ -444,7 +445,7 @@ export function createChatRoutes(store: SecretaryStore): Hono {
       const conv = store.getConversation(c.req.param("id"));
       if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
       const role = store.getConversationRole(conv.id, user.id);
-      if (role === "viewer") throw new AppError(403, "conversation_read_only");
+      if (user.role === "viewer" || role === "viewer") throw new AppError(403, "conversation_read_only");
       if (conv.proactiveReminders === false) throw new AppError(409, "chat_reminders_disabled");
       const parsed = z.object({ text: z.string().trim().min(1).max(1000), at: z.string().datetime(), timezone: z.string().max(80).optional() }).safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");

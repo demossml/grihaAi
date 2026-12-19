@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { actionHash, detectGrishaAddress, hasCapability, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
+import { actionHash, detectGrishaAddress, hasCapability, isToolAllowedForUser, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import {
   createProviderAdapter,
@@ -566,7 +566,7 @@ export class TurnWorker {
     const mode = this.store.getPermissionMode(turn.userId);
     const user = this.store.getUser(turn.userId);
     const employeeAssignments = user?.role === "employee" ? this.store.listAssignmentsForUser(turn.tenantId, turn.userId, "active") : [];
-    const employeeAllowedTools = new Set(employeeAssignments.flatMap((assignment) => assignment.allowedTools));
+    const enforceToolAllowlist = process.env.GRIHA_ENFORCE_TOOL_ALLOWLIST !== "0";
     let approvalId = pendingApprovalId;
     for (let i = 0; i < toolCalls.length; i++) {
       const tc = toolCalls[i]!;
@@ -574,6 +574,23 @@ export class TurnWorker {
       const digest = actionHash({ tool: tc.name, args, turnId: turn.id, toolCallId: tc.id });
       const meta = TOOL_META[tc.name];
       let result: unknown;
+      if (meta && !isToolAllowedForUser({ role: user?.role ?? "member", toolName: tc.name, assignments: employeeAssignments, enforce: enforceToolAllowlist })) {
+        this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "permission_denied" });
+        this.store.appendAudit({
+          tenantId: turn.tenantId,
+          userId: turn.userId,
+          action: "tool.permission_denied",
+          targetType: "turn",
+          targetId: turn.id,
+          meta: { tool: tc.name, toolCallId: tc.id, reason: "not_in_assignment_allowlist" },
+        });
+        messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify({ ok: false, error: "permission_denied" }) });
+        if (approvalId) {
+          this.store.clearPendingTool(turn.id);
+          approvalId = undefined;
+        }
+        continue;
+      }
       if (approvalId) {
         this.store.clearPendingTool(turn.id);
         const approval = this.store.getApproval(approvalId);
@@ -720,7 +737,9 @@ export class TurnWorker {
     if (dailyBudget > 0) {
       const usageToday = this.store.getUsageSummary(turn.tenantId, user.id).today.totalTokens;
       if (usageToday >= dailyBudget) {
-        const message = "Дневной лимит токенов исчерпан. Увеличьте лимит в настройках или попробуйте завтра.";
+        const message = user.role === "owner" || user.role === "admin"
+          ? "Дневной лимит токенов исчерпан. Увеличьте лимит в настройках или попробуйте завтра."
+          : "Дневной лимит токенов исчерпан. Обратитесь к администратору или попробуйте завтра.";
         this.store.appendEvent(turn.id, "message.delta", { text: message });
         const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "assistant", content: message });
         this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content: message });

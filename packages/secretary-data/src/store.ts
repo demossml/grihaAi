@@ -921,7 +921,7 @@ export class SecretaryStore {
     this.db.prepare(
       `INSERT INTO invites (id, tenant_id, created_by, code_hash, role, conversation_id, conversation_role, expires_at, used_at, used_by, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
-    ).run(id, input.tenantId, input.createdBy, hash(code), input.role ?? "member", input.conversationId ?? null, input.conversationRole ?? null, expiresAt, this.nowIso);
+    ).run(id, input.tenantId, input.createdBy, hash(code), input.role ?? "employee", input.conversationId ?? null, input.conversationRole ?? null, expiresAt, this.nowIso);
     return { id, code, expiresAt };
   }
 
@@ -934,15 +934,23 @@ export class SecretaryStore {
     if (!row) return null;
     const ts = this.nowIso;
     const id = shortId("u");
-    this.db.prepare(
-      `INSERT INTO users (id, tenant_id, telegram_id, display_name, role, timezone, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(id, String(row.tenant_id), telegramId, displayName || "User", String(row.role), process.env.GRIHA_TZ || DEFAULT_TIMEZONE, ts, ts);
-    this.db.prepare(`UPDATE invites SET used_at = ?, used_by = ? WHERE id = ?`).run(ts, id, String(row.id));
-    if (row.conversation_id) {
-      const convRole = row.conversation_role === "viewer" ? "viewer" : "editor";
-      this.addConversationMember({ conversationId: String(row.conversation_id), tenantId: String(row.tenant_id), userId: id, role: convRole });
-    }
+    let claimed = false;
+    const tx = this.db.transaction(() => {
+      // Atomic single-use claim: only one caller can flip used_at from NULL.
+      const claim = this.db.prepare(`UPDATE invites SET used_at = ?, used_by = ? WHERE id = ? AND used_at IS NULL`).run(ts, id, String(row.id));
+      if (claim.changes === 0) return;
+      this.db.prepare(
+        `INSERT INTO users (id, tenant_id, telegram_id, display_name, role, timezone, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(id, String(row.tenant_id), telegramId, displayName || "User", String(row.role), process.env.GRIHA_TZ || DEFAULT_TIMEZONE, ts, ts);
+      if (row.conversation_id) {
+        const convRole = row.conversation_role === "viewer" ? "viewer" : "editor";
+        this.addConversationMember({ conversationId: String(row.conversation_id), tenantId: String(row.tenant_id), userId: id, role: convRole });
+      }
+      claimed = true;
+    });
+    tx();
+    if (!claimed) return null;
     return this.getUser(id);
   }
 

@@ -1,0 +1,192 @@
+import { after, before, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { Hono } from "hono";
+import { openSecretaryStore } from "@griha/secretary-data";
+import { createSecretaryRuntime, type SecretaryRuntime } from "./app/index.js";
+
+const OWNER = "777000111";
+const MASTER = Buffer.alloc(32, 14);
+
+describe("role rights: /me self-escalation, viewer read-only, invite grants", () => {
+  let home = "";
+  let store: ReturnType<typeof openSecretaryStore>;
+  let runtime: SecretaryRuntime;
+  let app: Hono;
+  let ownerCookie = "";
+  let ownerId = "";
+
+  async function request(pathname: string, cookie: string, init: RequestInit = {}): Promise<Response> {
+    return app.request(pathname, {
+      ...init,
+      headers: { Cookie: cookie, ...(init.body && typeof init.body === "string" ? { "Content-Type": "application/json" } : {}), ...(init.headers ?? {}) },
+    });
+  }
+
+  async function inviteAndClaim(role?: string, displayName = "Invited"): Promise<{ cookie: string; user: { id: string; role: string; tenantId: string } }> {
+    const inviteRes = await request("/api/app/invites", ownerCookie, {
+      method: "POST",
+      body: JSON.stringify({ ...(role ? { role } : {}), ttlHours: 24 }),
+    });
+    assert.equal(inviteRes.status, 201);
+    const inviteBody = (await inviteRes.json()) as { invite: { code: string } };
+    const claimRes = await app.request("/api/app/auth/invite/claim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: inviteBody.invite.code, displayName }),
+    });
+    assert.equal(claimRes.status, 200);
+    const cookie = claimRes.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const claimBody = (await claimRes.json()) as { user: { id: string; role: string; tenantId: string } };
+    return { cookie, user: claimBody.user };
+  }
+
+  before(async () => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-rights-"));
+    process.env.GRISH_AI_HOME = home;
+    store = openSecretaryStore(path.join(home, "secretary.sqlite"));
+    runtime = createSecretaryRuntime({ store, config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER } });
+    app = new Hono();
+    app.route("/api/app", runtime.routes);
+    const login = await app.request("/api/app/auth/dev-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    ownerCookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const loginBody = (await login.json()) as { user: { id: string } };
+    ownerId = loginBody.user.id;
+  });
+
+  after(() => {
+    store.close();
+    delete process.env.GRISH_AI_HOME;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it("R-02: employee/member/viewer cannot change their own dailyTokenBudget or permissionMode", async () => {
+    for (const role of ["employee", "member", "viewer"] as const) {
+      const { cookie } = await inviteAndClaim(role, `User ${role}`);
+      const budget = await request("/api/app/me", cookie, { method: "PATCH", body: JSON.stringify({ dailyTokenBudget: 0 }) });
+      assert.equal(budget.status, 403, `${role} budget patch must be forbidden`);
+      const budgetBody = (await budget.json()) as { error: string };
+      assert.equal(budgetBody.error, "capability_denied");
+      const mode = await request("/api/app/me", cookie, { method: "PATCH", body: JSON.stringify({ permissionMode: "auto_safe" }) });
+      assert.equal(mode.status, 403, `${role} permissionMode patch must be forbidden`);
+      assert.equal(((await mode.json()) as { error: string }).error, "capability_denied");
+      const profile = await request("/api/app/me", cookie, { method: "PATCH", body: JSON.stringify({ displayName: `${role} renamed` }) });
+      assert.equal(profile.status, 200, "safe profile fields stay editable");
+      const profileBody = (await profile.json()) as { user: { displayName: string } };
+      assert.equal(profileBody.user.displayName, `${role} renamed`);
+      const before = await request("/api/app/me", cookie);
+      const beforeBody = (await before.json()) as { permissionMode: string; dailyTokenBudget: number };
+      assert.notEqual(beforeBody.permissionMode, "auto_safe");
+      assert.equal(beforeBody.dailyTokenBudget, 0, "denied budget change must not be persisted");
+    }
+    const deniedAudit = store.listAudit({ tenantId: store.getUser(ownerId)!.tenantId, limit: 200, action: "capability.denied" });
+    assert.ok(deniedAudit.length >= 6);
+    assert.ok(deniedAudit.some((entry) => entry.meta?.field === "permissionMode"));
+    assert.ok(deniedAudit.some((entry) => entry.meta?.field === "dailyTokenBudget"));
+
+    // Owner keeps self-service control.
+    const ownerMode = await request("/api/app/me", ownerCookie, { method: "PATCH", body: JSON.stringify({ permissionMode: "strict", dailyTokenBudget: 5000 }) });
+    assert.equal(ownerMode.status, 200);
+    const ownerBody = (await ownerMode.json()) as { permissionMode: string; dailyTokenBudget: number };
+    assert.equal(ownerBody.permissionMode, "strict");
+    assert.equal(ownerBody.dailyTokenBudget, 5000);
+  });
+
+  it("R-03: tenant viewer is read-only in every conversation, including ones they own", async () => {
+    const { cookie: viewerCookie, user: viewer } = await inviteAndClaim("viewer", "Viewer");
+    // viewer cannot create a conversation
+    const create = await request("/api/app/chat", viewerCookie, { method: "POST", body: JSON.stringify({ title: "nope" }) });
+    assert.equal(create.status, 403);
+    assert.equal(((await create.json()) as { error: string }).error, "conversation_read_only");
+
+    // group conversation shared by owner with the viewer as editor
+    const ownerConv = store.createConversation({ tenantId: viewer.tenantId, userId: ownerId, channel: "pwa", title: "Group", kind: "group" });
+    store.addConversationMember({ conversationId: ownerConv.id, tenantId: viewer.tenantId, userId: viewer.id, role: "editor" });
+    const read = await request(`/api/app/chat/${ownerConv.id}/messages`, viewerCookie);
+    assert.equal(read.status, 200);
+    const write = await request(`/api/app/chat/${ownerConv.id}/messages`, viewerCookie, { method: "POST", body: JSON.stringify({ text: "Гриша, привет" }) });
+    assert.equal(write.status, 403);
+    assert.equal(((await write.json()) as { error: string }).error, "conversation_read_only");
+    const reminder = await request(`/api/app/chat/${ownerConv.id}/reminders`, viewerCookie, { method: "POST", body: JSON.stringify({ text: "x", at: new Date(Date.now() + 60_000).toISOString() }) });
+    assert.equal(reminder.status, 403);
+    const settings = await request(`/api/app/chat/${ownerConv.id}/settings`, viewerCookie, { method: "PATCH", body: JSON.stringify({ title: "hijack" }) });
+    assert.equal(settings.status, 403);
+
+    // conversation the viewer owns directly (legacy / bypass attempt) is still read-only
+    const ownConv = store.createConversation({ tenantId: viewer.tenantId, userId: viewer.id, channel: "pwa", title: "Own" });
+    const ownWrite = await request(`/api/app/chat/${ownConv.id}/messages`, viewerCookie, { method: "POST", body: JSON.stringify({ text: "Гриша, сделай что-нибудь" }) });
+    assert.equal(ownWrite.status, 403);
+    const ownRead = await request(`/api/app/chat/${ownConv.id}/messages`, viewerCookie);
+    assert.equal(ownRead.status, 200);
+    assert.equal(store.listTurns(ownConv.id, 10).length, 0);
+
+    // attachments upload is rejected for viewers
+    const form = new FormData();
+    form.set("file", new File([Buffer.from("hello")], "note.txt", { type: "text/plain" }));
+    const upload = await app.request("/api/app/attachments", { method: "POST", headers: { Cookie: viewerCookie }, body: form });
+    assert.equal(upload.status, 403);
+
+    // owner still writes normally
+    const ownerWrite = await request(`/api/app/chat/${ownerConv.id}/messages`, ownerCookie, { method: "POST", body: JSON.stringify({ text: "Гриша, привет" }) });
+    assert.equal(ownerWrite.status, 202);
+  });
+
+  it("R-04: only owner grants admin; invites default to employee; invite claim is single-use", async () => {
+    const { cookie: adminCookie } = await inviteAndClaim("admin", "Admin");
+
+    const adminGrantsAdmin = await request("/api/app/invites", adminCookie, { method: "POST", body: JSON.stringify({ role: "admin", ttlHours: 24 }) });
+    assert.equal(adminGrantsAdmin.status, 403);
+    assert.equal(((await adminGrantsAdmin.json()) as { error: string }).error, "admin_role_requires_owner");
+    const adminGrantsEmployee = await request("/api/app/invites", adminCookie, { method: "POST", body: JSON.stringify({ role: "employee", ttlHours: 24 }) });
+    assert.equal(adminGrantsEmployee.status, 201);
+    const adminGrantsMember = await request("/api/app/invites", adminCookie, { method: "POST", body: JSON.stringify({ role: "member", ttlHours: 24 }) });
+    assert.equal(adminGrantsMember.status, 201);
+
+    const ownerGrantsAdmin = await request("/api/app/invites", ownerCookie, { method: "POST", body: JSON.stringify({ role: "admin", ttlHours: 24 }) });
+    assert.equal(ownerGrantsAdmin.status, 201);
+
+    // Default role is employee when omitted.
+    const defaultInvite = await request("/api/app/invites", ownerCookie, { method: "POST", body: JSON.stringify({ ttlHours: 24 }) });
+    assert.equal(defaultInvite.status, 201);
+    const defaultBody = (await defaultInvite.json()) as { invite: { code: string; role?: string } };
+    const claim = await app.request("/api/app/auth/invite/claim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: defaultBody.invite.code, displayName: "Default Role" }),
+    });
+    assert.equal(claim.status, 200);
+    const claimed = (await claim.json()) as { user: { role: string } };
+    assert.equal(claimed.user.role, "employee");
+    assert.equal((await request("/api/app/invites", ownerCookie)).status, 200);
+    const listed = (await (await request("/api/app/invites", ownerCookie)).json()) as { invites: Array<{ id: string; role: string }> };
+    assert.ok(listed.invites.some((invite) => invite.role === "employee"));
+    assert.equal(listed.invites.some((invite) => invite.role === "owner"), false);
+
+    // Second claim of the same code fails.
+    const second = await app.request("/api/app/auth/invite/claim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: defaultBody.invite.code, displayName: "Second" }),
+    });
+    assert.equal(second.status, 400);
+    assert.equal(((await second.json()) as { error: string }).error, "invite_invalid");
+
+    // Store-level single-use claim with distinct telegram ids.
+    const owner = store.getUser(ownerId)!;
+    const invite = store.createInvite({ tenantId: owner.tenantId, createdBy: owner.id, role: "employee" });
+    const first = store.redeemInvite(invite.code, "777000901", "First");
+    assert.ok(first);
+    const duplicate = store.redeemInvite(invite.code, "777000902", "Duplicate");
+    assert.equal(duplicate, null);
+    const users = store.listUsers(owner.tenantId).filter((u) => u.telegramId === "777000902");
+    assert.equal(users.length, 0);
+    // conversation-scoped invite still attaches membership exactly once
+    const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "Shared", kind: "group" });
+    const scoped = store.createInvite({ tenantId: owner.tenantId, createdBy: owner.id, role: "employee", conversationId: conv.id, conversationRole: "editor" });
+    const joined = store.redeemInvite(scoped.code, "777000903", "Joined");
+    assert.ok(joined);
+    assert.equal(store.getConversationRole(conv.id, joined.id), "editor");
+  });
+});

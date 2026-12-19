@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { hasCapability, ROLE_CAPABILITIES } from "./index.js";
+import { allowedToolsForUser, canGrantRole, hasCapability, isToolAllowedForUser, ROLE_CAPABILITIES } from "./index.js";
 
 describe("secretary-core", () => {
   it("maps role capabilities", () => {
@@ -47,5 +47,28 @@ describe("tool approval policy", () => {
     assert.equal(toolApprovalDecision("auto_safe", "high"), "require_approval");
     assert.equal(toolApprovalDecision("readonly", "medium"), "deny");
     assert.equal(toolApprovalDecision("readonly", "low"), "allow");
+  });
+});
+
+describe("role grant and tool allowlist policy (R-01, R-04)", () => {
+  it("only owner grants admin; admins grant roles below admin", () => {
+    assert.equal(canGrantRole("owner", "admin"), true);
+    assert.equal(canGrantRole("owner", "owner"), false);
+    assert.equal(canGrantRole("admin", "admin"), false);
+    assert.equal(canGrantRole("admin", "employee"), true);
+    assert.equal(canGrantRole("admin", "viewer"), true);
+    assert.equal(canGrantRole("employee", "viewer"), false);
+    assert.equal(canGrantRole("viewer", "viewer"), false);
+  });
+
+  it("narrows employee tools to active assignments and leaves other roles untouched", () => {
+    assert.equal(allowedToolsForUser({ role: "employee", assignments: [] })?.size, 0);
+    assert.equal(allowedToolsForUser({ role: "owner", assignments: [] }), null);
+    assert.equal(isToolAllowedForUser({ role: "employee", toolName: "task_create", assignments: [] }), false);
+    assert.equal(isToolAllowedForUser({ role: "employee", toolName: "task_create", assignments: [{ allowedTools: ["task_list"] }] }), false);
+    assert.equal(isToolAllowedForUser({ role: "employee", toolName: "task_list", assignments: [{ allowedTools: ["task_list"] }] }), true);
+    assert.equal(isToolAllowedForUser({ role: "employee", toolName: "task_create", assignments: [] , enforce: false }), true);
+    assert.equal(isToolAllowedForUser({ role: "owner", toolName: "task_create", assignments: [] }), true);
+    assert.equal(isToolAllowedForUser({ role: "member", toolName: "task_create", assignments: [] }), true);
   });
 });

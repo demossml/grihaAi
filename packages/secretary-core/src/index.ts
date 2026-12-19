@@ -436,10 +436,53 @@ export const ROLE_CAPABILITIES: Record<Role, string[]> = {
   viewer: ["chat", "memory.read", "voice.read", "notifications.read"],
 };
 
+const ROLE_RANK: Record<Role, number> = { owner: 4, admin: 3, employee: 2, member: 2, viewer: 1 };
+
+/**
+ * Role grant policy: an actor may only grant roles strictly below their own.
+ * Owner can grant admin/employee/member/viewer; admin can grant employee/member/viewer;
+ * everyone else cannot grant roles at all.
+ */
+export function canGrantRole(actor: Role, target: Role): boolean {
+  if (actor === "owner") return target !== "owner";
+  if (actor === "admin") return ROLE_RANK[target] < ROLE_RANK.admin;
+  return false;
+}
+
 export function hasCapability(role: Role, capability: string): boolean {
   const caps = ROLE_CAPABILITIES[role] ?? [];
   if (caps.includes("*")) return true;
   return caps.includes(capability);
+}
+
+/**
+ * "Права только сужаются": employee may only call tools explicitly allowed by
+ * active assignments. Returns null for roles without a tool allowlist
+ * (owner/admin/member/viewer keep the existing approval policy) and an empty
+ * set for an employee without active assignments (no tools at all).
+ */
+export function allowedToolsForUser(input: {
+  role: Role;
+  assignments: ReadonlyArray<{ allowedTools: readonly string[] }>;
+}): Set<string> | null {
+  if (input.role !== "employee") return null;
+  const allowed = new Set<string>();
+  for (const assignment of input.assignments) {
+    for (const tool of assignment.allowedTools ?? []) allowed.add(tool);
+  }
+  return allowed;
+}
+
+export function isToolAllowedForUser(input: {
+  role: Role;
+  toolName: string;
+  assignments: ReadonlyArray<{ allowedTools: readonly string[] }>;
+  enforce?: boolean;
+}): boolean {
+  if (input.enforce === false) return true;
+  const allowed = allowedToolsForUser(input);
+  if (allowed === null) return true;
+  return allowed.has(input.toolName);
 }
 
 export const DEFAULT_TIMEZONE = "Europe/Moscow";

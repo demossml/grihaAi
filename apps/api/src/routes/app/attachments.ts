@@ -80,6 +80,7 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
   app.post("/", async (c) => {
     try {
       const user = appUser(c);
+      if (user.role === "viewer") throw new AppError(403, "conversation_read_only");
       const form = await c.req.formData();
       const file = form.get("file");
       if (!(file instanceof File)) throw new AppError(400, "attachment_file_required");

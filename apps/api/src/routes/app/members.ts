@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import type { SecretaryStore } from "@griha/secretary-data";
+import { canGrantRole } from "@griha/secretary-core";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 
@@ -29,7 +30,9 @@ export function createMemberRoutes(store: SecretaryStore): Hono {
       const target = store.getUser(c.req.param("id"));
       if (!target || target.tenantId !== user.tenantId) throw new AppError(404, "user_not_found");
       if (target.role === "owner") throw new AppError(403, "owner_role_immutable");
-      if (user.role !== "owner" && parsed.data.role === "admin") throw new AppError(403, "admin_role_requires_owner");
+      if (parsed.data.role && parsed.data.role !== target.role && !canGrantRole(user.role, parsed.data.role)) {
+        throw new AppError(403, parsed.data.role === "admin" ? "admin_role_requires_owner" : "role_grant_forbidden");
+      }
       if (parsed.data.capabilities && user.role !== "owner") throw new AppError(403, "capabilities_require_owner");
       const updated = parsed.data.role ? store.updateUser(target.id, { role: parsed.data.role }) : target;
       if (parsed.data.capabilities) store.replaceCapabilityOverrides(target.id, parsed.data.capabilities);

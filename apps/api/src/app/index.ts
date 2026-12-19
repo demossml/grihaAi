@@ -144,13 +144,30 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
       const patch: { displayName?: string; timezone?: string } = {};
       if (typeof body.displayName === "string") patch.displayName = body.displayName.slice(0, 120);
       if (typeof body.timezone === "string") patch.timezone = body.timezone.slice(0, 80);
+      // "Права только сужаются": a user can never raise their own budget or change
+      // the permission mode. These fields are managed by owner/admin only.
+      const canManageOwnPolicy = user.role === "owner" || user.role === "admin";
+      const denySelfPolicy = (field: "permissionMode" | "dailyTokenBudget", capability: string): never => {
+        store.appendAudit({
+          tenantId: user.tenantId,
+          userId: user.id,
+          action: "capability.denied",
+          targetType: "route",
+          targetId: "/me",
+          meta: { capability, field },
+        });
+        throw new AppError(403, "capability_denied", { capability, field });
+      };
       if (typeof body.permissionMode === "string") {
+        if (!canManageOwnPolicy) denySelfPolicy("permissionMode", "usage.manage");
         const mode = body.permissionMode;
         if (mode !== "readonly" && mode !== "strict" && mode !== "default" && mode !== "auto_safe") throw new AppError(400, "permission_mode_invalid");
         store.setPermissionMode(user.id, mode);
         store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "permission_mode.update", targetType: "user", targetId: user.id, meta: { mode } });
       }
       if (typeof body.dailyTokenBudget === "number" && Number.isFinite(body.dailyTokenBudget)) {
+        if (!canManageOwnPolicy) denySelfPolicy("dailyTokenBudget", "usage.manage");
+        if (body.dailyTokenBudget < 0) throw new AppError(400, "validation_error");
         store.setDailyTokenBudget(user.id, body.dailyTokenBudget);
         store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "usage_budget.update", targetType: "user", targetId: user.id, meta: { dailyTokenBudget: body.dailyTokenBudget } });
       }
