@@ -47,7 +47,7 @@ export function createVoiceRoutes(options: VoiceRoutesOptions): Hono {
         throw new AppError(429, "voice_daily_quota_exceeded", { limit: config.voiceDailyBytes, used: usedToday });
       }
       fs.mkdirSync(config.voiceDir, { recursive: true, mode: 0o700 });
-      const ext = mime.includes("wav") ? "wav" : mime.includes("ogg") ? "ogg" : mime.includes("mp3") ? "mp3" : "webm";
+      const ext = mime.includes("wav") ? "wav" : mime.includes("ogg") ? "ogg" : mime.includes("mp3") ? "mp3" : mime.includes("mp4") || mime.includes("m4a") ? "m4a" : "webm";
       const assetId = `va_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
       const filePath = path.join(config.voiceDir, `${assetId}.${ext}`);
       fs.writeFileSync(filePath, buf, { mode: 0o600 });

@@ -1,3 +1,8 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
 import {
   defaultProviderUrlPolicy,
   validateProviderBaseUrl,
@@ -58,6 +63,70 @@ export class MockTtsProvider implements TtsProvider {
     header.write("data", 36);
     header.writeUInt32LE(data.length, 40);
     return { audio: Buffer.concat([header, data]), mime: "audio/wav" };
+  }
+}
+
+/** Local Piper TTS adapter: stdin text -> WAV file. */
+export class LocalTtsProvider implements TtsProvider {
+  readonly id = "local";
+  private readonly timeoutMs: number;
+
+  constructor(
+    private readonly opts: {
+      piperBin?: string;
+      modelPath: string;
+      timeoutMs?: number;
+    },
+  ) {
+    if (!opts.modelPath) throw new TtsProviderError("tts_piper_model_required", { retryable: false });
+    this.timeoutMs = opts.timeoutMs ?? 60_000;
+  }
+
+  async synthesize(req: TtsRequest): Promise<TtsResult> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "griha-tts-"));
+    const outPath = path.join(dir, `${randomUUID()}.wav`);
+    try {
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      const child = spawn(this.opts.piperBin ?? "piper", ["--model", this.opts.modelPath, "--output_file", outPath], {
+        stdio: ["pipe", "ignore", "pipe"],
+      });
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          child.kill("SIGKILL");
+          reject(new TtsProviderError("tts_piper_timeout", { retryable: true }));
+        }
+      }, this.timeoutMs);
+      let stderr = "";
+      child.stderr?.on("data", (chunk: Buffer | string) => {
+        if (stderr.length < 1000) stderr += String(chunk);
+      });
+      child.on("error", (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const notFound = typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
+        reject(new TtsProviderError(notFound ? "tts_piper_not_found" : "tts_piper_failed", { retryable: false, cause: error }));
+      });
+      child.on("close", (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (code === 0) resolve();
+        else reject(new TtsProviderError("tts_piper_failed", { retryable: false, cause: new Error(stderr || `exit_${code}`) }));
+      });
+      child.stdin?.end(req.text.slice(0, 4000));
+      await promise;
+      const audio = fs.readFileSync(outPath);
+      if (audio.length === 0) throw new TtsProviderError("tts_empty_audio", { retryable: false });
+      return { audio, mime: "audio/wav" };
+    } catch (error) {
+      if (error instanceof TtsProviderError) throw error;
+      throw new TtsProviderError("tts_piper_failed", { retryable: false, cause: error });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
 }
 
@@ -155,6 +224,16 @@ export function createTtsProviderFromEnv(
 ): TtsProvider | undefined {
   const provider = (env.GRIHA_TTS_PROVIDER ?? "").trim().toLowerCase();
   if (provider === "mock") return new MockTtsProvider();
+  if (provider === "local") {
+    const modelPath = env.GRIHA_PIPER_MODEL?.trim();
+    if (!modelPath) throw new TtsProviderError("tts_piper_model_required", { retryable: false });
+    const timeoutRaw = Number(env.GRIHA_PIPER_TIMEOUT_MS ?? env.GRIHA_TTS_TIMEOUT_MS);
+    return new LocalTtsProvider({
+      piperBin: env.GRIHA_PIPER_BIN?.trim() || "piper",
+      modelPath,
+      timeoutMs: Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? Math.floor(timeoutRaw) : 60_000,
+    });
+  }
   const baseUrl = env.GRIHA_TTS_BASE_URL?.trim();
   if (!baseUrl) {
     if (provider && provider !== "openai" && provider !== "openai_compatible") {

@@ -60,6 +60,18 @@ CREATE TABLE IF NOT EXISTS pair_codes (
   used_at TEXT,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS invites (
+ id TEXT PRIMARY KEY,
+ tenant_id TEXT NOT NULL,
+ created_by TEXT NOT NULL,
+ code_hash TEXT NOT NULL UNIQUE,
+ role TEXT NOT NULL DEFAULT 'member',
+ expires_at TEXT NOT NULL,
+ used_at TEXT,
+ used_by TEXT,
+ created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_invites_tenant ON invites(tenant_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
   token_hash TEXT NOT NULL UNIQUE,
@@ -721,6 +733,65 @@ export class SecretaryStore {
         ts,
       );
     return this.getUser(id)!;
+  }
+
+  registerTenantOwner(telegramId: string, displayName = "User"): User {
+    const existing = this.getUserByTelegramId(telegramId);
+    if (existing) return existing;
+    const ts = this.nowIso;
+    const tenantId = shortId("t");
+    this.db.prepare(
+      `INSERT INTO tenants (id, name, plan, status, created_at) VALUES (?, ?, 'free', 'active', ?)`,
+    ).run(tenantId, displayName || telegramId, ts);
+    const id = shortId("u");
+    this.db.prepare(
+      `INSERT INTO users (id, tenant_id, telegram_id, display_name, role, timezone, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'owner', ?, ?, ?)`,
+    ).run(id, tenantId, telegramId, displayName || "User", process.env.GRIHA_TZ || DEFAULT_TIMEZONE, ts, ts);
+    return this.getUser(id)!;
+  }
+
+  createInvite(input: { tenantId: string; createdBy: string; role?: User["role"]; ttlMs?: number }): { id: string; code: string; expiresAt: string } {
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const bytes = randomBytes(8);
+    let code = "";
+    for (let i = 0; i < 8; i++) code += alphabet[bytes[i]! % alphabet.length];
+    const id = shortId("inv");
+    const expiresAt = new Date(this.now().getTime() + (input.ttlMs ?? 7 * 86_400_000)).toISOString();
+    this.db.prepare(
+      `INSERT INTO invites (id, tenant_id, created_by, code_hash, role, expires_at, used_at, used_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
+    ).run(id, input.tenantId, input.createdBy, hash(code), input.role ?? "member", expiresAt, this.nowIso);
+    return { id, code, expiresAt };
+  }
+
+  redeemInvite(code: string, telegramId: string, displayName = "User"): User | null {
+    const existing = this.getUserByTelegramId(telegramId);
+    if (existing) return existing;
+    const row = this.db
+      .prepare(`SELECT * FROM invites WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?`)
+      .get(hash(code.trim().toUpperCase()), this.nowIso) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const ts = this.nowIso;
+    const id = shortId("u");
+    this.db.prepare(
+      `INSERT INTO users (id, tenant_id, telegram_id, display_name, role, timezone, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(id, String(row.tenant_id), telegramId, displayName || "User", String(row.role), process.env.GRIHA_TZ || DEFAULT_TIMEZONE, ts, ts);
+    this.db.prepare(`UPDATE invites SET used_at = ?, used_by = ? WHERE id = ?`).run(ts, id, String(row.id));
+    return this.getUser(id);
+  }
+
+  listInvites(tenantId: string): Array<{ id: string; role: string; expiresAt: string; usedAt?: string; usedBy?: string; createdAt: string }> {
+    const rows = this.db.prepare(`SELECT * FROM invites WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 100`).all(tenantId) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      role: String(row.role),
+      expiresAt: String(row.expires_at),
+      ...(row.used_at ? { usedAt: String(row.used_at) } : {}),
+      ...(row.used_by ? { usedBy: String(row.used_by) } : {}),
+      createdAt: String(row.created_at),
+    }));
   }
 
   getUser(id: string): User | null {

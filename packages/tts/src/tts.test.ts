@@ -1,7 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { ProviderUrlError } from "@griha/providers";
 import {
+  LocalTtsProvider,
   MockTtsProvider,
   OpenAiCompatibleTtsProvider,
   TtsProviderError,
@@ -53,9 +57,34 @@ describe("TTS providers", () => {
     assert.equal(audio.audio.subarray(0, 4).toString(), "RIFF");
   });
 
+  it("synthesizes speech through a local Piper-like binary", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "griha-tts-test-"));
+    try {
+      const script = path.join(dir, "fake-piper.mjs");
+      const model = path.join(dir, "voice.onnx");
+      fs.writeFileSync(model, "model");
+      fs.writeFileSync(
+        script,
+        `#!/usr/bin/env node\nimport fs from "node:fs";\nconst args = process.argv.slice(2);\nconst out = args[args.indexOf("--output_file") + 1];\nlet text = "";\nprocess.stdin.on("data", (c) => { text += String(c); });\nprocess.stdin.on("end", () => { fs.writeFileSync(out, Buffer.concat([Buffer.from("RIFF"), Buffer.from(text)])); });\n`,
+      );
+      fs.chmodSync(script, 0o755);
+      const provider = new LocalTtsProvider({ piperBin: script, modelPath: model });
+      const result = await provider.synthesize({ text: "Привет" });
+      assert.equal(result.mime, "audio/wav");
+      assert.equal(result.audio.subarray(0, 4).toString(), "RIFF");
+      assert.ok(result.audio.subarray(4).toString().includes("Привет"));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("creates providers from env with SSRF policy", () => {
     assert.equal(createTtsProviderFromEnv({}), undefined);
     assert.ok(createTtsProviderFromEnv({ GRIHA_TTS_PROVIDER: "mock" }) instanceof MockTtsProvider);
+    assert.throws(
+      () => createTtsProviderFromEnv({ GRIHA_TTS_PROVIDER: "local" }),
+      (error: unknown) => error instanceof TtsProviderError && error.code === "tts_piper_model_required",
+    );
     const provider = createTtsProviderFromEnv({
       GRIHA_TTS_BASE_URL: "https://api.example.com/v1",
       GRIHA_TTS_API_KEY: "k",

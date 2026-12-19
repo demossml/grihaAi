@@ -868,6 +868,31 @@ function getController(): TelegramBotController {
           return `Видимость чата ${ctx.chatId}: ${mode}.`;
         } : undefined,
         nativeCommandHandler: async (command, args, ctx) => {
+          if (command === "register") {
+            if (process.env.GRIHA_SECRETARY_PWA !== "1") return "PWA «Гриша-Секретарь» отключена.";
+            if (ctx.chatType !== "private") return "Команда /register работает только в личном чате с ботом.";
+            const store = openSecretaryStore();
+            try {
+              const telegramId = String(ctx.userId);
+              const inviteCode = args.trim();
+              let user = store.getUserByTelegramId(telegramId);
+              if (!user) {
+                if (inviteCode) {
+                  user = store.redeemInvite(inviteCode, telegramId, "User");
+                  if (!user) return "Код приглашения недействителен или истёк.";
+                } else if (process.env.GRIHA_OPEN_REGISTRATION === "1") {
+                  user = store.registerTenantOwner(telegramId, "User");
+                } else {
+                  return "Регистрация по приглашению: /register КОД. Открытая регистрация пока выключена.";
+                }
+              }
+              const pair = store.createPairCode(user.id);
+              const base = (process.env.GRIHA_APP_URL || `${process.env.GRIHA_MINI_APP_URL ?? ""}/app`.replace(/\/+$/, "") || "").replace(/\/+$/, "");
+              return `Гриша-Секретарь: ${base ? `${base}/` : "/app/"}\nОдноразовый код: ${pair.code} (действует 5 минут).`;
+            } finally {
+              store.close();
+            }
+          }
           if (command === "app") {
             if (process.env.GRIHA_SECRETARY_PWA !== "1") {
               return "PWA «Гриша-Секретарь» отключена: включите GRIHA_SECRETARY_PWA=1 на сервере.";
@@ -1033,6 +1058,7 @@ function getController(): TelegramBotController {
           ];
           if (process.env.GRIHA_SECRETARY_PWA === "1") {
             list.push({ command: "app", description: "Открыть Гришу-Секретаря (PWA)" });
+            list.push({ command: "register", description: "Зарегистрироваться в Грише-Секретаре" });
           }
           if (resolveTelegramMiniAppConfig()) {
             list.push({ command: "pult", description: "Открыть Пульт Гриши" });

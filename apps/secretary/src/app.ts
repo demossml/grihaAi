@@ -757,6 +757,10 @@ function toggleVoice(): void {
   stopSpeech();
   state.speakNextReply = false;
   if (state.sending) void cancelTurn();
+  if (state.meta?.features.serverStt && typeof MediaRecorder !== "undefined") {
+    void startMediaRecorder();
+    return;
+  }
   if (startBrowserRecognition()) {
     render();
     return;
@@ -1066,7 +1070,7 @@ function loginHtml(): string {
     <div class="login-card">
       <div class="login-icon">✦</div>
       <h1>Гриша-Секретарь</h1>
-      <div class="muted">Войдите через Telegram-бота или локальный вход разработчика.</div>
+      <div class="muted">Войдите через Telegram-бота или локальный вход разработчика. Новый пользователь: команда <b>/register</b> в приватном чате с ботом.</div>
       ${state.authError ? `<div class="error-banner">${esc(state.authError === "app_auth_required" ? "Требуется вход" : errorText(new ApiError(0, state.authError)))}</div>` : ""}
       <div class="login-form">
         <label class="field-label">Код из Telegram</label>
