@@ -103,6 +103,28 @@ describe("Secretary PWA auth and meta", () => {
       body: JSON.stringify({ code }),
     });
     assert.equal(reused.status, 400);
+
+    const sessions = await app.request("/api/app/auth/sessions", { headers: { Cookie: sessionCookie } });
+    assert.equal(sessions.status, 200);
+    const meBefore = await app.request("/api/app/me", { headers: { Cookie: sessionCookie } });
+    assert.equal(meBefore.status, 200);
+    const logout = await app.request("/api/app/auth/logout", { method: "POST", headers: { Cookie: sessionCookie } });
+    assert.equal(logout.status, 200);
+    const meAfter = await app.request("/api/app/me", { headers: { Cookie: sessionCookie } });
+    assert.equal(meAfter.status, 401);
+    const relogin = await app.request("/api/app/auth/dev-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    assert.equal(relogin.status, 200);
+    cookie = cookieFrom(relogin);
+  });
+
+  it("blocks dev endpoints behind a proxy without a dev token", async () => {
+    const res = await app.request("/api/app/auth/dev-login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "203.0.113.10" },
+      body: "{}",
+    });
+    assert.equal(res.status, 403);
+    assert.equal(((await res.json()) as { error: string }).error, "dev_access_denied");
   });
 });
 
@@ -136,6 +158,17 @@ describe("Secretary providers BYOK", () => {
 
     const bad = await authed("/api/app/providers", { method: "POST", body: JSON.stringify({ kind: "deepseek", models: { main: "deepseek-chat" } }) });
     assert.equal(bad.status, 400);
+    const ssrfHttp = await authed("/api/app/providers", {
+      method: "POST",
+      body: JSON.stringify({ kind: "openai_compatible", baseUrl: "http://127.0.0.1:11434/v1", models: { main: "m" }, apiKey: "sk-x" }),
+    });
+    assert.equal(ssrfHttp.status, 400);
+    assert.equal(((await ssrfHttp.json()) as { error: string }).error, "provider_base_url_forbidden");
+    const ssrfPrivate = await authed("/api/app/providers", {
+      method: "POST",
+      body: JSON.stringify({ kind: "openai_compatible", baseUrl: "https://169.254.169.254/latest", models: { main: "m" }, apiKey: "sk-x" }),
+    });
+    assert.equal(ssrfPrivate.status, 400);
   });
 
   it("uses mock provider for chat and streams events", async () => {
@@ -283,6 +316,9 @@ describe("Secretary tasks, reminders, memory, widgets, voice", () => {
     const body = (await res.json()) as { text: string; assetId: string };
     assert.equal(body.text, "напомни завтра");
     assert.ok(body.assetId);
+    const asset = await app.request(`/api/app/voice/assets/${body.assetId}`, { headers: { Cookie: cookie } });
+    assert.equal(asset.status, 200);
+    assert.equal(asset.headers.get("content-type"), "audio/webm");
 
     const tts = await authed("/api/app/voice/tts", { method: "POST", body: JSON.stringify({ text: "Привет", format: "wav" }) });
     assert.equal(tts.status, 200);
@@ -336,5 +372,31 @@ describe("Secretary tasks, reminders, memory, widgets, voice", () => {
     assert.equal(icon.status, 200);
     const sw = await app.request("/app/sw.js");
     assert.equal(sw.status, 200);
+  });
+});
+
+
+describe("Secretary audit hardening", () => {
+  it("reports readiness checks", async () => {
+    const ready = await app.request("/ready");
+    assert.equal(ready.status, 200);
+    const body = (await ready.json()) as { ok: boolean; status: string; checks: Record<string, { ok: boolean }> };
+    assert.equal(body.ok, true);
+    assert.equal(body.status, "ready");
+    assert.equal(body.checks.database?.ok, true);
+    assert.equal(body.checks.masterKey?.ok, true);
+    assert.equal(body.checks.storage?.ok, true);
+  });
+
+  it("rate-limits pairing requests", async () => {
+    let limited = 0;
+    for (let i = 0; i < 30; i++) {
+      const res = await authed("/api/app/auth/pair/request", { method: "POST", body: "{}" });
+      if (res.status === 429) {
+        limited++;
+        assert.ok(res.headers.get("Retry-After"));
+      }
+    }
+    assert.ok(limited >= 1, "expected at least one 429");
   });
 });

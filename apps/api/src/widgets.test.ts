@@ -275,9 +275,33 @@ describe("public widget API: auth, membership, actions, revoke", () => {
     const unverifiedRes = await app.request(`/api/widgets/${widget.id}`, {
       headers: { Authorization: `Bearer ${unverifiedToken}`, "X-Widget-Launch-Token": launch },
     });
-    // Without a reachable Bot API the signed launch token is the access boundary.
-    assert.equal(unverifiedRes.status, 200);
-    assert.equal(((await unverifiedRes.json()) as { widget: { viewer: { isOwner: boolean } } }).widget.viewer.isOwner, false);
+    // Strict chat widgets fail closed when membership cannot be verified.
+    assert.equal(unverifiedRes.status, 403);
+    assert.equal(((await unverifiedRes.json()) as { error: string }).error, "membership_unverified");
+
+    const tokenWidgetCreated = await authed(owner, "/api/mini/widgets", {
+      method: "POST",
+      body: JSON.stringify({
+        template: "timesheet",
+        access: { mode: "chat", chatId: "-1001", membership: "token" },
+        data: { title: "Публичный табель", rows: [{ date: "2026-12-01", employee: "Иван", hours: 8, status: "Ожидает" }] },
+      }),
+    });
+    const tokenWidget = ((await tokenWidgetCreated.json()) as { widget: { id: string } }).widget;
+    const tokenSent = await authed(owner, `/api/mini/widgets/${tokenWidget.id}/send`, {
+      method: "POST",
+      body: JSON.stringify({ chatId: "-1001" }),
+    });
+    const tokenRoute = decodeURIComponent(new URL(((await tokenSent.json()) as { url: string }).url).searchParams.get("startapp") ?? "");
+    const tokenLaunch = parseWidgetRoute(tokenRoute)?.token ?? "";
+    assert.ok(tokenLaunch);
+    const tokenModeToken = await widgetTokenFor(OUTSIDER_ID);
+    membership[`-1001:${OUTSIDER_ID}`] = null;
+    const tokenModeRes = await app.request(`/api/widgets/${tokenWidget.id}`, {
+      headers: { Authorization: `Bearer ${tokenModeToken}`, "X-Widget-Launch-Token": tokenLaunch },
+    });
+    assert.equal(tokenModeRes.status, 200);
+    assert.equal(((await tokenModeRes.json()) as { widget: { viewer: { isOwner: boolean } } }).widget.viewer.isOwner, false);
 
     const ownerWidgetToken = await widgetTokenFor(OWNER_ID);
     const ownerPreview = await app.request(`/api/widgets/${widget.id}`, {

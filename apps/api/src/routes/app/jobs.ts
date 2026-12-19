@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import type { BackgroundJob } from "@griha/secretary-core";
+import { hasCapability, type BackgroundJob } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
@@ -30,8 +30,14 @@ export function createJobRoutes(store: SecretaryStore): Hono {
       const body = await c.req.json().catch(() => null);
       const parsed = CreateJobSchema.safeParse(body);
       if (!parsed.success) throw new AppError(400, "validation_error");
-      if (parsed.data.kind === "subagent" && typeof parsed.data.input?.prompt !== "string") {
-        throw new AppError(400, "prompt_required");
+      if (parsed.data.kind === "subagent") {
+        if (!hasCapability(user.role, "jobs.subagent")) throw new AppError(403, "capability_denied");
+        if (typeof parsed.data.input?.prompt !== "string") throw new AppError(400, "prompt_required");
+        if (parsed.data.input.prompt.length > 4000) throw new AppError(400, "prompt_too_long");
+        const active = store
+          .listJobs(user.tenantId, user.id, 100)
+          .filter((job) => job.kind === "subagent" && (job.status === "queued" || job.status === "running"));
+        if (active.length >= 2) throw new AppError(429, "too_many_subagents");
       }
       if (parsed.data.parentJobId) {
         const parent = store.getJob(parsed.data.parentJobId);

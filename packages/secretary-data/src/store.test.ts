@@ -84,6 +84,18 @@ describe("SecretaryStore", () => {
       store.appendAudit({ tenantId: owner.tenantId, userId: owner.id, action: "test.action", meta: { ok: true } });
       assert.equal(store.listAudit(10)[0]?.action, "test.action");
       assert.equal(store.listAudit(10)[0]?.meta?.ok, true);
+      store.appendAudit({ tenantId: "other", userId: "x", action: "other.action" });
+      store.appendAudit({ tenantId: owner.tenantId, userId: owner.id, action: "test.second" });
+      const page = store.listAudit({ tenantId: owner.tenantId, userId: owner.id, limit: 1 });
+      assert.equal(page.length, 1);
+      assert.equal(page[0]?.tenantId, owner.tenantId);
+      assert.equal(page[0]?.action, "test.second");
+      const pageId = page[0]?.id ?? 0;
+      const before = store.listAudit({ tenantId: owner.tenantId, userId: owner.id, limit: 10, beforeId: pageId });
+      assert.ok(before.length >= 1);
+      assert.ok(before.every((entry) => typeof entry.id === "number" && entry.id < pageId));
+      const filtered = store.listAudit({ tenantId: owner.tenantId, userId: owner.id, action: "test.action" });
+      assert.equal(filtered.length, 1);
     } finally {
       store.close();
     }

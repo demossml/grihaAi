@@ -28,7 +28,8 @@ if command -v systemctl >/dev/null 2>&1; then
   systemctl --user restart griha-api.service griha-ai.service 2>/dev/null || systemctl restart griha-api.service griha-ai.service
 fi
 for i in $(seq 1 30); do
-  if curl -fsS --max-time 2 "$READY_URL" >/dev/null 2>&1; then
+  READY_BODY="$(curl -fsS --max-time 2 "$READY_URL" 2>/dev/null || true)"
+  if printf '%s' "$READY_BODY" | grep -q '"ok":true' && printf '%s' "$READY_BODY" | grep -q '"status":"ready"'; then
     echo "update OK: $(cat "$BACKUP/git-revision.txt") -> $(git -C "$APP_DIR" rev-parse --short HEAD)"
     echo "backup: $BACKUP"
     exit 0

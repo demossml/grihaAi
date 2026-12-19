@@ -1,4 +1,4 @@
-import { actionHash, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
+import { actionHash, hasCapability, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import {
   createProviderAdapter,
@@ -75,6 +75,33 @@ const TOOLS: ToolDefinition[] = [
 ];
 
 
+const TOOL_META: Record<string, { risk: "low" | "medium" | "high"; write: boolean }> = {
+  task_create: { risk: "medium", write: true },
+  reminder_create: { risk: "medium", write: true },
+  memory_save: { risk: "medium", write: true },
+  task_list: { risk: "low", write: false },
+  memory_search: { risk: "low", write: false },
+};
+
+function parseToolArgs(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw || "{}") as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function redactToolArgs(args: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(args)) {
+    if (/key|token|password|secret/i.test(key)) out[key] = "[redacted]";
+    else if (typeof value === "string") out[key] = value.length > 200 ? `${value.slice(0, 200)}…` : value;
+    else if (typeof value === "number" || typeof value === "boolean" || value === null) out[key] = value;
+  }
+  return out;
+}
+
 function nextRecurrence(schedule: ReminderRecord["schedule"], fromIso: string): string | undefined {
   if (schedule.kind !== "rrule") return undefined;
   const parts = Object.fromEntries(schedule.rrule.split(";").map((part) => part.split("=", 2) as [string, string]));
@@ -107,6 +134,10 @@ export class TurnWorker {
       void this.tick().catch((err: unknown) => console.error("[app-worker]", err instanceof Error ? err.message : String(err)));
     }, intervalMs);
     this.timer.unref?.();
+  }
+
+  isStarted(): boolean {
+    return this.timer !== null;
   }
 
   stop(): void {
@@ -218,29 +249,51 @@ export class TurnWorker {
           this.store.finishJob(job.id, "failed", { error: "prompt_and_user_required" });
           return;
         }
+        if (!hasCapability(user.role, "jobs.subagent")) {
+          this.store.finishJob(job.id, "failed", { error: "capability_denied" });
+          return;
+        }
+        if (prompt.length > 4000) {
+          this.store.finishJob(job.id, "failed", { error: "prompt_too_long" });
+          return;
+        }
         const runtime = this.providers.getRuntime(user);
         if (!runtime) {
           this.store.finishJob(job.id, "failed", { error: "provider_not_configured" });
           return;
         }
         const adapter = createProviderAdapter(runtime.config);
+        const controller = new AbortController();
+        const cancelWatch = setInterval(() => {
+          if (this.store.getJob(job.id)?.status === "cancelled") controller.abort();
+        }, 200);
         let text = "";
-        for await (const chunk of adapter.chat({
-          config: runtime.config,
-          apiKey: runtime.apiKey,
-          role: "fast",
-          messages: [
-            { role: "system", content: "Ты вспомогательный subagent Гриши. Выполни поручение кратко и по делу." },
-            { role: "user", content: prompt },
-          ],
-        })) {
-          if (chunk.type === "text" && chunk.text) text += chunk.text;
+        try {
+          for await (const chunk of adapter.chat({
+            config: runtime.config,
+            apiKey: runtime.apiKey,
+            role: "fast",
+            messages: [
+              { role: "system", content: "Ты вспомогательный subagent Гриши. Выполни поручение кратко и по делу." },
+              { role: "user", content: prompt },
+            ],
+            signal: controller.signal,
+            timeoutMs: Number(process.env.GRIHA_PROVIDER_TIMEOUT_MS ?? 120_000),
+            idleTimeoutMs: Number(process.env.GRIHA_PROVIDER_IDLE_TIMEOUT_MS ?? 30_000),
+            fetchImpl: this.providers.getFetchImpl(),
+          })) {
+            if (chunk.type === "text" && chunk.text) text += chunk.text;
+          }
+        } finally {
+          clearInterval(cancelWatch);
         }
+        if (this.store.getJob(job.id)?.status === "cancelled") return;
         this.store.finishJob(job.id, "completed", { result: { ok: true, text } });
         return;
       }
       this.store.finishJob(job.id, "failed", { error: "unknown_job_kind" });
     } catch (error) {
+      if (this.store.getJob(job.id)?.status === "cancelled") return;
       this.store.finishJob(job.id, "failed", { error: error instanceof Error ? error.message : "job_failed" });
     }
   }
@@ -293,6 +346,101 @@ export class TurnWorker {
     return { ok: false, error: "unknown_tool" };
   }
 
+  private processToolBatch(
+    turn: Turn,
+    messages: ChatMessage[],
+    toolCalls: Array<{ id: string; name: string; arguments: string }>,
+    pendingApprovalId?: string,
+  ): "continue" | "waiting" {
+    const mode = this.store.getPermissionMode(turn.userId);
+    let approvalId = pendingApprovalId;
+    for (let i = 0; i < toolCalls.length; i++) {
+      const tc = toolCalls[i]!;
+      const args = parseToolArgs(tc.arguments);
+      const digest = actionHash({ tool: tc.name, args, turnId: turn.id, toolCallId: tc.id });
+      const meta = TOOL_META[tc.name];
+      let result: unknown;
+      if (approvalId) {
+        this.store.clearPendingTool(turn.id);
+        const approval = this.store.getApproval(approvalId);
+        const approved =
+          approval?.status === "approved" &&
+          approval.actionHash === digest &&
+          this.store.consumeApproval(approval.id, digest);
+        if (approved) {
+          this.store.appendEvent(turn.id, "tool.started", { id: tc.id, name: tc.name, argsDigest: digest });
+          try {
+            result = this.executeTool(turn, tc.name, args);
+          } catch (error) {
+            result = { ok: false, error: error instanceof Error ? error.message : "tool_error" };
+          }
+          const ok = Boolean(result && typeof result === "object" && "ok" in result && result.ok === true);
+          this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest });
+        } else {
+          const status = approval?.status ?? "missing";
+          const error = status === "rejected" ? "approval_rejected" : status === "expired" ? "approval_expired" : "approval_required";
+          result = { ok: false, error };
+          this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error });
+        }
+        messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
+        approvalId = undefined;
+        continue;
+      }
+      if (!meta) {
+        result = { ok: false, error: "unknown_tool" };
+        this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "unknown_tool" });
+        messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
+        continue;
+      }
+      const decision = toolApprovalDecision(mode, meta.risk);
+      if (decision === "deny" || (mode === "readonly" && meta.write)) {
+        result = { ok: false, error: "permission_denied" };
+        this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "permission_denied" });
+        messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
+        continue;
+      }
+      if (decision === "require_approval") {
+        const approval = this.store.createApproval({
+          tenantId: turn.tenantId,
+          userId: turn.userId,
+          conversationId: turn.conversationId,
+          turnId: turn.id,
+          toolCallId: tc.id,
+          toolName: tc.name,
+          actionHash: digest,
+          argsRedacted: redactToolArgs(args),
+          risk: meta.risk,
+          expiresAt: new Date(this.now().getTime() + 10 * 60_000).toISOString(),
+        });
+        this.store.appendEvent(turn.id, "approval.required", {
+          approvalId: approval.id,
+          toolCallId: tc.id,
+          toolName: tc.name,
+          risk: meta.risk,
+          argsDigest: digest,
+        });
+        this.store.savePendingTool({
+          turnId: turn.id,
+          messages,
+          remaining: toolCalls.slice(i),
+          approvalId: approval.id,
+        });
+        this.store.waitTurnForApproval(turn.id);
+        return "waiting";
+      }
+      this.store.appendEvent(turn.id, "tool.started", { id: tc.id, name: tc.name, argsDigest: digest });
+      try {
+        result = this.executeTool(turn, tc.name, args);
+      } catch (error) {
+        result = { ok: false, error: error instanceof Error ? error.message : "tool_error" };
+      }
+      const ok = Boolean(result && typeof result === "object" && "ok" in result && result.ok === true);
+      this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest });
+      messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
+    }
+    return "continue";
+  }
+
   private async executeTurn(turn: Turn): Promise<void> {
     const user = this.store.getUser(turn.userId);
     if (!user) {
@@ -311,10 +459,29 @@ export class TurnWorker {
       this.store.finishTurn(turn.id, "completed");
       return;
     }
-    const messages = this.buildMessages(turn, user);
     const adapter = createProviderAdapter(runtime.config);
     const controller = new AbortController();
-    this.store.appendEvent(turn.id, "turn.started", { model: runtime.config.models.main, provider: runtime.config.kind });
+    const cancelWatch = setInterval(() => {
+      if (this.store.getTurn(turn.id)?.status === "cancelled") controller.abort();
+    }, 200);
+    const leaseWatch = setInterval(() => {
+      if (this.store.getTurn(turn.id)?.status === "running") this.store.heartbeatTurn(turn.id, this.workerId);
+    }, 10_000);
+    let messages: ChatMessage[];
+    const pending = this.store.getPendingTool(turn.id);
+    if (pending) {
+      messages = pending.messages as ChatMessage[];
+      this.store.appendEvent(turn.id, "turn.resumed", { approvalId: pending.approvalId });
+      const outcome = this.processToolBatch(turn, messages, pending.remaining, pending.approvalId);
+      if (outcome === "waiting") {
+        clearInterval(cancelWatch);
+        clearInterval(leaseWatch);
+        return;
+      }
+    } else {
+      messages = this.buildMessages(turn, user);
+      this.store.appendEvent(turn.id, "turn.started", { model: runtime.config.models.main, provider: runtime.config.kind });
+    }
     const MAX_ITER = 4;
     let finalText = "";
     try {
@@ -331,6 +498,9 @@ export class TurnWorker {
           messages,
           tools: TOOLS,
           signal: controller.signal,
+          timeoutMs: Number(process.env.GRIHA_PROVIDER_TIMEOUT_MS ?? 120_000),
+          idleTimeoutMs: Number(process.env.GRIHA_PROVIDER_IDLE_TIMEOUT_MS ?? 30_000),
+          fetchImpl: this.providers.getFetchImpl(),
         })) {
           if (this.store.getTurn(turn.id)?.status === "cancelled") {
             controller.abort();
@@ -368,26 +538,8 @@ export class TurnWorker {
           content: text,
           tool_calls: toolCalls.map((tc) => ({ id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments } })),
         });
-        for (const tc of toolCalls) {
-          let args: Record<string, unknown> = {};
-          try {
-            const parsedArgs = JSON.parse(tc.arguments || "{}") as unknown;
-            args = parsedArgs && typeof parsedArgs === "object" && !Array.isArray(parsedArgs) ? (parsedArgs as Record<string, unknown>) : {};
-          } catch {
-            args = {};
-          }
-          const digest = actionHash({ tool: tc.name, args, turnId: turn.id });
-          this.store.appendEvent(turn.id, "tool.started", { id: tc.id, name: tc.name, argsDigest: digest });
-          let result: unknown;
-          try {
-            result = this.executeTool(turn, tc.name, args);
-          } catch (error) {
-            result = { ok: false, error: error instanceof Error ? error.message : "tool_error" };
-          }
-          const ok = Boolean(result && typeof result === "object" && "ok" in result && result.ok === true);
-          this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest });
-          messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
-        }
+        const outcome = this.processToolBatch(turn, messages, toolCalls);
+        if (outcome === "waiting") return;
       }
       if (this.store.getTurn(turn.id)?.status === "cancelled") return;
       const content = finalText.trim() || "Готово.";
@@ -404,6 +556,9 @@ export class TurnWorker {
       if (error instanceof ProviderError) {
         this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "turn.failed", targetType: "turn", targetId: turn.id, meta: { errorClass: error.errorClass } });
       }
+    } finally {
+      clearInterval(cancelWatch);
+      clearInterval(leaseWatch);
     }
   }
 }

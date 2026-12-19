@@ -26,31 +26,52 @@ export function createVoiceRoutes(options: VoiceRoutesOptions): Hono {
       const form = await c.req.formData();
       const file = form.get("audio");
       if (!file || typeof file === "string") throw new AppError(400, "audio_required");
-      const size = typeof file.size === "number" ? file.size : 0;
-      if (size > config.maxAudioBytes) throw new AppError(413, "audio_too_large");
+      if (!options.transcribe) throw new AppError(503, "stt_not_configured", { hint: "Set STT provider or use browser speech recognition" });
       const mime = file.type || "audio/webm";
       if (!mime.startsWith("audio/") && !mime.startsWith("video/webm")) throw new AppError(415, "unsupported_audio_mime");
+      const size = typeof file.size === "number" ? file.size : 0;
+      if (size > config.maxAudioBytes) throw new AppError(413, "audio_too_large");
       const buf = Buffer.from(await file.arrayBuffer());
       if (buf.length === 0) throw new AppError(400, "audio_empty");
+      if (buf.length > config.maxAudioBytes) throw new AppError(413, "audio_too_large");
+      const dayStart = new Date();
+      dayStart.setUTCHours(0, 0, 0, 0);
+      const usedToday = store.voiceBytesSince(user.tenantId, user.id, dayStart.toISOString());
+      if (usedToday + buf.length > config.voiceDailyBytes) {
+        throw new AppError(429, "voice_daily_quota_exceeded", { limit: config.voiceDailyBytes, used: usedToday });
+      }
       fs.mkdirSync(config.voiceDir, { recursive: true, mode: 0o700 });
       const ext = mime.includes("wav") ? "wav" : mime.includes("ogg") ? "ogg" : mime.includes("mp3") ? "mp3" : "webm";
       const assetId = `va_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
       const filePath = path.join(config.voiceDir, `${assetId}.${ext}`);
       fs.writeFileSync(filePath, buf, { mode: 0o600 });
       const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
-      store.createVoiceAsset({
-        tenantId: user.tenantId,
-        userId: user.id,
-        kind: "input",
-        mime,
-        path: filePath,
-        sizeBytes: buf.length,
-        expiresAt,
-      });
-      if (!options.transcribe) throw new AppError(503, "stt_not_configured", { hint: "Set STT provider or use browser speech recognition" });
+      let stored: { id: string };
+      try {
+        stored = store.createVoiceAsset({
+          id: assetId,
+          tenantId: user.tenantId,
+          userId: user.id,
+          kind: "input",
+          mime,
+          path: filePath,
+          sizeBytes: buf.length,
+          expiresAt,
+        });
+      } catch (error) {
+        try { fs.unlinkSync(filePath); } catch { /* ignore cleanup */ }
+        throw error;
+      }
       const language = typeof form.get("language") === "string" ? String(form.get("language")) : undefined;
-      const text = await options.transcribe(buf, mime, { ...(language ? { language } : {}) });
-      return c.json({ ok: true, text, assetId });
+      let text: string;
+      try {
+        text = await options.transcribe(buf, mime, { ...(language ? { language } : {}) });
+      } catch (error) {
+        store.deleteVoiceAsset(stored.id);
+        try { fs.unlinkSync(filePath); } catch { /* ignore cleanup */ }
+        throw error;
+      }
+      return c.json({ ok: true, text, assetId: stored.id });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -78,8 +99,16 @@ export function createVoiceRoutes(options: VoiceRoutesOptions): Hono {
       const user = appUser(c);
       const asset = store.getVoiceAsset(c.req.param("id"));
       if (!asset || asset.tenantId !== user.tenantId || asset.userId !== user.id) throw new AppError(404, "asset_not_found");
-      if (!fs.existsSync(asset.path)) throw new AppError(404, "asset_not_found");
-      return new Response(new Uint8Array(fs.readFileSync(asset.path)), {
+      if (asset.expiresAt && Date.parse(asset.expiresAt) <= Date.now()) {
+        store.deleteVoiceAsset(asset.id);
+        try { fs.unlinkSync(asset.path); } catch { /* ignore cleanup */ }
+        throw new AppError(410, "asset_expired");
+      }
+      const resolved = path.resolve(asset.path);
+      const voiceRoot = path.resolve(config.voiceDir);
+      if (!resolved.startsWith(`${voiceRoot}${path.sep}`)) throw new AppError(404, "asset_not_found");
+      if (!fs.existsSync(resolved)) throw new AppError(404, "asset_not_found");
+      return new Response(new Uint8Array(fs.readFileSync(resolved)), {
         headers: { "Content-Type": asset.mime, "Cache-Control": "private, max-age=300" },
       });
     } catch (error) {

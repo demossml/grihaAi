@@ -76,7 +76,12 @@ function parseAccess(raw: unknown, errors: string[]): WidgetAccessSpec {
   if (mode === "chat") {
     const chatId = typeof raw.chatId === "string" ? raw.chatId.trim() : "";
     if (!CHAT_ID_RE.test(chatId)) errors.push("access.chatId: required numeric Telegram chat id");
-    return { mode, ...(chatId ? { chatId } : {}) };
+    const membershipRaw = raw.membership;
+    const membership = membershipRaw === undefined ? "strict" : membershipRaw;
+    if (membership !== "strict" && membership !== "token") {
+      errors.push("access.membership: expected strict | token");
+    }
+    return { mode, ...(chatId ? { chatId } : {}), membership: membership === "token" ? "token" : "strict" };
   }
   const rawIds = Array.isArray(raw.userIds) ? raw.userIds : [];
   const userIds = rawIds.map((v) => String(v).trim()).filter((v) => USER_ID_RE.test(v));

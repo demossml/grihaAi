@@ -36,6 +36,13 @@ export function createApprovalRoutes(store: SecretaryStore): Hono {
       if (current.status !== "pending") throw new AppError(409, "approval_not_pending");
       const approval = store.decideApproval(current.id, user.tenantId, user.id, parsed.data.decision, parsed.data.reason, user.id);
       if (!approval) throw new AppError(404, "approval_not_found");
+      if (current.turnId) {
+        store.appendEvent(current.turnId, "approval.resolved", {
+          approvalId: approval.id,
+          status: approval.status,
+          decision: parsed.data.decision,
+        });
+      }
       store.appendAudit({
         tenantId: user.tenantId,
         userId: user.id,

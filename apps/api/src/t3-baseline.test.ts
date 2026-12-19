@@ -8,6 +8,8 @@ import { openSecretaryStore } from "@griha/secretary-data";
 import { APP_SESSION_COOKIE } from "./app/auth/middleware.js";
 import { normalizeAppPath, requiredCapabilityForRequest } from "./app/auth/permissions.js";
 import { addStreamPayload, createStreamBudget, estimateJsonBytes, jsonStringBytes } from "./app/turns/stream-budget.js";
+import { ProviderService } from "./app/providers/service.js";
+import { resolveSecretaryConfig } from "./app/config.js";
 
 const OWNER = "777000111";
 const MASTER = Buffer.alloc(32, 9);
@@ -73,6 +75,25 @@ describe("capability enforcement", () => {
     assert.equal(providerCreate.status, 403);
     const chat = await app.request("/api/app/chat", { headers: { Cookie: cookie } });
     assert.equal(chat.status, 200);
+    const memberJobs = await app.request("/api/app/jobs", { headers: { Cookie: cookie } });
+    assert.equal(memberJobs.status, 200);
+    const memberSubagent = await app.request("/api/app/jobs", {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "subagent", input: { prompt: "test" } }),
+    });
+    assert.equal(memberSubagent.status, 403);
+    assert.equal(((await memberSubagent.json()) as { error: string }).error, "capability_denied");
+
+    process.env.DEEPSEEK_API_KEY = "sk-env-platform-test";
+    try {
+      const cfg = resolveSecretaryConfig({ enabled: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") });
+      const svc = new ProviderService(store, cfg);
+      assert.equal(svc.getRuntime(member), null);
+      assert.equal(svc.getRuntime(owner)?.config.kind, "deepseek");
+    } finally {
+      delete process.env.DEEPSEEK_API_KEY;
+    }
     const audit = store.listAudit(50).filter((entry) => entry.action === "capability.denied");
     assert.ok(audit.length >= 1);
 

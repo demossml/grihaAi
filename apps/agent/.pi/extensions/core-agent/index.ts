@@ -237,7 +237,8 @@ export default function coreAgent(pi: ExtensionAPI): void {
     // U09: per-workspace skill allow-list; пусто → все (1:1).
     const sessionId = ctx?.sessionManager?.getSessionId();
     const tctx = sessionId ? getSessionContext(sessionId) : undefined;
-    const skillPrompt = /Use the "([^"]+)" skill/.exec(event.prompt ?? "");
+    const promptText = event.messageType === "user" ? event.prompt : "";
+    const skillPrompt = /Use the "([^"]+)" skill/.exec(promptText);
     if (skillPrompt && sessionId) {
       recordSessionSkillUsed(sessionId, skillPrompt[1]);
     }
@@ -258,7 +259,7 @@ export default function coreAgent(pi: ExtensionAPI): void {
         sourceType: "message",
         selected: true,
         reason: "recent message",
-        tokenEstimate: estimateTokens(event.prompt),
+        tokenEstimate: estimateTokens(promptText),
       },
       { sourceType: "system", selected: true, reason: "system instruction" },
     ];
@@ -268,7 +269,7 @@ export default function coreAgent(pi: ExtensionAPI): void {
     const cfg = loadConfig();
     if (cfg) {
       try {
-        const hint = await buildRouterHint(event.prompt, createHttpLearningLlm(cfg));
+        const hint = await buildRouterHint(promptText, createHttpLearningLlm(cfg));
         if (hint) {
           sections.push(hint);
           sources.push({ sourceType: "system", selected: true, reason: "routing hint" });

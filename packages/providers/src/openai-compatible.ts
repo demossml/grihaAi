@@ -1,6 +1,7 @@
 import type { ProviderConfig } from "@griha/secretary-core";
 import { resolveModel } from "./model-roles.js";
 import { ProviderError, type ChatChunk, type ChatMessage, type ChatRequest, type ProviderAdapter } from "./types.js";
+import { ProviderUrlError, validateProviderBaseUrl, providerUrlPolicyForKind } from "./url-policy.js";
 
 export const DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com";
 
@@ -65,6 +66,12 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
     const fetchImpl = req.fetchImpl ?? fetch;
     const model = resolveModel(config, req.role ?? "main", req.model);
     const base = normalizeBaseUrl(config);
+    try {
+      validateProviderBaseUrl(base, providerUrlPolicyForKind(config.kind));
+    } catch (error) {
+      if (error instanceof ProviderUrlError) throw new ProviderError(error.code, "unknown", { cause: error });
+      throw error;
+    }
     const url = chatUrl(base);
     const payload: Record<string, unknown> = {
       model,
@@ -73,6 +80,37 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
       ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
       ...(req.maxTokens !== undefined ? { max_tokens: req.maxTokens } : {}),
       ...(req.tools && req.tools.length ? { tools: req.tools, tool_choice: "auto" } : {}),
+    };
+    const timeoutMs = req.timeoutMs && req.timeoutMs > 0 ? req.timeoutMs : 120_000;
+    const idleTimeoutMs = req.idleTimeoutMs && req.idleTimeoutMs > 0 ? req.idleTimeoutMs : 30_000;
+    const controller = new AbortController();
+    let timedOut: "total" | "idle" | null = null;
+    const onExternalAbort = () => controller.abort();
+    if (req.signal) {
+      if (req.signal.aborted) controller.abort();
+      else req.signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+    const totalTimer = setTimeout(() => {
+      timedOut = "total";
+      controller.abort();
+    }, timeoutMs);
+    let idleTimer: NodeJS.Timeout | undefined;
+    const touchIdle = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        timedOut = "idle";
+        controller.abort();
+      }, idleTimeoutMs);
+    };
+    const cleanup = () => {
+      clearTimeout(totalTimer);
+      if (idleTimer) clearTimeout(idleTimer);
+      req.signal?.removeEventListener("abort", onExternalAbort);
+    };
+    const abortError = (): ProviderError => {
+      if (timedOut) return new ProviderError(`provider_timeout_${timedOut}`, "transient");
+      if (req.signal?.aborted) return new ProviderError("provider_cancelled", "transient");
+      return new ProviderError("provider_aborted", "transient");
     };
     let res: Response;
     try {
@@ -83,19 +121,31 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
           ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
         },
         body: JSON.stringify(payload),
-        ...(req.signal ? { signal: req.signal } : {}),
+        signal: controller.signal,
+        redirect: "manual",
       });
     } catch (error) {
+      cleanup();
+      if (controller.signal.aborted) throw abortError();
       throw new ProviderError("provider_network_error", "transient", { cause: error });
     }
     if (!res.ok) {
       const text = await res.text().catch(() => "");
+      cleanup();
       throw classifyStatus(res.status, text);
     }
 
     const contentType = res.headers.get("content-type") ?? "";
     if (!res.body || contentType.includes("application/json")) {
-      const data = (await res.json()) as Record<string, unknown>;
+      let data: Record<string, unknown>;
+      try {
+        data = (await res.json()) as Record<string, unknown>;
+      } catch (error) {
+        cleanup();
+        if (controller.signal.aborted) throw abortError();
+        throw new ProviderError("provider_network_error", "transient", { cause: error });
+      }
+      cleanup();
       const choices = Array.isArray(data.choices) ? data.choices : [];
       const first = choices[0] as Record<string, unknown> | undefined;
       const msg = first?.message as Record<string, unknown> | undefined;
@@ -134,9 +184,12 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
     let buffer = "";
     const toolAcc = new Map<number, { id: string; name: string; arguments: string }>();
     let usageEmitted: { inputTokens?: number; outputTokens?: number } | undefined;
+    let streamError: unknown;
+    touchIdle();
     try {
       while (true) {
         const { value, done } = await reader.read();
+        touchIdle();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         let idx: number;
@@ -168,8 +221,15 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
           }
         }
       }
+    } catch (error) {
+      streamError = error;
     } finally {
+      cleanup();
       reader.releaseLock();
+    }
+    if (streamError) {
+      if (controller.signal.aborted) throw abortError();
+      throw new ProviderError("provider_stream_error", "transient", { cause: streamError });
     }
     for (const [, tc] of [...toolAcc.entries()].sort(([a], [b]) => a - b)) {
       if (!tc.name) continue;
@@ -184,11 +244,17 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
 
   async healthCheck(config: ProviderConfig, apiKey: string, fetchImpl: typeof fetch = fetch): Promise<{ ok: boolean; message?: string }> {
     const base = normalizeBaseUrl(config);
+    try {
+      validateProviderBaseUrl(base, providerUrlPolicyForKind(config.kind));
+    } catch (error) {
+      return { ok: false, message: error instanceof ProviderUrlError ? error.code : "base_url_invalid" };
+    }
     const url = `${base}/models`;
     try {
       const res = await fetchImpl(url, {
         headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
         signal: AbortSignal.timeout(10_000),
+        redirect: "manual",
       });
       if (res.ok) return { ok: true };
       const err = classifyStatus(res.status, await res.text().catch(() => ""));

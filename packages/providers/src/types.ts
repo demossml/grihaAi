@@ -39,6 +39,8 @@ export interface ChatRequest {
   temperature?: number;
   maxTokens?: number;
   signal?: AbortSignal;
+  timeoutMs?: number;
+  idleTimeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
 

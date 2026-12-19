@@ -19,6 +19,7 @@ import { createAppWidgetRoutes } from "../routes/app/widgets.js";
 import { createPushRoutes } from "../routes/app/push.js";
 import { createApprovalRoutes } from "../routes/app/approvals.js";
 import { createJobRoutes } from "../routes/app/jobs.js";
+import { createRateLimiter } from "./rate-limit.js";
 
 export interface SecretaryRuntimeOptions {
   store?: SecretaryStore;
@@ -46,6 +47,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   const worker = new TurnWorker(store, providers, now);
   const widgetRepo = options.widgetRepo ?? createWidgetRepository(undefined, now);
   const routes = new Hono();
+  routes.use("*", createRateLimiter());
 
   routes.get("/meta", (c) =>
     c.json({
@@ -132,8 +134,20 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.get("/audit", (c) => {
     try {
       const user = appUser(c);
-      const entries = store.listAudit(100).filter((e) => !e.tenantId || e.tenantId === user.tenantId);
-      return c.json({ ok: true, entries });
+      const limitRaw = Number(c.req.query("limit") ?? "50");
+      const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(Math.trunc(limitRaw), 1), 200) : 50;
+      const beforeRaw = Number(c.req.query("before") ?? "");
+      const action = c.req.query("action")?.trim() || undefined;
+      const entries = store.listAudit({
+        tenantId: user.tenantId,
+        limit: limit + 1,
+        ...(Number.isFinite(beforeRaw) && beforeRaw > 0 ? { beforeId: beforeRaw } : {}),
+        ...(action ? { action } : {}),
+      });
+      const hasMore = entries.length > limit;
+      const page = hasMore ? entries.slice(0, limit) : entries;
+      const nextBeforeId = hasMore ? page[page.length - 1]?.id : undefined;
+      return c.json({ ok: true, entries: page, hasMore, ...(nextBeforeId ? { nextBeforeId } : {}) });
     } catch (error) {
       return appErrorResponse(error);
     }

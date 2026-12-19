@@ -15,6 +15,18 @@
     "render": "npm run build -w @griha/render-cli && node apps/render-cli/dist/bin.js",
     "obs": "npm run build -w @griha/obs-cli && node apps/obs-cli/dist/bin.js"
   },
+  "overrides": {
+    "exceljs": {
+      "unzipper": "0.12.5",
+      "uuid": "11.1.1",
+      "archiver": "7.0.1"
+    },
+    "pptxgenjs": {
+      "image-size": "2.4.0"
+    },
+    "ws": "8.23.4",
+    "brace-expansion": "5.1.6"
+  },
   "devDependencies": {
     "@babel/core": "^8.0.5",
     "@babel/eslint-parser": "^8.0.5",

@@ -172,7 +172,16 @@ export class WidgetRepository {
     }
     let access: WidgetAccessSpec = { mode: "owner" };
     if (row.access_mode === "chat") {
-      access = { mode: "chat", ...(row.chat_id ? { chatId: row.chat_id } : {}) };
+      let membership: "strict" | "token" = "strict";
+      if (row.access_json) {
+        try {
+          const parsed = JSON.parse(row.access_json) as { membership?: unknown };
+          if (parsed.membership === "token") membership = "token";
+        } catch {
+          membership = "strict";
+        }
+      }
+      access = { mode: "chat", ...(row.chat_id ? { chatId: row.chat_id } : {}), membership };
     } else if (row.access_mode === "users") {
       try {
         const parsed = JSON.parse(row.access_json ?? "{}") as { userIds?: unknown };
@@ -229,7 +238,11 @@ export class WidgetRepository {
         JSON.stringify(document),
         access.mode,
         access.mode === "chat" ? access.chatId ?? null : null,
-        access.mode === "users" ? JSON.stringify({ userIds: access.userIds ?? [] }) : null,
+        access.mode === "chat"
+          ? JSON.stringify({ membership: access.membership ?? "strict" })
+          : access.mode === "users"
+            ? JSON.stringify({ userIds: access.userIds ?? [] })
+            : null,
         now,
         now,
         expiresAt,
@@ -287,7 +300,11 @@ export class WidgetRepository {
         JSON.stringify(nextDoc),
         access.mode,
         access.mode === "chat" ? access.chatId ?? null : null,
-        access.mode === "users" ? JSON.stringify({ userIds: access.userIds ?? [] }) : null,
+        access.mode === "chat"
+          ? JSON.stringify({ membership: access.membership ?? "strict" })
+          : access.mode === "users"
+            ? JSON.stringify({ userIds: access.userIds ?? [] })
+            : null,
         status,
         version,
         now,

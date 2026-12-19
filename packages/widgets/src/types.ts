@@ -119,6 +119,8 @@ export interface WidgetAccessSpec {
   mode: WidgetAccessMode;
   chatId?: string;
   userIds?: string[];
+  /** Chat widgets default to strict membership; token mode is explicit. */
+  membership?: "strict" | "token";
 }
 
 export interface WidgetMeta {

@@ -126,6 +126,14 @@ CREATE TABLE IF NOT EXISTS turn_steering (
   consumed_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_turn_steering_turn ON turn_steering(turn_id, status, created_at);
+CREATE TABLE IF NOT EXISTS turn_pending_tools (
+  turn_id TEXT PRIMARY KEY,
+  messages_json TEXT NOT NULL,
+  remaining_json TEXT NOT NULL,
+  approval_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS provider_configs (
   id TEXT PRIMARY KEY,
@@ -253,6 +261,7 @@ CREATE TABLE IF NOT EXISTS audit_events (
   meta_json TEXT,
   created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_audit_tenant_id ON audit_events(tenant_id, id DESC);
 CREATE TABLE IF NOT EXISTS user_settings (
   user_id TEXT PRIMARY KEY,
   permission_mode TEXT NOT NULL DEFAULT 'default',
@@ -555,6 +564,16 @@ export class SecretaryStore {
     this.db.exec(SCHEMA);
   }
 
+  healthCheck(): { ok: boolean; quickCheck?: string; error?: string } {
+    try {
+      const quick = this.db.pragma("quick_check", { simple: true }) as unknown;
+      this.db.prepare("SELECT 1 AS ok").get();
+      return { ok: quick === "ok", ...(typeof quick === "string" ? { quickCheck: quick } : {}) };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "db_error" };
+    }
+  }
+
   close(): void {
     this.db.close();
   }
@@ -826,11 +845,56 @@ export class SecretaryStore {
       .run(leaseUntil, workerId, turnId, workerId);
   }
 
+  waitTurnForApproval(turnId: string): void {
+    this.db
+      .prepare(`UPDATE turns SET status = 'waiting_approval', lease_until = NULL, worker_id = NULL WHERE id = ?`)
+      .run(turnId);
+  }
+
+  resumeTurnAfterApproval(turnId: string): boolean {
+    const info = this.db
+      .prepare(`UPDATE turns SET status = 'queued', next_attempt_at = NULL WHERE id = ? AND status = 'waiting_approval'`)
+      .run(turnId);
+    return info.changes > 0;
+  }
+
+  savePendingTool(input: {
+    turnId: string;
+    messages: unknown[];
+    remaining: Array<{ id: string; name: string; arguments: string }>;
+    approvalId?: string;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO turn_pending_tools (turn_id, messages_json, remaining_json, approval_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(turn_id) DO UPDATE SET messages_json = excluded.messages_json, remaining_json = excluded.remaining_json,
+           approval_id = excluded.approval_id, updated_at = excluded.updated_at`,
+      )
+      .run(input.turnId, JSON.stringify(input.messages), JSON.stringify(input.remaining), input.approvalId ?? null, this.nowIso, this.nowIso);
+  }
+
+  getPendingTool(turnId: string): { turnId: string; messages: unknown[]; remaining: Array<{ id: string; name: string; arguments: string }>; approvalId?: string } | null {
+    const row = this.db.prepare(`SELECT * FROM turn_pending_tools WHERE turn_id = ?`).get(turnId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      turnId,
+      messages: parseJson(row.messages_json as string, []) as unknown[],
+      remaining: parseJson(row.remaining_json as string, []) as Array<{ id: string; name: string; arguments: string }>,
+      ...(row.approval_id ? { approvalId: String(row.approval_id) } : {}),
+    };
+  }
+
+  clearPendingTool(turnId: string): void {
+    this.db.prepare(`DELETE FROM turn_pending_tools WHERE turn_id = ?`).run(turnId);
+  }
+
   finishTurn(turnId: string, status: TurnStatus, error?: string): void {
     const ts = this.nowIso;
     this.db
       .prepare(`UPDATE turns SET status = ?, error = ?, finished_at = ?, lease_until = NULL, worker_id = NULL WHERE id = ?`)
       .run(status, error ?? null, ts, turnId);
+    this.clearPendingTool(turnId);
   }
 
   requeueStaleTurns(maxAttempts = 3): number {
@@ -1307,8 +1371,8 @@ export class SecretaryStore {
   }
 
   // ---------- voice assets ----------
-  createVoiceAsset(input: Omit<VoiceAsset, "id" | "createdAt">): VoiceAsset {
-    const id = shortId("va");
+  createVoiceAsset(input: Omit<VoiceAsset, "id" | "createdAt"> & { id?: string }): VoiceAsset {
+    const id = input.id ?? shortId("va");
     this.db
       .prepare(
         `INSERT INTO voice_assets (id, tenant_id, user_id, conversation_id, turn_id, kind, mime, path, duration_ms, size_bytes, expires_at, created_at)
@@ -1352,6 +1416,13 @@ export class SecretaryStore {
 
   deleteVoiceAsset(id: string): boolean {
     return this.db.prepare(`DELETE FROM voice_assets WHERE id = ?`).run(id).changes > 0;
+  }
+
+  voiceBytesSince(tenantId: string, userId: string, sinceIso: string): number {
+    const row = this.db
+      .prepare(`SELECT COALESCE(SUM(size_bytes), 0) AS total FROM voice_assets WHERE tenant_id = ? AND user_id = ? AND created_at >= ?`)
+      .get(tenantId, userId, sinceIso) as { total?: number } | undefined;
+    return Number(row?.total ?? 0);
   }
 
   // ---------- permission mode / approvals ----------
@@ -1416,10 +1487,19 @@ export class SecretaryStore {
 
   expireApprovals(): number {
     const ts = this.nowIso;
-    const info = this.db
-      .prepare(`UPDATE app_approvals SET status = 'expired', decided_at = ?, reason = COALESCE(reason, 'expired') WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?`)
-      .run(ts, ts);
-    return info.changes;
+    const rows = this.db
+      .prepare(`SELECT id, turn_id FROM app_approvals WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?`)
+      .all(ts) as Array<{ id: string; turn_id?: string | null }>;
+    if (!rows.length) return 0;
+    const tx = this.db.transaction(() => {
+      const update = this.db.prepare(`UPDATE app_approvals SET status = 'expired', decided_at = ?, reason = COALESCE(reason, 'expired') WHERE id = ?`);
+      for (const row of rows) {
+        update.run(ts, row.id);
+        if (row.turn_id) this.resumeTurnAfterApproval(row.turn_id);
+      }
+    });
+    tx();
+    return rows.length;
   }
 
   decideApproval(id: string, tenantId: string, userId: string, decision: "approve" | "reject", reason?: string, decidedBy?: string): AppApproval | null {
@@ -1431,6 +1511,7 @@ export class SecretaryStore {
     this.db
       .prepare(`UPDATE app_approvals SET status = ?, decided_at = ?, decided_by = ?, reason = ? WHERE id = ? AND status = 'pending'`)
       .run(status, this.nowIso, decidedBy ?? "owner", reason ?? null, id);
+    if (current.turnId) this.resumeTurnAfterApproval(current.turnId);
     return this.getApproval(id);
   }
 
@@ -1529,8 +1610,39 @@ export class SecretaryStore {
       );
   }
 
-  listAudit(limit = 100): AuditEvent[] {
-    const rows = this.db.prepare(`SELECT * FROM audit_events ORDER BY id DESC LIMIT ?`).all(limit) as Array<Record<string, unknown>>;
+  listAudit(
+    filter:
+      | number
+      | {
+          tenantId?: string;
+          userId?: string;
+          action?: string;
+          beforeId?: number;
+          limit?: number;
+        } = 100,
+  ): AuditEvent[] {
+    const opts = typeof filter === "number" ? { limit: filter } : filter;
+    const limit = Math.min(Math.max(Number(opts.limit ?? 100) || 100, 1), 200);
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (opts.tenantId) {
+      where.push("tenant_id = ?");
+      params.push(opts.tenantId);
+    }
+    if (opts.userId) {
+      where.push("user_id = ?");
+      params.push(opts.userId);
+    }
+    if (opts.action) {
+      where.push("action = ?");
+      params.push(opts.action);
+    }
+    if (opts.beforeId && Number.isFinite(opts.beforeId)) {
+      where.push("id < ?");
+      params.push(opts.beforeId);
+    }
+    const sql = `SELECT * FROM audit_events${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`;
+    const rows = this.db.prepare(sql).all(...params, limit) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: Number(r.id),
       ...(r.tenant_id ? { tenantId: String(r.tenant_id) } : {}),

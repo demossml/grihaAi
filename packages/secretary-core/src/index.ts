@@ -77,6 +77,8 @@ export type TurnEventType =
   | "steer.consumed"
   | "queue.updated"
   | "approval.required"
+  | "approval.resolved"
+  | "turn.resumed"
   | "turn.failed"
   | "done";
 
@@ -315,11 +317,14 @@ export const ROLE_CAPABILITIES: Record<Role, string[]> = {
     "approvals.read",
     "approvals.decide",
     "jobs",
+    "jobs.read",
+    "jobs.write",
+    "jobs.subagent",
     "remote.control",
     "audit.read",
   ],
-  member: ["chat", "voice", "voice.read", "tasks", "memory.read", "widgets.read", "notifications.read",
-    "jobs"],
+  member: ["chat", "voice", "voice.read", "tasks", "memory.write", "memory.read", "widgets.read", "notifications.read",
+    "jobs.read", "jobs.write"],
   viewer: ["chat", "memory.read", "voice.read", "notifications.read"],
 };
 

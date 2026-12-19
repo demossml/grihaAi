@@ -12,6 +12,8 @@ export interface SecretaryAppConfig {
   appBaseUrl: string;
   voiceDir: string;
   maxAudioBytes: number;
+ voiceDailyBytes: number;
+  devToken?: string;
 }
 
 export interface SecretaryConfigOverrides {
@@ -23,6 +25,8 @@ export interface SecretaryConfigOverrides {
   appBaseUrl?: string;
   voiceDir?: string;
   maxAudioBytes?: number;
+ voiceDailyBytes?: number;
+  devToken?: string;
 }
 
 function resolveOwner(): string | undefined {
@@ -52,6 +56,9 @@ export function resolveSecretaryConfig(overrides: SecretaryConfigOverrides = {})
   const dir = getConfigDir();
   const enabled = overrides.enabled ?? process.env.GRIHA_SECRETARY_PWA === "1";
   const devMode = overrides.devMode ?? process.env.GRIHA_SECRETARY_DEV === "1";
+  if (devMode && process.env.NODE_ENV === "production") {
+    throw new Error("GRIHA_SECRETARY_DEV is forbidden when NODE_ENV=production");
+  }
   const autoStartWorker = overrides.autoStartWorker ?? process.env.GRIHA_SECRETARY_WORKER === "1";
   return {
     enabled,
@@ -62,5 +69,7 @@ export function resolveSecretaryConfig(overrides: SecretaryConfigOverrides = {})
     appBaseUrl: (overrides.appBaseUrl ?? process.env.GRIHA_APP_URL ?? "").replace(/\/+$/, ""),
     voiceDir: overrides.voiceDir ?? process.env.GRIHA_VOICE_DIR ?? path.join(dir, "voice"),
     maxAudioBytes: overrides.maxAudioBytes ?? 25 * 1024 * 1024,
+    voiceDailyBytes: overrides.voiceDailyBytes ?? Number(process.env.GRIHA_VOICE_DAILY_BYTES ?? 50 * 1024 * 1024),
+    ...(overrides.devToken ?? process.env.GRIHA_SECRETARY_DEV_TOKEN ? { devToken: overrides.devToken ?? process.env.GRIHA_SECRETARY_DEV_TOKEN } : {}),
   };
 }

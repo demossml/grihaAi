@@ -1,5 +1,6 @@
 import { Hono } from "hono";
-import { loadConfig } from "@griha/config";
+import fs from "node:fs";
+import { getConfigDir, loadConfig } from "@griha/config";
 import { health } from "./routes/health.js";
 import { transcribe } from "./routes/transcribe.js";
 import { admin } from "./routes/admin.js";
@@ -18,7 +19,7 @@ import { createMiniRoutes, miniStaticRoutes } from "./routes/mini.js";
 import { createDefaultMiniProvider } from "./mini-app/provider.js";
 import { createWidgetRoutes } from "./routes/widgets.js";
 import { createWidgetRepository } from "@griha/widgets";
-import { createSecretaryRuntime } from "./app/index.js";
+import { createSecretaryRuntime, type SecretaryRuntime } from "./app/index.js";
 import { appStaticRoutes } from "./routes/app-static.js";
 
 export { type AgentStatusProvider, type CreateAppOptions } from "./types.js";
@@ -37,19 +38,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     createDefaultMiniProvider({ settingsProvider, controlProvider });
   const widgetRepo = options.widgets?.repo ?? createWidgetRepository(undefined, options.widgets?.now);
   app.route("/health", health);
-  app.get("/ready", (c) => {
-    try {
-      const cfg = loadConfig();
-      const checks = {
-        config: Boolean(cfg),
-        storage: true,
-        time: new Date().toISOString(),
-      };
-      return c.json({ ok: checks.config, status: checks.config ? "ready" : "degraded", version: process.env.GRIHA_VERSION ?? "0.1.0", checks });
-    } catch {
-      return c.json({ ok: false, status: "degraded", checks: { config: false } }, 503);
-    }
-  });
+  let secretaryRuntime: SecretaryRuntime | null = null;
 
   app.route("/transcribe", transcribe(options.transcribe, apiKey));
   app.route("/admin", admin(options.statusProvider, apiKey));
@@ -79,7 +68,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   const secretaryRequested = options.secretary !== undefined && options.secretary !== null;
   const secretaryEnabled = secretaryRequested ? (options.secretary?.config?.enabled ?? true) : process.env.GRIHA_SECRETARY_PWA === "1";
   if (options.secretary !== null && secretaryEnabled) {
-    const secretaryRuntime = createSecretaryRuntime({ ...(options.secretary ?? {}), widgetRepo });
+    secretaryRuntime = createSecretaryRuntime({ ...(options.secretary ?? {}), widgetRepo });
     app.route("/api/app", secretaryRuntime.routes);
     app.route("/pult/api/app", secretaryRuntime.routes);
     app.route("/", appStaticRoutes());
@@ -104,6 +93,58 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       scopes_supported: ["read", "learning:approve", "mcp:call", "supervised", "full"],
     });
   });
+  app.get("/ready", (c) => {
+    try {
+      const cfg = loadConfig();
+      const checks: Record<string, { ok: boolean; detail?: string }> = {
+        config: { ok: Boolean(cfg) || Boolean(secretaryRuntime) },
+      };
+      if (secretaryRuntime) {
+        const db = secretaryRuntime.store.healthCheck();
+        checks.database = { ok: db.ok, ...(db.error ? { detail: db.error } : db.quickCheck && db.quickCheck !== "ok" ? { detail: db.quickCheck } : {}) };
+        checks.masterKey = { ok: secretaryRuntime.config.masterKey.length === 32 };
+        let storageOk = true;
+        try {
+          const configDir = getConfigDir();
+          fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+          fs.mkdirSync(secretaryRuntime.config.voiceDir, { recursive: true, mode: 0o700 });
+          fs.accessSync(secretaryRuntime.config.voiceDir, fs.constants.W_OK);
+          fs.accessSync(configDir, fs.constants.W_OK);
+        } catch {
+          storageOk = false;
+        }
+        checks.storage = { ok: storageOk };
+        const workerOk = !secretaryRuntime.config.autoStartWorker || secretaryRuntime.worker.isStarted();
+        checks.worker = { ok: workerOk, ...(workerOk ? {} : { detail: "worker_not_started" }) };
+        const devOk = !(secretaryRuntime.config.devMode && process.env.NODE_ENV === "production");
+        checks.devMode = { ok: devOk, ...(devOk ? {} : { detail: "dev_mode_in_production" }) };
+      } else {
+        let storageOk = true;
+        try {
+          fs.accessSync(getConfigDir(), fs.constants.W_OK);
+        } catch {
+          storageOk = false;
+        }
+        checks.storage = { ok: storageOk };
+      }
+      checks.time = { ok: true };
+      const critical = Object.entries(checks)
+        .filter(([key]) => key !== "time")
+        .every(([, check]) => check.ok);
+      return c.json(
+        {
+          ok: critical,
+          status: critical ? "ready" : "degraded",
+          version: process.env.GRIHA_VERSION ?? "0.1.0",
+          checks,
+        },
+        critical ? 200 : 503,
+      );
+    } catch {
+      return c.json({ ok: false, status: "degraded", checks: { config: { ok: false } } }, 503);
+    }
+  });
+
   app.get("/.well-known/oauth-authorization-server", (c) => {
     const origin = new URL(c.req.url).origin;
     return c.json({

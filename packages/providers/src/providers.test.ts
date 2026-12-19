@@ -5,6 +5,7 @@ import { decryptSecret, encryptSecret, generateMasterKey, parseMasterKey, provid
 import { resolveModel } from "./model-roles.js";
 import { MockProviderAdapter } from "./mock.js";
 import { OpenAICompatibleAdapter } from "./openai-compatible.js";
+import { defaultProviderUrlPolicy, ProviderUrlError, validateProviderBaseUrl } from "./url-policy.js";
 
 const config: ProviderConfig = {
   id: "p1",
@@ -94,6 +95,36 @@ describe("OpenAI-compatible streaming", () => {
         }
       },
       (err: unknown) => Boolean(err && typeof err === "object" && "errorClass" in err && err.errorClass === "usage_limit"),
+    );
+  });
+});
+
+
+describe("provider URL policy and timeouts", () => {
+  it("blocks private/loopback and http provider URLs by default", () => {
+    const policy = defaultProviderUrlPolicy({});
+    assert.equal(validateProviderBaseUrl("https://api.deepseek.com", policy), "https://api.deepseek.com");
+    assert.throws(() => validateProviderBaseUrl("http://127.0.0.1:11434/v1", policy), (err: unknown) => err instanceof ProviderUrlError && err.code === "base_url_scheme_forbidden");
+    assert.throws(() => validateProviderBaseUrl("https://169.254.169.254/latest", policy), (err: unknown) => err instanceof ProviderUrlError && err.code === "base_url_private_forbidden");
+    assert.throws(() => validateProviderBaseUrl("https://localhost/v1", policy), (err: unknown) => err instanceof ProviderUrlError);
+    const allowLocal = defaultProviderUrlPolicy({ GRIHA_PROVIDER_ALLOW_HTTP: "1", GRIHA_PROVIDER_ALLOW_PRIVATE: "1" });
+    assert.equal(validateProviderBaseUrl("http://127.0.0.1:11434/v1", allowLocal), "http://127.0.0.1:11434/v1");
+    const allowlist = defaultProviderUrlPolicy({});
+    assert.throws(() => validateProviderBaseUrl("https://evil.example/v1", { ...allowlist, allowedHosts: ["api.deepseek.com"] }), (err: unknown) => err instanceof ProviderUrlError);
+  });
+
+  it("aborts a hanging provider request by timeout", async () => {
+    const fetchImpl: typeof fetch = (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+      });
+    await assert.rejects(
+      async () => {
+        for await (const _chunk of new OpenAICompatibleAdapter().chat({ config, apiKey: "k", messages: [{ role: "user", content: "hi" }], fetchImpl, timeoutMs: 30, idleTimeoutMs: 20 })) {
+          // consume
+        }
+      },
+      (err: unknown) => Boolean(err && typeof err === "object" && "errorClass" in err && err.errorClass === "transient" && "message" in err && String(err.message).startsWith("provider_timeout")),
     );
   });
 });

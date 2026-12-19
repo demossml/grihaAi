@@ -1,4 +1,4 @@
-const CACHE = "griha-secretary-v1";
+const CACHE = "griha-secretary-v2";
 const SHELL = ["./", "./index.html", "./app.js", "./styles.css", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png"];
 
 self.addEventListener("install", (event) => {

@@ -97,6 +97,8 @@ interface AppState {
   toast: Toast | null;
   devPairCode: string | null;
   // chat
+  chatReturnScreen: Screen;
+  chatPinnedToBottom: boolean;
   conversations: Conversation[];
   conversationId: string | null;
   messages: ChatMessage[];
@@ -125,6 +127,10 @@ interface AppState {
   recognition: { stop: () => void } | null;
   mediaRecorder: MediaRecorder | null;
   mediaStream: MediaStream | null;
+  voiceStartedAt: number | null;
+  voiceTimer: number | null;
+  voiceTimerLabel: string;
+  voiceTranscribing: boolean;
 }
 
 const state: AppState = {
@@ -137,6 +143,8 @@ const state: AppState = {
   theme: "light",
   toast: null,
   devPairCode: null,
+  chatReturnScreen: "more",
+  chatPinnedToBottom: true,
   conversations: [],
   conversationId: null,
   messages: [],
@@ -160,6 +168,10 @@ const state: AppState = {
   recognition: null,
   mediaRecorder: null,
   mediaStream: null,
+  voiceStartedAt: null,
+  voiceTimer: null,
+  voiceTimerLabel: "0:00",
+  voiceTranscribing: false,
 };
 
 function esc(value: unknown): string {
@@ -280,6 +292,16 @@ async function boot(): Promise<void> {
   }
 }
 
+async function openScreen(screen: Screen): Promise<void> {
+  if (screen === "chat" && state.screen !== "chat") state.chatReturnScreen = state.screen;
+  if (state.screen === "chat" && screen !== "chat") cleanupVoice();
+  state.screen = screen;
+  state.error = null;
+  render();
+  await loadCurrent();
+  render();
+}
+
 async function loadCurrent(): Promise<void> {
   if (!state.me) return;
   state.error = null;
@@ -301,7 +323,9 @@ async function loadChat(): Promise<void> {
   const res = await apiFetch<{ conversations: Conversation[] }>("/chat");
   state.conversations = res.conversations;
   if (!state.conversationId && res.conversations.length > 0) state.conversationId = res.conversations[0]!.id;
+  state.chatPinnedToBottom = true;
   if (state.conversationId) await loadMessages();
+  await Promise.allSettled([loadProviders(), loadApprovals()]);
 }
 
 async function loadMessages(): Promise<void> {
@@ -324,11 +348,13 @@ function makeIdempotencyKey(): string {
 
 async function sendMessage(): Promise<void> {
   const text = state.composerText.trim();
-  if (!text || state.sending) return;
+  if (!text || state.sending || state.recording || state.voiceTranscribing) return;
   state.sending = true;
   state.error = null;
   state.composerText = "";
   state.streamingText = "";
+  state.activity = null;
+  state.chatPinnedToBottom = true;
   let localUserAdded = false;
   try {
     if (!state.conversationId) {
@@ -345,12 +371,15 @@ async function sendMessage(): Promise<void> {
     localUserAdded = true;
     state.turnId = res.turnId;
     render();
+    scrollThreadToBottom(false);
+    focusComposer();
     if (state.meta?.devLogin) kickDevWorker();
     subscribeTurn(res.turnId);
   } catch (error) {
     if (!localUserAdded) state.composerText = text;
     state.sending = false;
     handleError(error);
+    focusComposer();
   }
 }
 
@@ -370,38 +399,29 @@ function subscribeTurn(turnId: string): void {
   if (state.eventSource) state.eventSource.close();
   const es = new EventSource(`${API_BASE}/chat/turns/${encodeURIComponent(turnId)}/stream?afterSeq=0`);
   state.eventSource = es;
-  const updateStreaming = () => {
-    const el = document.getElementById("streaming-text");
-    if (el) {
-      el.textContent = state.streamingText;
-      el.parentElement?.scrollIntoView({ block: "end", behavior: "smooth" });
-    }
-    const activityEl = document.getElementById("streaming-activity");
-    if (activityEl) activityEl.textContent = state.activity ?? "";
-  };
   es.addEventListener("message.delta", (ev) => {
     const payload = JSON.parse((ev as MessageEvent).data) as { text?: string };
     state.streamingText += payload.text ?? "";
-    updateStreaming();
+    updateStreamingDOM();
   });
   es.addEventListener("message.completed", (ev) => {
     const payload = JSON.parse((ev as MessageEvent).data) as { content?: string };
     state.streamingText = payload.content ?? state.streamingText;
-    updateStreaming();
+    updateStreamingDOM();
   });
   es.addEventListener("tool.started", (ev) => {
     const payload = JSON.parse((ev as MessageEvent).data) as { name?: string };
     state.activity = payload.name ? `Инструмент: ${payload.name}…` : "Выполняю действие…";
-    updateStreaming();
+    updateStreamingDOM();
   });
   es.addEventListener("tool.finished", (ev) => {
     const payload = JSON.parse((ev as MessageEvent).data) as { name?: string; ok?: boolean };
     state.activity = payload.ok === false ? `Ошибка инструмента: ${payload.name ?? ""}` : `Готово: ${payload.name ?? "действие"}`;
-    updateStreaming();
+    updateStreamingDOM();
   });
   es.addEventListener("steer.consumed", () => {
     state.activity = "Уточнение принято";
-    updateStreaming();
+    updateStreamingDOM();
   });
   es.addEventListener("turn.failed", (ev) => {
     try {
@@ -433,6 +453,7 @@ async function finishTurnRefresh(): Promise<void> {
     /* keep optimistic */
   }
   render();
+  if (state.chatPinnedToBottom) scrollThreadToBottom(true);
 }
 
 async function cancelTurn(): Promise<void> {
@@ -453,24 +474,73 @@ async function cancelTurn(): Promise<void> {
 }
 
 function newChat(): void {
+  cleanupVoice();
   state.eventSource?.close();
   state.eventSource = null;
   state.conversationId = null;
   state.messages = [];
   state.streamingText = "";
+  state.activity = null;
   state.turnId = null;
   state.sending = false;
+  state.chatPinnedToBottom = true;
   render();
+  focusComposer();
 }
 
 // ---------- voice ----------
+function formatVoiceDuration(startedAt: number): string {
+  const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function stopVoiceTimer(): void {
+  if (state.voiceTimer !== null) {
+    clearInterval(state.voiceTimer);
+    state.voiceTimer = null;
+  }
+  state.voiceStartedAt = null;
+  state.voiceTimerLabel = "0:00";
+}
+
+function startVoiceTimer(): void {
+  stopVoiceTimer();
+  state.voiceStartedAt = Date.now();
+  state.voiceTimerLabel = "0:00";
+  state.voiceTimer = window.setInterval(() => {
+    if (!state.recording || state.voiceStartedAt === null) return;
+    state.voiceTimerLabel = formatVoiceDuration(state.voiceStartedAt);
+    const el = document.getElementById("voice-timer");
+    if (el) el.textContent = state.voiceTimerLabel;
+  }, 500);
+}
+
+function cleanupVoice(): void {
+  const rec = state.recognition;
+  state.recognition = null;
+  try { rec?.stop(); } catch { /* ignore */ }
+  const mediaRecorder = state.mediaRecorder;
+  state.mediaRecorder = null;
+  if (mediaRecorder && mediaRecorder.state !== "inactive") {
+    mediaRecorder.onstop = null;
+    try { mediaRecorder.stop(); } catch { /* ignore */ }
+  }
+  state.mediaStream?.getTracks().forEach((track) => track.stop());
+  state.mediaStream = null;
+  stopVoiceTimer();
+  state.recording = false;
+  state.voiceTranscribing = false;
+}
+
 function setComposerText(text: string): void {
   state.composerText = text;
   const el = document.getElementById("composer-input") as HTMLTextAreaElement | null;
   if (el) {
     el.value = text;
+    autoGrowComposer(el);
     el.focus();
   }
+  updateComposerControlsDOM();
 }
 
 function startBrowserRecognition(): boolean {
@@ -495,22 +565,32 @@ function startBrowserRecognition(): boolean {
   rec.interimResults = false;
   state.recognition = rec;
   state.recording = true;
+  startVoiceTimer();
   rec.onresult = (ev) => {
     const text = Array.from({ length: ev.results.length }, (_, i) => ev.results[i]?.[0]?.transcript ?? "").join(" ").trim();
     if (text) setComposerText((state.composerText ? `${state.composerText} ` : "") + text);
   };
   rec.onend = () => {
+    stopVoiceTimer();
     state.recording = false;
     state.recognition = null;
     render();
   };
   rec.onerror = () => {
+    stopVoiceTimer();
     state.recording = false;
     state.recognition = null;
-    render();
+    toast("Не удалось распознать голос", "error");
   };
-  rec.start();
-  return true;
+  try {
+    rec.start();
+    return true;
+  } catch {
+    stopVoiceTimer();
+    state.recording = false;
+    state.recognition = null;
+    return false;
+  }
 }
 
 async function startMediaRecorder(): Promise<void> {
@@ -525,18 +605,25 @@ async function startMediaRecorder(): Promise<void> {
     state.mediaRecorder = rec;
     state.mediaStream = stream;
     state.recording = true;
+    state.voiceTranscribing = false;
+    startVoiceTimer();
     render();
     rec.ondataavailable = (ev) => {
       if (ev.data.size > 0) chunks.push(ev.data);
     };
     rec.onstop = async () => {
+      stopVoiceTimer();
       state.recording = false;
       state.mediaRecorder = null;
       stream.getTracks().forEach((t) => t.stop());
       state.mediaStream = null;
-      render();
       const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
-      if (blob.size === 0) return;
+      if (blob.size === 0) {
+        render();
+        return;
+      }
+      state.voiceTranscribing = true;
+      render();
       try {
         const form = new FormData();
         form.append("audio", blob, "voice.webm");
@@ -548,19 +635,42 @@ async function startMediaRecorder(): Promise<void> {
         } else {
           toast(errorText(error), "error");
         }
+      } finally {
+        state.voiceTranscribing = false;
+        render();
       }
     };
     rec.start();
   } catch {
+    stopVoiceTimer();
+    state.recording = false;
+    state.mediaRecorder = null;
+    state.mediaStream?.getTracks().forEach((t) => t.stop());
+    state.mediaStream = null;
     toast("Нет доступа к микрофону", "error");
   }
 }
 
 function toggleVoice(): void {
+  if (state.voiceTranscribing) return;
   if (state.recording) {
-    if (state.recognition) state.recognition.stop();
-    if (state.mediaRecorder && state.mediaRecorder.state !== "inactive") state.mediaRecorder.stop();
-    else state.recording = false;
+    if (state.recognition) {
+      const rec = state.recognition;
+      state.recognition = null;
+      try { rec.stop(); } catch { /* ignore */ }
+      stopVoiceTimer();
+      state.recording = false;
+      render();
+      return;
+    }
+    if (state.mediaRecorder && state.mediaRecorder.state !== "inactive") {
+      stopVoiceTimer();
+      state.recording = false;
+      render();
+      try { state.mediaRecorder.stop(); } catch { /* ignore */ }
+      return;
+    }
+    cleanupVoice();
     render();
     return;
   }
@@ -717,6 +827,12 @@ function icon(name: string): string {
     settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.4 1z"/>',
     send: '<path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/>',
     mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/>',
+    back: '<path d="M15 5l-7 7 7 7"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    stop: '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/>',
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
+    speak: '<path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
+    attach: '<path d="M21.4 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.2-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
     moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"/>',
     sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   };
@@ -768,38 +884,207 @@ function loginHtml(): string {
   </div>`;
 }
 
-function chatHtml(): string {
+function activeModelLabel(): string {
+  const provider = state.providers.find((p) => p.enabled) ?? state.providers[0];
+  if (!provider) return "Гриша · DeepSeek";
+  const name = provider.label || (provider.kind === "deepseek" ? "DeepSeek" : provider.kind);
+  const model = provider.models?.main ? ` · ${provider.models.main}` : "";
+  return `Гриша · ${name}${model}`;
+}
+
+function threadAppBarHtml(): string {
   const convOptions = state.conversations
     .map((c) => `<option value="${esc(c.id)}" ${c.id === state.conversationId ? "selected" : ""}>${esc(c.title || `Чат от ${fmtDate(c.updatedAt)}`)}</option>`)
     .join("");
+  return `<header class="thread-appbar">
+    <button class="icon-btn" type="button" data-action="chat-back" aria-label="Назад">${icon("back")}</button>
+    <div class="thread-title-wrap">
+      <select id="conv-select" class="thread-conv-select" data-change="select-conversation" aria-label="Диалог">
+        ${state.conversations.length ? convOptions : `<option value="">Новый чат</option>`}
+      </select>
+      <div class="thread-subtitle">${esc(activeModelLabel())}</div>
+    </div>
+    <button class="icon-btn" type="button" data-action="new-chat" aria-label="Новый чат">${icon("plus")}</button>
+    <button class="icon-btn" type="button" data-action="toggle-theme" aria-label="Тема">${state.theme === "dark" ? icon("sun") : icon("moon")}</button>
+  </header>`;
+}
+
+function composerSendDisabled(): boolean {
+  const streaming = state.sending && Boolean(state.turnId);
+  return !streaming && (state.recording || state.voiceTranscribing || state.composerText.trim().length === 0);
+}
+
+function threadComposerHtml(): string {
+  const streaming = state.sending && Boolean(state.turnId);
+  const disabled = composerSendDisabled();
+  const voiceStatus = state.recording
+    ? `<div class="recording-strip"><span class="recording-dot"></span>Запись <span id="voice-timer">${esc(state.voiceTimerLabel)}</span>…</div>`
+    : state.voiceTranscribing
+      ? `<div class="recording-strip"><span class="spinner-dot"></span>Распознаю…</div>`
+      : "";
+  return `<div class="composer-dock" id="composer-dock">
+    <form id="composer-form" class="composer-card" autocomplete="off" data-form="composer">
+      <textarea id="composer-input" rows="1" placeholder="Сообщение..." data-input="composer" aria-label="Сообщение">${esc(state.composerText)}</textarea>
+      ${voiceStatus}
+      <div class="composer-toolbar">
+        <div class="composer-left">
+          <button class="tool-btn" type="button" data-action="attach" aria-label="Вложение" title="Вложения скоро" disabled>${icon("attach")}</button>
+          <span class="composer-model">${esc(activeModelLabel())}</span>
+        </div>
+        <div class="composer-right">
+          <button class="record-btn ${state.recording ? "recording" : ""}" type="button" data-action="toggle-voice" aria-label="${state.recording ? "Остановить запись" : "Голосовой ввод"}" ${state.voiceTranscribing ? "disabled" : ""}>${icon("mic")}</button>
+          <button class="send-btn ${streaming ? "stop" : ""}" id="send-btn" type="button" data-action="${streaming ? "cancel-turn" : "send-message"}" data-mode="${streaming ? "stop" : "send"}" aria-label="${streaming ? "Остановить ответ" : "Отправить"}" ${disabled ? "disabled" : ""}>${streaming ? icon("stop") : icon("send")}</button>
+        </div>
+      </div>
+    </form>
+  </div>`;
+}
+
+function threadTimelineHtml(): string {
   const messages = state.messages
     .map((m, idx) => {
       const role = m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "system";
-      return `<div class="msg ${role}"><div>${esc(m.content)}</div>
-        <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span>${role === "assistant" ? `<span class="msg-actions"><button data-action="speak" data-index="${idx}" aria-label="Озвучить">🔊</button></span>` : ""}</div></div>`;
+      return `<div class="msg ${role}"><div class="msg-content">${esc(m.content)}</div>
+        <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span>${role === "assistant" ? `<span class="msg-actions"><button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button></span>` : ""}</div></div>`;
     })
     .join("");
-  const streaming = state.streamingText
-    ? `<div class="msg assistant" id="streaming-bubble"><div id="streaming-text">${esc(state.streamingText)}</div><div id="streaming-activity" class="tiny">${esc(state.activity ?? "")}</div><div class="msg-meta"><span>Гриша печатает…</span></div></div>`
-    : state.sending
-      ? `<div class="msg assistant"><div class="tiny">Гриша думает…</div></div>`
-      : "";
-  return `
-    <div class="row between" style="margin-bottom:8px;gap:8px">
-      <select id="conv-select" class="conv-select" data-change="select-conversation" style="margin-bottom:0">
-        ${state.conversations.length ? convOptions : `<option value="">Новый чат</option>`}
-      </select>
-      <button class="btn small sec" data-action="new-chat">+ Чат</button>
-    </div>
-    <div id="message-list" class="message-list">
-      ${state.messages.length || streaming ? messages + streaming : `<div class="empty"><div class="big">💬</div><div>Спросите Гришу или скажите голосом</div><div class="tiny" style="margin-top:4px">Например: «напомни завтра в 10 позвонить Ивану»</div></div>`}
-    </div>
-    <div class="composer">
-      <button class="voice-btn ${state.recording ? "recording" : ""}" data-action="toggle-voice" aria-label="Голосовой ввод">${icon("mic")}</button>
-      <textarea id="composer-input" rows="1" placeholder="Напишите сообщение…" data-input="composer">${esc(state.composerText)}</textarea>
-      ${state.sending && state.turnId ? `<button class="btn small sec" data-action="cancel-turn">Стоп</button>` : `<button class="btn small" data-action="send-message" aria-label="Отправить">${icon("send")}</button>`}
-    </div>
-  `;
+  const streaming = state.sending || state.streamingText
+    ? `<div class="msg assistant streaming" id="streaming-bubble"><div class="msg-content"><span id="streaming-text">${esc(state.streamingText)}</span></div><div id="streaming-activity" class="thread-activity">${esc(state.activity ?? "")}</div><div class="msg-meta"><span>${state.streamingText ? "Гриша печатает…" : "Гриша думает…"}</span></div></div>`
+    : "";
+  const approvals = state.approvals
+    .filter((a) => a.status === "pending")
+    .map((a) => `<div class="thread-approval-card">
+      <div class="row between"><b>${esc(a.toolName)}</b><span class="chip warn">${esc(a.risk)}</span></div>
+      <div class="tiny">${esc(fmtDate(a.createdAt))}${a.argsRedacted ? ` · ${esc(JSON.stringify(a.argsRedacted))}` : ""}</div>
+      <div class="row-actions">
+        <button class="btn small" type="button" data-action="approval-approve" data-id="${esc(a.id)}">Разрешить</button>
+        <button class="btn small sec" type="button" data-action="approval-reject" data-id="${esc(a.id)}">Отклонить</button>
+      </div>
+    </div>`)
+    .join("");
+  const empty = !state.messages.length && !streaming && !approvals
+    ? `<div class="thread-empty">
+        <div class="big">Гриша</div>
+        <div class="muted">Спросите текстом или скажите голосом.</div>
+        <div class="thread-suggestions">
+          <button type="button" class="suggestion-chip" data-action="suggest" data-text="Напомни завтра в 10 позвонить Ивану">Напомни завтра в 10 позвонить Ивану</button>
+          <button type="button" class="suggestion-chip" data-action="suggest" data-text="Что у меня в задачах?">Что у меня в задачах?</button>
+        </div>
+      </div>`
+    : "";
+  const error = state.error ? `<div class="error-banner"><span>${esc(state.error)}</span><button class="btn small sec" type="button" data-action="retry" style="margin-left:8px">Повторить</button></div>` : "";
+  return `<div id="message-list" class="message-list">${error}${messages}${approvals}${streaming}${empty}</div>`;
+}
+
+function isThreadPinnedToBottom(scroll: HTMLElement | null): boolean {
+  if (!scroll) return true;
+  return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48;
+}
+
+function updateThreadScrollButton(): void {
+  const button = document.getElementById("scroll-bottom") as HTMLButtonElement | null;
+  if (!button) return;
+  const scroll = document.getElementById("thread-scroll");
+  button.hidden = !scroll || state.chatPinnedToBottom || scroll.scrollHeight <= scroll.clientHeight + 4;
+}
+
+function scrollThreadToBottom(smooth = false): void {
+  const scroll = document.getElementById("thread-scroll");
+  if (!scroll) return;
+  try {
+    scroll.scrollTo({ top: scroll.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+  } catch {
+    scroll.scrollTop = scroll.scrollHeight;
+  }
+}
+
+function autoGrowComposer(el: HTMLTextAreaElement): void {
+  el.style.height = "auto";
+  const max = 144;
+  const next = Math.min(el.scrollHeight, max);
+  el.style.height = `${Math.max(42, next)}px`;
+  el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
+}
+
+function focusComposer(): void {
+  const el = document.getElementById("composer-input") as HTMLTextAreaElement | null;
+  if (!el) return;
+  el.focus();
+  try {
+    el.setSelectionRange(el.value.length, el.value.length);
+  } catch {
+    /* ignore */
+  }
+}
+
+function updateComposerControlsDOM(): void {
+  const send = document.getElementById("send-btn") as HTMLButtonElement | null;
+  if (!send) return;
+  const streaming = state.sending && Boolean(state.turnId);
+  const disabled = !streaming && (state.recording || state.voiceTranscribing || state.composerText.trim().length === 0);
+  const mode = streaming ? "stop" : "send";
+  if (send.dataset.mode !== mode) {
+    send.dataset.mode = mode;
+    send.innerHTML = streaming ? icon("stop") : icon("send");
+    send.classList.toggle("stop", streaming);
+  }
+  send.dataset.action = streaming ? "cancel-turn" : "send-message";
+  send.disabled = disabled;
+  send.setAttribute("aria-label", streaming ? "Остановить ответ" : "Отправить");
+  const record = document.querySelector<HTMLButtonElement>(".record-btn");
+  if (record) {
+    record.classList.toggle("recording", state.recording);
+    record.disabled = state.voiceTranscribing;
+    record.setAttribute("aria-label", state.recording ? "Остановить запись" : "Голосовой ввод");
+  }
+}
+
+function updateStreamingDOM(): void {
+  const bubble = document.getElementById("streaming-bubble");
+  if (!bubble) return;
+  const textEl = document.getElementById("streaming-text");
+  if (textEl) textEl.textContent = state.streamingText;
+  const activityEl = document.getElementById("streaming-activity");
+  if (activityEl) activityEl.textContent = state.activity ?? "";
+  const status = bubble.querySelector<HTMLElement>(".msg-meta span");
+  if (status) status.textContent = state.streamingText ? "Гриша печатает…" : "Гриша думает…";
+  if (state.chatPinnedToBottom) scrollThreadToBottom(false);
+}
+
+function afterThreadRender(): void {
+  const input = document.getElementById("composer-input") as HTMLTextAreaElement | null;
+  if (input) {
+    if (document.activeElement?.id !== "composer-input") input.value = state.composerText;
+    autoGrowComposer(input);
+  }
+  const scroll = document.getElementById("thread-scroll");
+  if (scroll) {
+    scroll.addEventListener(
+      "scroll",
+      () => {
+        state.chatPinnedToBottom = isThreadPinnedToBottom(scroll);
+        updateThreadScrollButton();
+      },
+      { passive: true },
+    );
+    if (state.chatPinnedToBottom) scrollThreadToBottom(false);
+  }
+  updateComposerControlsDOM();
+  updateThreadScrollButton();
+}
+
+function renderThread(app: HTMLElement): void {
+  const body = state.booting
+    ? `<div class="skeleton"></div><div class="skeleton short"></div>`
+    : threadTimelineHtml();
+  app.innerHTML = `<div class="mini-shell thread-mode" id="app-shell">
+    ${threadAppBarHtml()}
+    <main id="thread-scroll" class="thread-scroll">${body}</main>
+    <button class="scroll-bottom-btn" id="scroll-bottom" type="button" data-action="scroll-bottom" hidden aria-label="Вниз">↓</button>
+    ${state.booting ? "" : threadComposerHtml()}
+    ${state.toast ? `<div class="toast ${state.toast.kind === "error" ? "error" : ""}"><span>${esc(state.toast.text)}</span></div>` : ""}
+  </div>`;
+  afterThreadRender();
 }
 
 function tasksHtml(): string {
@@ -1112,7 +1397,7 @@ function screenHtml(): string {
 
 function screenBodyHtml(): string {
   switch (state.screen) {
-    case "chat": return chatHtml();
+    case "chat": return threadTimelineHtml();
     case "tasks": return tasksHtml();
     case "memory": return memoryHtml();
     case "providers": return providersHtml();
@@ -1131,6 +1416,10 @@ function render(): void {
     app.innerHTML = loginHtml();
     return;
   }
+  if (state.screen === "chat") {
+    renderThread(app);
+    return;
+  }
   const nav = NAV.map((item) => {
     const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals" || state.screen === "jobs"));
     return `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
@@ -1146,8 +1435,6 @@ function render(): void {
     </main>
     <nav class="bottomnav">${nav}</nav>
   </div>`;
-  const list = document.getElementById("message-list");
-  if (list) list.scrollTop = list.scrollHeight;
   const input = document.getElementById("composer-input") as HTMLTextAreaElement | null;
   if (input && document.activeElement?.id !== "composer-input") input.value = state.composerText;
 }
@@ -1165,13 +1452,7 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       }
       case "nav": {
         const screen = el.dataset.screen as Screen | undefined;
-        if (screen) {
-          state.screen = screen;
-          state.error = null;
-          render();
-          await loadCurrent();
-          render();
-        }
+        if (screen) await openScreen(screen);
         return;
       }
       case "job-create": {
@@ -1200,13 +1481,7 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       }
       case "go-screen": {
         const screen = el.dataset.screen as Screen | undefined;
-        if (screen) {
-          state.screen = screen;
-          state.error = null;
-          render();
-          await loadCurrent();
-          render();
-        }
+        if (screen) await openScreen(screen);
         return;
       }
       case "retry": {
@@ -1261,6 +1536,36 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       }
       case "cancel-turn": {
         await cancelTurn();
+        return;
+      }
+      case "chat-back": {
+        await openScreen(state.chatReturnScreen || "more");
+        return;
+      }
+      case "scroll-bottom": {
+        state.chatPinnedToBottom = true;
+        scrollThreadToBottom(true);
+        updateThreadScrollButton();
+        return;
+      }
+      case "suggest": {
+        setComposerText(el.dataset.text ?? "");
+        return;
+      }
+      case "copy": {
+        const idx = Number(el.dataset.index ?? "-1");
+        const msg = state.messages[idx];
+        if (!msg) return;
+        try {
+          await navigator.clipboard.writeText(msg.content);
+          toast("Скопировано");
+        } catch {
+          toast("Не удалось скопировать", "error");
+        }
+        return;
+      }
+      case "attach": {
+        toast("Вложения скоро", "error");
         return;
       }
       case "new-chat": {
@@ -1401,7 +1706,13 @@ function handleChange(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaEle
     const id = el.value;
     if (id) {
       state.conversationId = id;
-      void loadMessages().then(render).catch(handleError);
+      state.chatPinnedToBottom = true;
+      void loadMessages()
+        .then(() => {
+          render();
+          scrollThreadToBottom(false);
+        })
+        .catch(handleError);
     } else {
       newChat();
     }
@@ -1412,6 +1723,8 @@ function handleInput(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElem
   const kind = el.dataset.input;
   if (kind === "composer") {
     state.composerText = el.value;
+    if (el instanceof HTMLTextAreaElement) autoGrowComposer(el);
+    updateComposerControlsDOM();
   } else if (kind === "memory-query") {
     state.memoryQuery = el.value;
   }
@@ -1419,7 +1732,7 @@ function handleInput(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElem
 
 function handleKeydown(event: KeyboardEvent): void {
   const target = event.target as HTMLElement | null;
-  if (target?.id === "composer-input" && event.key === "Enter" && !event.shiftKey) {
+  if (target?.id === "composer-input" && event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     void sendMessage();
   }
@@ -1447,6 +1760,17 @@ document.addEventListener("input", (event) => {
   if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) handleInput(el);
 });
 document.addEventListener("keydown", handleKeydown);
+document.addEventListener("submit", (event) => {
+  const form = event.target;
+  if (form instanceof HTMLFormElement && form.dataset.form === "composer") {
+    event.preventDefault();
+    void sendMessage();
+  }
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && state.recording) toggleVoice();
+});
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
@@ -1456,4 +1780,17 @@ if ("serviceWorker" in navigator) {
   });
 }
 
+function initViewport(): void {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  const sync = () => {
+    document.documentElement.style.setProperty("--app-height", `${Math.max(320, Math.round(vv.height))}px`);
+  };
+  vv.addEventListener("resize", sync);
+  vv.addEventListener("scroll", sync);
+  window.addEventListener("resize", sync);
+  sync();
+}
+
+initViewport();
 void boot();

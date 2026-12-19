@@ -14,6 +14,8 @@ const SteerSchema = z.object({ text: z.string().trim().min(1).max(8_000) });
 
 export function createChatRoutes(store: SecretaryStore): Hono {
   const app = new Hono();
+  const activeStreams = new Map<string, number>();
+  const maxStreamsPerUser = Math.max(1, Number(process.env.GRIHA_APP_MAX_SSE_PER_USER ?? 5) || 5);
 
   app.get("/", (c) => {
     const user = appUser(c);
@@ -168,6 +170,19 @@ export function createChatRoutes(store: SecretaryStore): Hono {
       const user = appUser(c);
       const turn = store.getTurn(c.req.param("turnId"));
       if (!turn || turn.tenantId !== user.tenantId || turn.userId !== user.id) throw new AppError(404, "turn_not_found");
+      const active = activeStreams.get(user.id) ?? 0;
+      if (active >= maxStreamsPerUser) {
+        return c.json({ ok: false, error: "too_many_streams" }, 429);
+      }
+      activeStreams.set(user.id, active + 1);
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        const left = (activeStreams.get(user.id) ?? 1) - 1;
+        if (left <= 0) activeStreams.delete(user.id);
+        else activeStreams.set(user.id, left);
+      };
       const afterHeader = c.req.header("Last-Event-ID");
       const fromQuery = c.req.query("afterSeq");
       const initialSeq = Math.max(0, Number(fromQuery ?? afterHeader ?? "0") || 0);
@@ -215,10 +230,13 @@ export function createChatRoutes(store: SecretaryStore): Hono {
             controller.close();
           } catch (err) {
             controller.error(err);
+          } finally {
+            release();
           }
         },
         cancel() {
           closed = true;
+          release();
         },
       });
       return new Response(stream, {

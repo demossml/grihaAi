@@ -7,7 +7,10 @@ import {
   providerKeyAad,
   createProviderAdapter,
   ProviderError,
+  ProviderUrlError,
   DEFAULT_DEEPSEEK_BASE_URL,
+  providerUrlPolicyForKind,
+  validateProviderBaseUrl,
 } from "@griha/providers";
 import type { SecretaryAppConfig } from "../config.js";
 import { AppError } from "../errors.js";
@@ -55,6 +58,21 @@ export class ProviderService {
     private readonly fetchImpl?: typeof fetch,
   ) {}
 
+  getFetchImpl(): typeof fetch {
+    return this.fetchImpl ?? fetch;
+  }
+
+  private validateBaseUrl(kind: ProviderKind, raw: string | undefined): string | undefined {
+    const value = raw ?? defaultBaseUrl(kind);
+    if (!value) return undefined;
+    try {
+      return validateProviderBaseUrl(value, providerUrlPolicyForKind(kind));
+    } catch (error) {
+      if (error instanceof ProviderUrlError) throw new AppError(400, "provider_base_url_forbidden", { reason: error.code });
+      throw error;
+    }
+  }
+
   list(user: User): ProviderConfigPublic[] {
     return this.store.listProviders(user.tenantId, user.id).map(toPublicProvider);
   }
@@ -73,12 +91,13 @@ export class ProviderService {
     const encrypted = apiKey
       ? encryptSecret(apiKey, this.config.masterKey, providerKeyAad(user.tenantId, user.id, "provider"))
       : undefined;
+    const baseUrl = this.validateBaseUrl(kind, input.baseUrl);
     const created = this.store.createProvider({
       tenantId: user.tenantId,
       userId: user.id,
       kind,
       ...(input.label ? { label: input.label } : {}),
-      ...(input.baseUrl ?? defaultBaseUrl(kind) ? { baseUrl: input.baseUrl ?? defaultBaseUrl(kind) } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
       models,
       ...(encrypted ? { apiKeyEncrypted: encrypted } : {}),
       enabled: input.enabled ?? true,
@@ -93,13 +112,14 @@ export class ProviderService {
     if (!current || current.tenantId !== user.tenantId || current.userId !== user.id) {
       throw new AppError(404, "provider_not_found");
     }
+    const baseUrl = input.baseUrl !== undefined ? this.validateBaseUrl(current.kind, input.baseUrl) : undefined;
     const encrypted =
       typeof input.apiKey === "string" && input.apiKey.trim()
         ? encryptSecret(input.apiKey.trim(), this.config.masterKey, providerKeyAad(user.tenantId, user.id, "provider"))
         : undefined;
     const updated = this.store.updateProvider(id, {
       ...(input.label !== undefined ? { label: input.label } : {}),
-      ...(input.baseUrl !== undefined ? { baseUrl: input.baseUrl } : {}),
+      ...(baseUrl !== undefined ? { baseUrl } : {}),
       ...(input.models ? { models: { ...current.models, ...input.models, main: input.models.main?.trim() || current.models.main } } : {}),
       ...(encrypted ? { apiKeyEncrypted: encrypted } : {}),
       ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
@@ -146,6 +166,7 @@ export class ProviderService {
       return { ok: false, message: "api_key_required" };
     }
     try {
+      this.validateBaseUrl(current.kind, current.baseUrl);
       const adapter = createProviderAdapter(current);
       const result = await adapter.healthCheck(current, apiKey, this.fetchImpl);
       this.store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "provider.test", targetType: "provider", targetId: id, meta: { ok: result.ok } });
@@ -171,7 +192,11 @@ export class ProviderService {
       return { config, apiKey };
     }
     const envKey = process.env.DEEPSEEK_API_KEY?.trim();
-    if (envKey) {
+    const sharedKeyAllowed =
+      user.role === "owner" ||
+      user.role === "admin" ||
+      process.env.GRIHA_SHARED_PROVIDER === "1";
+    if (envKey && sharedKeyAllowed) {
       return {
         config: {
           id: "env-deepseek",

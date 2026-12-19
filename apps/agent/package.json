@@ -17,9 +17,9 @@
     "migrate:telegram-v2": "tsx scripts/migrate-telegram-v2.ts"
   },
   "dependencies": {
-    "@earendil-works/pi-agent-core": "^0.85.1",
-    "@earendil-works/pi-ai": "^0.85.1",
-    "@earendil-works/pi-coding-agent": "^0.85.1",
+    "@earendil-works/pi-agent-core": "^1.10.0",
+    "@earendil-works/pi-ai": "^1.10.0",
+    "@earendil-works/pi-coding-agent": "^1.10.0",
     "@griha/config": "*",
     "@griha/observability": "*",
     "@griha/render-contracts": "*",

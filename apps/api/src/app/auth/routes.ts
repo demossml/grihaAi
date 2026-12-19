@@ -1,17 +1,44 @@
 import { Hono } from "hono";
+import { getCookie } from "hono/cookie";
+import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { ROLE_CAPABILITIES } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import type { User } from "@griha/secretary-core";
 import type { SecretaryAppConfig } from "../config.js";
 import { AppError, appErrorResponse } from "../errors.js";
-import { clearSessionCookie, setSessionCookie } from "./middleware.js";
+import { APP_SESSION_COOKIE, clearSessionCookie, setSessionCookie } from "./middleware.js";
 
 function ensureOwner(store: SecretaryStore, config: SecretaryAppConfig): User {
   if (!config.ownerTelegramId) {
     throw new AppError(503, "owner_not_configured", { message: "GRIHA_MINI_OWNER_IDS or config.ownerUserId is required" });
   }
   return store.ensureOwner(config.ownerTelegramId);
+}
+
+function devTokenMatches(given: string, expected: string): boolean {
+  const a = Buffer.from(given, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function assertDevAccess(
+  c: { req: { url: string; header: (name: string) => string | undefined } },
+  config: SecretaryAppConfig,
+): void {
+  if (!config.devMode) throw new AppError(404, "not_found");
+  const token = c.req.header("x-griha-dev-token")?.trim() ?? "";
+  if (token && config.devToken && devTokenMatches(token, config.devToken)) return;
+  const forwarded = (c.req.header("x-forwarded-for") ?? c.req.header("x-real-ip") ?? "").trim();
+  if (forwarded) throw new AppError(403, "dev_access_denied");
+  try {
+    const host = new URL(c.req.url).hostname;
+    if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]") return;
+  } catch {
+    // fall through to deny
+  }
+  throw new AppError(403, "dev_access_denied");
 }
 
 export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConfig): Hono {
@@ -35,7 +62,7 @@ export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConf
 
   app.post("/pair/request", async (c) => {
     try {
-      if (!config.devMode) throw new AppError(404, "not_found");
+      assertDevAccess(c, config);
       const user = ensureOwner(store, config);
       const pair = store.createPairCode(user.id);
       return c.json({ ok: true, code: pair.code, expiresAt: pair.expiresAt, user });
@@ -46,7 +73,7 @@ export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConf
 
   app.post("/dev-login", async (c) => {
     try {
-      if (!config.devMode) throw new AppError(404, "not_found");
+      assertDevAccess(c, config);
       const user = ensureOwner(store, config);
       const session = store.createSession(user.id);
       setSessionCookie(c, session.token, session.expiresAt);
@@ -59,7 +86,7 @@ export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConf
 
   app.post("/claims", async (c) => {
     try {
-      if (!config.devMode) throw new AppError(404, "not_found");
+      assertDevAccess(c, config);
       const user = ensureOwner(store, config);
       const pair = store.createPairCode(user.id);
       return c.json({ ok: true, code: pair.code, expiresAt: pair.expiresAt });
@@ -69,17 +96,18 @@ export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConf
   });
 
   app.get("/sessions", (c) => {
-    const user = c.get("appUser");
-    if (!user) return c.json({ ok: false, error: "app_auth_required" }, 401);
-    return c.json({ ok: true, sessions: store.listSessions(user.id).map((s) => ({ ...s })) });
+    const token = getCookie(c, APP_SESSION_COOKIE);
+    const found = token ? store.getSession(token) : null;
+    if (!found) return c.json({ ok: false, error: "app_auth_required" }, 401);
+    return c.json({ ok: true, sessions: store.listSessions(found.user.id).map((s) => ({ ...s })) });
   });
 
   app.post("/logout", (c) => {
-    const user = c.get("appUser");
-    if (user) {
-      const all = store.listSessions(user.id);
-      for (const s of all) store.revokeSession(s.id);
-      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "auth.logout" });
+    const token = getCookie(c, APP_SESSION_COOKIE);
+    const found = token ? store.getSession(token) : null;
+    if (found) {
+      store.revokeAllSessions(found.user.id);
+      store.appendAudit({ tenantId: found.user.tenantId, userId: found.user.id, action: "auth.logout" });
     }
     clearSessionCookie(c);
     return c.json({ ok: true });
