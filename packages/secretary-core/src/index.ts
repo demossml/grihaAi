@@ -491,6 +491,24 @@ export function allowedToolsForUser(input: {
   return allowed;
 }
 
+/**
+ * R-36 (AUD-BIZ-019): an assignment may be scoped to specific conversations via
+ * `scope.conversationIds: string[]` or `scope.conversationId: string`. No scope
+ * field → the assignment applies everywhere (backwards compatible).
+ */
+export function assignmentAppliesToConversation(
+  assignment: { scope?: Record<string, unknown> },
+  conversationId: string,
+): boolean {
+  const scope = assignment.scope;
+  if (!scope || typeof scope !== "object") return true;
+  const ids = scope.conversationIds;
+  if (Array.isArray(ids) && ids.length > 0) return ids.map(String).includes(conversationId);
+  const single = scope.conversationId;
+  if (typeof single === "string" && single) return single === conversationId;
+  return true;
+}
+
 export function isToolAllowedForUser(input: {
   role: Role;
   toolName: string;

@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { actionHash, addTimeInTimeZone, detectGrishaAddress, hasCapability, isToolAllowedForUser, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
+import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, detectGrishaAddress, hasCapability, isToolAllowedForUser, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import {
   ProviderError,
@@ -713,7 +713,10 @@ export class TurnWorker {
   ): Promise<"continue" | "waiting"> {
     const mode = this.store.getPermissionMode(turn.userId);
     const user = this.store.getUser(turn.userId);
-    const employeeAssignments = user?.role === "employee" ? this.store.listAssignmentsForUser(turn.tenantId, turn.userId, "active") : [];
+    // R-36: only assignments whose scope covers this conversation grant tools here.
+    const employeeAssignments = user?.role === "employee"
+      ? this.store.listAssignmentsForUser(turn.tenantId, turn.userId, "active").filter((assignment) => assignmentAppliesToConversation(assignment, turn.conversationId))
+      : [];
     const enforceToolAllowlist = process.env.GRIHA_ENFORCE_TOOL_ALLOWLIST !== "0";
     let approvalId = pendingApprovalId;
     for (let i = 0; i < toolCalls.length; i++) {

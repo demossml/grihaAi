@@ -245,3 +245,51 @@ describe("employee tool allowlist enforcement (R-01)", () => {
     }
   });
 });
+
+describe("assignment scope enforcement (R-36 / AUD-BIZ-019)", () => {
+  it("allows the assignment's tools only inside the conversations listed in scope", async () => {
+    const ctx = setup();
+    try {
+      ctx.store.createAssignment({
+        tenantId: ctx.owner.tenantId,
+        createdBy: ctx.owner.id,
+        assigneeUserId: ctx.employee.id,
+        title: "Только в первом чате",
+        instructions: "Создавай задачи только в разрешённом чате.",
+        allowedTools: ["task_create"],
+        scope: { conversationIds: ["conv_allowed"] },
+      });
+      const providers = new ProviderService(ctx.store, ctx.config, toolCallFetch("task_create", { title: "Задача из чата" }).fetchImpl);
+      providers.create(ctx.employee, { kind: "deepseek", apiKey: "sk-test" });
+      const worker = new TurnWorker(ctx.store, providers);
+
+      // Disallowed conversation (not in scope).
+      const other = ctx.store.createConversation({ tenantId: ctx.owner.tenantId, userId: ctx.employee.id, channel: "pwa", title: "Other" });
+      const deniedTurn = ctx.store.createTurn({ conversationId: other.id, userId: ctx.employee.id, tenantId: ctx.owner.tenantId, channel: "pwa", idempotencyKey: "scope-other" }).turn;
+      ctx.store.appendMessage({ conversationId: other.id, turnId: deniedTurn.id, role: "user", content: "Создай задачу из чата" });
+      assert.equal(await worker.tick(), true);
+      assert.equal(ctx.store.listTasks(ctx.owner.tenantId, ctx.employee.id).length, 0, "scope excludes this conversation");
+      const deniedEvent = ctx.store.listEvents(deniedTurn.id, 0).find((event) => event.type === "tool.finished");
+      assert.equal(deniedEvent?.payload.error, "permission_denied");
+
+      // Allowed conversation: the created conversation id must equal the scope entry. Use the scope id itself by
+      // creating a conversation whose id we control via the scope check — pick the id from a fresh assignment.
+      const allowed = ctx.store.createConversation({ tenantId: ctx.owner.tenantId, userId: ctx.employee.id, channel: "pwa", title: "Allowed" });
+      ctx.store.createAssignment({
+        tenantId: ctx.owner.tenantId,
+        createdBy: ctx.owner.id,
+        assigneeUserId: ctx.employee.id,
+        title: "Разрешённый чат",
+        instructions: "Создавай задачи здесь.",
+        allowedTools: ["task_create"],
+        scope: { conversationId: allowed.id },
+      });
+      const allowedTurn = ctx.store.createTurn({ conversationId: allowed.id, userId: ctx.employee.id, tenantId: ctx.owner.tenantId, channel: "pwa", idempotencyKey: "scope-allowed" }).turn;
+      ctx.store.appendMessage({ conversationId: allowed.id, turnId: allowedTurn.id, role: "user", content: "Создай задачу из чата" });
+      assert.equal(await worker.tick(), true);
+      assert.equal(ctx.store.listTasks(ctx.owner.tenantId, ctx.employee.id).length, 1, "scope grants tools inside the allowed conversation");
+    } finally {
+      ctx.cleanup();
+    }
+  });
+});

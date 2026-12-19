@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { allowedToolsForUser, canGrantRole, hasCapability, isToolAllowedForUser, ROLE_CAPABILITIES } from "./index.js";
+import { allowedToolsForUser, assignmentAppliesToConversation, canGrantRole, hasCapability, isToolAllowedForUser, ROLE_CAPABILITIES } from "./index.js";
 
 describe("secretary-core", () => {
   it("maps role capabilities", () => {
@@ -70,5 +70,17 @@ describe("role grant and tool allowlist policy (R-01, R-04)", () => {
     assert.equal(isToolAllowedForUser({ role: "employee", toolName: "task_create", assignments: [] , enforce: false }), true);
     assert.equal(isToolAllowedForUser({ role: "owner", toolName: "task_create", assignments: [] }), true);
     assert.equal(isToolAllowedForUser({ role: "member", toolName: "task_create", assignments: [] }), true);
+  });
+});
+
+describe("assignment scope (R-36 / AUD-BIZ-019)", () => {
+  it("applies an assignment only to the conversations listed in scope", () => {
+    assert.equal(assignmentAppliesToConversation({}, "c1"), true, "no scope → applies everywhere");
+    assert.equal(assignmentAppliesToConversation({ scope: {} }, "c1"), true);
+    assert.equal(assignmentAppliesToConversation({ scope: { conversationIds: ["c1", "c2"] } }, "c1"), true);
+    assert.equal(assignmentAppliesToConversation({ scope: { conversationIds: ["c1", "c2"] } }, "c3"), false);
+    assert.equal(assignmentAppliesToConversation({ scope: { conversationId: "c1" } }, "c1"), true);
+    assert.equal(assignmentAppliesToConversation({ scope: { conversationId: "c1" } }, "c2"), false);
+    assert.equal(assignmentAppliesToConversation({ scope: { conversationIds: [] } }, "c9"), true, "empty list is treated as unscoped");
   });
 });
