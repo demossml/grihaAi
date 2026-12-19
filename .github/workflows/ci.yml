@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run typecheck
+
+      - run: npm run lint
+
+      - run: npm run build
+
+      - name: Package tests
+        run: |
+          npm test -w @griha/secretary-core
+          npm test -w @griha/secretary-data
+          npm test -w @griha/providers
+          npm test -w @griha/api
+          npm test -w @griha/agent
+
+      - name: Production dependency audit
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Secret scan
+        run: |
+          if git grep -nE 'sk-[A-Za-z0-9]{20,}|bot[0-9]{8,}:[A-Za-z0-9_-]{20,}|BEGIN (RSA|EC|OPENSSH) PRIVATE KEY' -- ':!docs' ':!**/*.test.ts' ':!**/tests/**' ':!package-lock.json'; then
+            echo "Potential secret detected in tracked files" >&2
+            exit 1
+          fi
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: verify
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run build
+
+      - run: npx playwright install --with-deps chromium
+
+      - run: npm run test:e2e

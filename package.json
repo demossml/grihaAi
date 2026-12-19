@@ -12,6 +12,7 @@
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "lint": "eslint apps packages",
+    "test:e2e": "playwright test",
     "render": "npm run build -w @griha/render-cli && node apps/render-cli/dist/bin.js",
     "obs": "npm run build -w @griha/obs-cli && node apps/obs-cli/dist/bin.js"
   },
@@ -31,6 +32,7 @@
     "@babel/core": "^8.0.5",
     "@babel/eslint-parser": "^8.0.5",
     "@babel/preset-typescript": "^8.0.1",
+    "@playwright/test": "^1.66.1",
     "@types/node": "^26.4.1",
     "eslint": "^10.10.0",
     "turbo": "^2.5.0",

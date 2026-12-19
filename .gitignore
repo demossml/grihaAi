@@ -5,6 +5,8 @@ dist/
 .env
 .tmp-db/
 .grish-ai/
+test-results/
+playwright-report/
 
 .turbo/
 

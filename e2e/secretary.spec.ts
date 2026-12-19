@@ -1,0 +1,98 @@
+import { expect, test, type Page } from "@playwright/test";
+
+interface UsageSnapshot {
+  ok: boolean;
+  calls: number;
+  totalTokens: number;
+  toolSchemaTokens: number;
+}
+
+async function loginDev(page: Page): Promise<void> {
+  await page.goto("/app/");
+  await page.locator('[data-action="dev-login"]').click();
+  await expect(page.locator(".thread-mode")).toBeVisible();
+}
+
+async function readUsage(page: Page): Promise<UsageSnapshot> {
+  return page.evaluate(async () => {
+    const response = await fetch("/api/app/usage", { credentials: "include" });
+    const data: unknown = await response.json();
+    if (!data || typeof data !== "object") throw new Error("invalid usage response");
+    if (!("ok" in data) || !("usage" in data) || !data.usage || typeof data.usage !== "object") {
+      throw new Error("usage shape missing");
+    }
+    const usage = data.usage;
+    if (!("today" in usage) || !usage.today || typeof usage.today !== "object") {
+      throw new Error("usage.today missing");
+    }
+    if (!("breakdown" in usage) || !usage.breakdown || typeof usage.breakdown !== "object") {
+      throw new Error("usage.breakdown missing");
+    }
+    const today = usage.today;
+    const breakdown = usage.breakdown;
+    const totalTokens = "totalTokens" in today && typeof today.totalTokens === "number" ? today.totalTokens : 0;
+    const calls = "calls" in today && typeof today.calls === "number" ? today.calls : 0;
+    const toolSchemaTokens =
+      "toolSchemaTokens" in breakdown && typeof breakdown.toolSchemaTokens === "number"
+        ? breakdown.toolSchemaTokens
+        : 0;
+    return { ok: data.ok === true, calls, totalTokens, toolSchemaTokens };
+  });
+}
+
+async function readDailyBudget(page: Page): Promise<number> {
+  return page.evaluate(async () => {
+    const response = await fetch("/api/app/usage", { credentials: "include" });
+    const data: unknown = await response.json();
+    if (data && typeof data === "object" && "dailyTokenBudget" in data && typeof data.dailyTokenBudget === "number") {
+      return data.dailyTokenBudget;
+    }
+    return -1;
+  });
+}
+
+test("economy chat: mode, streaming response, usage and daily budget", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await loginDev(page);
+  await expect(page.locator(".mode-chip")).toHaveText("Авто");
+  await page.locator(".mode-chip").click();
+  await expect(page.locator(".mode-chip")).toHaveText("Диалог");
+
+  await page.locator("#composer-input").fill("Привет, экономный Гриша");
+  await page.locator("#send-btn").click();
+  await expect(page.locator(".msg.assistant")).toContainText("Mock-ответ", { timeout: 15_000 });
+
+  const usage = await readUsage(page);
+  expect(usage.ok).toBe(true);
+  expect(usage.calls).toBeGreaterThanOrEqual(1);
+  expect(usage.totalTokens).toBeGreaterThan(0);
+  expect(usage.toolSchemaTokens).toBe(0);
+
+  await page.locator('[data-action="chat-back"]').click();
+  await expect(page.locator(".bottomnav")).toBeVisible();
+  await page.locator('[data-action="go-screen"][data-screen="settings"]').click();
+  await expect(page.getByText("Расход токенов", { exact: false })).toBeVisible();
+  await expect(page.locator(".kv-line").filter({ hasText: "Сегодня" })).toBeVisible();
+
+  await page.locator("#daily-budget").fill("12345");
+  await page.locator('[data-action="save-budget"]').click();
+  await expect.poll(async () => readDailyBudget(page)).toBe(12345);
+
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+  expect(pageErrors).toEqual([]);
+});
+
+test("voice button toggles recording state without page errors", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+
+  await page.locator('[data-action="toggle-voice"]').click();
+  await expect(page.locator(".recording-strip")).toBeVisible({ timeout: 5_000 });
+  await page.locator('[data-action="toggle-voice"]').click();
+  await expect(page.locator(".recording-strip")).toBeHidden({ timeout: 10_000 });
+  expect(pageErrors).toEqual([]);
+});
