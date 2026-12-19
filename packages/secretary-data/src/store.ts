@@ -865,6 +865,9 @@ export class SecretaryStore {
     this.ensureColumn("messages", "kind", "TEXT NOT NULL DEFAULT 'text'");
     this.ensureColumn("messages", "addressed_to_ai", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("messages", "reply_to_message_id", "TEXT");
+    this.ensureColumn("messages", "idempotency_key", "TEXT");
+    this.ensureColumn("notifications", "delivered_channels_json", "TEXT");
+    this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_idempotency ON messages(conversation_id, idempotency_key) WHERE idempotency_key IS NOT NULL");
     this.ensureColumn("reminders", "conversation_id", "TEXT");
     this.ensureColumn("reminders", "scope", "TEXT NOT NULL DEFAULT 'personal'");
     this.ensureColumn("reminders", "created_by", "TEXT");
@@ -1297,11 +1300,19 @@ export class SecretaryStore {
     addressedToAi?: boolean;
     replyToMessageId?: string;
     attachments?: Message["attachments"];
+    /** R-28: idempotent append (e.g. reminder messages) — a duplicate key returns the existing row. */
+    idempotencyKey?: string;
   }): Message {
+    if (input.idempotencyKey) {
+      const existing = this.db
+        .prepare(`SELECT * FROM messages WHERE conversation_id = ? AND idempotency_key = ?`)
+        .get(input.conversationId, input.idempotencyKey) as Record<string, unknown> | undefined;
+      if (existing) return rowToMessage(existing);
+    }
     const id = shortId("m");
     this.db
       .prepare(
-        `INSERT INTO messages (id, conversation_id, turn_id, role, kind, author_id, content, addressed_to_ai, reply_to_message_id, attachments_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO messages (id, conversation_id, turn_id, role, kind, author_id, content, addressed_to_ai, reply_to_message_id, attachments_json, idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1314,6 +1325,7 @@ export class SecretaryStore {
         input.addressedToAi ? 1 : 0,
         input.replyToMessageId ?? null,
         input.attachments ? JSON.stringify(input.attachments) : null,
+        input.idempotencyKey ?? null,
         this.nowIso,
       );
     this.touchConversation(input.conversationId);
@@ -1984,6 +1996,11 @@ export class SecretaryStore {
     return { notification: rowToNotification(row), created: true };
   }
 
+  getNotification(id: string): NotificationRecord | null {
+    const row = this.db.prepare(`SELECT * FROM notifications WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? rowToNotification(row) : null;
+  }
+
   listNotifications(tenantId: string, userId: string, limit = 50): NotificationRecord[] {
     const rows = this.db
       .prepare(`SELECT * FROM notifications WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ?`)
@@ -2019,6 +2036,17 @@ export class SecretaryStore {
       }));
     });
     return claim(nowIso, Math.max(1, Math.min(limit, 200)));
+  }
+
+  /** R-28: channels already delivered for a notification (per-channel retry of partial deliveries). */
+  getNotificationDeliveredChannels(id: string): string[] {
+    const row = this.db.prepare(`SELECT delivered_channels_json FROM notifications WHERE id = ?`).get(id) as { delivered_channels_json?: string | null } | undefined;
+    const parsed = parseJson<unknown>(row?.delivered_channels_json ?? null, []);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  }
+
+  setNotificationDeliveredChannels(id: string, channels: string[]): void {
+    this.db.prepare(`UPDATE notifications SET delivered_channels_json = ? WHERE id = ?`).run(JSON.stringify([...new Set(channels)]), id);
   }
 
   finishNotification(id: string, status: NotificationRecord["status"], error?: string, nextAttemptAt?: string): void {

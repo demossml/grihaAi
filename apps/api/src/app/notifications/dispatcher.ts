@@ -66,6 +66,8 @@ function createDefaultTelegramSender(fetchImpl: typeof fetch = fetch): TelegramN
             text: input.text,
             disable_web_page_preview: true,
           }),
+          // R-28: never let a hung Telegram request block the dispatcher.
+          signal: AbortSignal.timeout(Number(process.env.GRIHA_TELEGRAM_NOTIFY_TIMEOUT_MS ?? 10_000)),
         });
         const body = await response.text().catch(() => "");
         if (response.ok) {
@@ -114,7 +116,7 @@ function createDefaultWebPushSender(): WebPushNotificationSender | undefined {
             keys: { p256dh: subscription.p256dh, auth: subscription.auth },
           },
           JSON.stringify(payload),
-          { TTL: 3600, urgency: "normal" },
+          { TTL: 3600, urgency: "normal", timeout: Number(process.env.GRIHA_WEBPUSH_TIMEOUT_MS ?? 10_000) },
         );
         return { ok: true };
       } catch (error) {
@@ -164,18 +166,35 @@ export class NotificationDispatcher {
 
     for (const notification of due) {
       try {
-        const results = await this.deliver(notification);
-        const okCount = results.filter((result) => result.ok).length;
+        // R-28: per-channel state — channels already delivered on a previous attempt are skipped.
+        const alreadyDelivered = this.store.getNotificationDeliveredChannels(notification.id);
+        const alreadySet = new Set(alreadyDelivered);
+        const results = await this.deliver(notification, alreadySet);
+        const newlyOk = results.filter((result) => result.ok).map((result) => result.channel);
+        const okChannels = [...new Set([...alreadyDelivered, ...newlyOk])];
+        const okCount = okChannels.length;
         const errors = results
           .filter((result) => !result.ok)
           .map((result) => `${result.channel}:${result.error ?? "failed"}`)
           .join(",");
-        if (results.length > 0 && okCount === results.length) {
+        if (alreadyDelivered.length > 0 || newlyOk.length > 0) {
+          this.store.setNotificationDeliveredChannels(notification.id, okChannels);
+        }
+        if (notification.channels.length > 0 && okCount >= notification.channels.length) {
           this.store.finishNotification(notification.id, "delivered");
           summary.delivered += 1;
         } else if (okCount > 0) {
-          this.store.finishNotification(notification.id, "partial", errors);
-          summary.partial += 1;
+          const retryablePartial = results.some((result) => !result.ok && result.retryable);
+          if (retryablePartial && notification.attempts < this.maxAttempts) {
+            const nextAttemptAt = new Date(
+              this.now().getTime() + this.retryDelayMs * Math.max(1, notification.attempts),
+            ).toISOString();
+            this.store.finishNotification(notification.id, "pending", errors, nextAttemptAt);
+            summary.retried += 1;
+          } else {
+            this.store.finishNotification(notification.id, "partial", errors);
+            summary.partial += 1;
+          }
         } else {
           const retryable = results.some((result) => result.retryable);
           if (retryable && notification.attempts < this.maxAttempts) {
@@ -214,7 +233,7 @@ export class NotificationDispatcher {
     return summary;
   }
 
-  private async deliver(notification: NotificationRecord): Promise<ChannelResult[]> {
+  private async deliver(notification: NotificationRecord, skip: ReadonlySet<string> = new Set()): Promise<ChannelResult[]> {
     const results: ChannelResult[] = [];
     const user = this.store.getUser(notification.userId);
     if (!user) {
@@ -226,6 +245,7 @@ export class NotificationDispatcher {
       }));
     }
     for (const channel of notification.channels) {
+      if (skip.has(channel)) continue;
       if (channel === "telegram") {
         const chatTarget = typeof notification.payload.data?.chatId === "string" ? notification.payload.data.chatId.trim() : "";
         const telegramId = chatTarget || user.telegramId?.trim();

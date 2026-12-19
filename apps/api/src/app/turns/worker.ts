@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { actionHash, detectGrishaAddress, hasCapability, isToolAllowedForUser, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
+import { actionHash, addTimeInTimeZone, detectGrishaAddress, hasCapability, isToolAllowedForUser, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import {
   ProviderError,
@@ -142,7 +142,11 @@ function redactToolArgs(args: Record<string, unknown>): Record<string, unknown> 
   return out;
 }
 
-function nextRecurrence(schedule: ReminderRecord["schedule"], fromIso: string): string | undefined {
+/**
+ * Next recurrence in the user's timezone (R-28): DAILY/WEEKLY/MONTHLY, DST-safe,
+ * MONTHLY clamps the day (31 Jan + 1 month → 28/29 Feb).
+ */
+export function nextRecurrence(schedule: ReminderRecord["schedule"], fromIso: string, timeZone?: string): string | undefined {
   if (schedule.kind !== "rrule") return undefined;
   const parts = Object.fromEntries(schedule.rrule.split(";").map((part) => part.split("=", 2) as [string, string]));
   const freq = (parts.FREQ ?? "").toUpperCase();
@@ -150,11 +154,9 @@ function nextRecurrence(schedule: ReminderRecord["schedule"], fromIso: string): 
   if (freq !== "DAILY" && freq !== "WEEKLY" && freq !== "MONTHLY") return undefined;
   const base = new Date(fromIso);
   if (!Number.isFinite(base.getTime())) return undefined;
-  const next = new Date(base.getTime());
-  if (freq === "DAILY") next.setUTCDate(next.getUTCDate() + interval);
-  else if (freq === "WEEKLY") next.setUTCDate(next.getUTCDate() + 7 * interval);
-  else next.setUTCMonth(next.getUTCMonth() + interval);
-  return next.toISOString();
+  if (freq === "DAILY") return addTimeInTimeZone(fromIso, { days: interval }, timeZone);
+  if (freq === "WEEKLY") return addTimeInTimeZone(fromIso, { days: 7 * interval }, timeZone);
+  return addTimeInTimeZone(fromIso, { months: interval }, timeZone);
 }
 
 export class TurnWorker {
@@ -276,35 +278,47 @@ export class TurnWorker {
     const due = this.store.dueReminders(nowIso, 50);
     for (const reminder of due) {
       const runAt = reminder.nextRunAt ?? nowIso;
-      const idempotencyKey = `reminder:${reminder.id}:${runAt}`;
       let chatIdForNotification: string | undefined;
+      const recipients = new Set<string>([reminder.userId]);
       if (reminder.scope === "chat" && reminder.conversationId) {
         const conv = this.store.getConversation(reminder.conversationId);
         if (conv && conv.tenantId === reminder.tenantId) {
           chatIdForNotification = conv.chatId;
+          // R-28: idempotent reminder message (a repeated dispatch must not duplicate it).
           this.store.appendMessage({
             conversationId: conv.id,
             role: "assistant",
             kind: "reminder",
             authorId: "grisha",
             content: `⏰ Напоминание: ${reminder.text}`,
+            idempotencyKey: `reminder:${reminder.id}:${runAt}`,
           });
+          // R-28: fan-out to every member of the chat (GRIHA_REMINDER_FANOUT=0 disables).
+          if (process.env.GRIHA_REMINDER_FANOUT !== "0") {
+            for (const member of this.store.listConversationMembers(conv.id)) {
+              if (member.userId) recipients.add(member.userId);
+            }
+          }
         }
       }
-      this.store.createNotification({
-        tenantId: reminder.tenantId,
-        userId: reminder.userId,
-        kind: "reminder",
-        channels: reminder.channel === "both" ? ["telegram", "webpush"] : [reminder.channel],
-        payload: {
-          title: "Напоминание",
-          body: reminder.text,
-          ...(reminder.channel !== "webpush" ? { tag: `reminder:${reminder.id}` } : {}),
-          ...(reminder.conversationId ? { data: { conversationId: reminder.conversationId, ...(chatIdForNotification ? { chatId: chatIdForNotification } : {}) } } : {}),
-        },
-        idempotencyKey,
-      });
-      const next = nextRecurrence(reminder.schedule, runAt);
+      for (const userId of recipients) {
+        this.store.createNotification({
+          tenantId: reminder.tenantId,
+          userId,
+          kind: "reminder",
+          channels: reminder.channel === "both" ? ["telegram", "webpush"] : [reminder.channel],
+          payload: {
+            title: "Напоминание",
+            body: reminder.text,
+            ...(reminder.channel !== "webpush" ? { tag: `reminder:${reminder.id}` } : {}),
+            ...(reminder.conversationId ? { data: { conversationId: reminder.conversationId, ...(chatIdForNotification ? { chatId: chatIdForNotification } : {}) } } : {}),
+          },
+          // One key per recipient: the creator's key stays backward compatible.
+          idempotencyKey: userId === reminder.userId ? `reminder:${reminder.id}:${runAt}` : `reminder:${reminder.id}:${runAt}:${userId}`,
+        });
+      }
+      const ownerTz = this.store.getUser(reminder.userId)?.timezone;
+      const next = nextRecurrence(reminder.schedule, runAt, ownerTz);
       this.store.updateReminder(reminder.id, reminder.tenantId, reminder.userId, {
         lastRunAt: nowIso,
         ...(next ? { nextRunAt: next } : { status: "done", nextRunAt: undefined }),
@@ -562,6 +576,10 @@ export class TurnWorker {
       if (!text || !at || !Number.isFinite(Date.parse(at))) return { ok: false, error: "text_and_iso_at_required" };
       const conversation = this.store.getConversation(turn.conversationId);
       const isChatRequest = conversation?.kind === "group" && /в этом чате|в чате|сюда/i.test(text);
+      // R-28: a chat with proactiveReminders=false must not get chat reminders from the tool.
+      if (isChatRequest && conversation?.proactiveReminders === false) {
+        return { ok: false, error: "chat_reminders_disabled" };
+      }
       const reminder = this.store.createReminder({
         tenantId: turn.tenantId,
         userId: turn.userId,
@@ -669,7 +687,8 @@ export class TurnWorker {
     if (existing) {
       const stored = existing.result as Record<string, unknown> | null;
       const ok = Boolean(stored && typeof stored === "object" && stored.ok === true);
-      this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest, replayed: true });
+      const error = stored && typeof stored === "object" && typeof stored.error === "string" ? stored.error : undefined;
+      this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest, replayed: true, ...(error ? { error } : {}) });
       return { result: existing.result, ok, replayed: true };
     }
     this.store.appendEvent(turn.id, "tool.started", { id: tc.id, name: tc.name, argsDigest: digest });
@@ -681,7 +700,8 @@ export class TurnWorker {
     }
     this.store.recordToolEffect({ tenantId: turn.tenantId, turnId: turn.id, toolCallId: tc.id, toolName: tc.name, result });
     const ok = Boolean(result && typeof result === "object" && "ok" in result && (result as { ok?: unknown }).ok === true);
-    this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest });
+    const error = !ok && result && typeof result === "object" && typeof (result as { error?: unknown }).error === "string" ? (result as { error: string }).error : undefined;
+    this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest, ...(error ? { error } : {}) });
     return { result, ok, replayed: false };
   }
 
