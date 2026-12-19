@@ -33,7 +33,15 @@ function classifyStatus(status: number, body: string): ProviderError {
 function mapMessages(messages: ChatMessage[]): Array<Record<string, unknown>> {
   return messages.map((m) => ({
     role: m.role,
-    content: m.content,
+    content: m.images?.length
+      ? [
+          ...(m.content ? [{ type: "text", text: m.content }] : []),
+          ...m.images.map((image) => ({
+            type: "image_url",
+            image_url: { url: image.dataUrl, ...(image.detail ? { detail: image.detail } : {}) },
+          })),
+        ]
+      : m.content,
     ...(m.name ? { name: m.name } : {}),
     ...(m.tool_call_id ? { tool_call_id: m.tool_call_id } : {}),
     ...(m.tool_calls ? { tool_calls: m.tool_calls } : {}),

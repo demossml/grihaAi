@@ -1,6 +1,6 @@
 import type { DialogueMode, Message, Turn, User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
-import type { ChatMessage } from "@griha/providers";
+import type { ChatImage, ChatMessage } from "@griha/providers";
 
 export interface DialogueContextBudget {
   staticPrefix: number;
@@ -133,6 +133,7 @@ export function buildDialogueContext(input: {
   turn: Turn;
   user: User;
   userMessage: string;
+  images?: ChatImage[];
   requestedMode?: DialogueMode;
   budget?: Partial<DialogueContextBudget>;
 }): DialogueContext {
@@ -178,7 +179,11 @@ export function buildDialogueContext(input: {
   const messages: ChatMessage[] = [{ role: "system", content: system }];
   if (dynamic) messages.push({ role: "system", content: dynamic });
   for (const m of history.messages) messages.push({ role: m.role === "assistant" ? "assistant" : "user", content: clampText(m.content, 900) });
-  messages.push({ role: "user", content: userText });
+  messages.push({
+    role: "user",
+    content: userText,
+    ...(input.images?.length ? { images: input.images } : {}),
+  });
   const staticPrefixTokens = estimateTokens(system);
   const summaryTokens = summary ? estimateTokens(summary) : 0;
   const memoryTokens = memoryText ? estimateTokens(memoryText) : 0;

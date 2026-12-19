@@ -46,6 +46,7 @@ export const BUNDLED_MODEL_CATALOGS: Partial<Record<ProviderKind, ModelCatalog>>
     models: [
       { slug: "deepseek-chat", name: "DeepSeek Chat", shortName: "Chat", status: "current", isDefault: true, capabilities: { streaming: true, tools: true } },
       { slug: "deepseek-reasoner", name: "DeepSeek Reasoner", shortName: "Reasoner", status: "current", capabilities: { streaming: true, tools: true, reasoning: true } },
+      { slug: "deepseek-flash", name: "DeepSeek Flash (vision)", shortName: "Flash", status: "current", capabilities: { streaming: true, tools: true, vision: true } },
     ],
   },
   openai: {

@@ -1,8 +1,10 @@
+import fs from "node:fs";
 import { actionHash, hasCapability, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import {
   createProviderAdapter,
   ProviderError,
+  type ChatImage,
   type ChatMessage,
   type ToolDefinition,
 } from "@griha/providers";
@@ -254,24 +256,44 @@ export class TurnWorker {
     const all = this.store.listMessages(turn.conversationId, { limit: 60 });
     const turnUser = [...all].reverse().find((m) => m.role === "user" && m.turnId === turn.id);
     const lastUser = turnUser ?? [...all].reverse().find((m) => m.role === "user");
-    const attachmentParts = (lastUser?.attachments ?? []).map((attachment) => {
+    const attachmentParts: string[] = [];
+    const images: ChatImage[] = [];
+    for (const attachment of lastUser?.attachments ?? []) {
       const record = this.store.getAttachment(attachment.id);
       const name = attachment.name ?? record?.name ?? attachment.id;
-      if (record?.textContent) return `[Вложение ${name}]\n${record.textContent.slice(0, 2000)}`;
-      return `[Вложение: ${name}${attachment.mime ? ` (${attachment.mime})` : ""}]`;
-    });
+      if (record?.textContent) {
+        attachmentParts.push(`[Вложение ${name}]\n${record.textContent.slice(0, 2000)}`);
+        continue;
+      }
+      if (record && (record.kind === "image" || record.mime.startsWith("image/"))) {
+        try {
+          const bytes = fs.readFileSync(record.path);
+          if (bytes.length <= 12 * 1024 * 1024) {
+            images.push({ dataUrl: `data:${record.mime};base64,${bytes.toString("base64")}` });
+            attachmentParts.push(`[Изображение: ${name}]`);
+            continue;
+          }
+        } catch {
+          /* fall back to metadata */
+        }
+      }
+      attachmentParts.push(`[Вложение: ${name}${attachment.mime ? ` (${attachment.mime})` : ""}]`);
+    }
     const userMessage = [lastUser?.content ?? "", ...attachmentParts].filter(Boolean).join("\n\n");
     return buildDialogueContext({
       store: this.store,
       turn,
       user,
       userMessage,
+      ...(images.length ? { images } : {}),
       requestedMode: turn.mode ?? "auto",
     });
   }
 
-  private recordDialogueUsage(turn: Turn, runtime: { config: { id: string; models: { main: string; fast?: string } } }, context: DialogueContext, inputTokens: number, outputTokens: number, actualToolTokens: number): void {
-    const model = context.mode === "chat" ? runtime.config.models.fast ?? runtime.config.models.main : runtime.config.models.main;
+  private recordDialogueUsage(turn: Turn, runtime: { config: { id: string; models: { main: string; fast?: string; vision?: string } } }, context: DialogueContext, inputTokens: number, outputTokens: number, actualToolTokens: number, role: "fast" | "main" | "vision" = "main"): void {
+    const model = role === "vision"
+      ? runtime.config.models.vision ?? runtime.config.models.main
+      : role === "fast" ? runtime.config.models.fast ?? runtime.config.models.main : runtime.config.models.main;
     this.store.recordUsage({
       tenantId: turn.tenantId,
       userId: turn.userId,
@@ -660,7 +682,7 @@ export class TurnWorker {
     } else {
       messages = context.messages;
       this.store.appendEvent(turn.id, "turn.started", {
-        model: runtime.config.models.main,
+        model: context.messages.some((message) => Boolean(message.images?.length)) ? runtime.config.models.vision ?? (runtime.config.kind === "deepseek" ? "deepseek-flash" : runtime.config.models.main) : runtime.config.models.main,
         provider: runtime.config.kind,
         mode: context.mode,
         requestedMode: context.requestedMode,
@@ -686,7 +708,9 @@ export class TurnWorker {
         return;
       }
     }
-    const providerRole = context.mode === "chat" ? "fast" : "main";
+    const hasImages = context.messages.some((message) => Boolean(message.images?.length));
+    const providerRole: "fast" | "main" | "vision" = hasImages ? "vision" : context.mode === "chat" ? "fast" : "main";
+    const visionModelOverride = hasImages && runtime.config.kind === "deepseek" && !runtime.config.models.vision ? "deepseek-flash" : undefined;
     const MAX_ITER = context.mode === "chat" ? 1 : 4;
     let finalText = "";
     let usageInput = 0;
@@ -702,6 +726,7 @@ export class TurnWorker {
           config: runtime.config,
           apiKey: runtime.apiKey,
           role: providerRole,
+          ...(visionModelOverride ? { model: visionModelOverride } : {}),
           messages,
           ...(selectedTools.length ? { tools: selectedTools } : {}),
           ...(context.mode === "chat" ? { temperature: 0.5 } : { temperature: 0.2 }),
@@ -753,6 +778,7 @@ export class TurnWorker {
         usageInput > 0 ? usageInput : context.breakdown.totalEstimatedTokens,
         usageOutput > 0 ? usageOutput : estimateTokens(content),
         toolSchemaTokens,
+        providerRole,
       );
       maybeSummarizeDialogue(this.store, turn.conversationId);
       this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content });

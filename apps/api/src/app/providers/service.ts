@@ -42,7 +42,7 @@ export interface ProviderRuntimeConfig {
 
 function defaultModels(kind: ProviderKind): ProviderModels {
   if (kind === "mock") return { main: "mock", fast: "mock" };
-  if (kind === "deepseek") return { main: "deepseek-chat", fast: "deepseek-chat", reasoning: "deepseek-reasoner" };
+  if (kind === "deepseek") return { main: "deepseek-chat", fast: "deepseek-chat", reasoning: "deepseek-reasoner", vision: "deepseek-flash" };
   return { main: "gpt-4o-mini" };
 }
 

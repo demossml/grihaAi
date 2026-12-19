@@ -16,9 +16,15 @@ export class ProviderError extends Error {
   }
 }
 
+export interface ChatImage {
+  dataUrl: string;
+  detail?: "low" | "high" | "original" | "auto";
+}
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
+  images?: ChatImage[];
   name?: string;
   tool_call_id?: string;
   tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;

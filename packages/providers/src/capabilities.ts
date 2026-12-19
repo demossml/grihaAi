@@ -49,8 +49,8 @@ export const PROVIDER_DESCRIPTORS: Record<ProviderKind, ProviderDescriptor> = {
     title: "DeepSeek",
     requiresApiKey: true,
     defaultBaseUrl: "https://api.deepseek.com",
-    capabilities: CAPS({ implemented: true, streaming: true, tools: true, jsonMode: true, reasoning: true, usage: true }),
-    limitations: ["No audio/STT/TTS/embeddings/realtime API", "Use browser/local voice fallback"],
+    capabilities: CAPS({ implemented: true, streaming: true, tools: true, vision: true, jsonMode: true, reasoning: true, usage: true }),
+    limitations: ["Vision requires the deepseek-flash model", "No audio/STT/TTS/embeddings/realtime API", "Use browser/local voice fallback"],
   },
   openai: {
     kind: "openai",

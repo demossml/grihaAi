@@ -470,7 +470,7 @@ PWA push-to-talk → Web Speech API (или MediaRecorder + /voice/transcribe)
 | Наблюдаемость | `@griha/observability` + audit/usage таблицы | packages/apps |
 
 ### 9.2 Осознанные ограничения выбора
-- **DeepSeek-first:** DeepSeek API — LLM (chat/reasoning/tools); **нет STT/TTS/embeddings/realtime audio** (на момент ТЗ). Для голоса нужен браузерный Web Speech/MediaRecorder или локальный/внешний STT/TTS; для embeddings — локальный/OpenAI-compatible провайдер; для realtime — отдельный аудио-провайдер.
+- **DeepSeek-first:** DeepSeek API — LLM (chat/reasoning/tools/vision через `deepseek-flash` с image_url); **нет STT/TTS/embeddings/realtime audio**. Для голоса нужен браузерный Web Speech/MediaRecorder или локальный/внешний STT/TTS; для embeddings — локальный/OpenAI-compatible провайдер; для realtime — отдельный аудио-провайдер.
 - **SQLite-first:** один инстанс/небольшая нагрузка; для SaaS/горизонтального масштабирования нужен Postgres/Redis/S3.
 - **Vanilla PWA:** быстро и без тяжёлых зависимостей; при росте UI — миграция на React+Vite (см. 9.3).
 - **T3 Code:** берём паттерны/малые pure-модули (MIT), не переносим Effect/Orchestrator/ChatView целиком.
@@ -687,7 +687,7 @@ SSE headers: `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: n
 ### 16.1 Риски
 - **Сеть/VPN:** Telegram/DeepSeek/STT/TTS могут быть недоступны; нужны ретраи, таймауты, health, failover прокси.
 - **Секреты/деплой:** без инженера нельзя проверить BotFather/HTTPS/Telegram/провайдеров; dev-режим на публичном сервере даст owner takeover (уже закрыт guard/запрет prod).
-- **STT/TTS/embeddings:** DeepSeek их не даёт; зависимость от браузера/внешних моделей; без них голос/семантика ограничены.
+- **STT/TTS/embeddings:** DeepSeek их не даёт (аудио/эмбеддинги); vision поддержан через `deepseek-flash` + image_url. Для голоса/семантики нужны локальные или внешние модели.
 - **Токены/стоимость:** длинные таблицы/tool outputs/история могут раздуть prompt; обязательны бюджеты, JIT tools, summary, usage-лимиты.
 - **Widget membership:** strict требует сетевого доступа API к Telegram; иначе fail-closed (виджеты не откроются) — осознанный tradeoff.
 - **SQLite scaling:** блокировки/один файл при росте; до SaaS нужен Postgres/очередь.
