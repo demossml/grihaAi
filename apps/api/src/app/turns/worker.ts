@@ -8,6 +8,7 @@ import {
 } from "@griha/providers";
 import type { ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
+import type { EmbeddingProvider } from "@griha/embeddings";
 import { buildDialogueContext, estimateTokens, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
 
 const TOOLS: ToolDefinition[] = [
@@ -129,6 +130,7 @@ export class TurnWorker {
     private readonly providers: ProviderService,
     private readonly now: () => Date = () => new Date(),
     private readonly notifications?: NotificationDispatcher,
+    private readonly embeddings?: EmbeddingProvider,
   ) {}
 
   start(intervalMs = 500): void {
@@ -241,6 +243,29 @@ export class TurnWorker {
       memoryTokens: context.breakdown.memoryTokens,
       toolSchemaTokens: actualToolTokens,
     });
+  }
+
+  private async indexMissingMemories(turn: Turn): Promise<void> {
+    if (!this.embeddings) return;
+    try {
+      const missing = this.store.listMemoryWithoutEmbedding(turn.tenantId, turn.userId, this.embeddings.model, 20);
+      for (const item of missing) {
+        try {
+          const vector = await this.embeddings.embed(item.text);
+          this.store.saveMemoryEmbedding({
+            memoryId: item.id,
+            tenantId: item.tenantId,
+            userId: item.userId,
+            model: this.embeddings.model,
+            vector,
+          });
+        } catch {
+          // Memory remains searchable lexically; reindex can retry later.
+        }
+      }
+    } catch {
+      // Best-effort background indexing must not fail a completed turn.
+    }
   }
 
   private async executeJob(job: BackgroundJob): Promise<void> {

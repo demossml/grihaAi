@@ -4,6 +4,7 @@ import { openSecretaryStore, type SecretaryStore } from "@griha/secretary-data";
 import { createWidgetRepository, type WidgetRepository } from "@griha/widgets";
 import { createSttProviderFromEnv, type SttProvider } from "@griha/stt";
 import { createTtsProviderFromEnv, type TtsProvider } from "@griha/tts";
+import { createEmbeddingProviderFromEnv, type EmbeddingProvider } from "@griha/embeddings";
 import { resolveSecretaryConfig, type SecretaryAppConfig, type SecretaryConfigOverrides } from "./config.js";
 import { AppError, appErrorResponse } from "./errors.js";
 import { requireAppSession, appUser } from "./auth/middleware.js";
@@ -30,6 +31,7 @@ export interface SecretaryRuntimeOptions {
   transcribe?: (audio: Buffer, mime: string, opts: { language?: string }) => Promise<string>;
   stt?: SttProvider;
   tts?: TtsProvider;
+  embeddings?: EmbeddingProvider;
   widgetRepo?: WidgetRepository;
   notifications?: NotificationDispatcherOptions;
   now?: () => Date;
@@ -41,6 +43,7 @@ export interface SecretaryRuntime {
   store: SecretaryStore;
   config: SecretaryAppConfig;
   providers: ProviderService;
+  embeddings: EmbeddingProvider;
 }
 
 export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): SecretaryRuntime {
@@ -50,8 +53,9 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   const providers = new ProviderService(store, config, options.fetchImpl);
   const stt = options.stt ?? createSttProviderFromEnv(process.env, options.fetchImpl);
   const tts = options.tts ?? createTtsProviderFromEnv(process.env, options.fetchImpl);
+  const embeddings = options.embeddings ?? createEmbeddingProviderFromEnv(process.env, options.fetchImpl);
   const notifications = new NotificationDispatcher(store, options.notifications ?? {}, now);
-  const worker = new TurnWorker(store, providers, now, notifications);
+  const worker = new TurnWorker(store, providers, now, notifications, embeddings);
   const widgetRepo = options.widgetRepo ?? createWidgetRepository(undefined, now);
   const routes = new Hono();
   routes.use("*", createRateLimiter());
@@ -71,6 +75,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         tokenUsage: true,
         serverStt: Boolean(options.transcribe || stt),
         serverTts: Boolean(tts),
+        embeddings: Boolean(embeddings),
       },
       devLogin: config.devMode,
       ownerConfigured: Boolean(config.ownerTelegramId),
@@ -151,7 +156,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     ...(stt ? { stt } : {}),
     ...(tts ? { tts } : {}),
   }));
-  routes.route("/memory", createMemoryRoutes(store));
+  routes.route("/memory", createMemoryRoutes(store, { embeddings }));
   routes.route("/", createTaskRoutes(store));
   routes.route("/widgets", createAppWidgetRoutes(store, widgetRepo));
   routes.route("/push", createPushRoutes(store));
@@ -216,7 +221,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
 
   if (config.autoStartWorker) worker.start();
 
-  return { routes, worker, store, config, providers };
+  return { routes, worker, store, config, providers, embeddings };
 }
 
 export type { User };

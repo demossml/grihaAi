@@ -65,7 +65,7 @@ npm run dev -w @griha/api
 ## Голос
 - В браузере, где доступен `SpeechRecognition`/`webkitSpeechRecognition` (Chrome), голосовой ввод идёт через браузерный STT; ответ можно озвучить через `speechSynthesis`.
 - Fallback: запись `MediaRecorder` → `POST /api/app/voice/transcribe` (серверный STT: `@griha/stt` OpenAI-compatible/local/mock; при отсутствии — браузерный Web Speech API). Серверный TTS — через `@griha/tts` (`/api/app/voice/tts`); PWA использует его при `features.serverTts`, иначе `speechSynthesis`. При сбое TTS — fallback на браузер.
-- DeepSeek не предоставляет STT/TTS/embeddings; для серверного голоса нужен локальный или внешний STT/TTS-провайдер. Память пока работает на SQLite LIKE-поиске (FTS/вектор — следующий шаг P1.3).
+- DeepSeek не предоставляет STT/TTS/embeddings; для серверного голоса нужен локальный или внешний STT/TTS-провайдер. Память работает в гибридном режиме: SQLite LIKE + embeddings/RAG (`sqlite-vec`, offline hashing или OpenAI-compatible `/embeddings`, top-K, изоляция tenant/user, очистка индекса при удалении/изменении текста).
 
 ## Ограничения v0.1 (честно)
 - Telegram-секреты (`botToken`, BotFather, owner IDs) и деплой — за инженером.

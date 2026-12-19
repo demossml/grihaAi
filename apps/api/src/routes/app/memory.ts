@@ -1,7 +1,8 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import type { MemoryKind } from "@griha/secretary-core";
+import type { MemoryItem, MemoryKind } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
+import type { EmbeddingProvider } from "@griha/embeddings";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 
@@ -17,17 +18,76 @@ const PatchSchema = z.object({
   status: z.enum(["active", "candidate", "archived", "superseded"]).optional(),
   importance: z.number().min(0).max(1).optional(),
 });
+const SECRET_RE = /sk-[a-z0-9_-]{8,}|password|пароль/i;
 
-export function createMemoryRoutes(store: SecretaryStore): Hono {
+export interface MemoryRoutesOptions {
+  embeddings?: EmbeddingProvider;
+}
+
+export function createMemoryRoutes(store: SecretaryStore, options: MemoryRoutesOptions = {}): Hono {
   const app = new Hono();
 
-  app.get("/", (c) => {
+  async function indexMemory(item: MemoryItem): Promise<boolean> {
+    if (!options.embeddings) return false;
+    try {
+      const vector = await options.embeddings.embed(item.text);
+      store.saveMemoryEmbedding({
+        memoryId: item.id,
+        tenantId: item.tenantId,
+        userId: item.userId,
+        model: options.embeddings.model,
+        vector,
+      });
+      return true;
+    } catch (error) {
+      store.appendAudit({
+        tenantId: item.tenantId,
+        userId: item.userId,
+        action: "memory.embedding_failed",
+        targetType: "memory",
+        targetId: item.id,
+        meta: { error: error instanceof Error ? error.name : "embedding_error" },
+      });
+      return false;
+    }
+  }
+
+  app.get("/", async (c) => {
     try {
       const user = appUser(c);
-      const query = c.req.query("query");
-      const kind = c.req.query("kind") as MemoryKind | undefined;
-      const items = store.listMemory(user.tenantId, user.id, query, kind && KINDS.includes(kind as (typeof KINDS)[number]) ? kind : undefined);
-      return c.json({ ok: true, items });
+      const query = (c.req.query("query") ?? "").trim();
+      const rawKind = c.req.query("kind");
+      const kind = rawKind && KINDS.includes(rawKind as (typeof KINDS)[number]) ? (rawKind as MemoryKind) : undefined;
+      const lexical = store.listMemory(user.tenantId, user.id, query, kind);
+      if (!query || !options.embeddings) {
+        return c.json({ ok: true, items: lexical, retrieval: "lexical" });
+      }
+      try {
+        const queryVector = await options.embeddings.embed(query);
+        const vectorHits = store.searchMemoryByVector({
+          tenantId: user.tenantId,
+          userId: user.id,
+          queryVector,
+          model: options.embeddings.model,
+          limit: 20,
+          minScore: 0.15,
+          ...(kind ? { kind } : {}),
+        });
+        if (vectorHits.length === 0) return c.json({ ok: true, items: lexical, retrieval: "lexical" });
+        const merged = new Map<string, { item: MemoryItem; score: number }>();
+        for (const hit of vectorHits) merged.set(hit.item.id, { item: hit.item, score: hit.score });
+        for (const item of lexical) {
+          const existing = merged.get(item.id);
+          if (!existing || 0.5 > existing.score) merged.set(item.id, { item, score: existing?.score ?? 0.5 });
+        }
+        const items = [...merged.values()]
+          .sort((a, b) => b.score - a.score || b.item.importance - a.item.importance)
+          .slice(0, 20)
+          .map((entry) => entry.item);
+        return c.json({ ok: true, items, retrieval: "hybrid" });
+      } catch {
+        return c.json({ ok: true, items: lexical, retrieval: "lexical" });
+      }
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -38,7 +98,7 @@ export function createMemoryRoutes(store: SecretaryStore): Hono {
       const user = appUser(c);
       const parsed = CreateSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
-      if (/sk-[a-z0-9_-]{8,}|password|пароль/i.test(parsed.data.text)) throw new AppError(400, "secret_not_allowed");
+      if (SECRET_RE.test(parsed.data.text)) throw new AppError(400, "secret_not_allowed");
       const item = store.addMemory({
         tenantId: user.tenantId,
         userId: user.id,
@@ -48,7 +108,8 @@ export function createMemoryRoutes(store: SecretaryStore): Hono {
         sourceChannel: "pwa",
       });
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "memory.add", targetType: "memory", targetId: item.id });
-      return c.json({ ok: true, item });
+      const indexed = await indexMemory(item);
+      return c.json({ ok: true, item, indexed });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -59,8 +120,12 @@ export function createMemoryRoutes(store: SecretaryStore): Hono {
       const user = appUser(c);
       const parsed = PatchSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
+      if (parsed.data.text && SECRET_RE.test(parsed.data.text)) throw new AppError(400, "secret_not_allowed");
       const item = store.updateMemory(c.req.param("id"), user.tenantId, user.id, parsed.data);
       if (!item) throw new AppError(404, "memory_not_found");
+      if ((parsed.data.text || parsed.data.status === "superseded") && item.status !== "superseded") {
+        await indexMemory(item);
+      }
       return c.json({ ok: true, item });
     } catch (error) {
       return appErrorResponse(error);
@@ -72,7 +137,30 @@ export function createMemoryRoutes(store: SecretaryStore): Hono {
       const user = appUser(c);
       const ok = store.deleteMemory(c.req.param("id"), user.tenantId, user.id);
       if (!ok) throw new AppError(404, "memory_not_found");
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "memory.delete", targetType: "memory", targetId: c.req.param("id") });
       return c.json({ ok: true });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/reindex", async (c) => {
+    try {
+      const user = appUser(c);
+      if (!options.embeddings) throw new AppError(503, "embeddings_not_configured");
+      const items = store.listMemory(user.tenantId, user.id);
+      let indexed = 0;
+      for (const item of items) {
+        if (await indexMemory(item)) indexed += 1;
+      }
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "memory.reindex",
+        targetType: "memory",
+        meta: { total: items.length, indexed },
+      });
+      return c.json({ ok: true, total: items.length, indexed });
     } catch (error) {
       return appErrorResponse(error);
     }
