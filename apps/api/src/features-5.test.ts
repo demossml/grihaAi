@@ -105,6 +105,22 @@ describe("five assistant features", () => {
     assert.equal(afterBody.conversations.some((c) => c.id === conv.id), false);
   });
 
+  it("toggles http-client skill and exposes it by default", async () => {
+    const list = await authed("/api/app/skills");
+    assert.equal(list.status, 200);
+    const listBody = (await list.json()) as { skills: Array<{ name: string; enabled?: boolean }> };
+    assert.equal(listBody.skills.find((s) => s.name === "http-client")?.enabled, true);
+    const off = await authed("/api/app/skills/http-client", { method: "PATCH", body: JSON.stringify({ enabled: false }) });
+    assert.equal(off.status, 200);
+    const offBody = (await off.json()) as { skill: { enabled: boolean } };
+    assert.equal(offBody.skill.enabled, false);
+    const listOff = await authed("/api/app/skills");
+    const listOffBody = (await listOff.json()) as { skills: Array<{ name: string; enabled?: boolean }> };
+    assert.equal(listOffBody.skills.find((s) => s.name === "http-client")?.enabled, false);
+    const on = await authed("/api/app/skills/http-client", { method: "PATCH", body: JSON.stringify({ enabled: true }) });
+    assert.equal(on.status, 200);
+  });
+
   it("regenerates the last assistant message", async () => {
     const created = await authed("/api/app/chat", { method: "POST", body: JSON.stringify({ title: "Regenerate" }) });
     const conv = ((await created.json()) as { conversation: { id: string } }).conversation;

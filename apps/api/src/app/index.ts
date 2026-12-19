@@ -216,7 +216,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/assignments", createAssignmentRoutes(store));
   routes.route("/grants", createGrantRoutes(store));
   routes.route("/attachments", createAttachmentRoutes(store, config, repositories));
-  routes.route("/skills", createSkillRoutes());
+  routes.route("/skills", createSkillRoutes(store));
   routes.route("/environments", createEnvironmentRoutes(peerStore, store));
   routes.get("/mcp", (c) => {
     try {

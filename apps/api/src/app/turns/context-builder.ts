@@ -75,7 +75,7 @@ export function resolveDialogueBudget(overrides: Partial<DialogueContextBudget> 
 }
 
 const ACTION_PATTERN =
-  /напомн|напомин|созда|добав|запиш|запиши|сохран|постав|удал|перенес|измен|покаж|список|найд|вспомн|что\s+у\s+меня|табел|отч[её]т|календар|встреч|событ|почт|письм|gmail|email|задач|напиши\s+заметк/i;
+  /напомн|напомин|созда|добав|запиш|запиши|сохран|постав|удал|перенес|измен|покаж|список|найд|вспомн|что\s+у\s+меня|табел|отч[её]т|календар|встреч|событ|почт|письм|gmail|email|задач|напиши\s+заметк|http|https?:\/\/|api|сайт|веб|curl|app\.67coffee/i;
 
 export function resolveDialogueMode(requested: DialogueMode | undefined, userText: string): "chat" | "agent" {
   const mode = requested ?? "auto";
@@ -98,6 +98,7 @@ export function selectToolNames(mode: "chat" | "agent", userText: string, maxToo
   if (/найд|вспомн|из\s+памяти|что\s+ты\s+помн/i.test(userText)) add("memory_search");
   if (/календар|встреч|событ/i.test(userText)) add("calendar_list");
   if (/почт|письм|gmail|email/i.test(userText)) add("email_summary");
+  if (/https?:\/\/|app\.67coffee|http[- ]?запрос|api|сайт|веб|curl/i.test(userText)) add("http_request");
   if (!selected.length) {
     add("task_create");
     add("task_list");

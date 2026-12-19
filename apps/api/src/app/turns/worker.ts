@@ -11,6 +11,7 @@ import type { ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
 import type { EmbeddingProvider } from "@griha/embeddings";
 import type { ConnectorService } from "../connectors/service.js";
+import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput } from "@griha/http-client";
 import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
 import { estimateInputTokens, runProviderCall, ProviderLimitError } from "./provider-call.js";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection } from "../security/prompt-guard.js";
@@ -105,6 +106,39 @@ const TOOLS: ToolDefinition[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "http_request",
+      description: "Выполнить внешний HTTP-запрос (GET/POST/PUT/PATCH/DELETE/HEAD) к API/сайту с SSRF-политикой, таймаутом, лимитом ответа и secretRef для токена. Используй для health-check, API и внешних IP; не для внутренних адресов без allowlist.",
+      parameters: {
+        type: "object",
+        properties: {
+          url: { type: "string" },
+          method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"] },
+          headers: { type: "object", additionalProperties: { type: "string" } },
+          query: { type: "object", additionalProperties: { type: ["string", "number", "boolean"] } },
+          json: {},
+          body: { type: "string" },
+          bodyEncoding: { type: "string", enum: ["text", "base64"] },
+          auth: {
+            type: "object",
+            properties: {
+              type: { type: "string", enum: ["bearer", "header"] },
+              secretRef: { type: "string", description: "env:NAME или file:/absolute/path" },
+              header: { type: "string" },
+            },
+            required: ["type", "secretRef"],
+          },
+          timeoutMs: { type: "number" },
+          maxBytes: { type: "number" },
+          followRedirects: { type: "boolean" },
+          responseFormat: { type: "string", enum: ["auto", "text", "json", "base64"] },
+        },
+        required: ["url"],
+      },
+    },
+  },
 ];
 
 
@@ -116,7 +150,17 @@ const TOOL_META: Record<string, { risk: "low" | "medium" | "high"; write: boolea
   memory_search: { risk: "low", write: false },
   calendar_list: { risk: "low", write: false },
   email_summary: { risk: "low", write: false },
+  http_request: { risk: "low", write: false },
 };
+
+function toolMetaFor(name: string, args: Record<string, unknown>): { risk: "low" | "medium" | "high"; write: boolean } | undefined {
+  if (name === "http_request") {
+    const method = typeof args.method === "string" ? args.method.toUpperCase() : "GET";
+    const write = method !== "GET" && method !== "HEAD";
+    return { risk: write ? "high" : "low", write };
+  }
+  return TOOL_META[name];
+}
 
 function parseToolArgs(raw: string): Record<string, unknown> {
   try {
@@ -163,6 +207,7 @@ export class TurnWorker {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
   private readonly workerId = `worker_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
+  private readonly httpClient = createHttpToolClientFromEnv();
   private lastCleanupAt = 0;
 
   constructor(
@@ -386,7 +431,7 @@ export class TurnWorker {
     }
     const lastContent = detectGrishaAddress(lastUser?.content ?? "").cleaned;
     const userMessage = [lastContent, ...attachmentParts].filter(Boolean).join("\n\n");
-    return buildDialogueContext({
+    const context = buildDialogueContext({
       store: this.store,
       turn,
       user,
@@ -394,6 +439,10 @@ export class TurnWorker {
       ...(images.length ? { images } : {}),
       requestedMode: turn.mode ?? "auto",
     });
+    if (!this.store.getHttpSkillEnabled(turn.userId)) {
+      context.selectedToolNames = context.selectedToolNames.filter((name) => name !== "http_request");
+    }
+    return context;
   }
 
   private async indexMissingMemories(turn: Turn): Promise<void> {
@@ -669,6 +718,33 @@ export class TurnWorker {
         return { ok: false, error: error instanceof Error ? error.message : "connector_error" };
       }
     }
+    if (name === "http_request") {
+      if (!this.store.getHttpSkillEnabled(turn.userId)) return { ok: false, error: "skill_disabled" };
+      if (typeof args.url !== "string" || !args.url.trim()) return { ok: false, error: "url_required" };
+      try {
+        const result = await this.httpClient.request(args as unknown as HttpRequestInput);
+        const body = result.body.length > 12_000 ? `${result.body.slice(0, 12_000)}…` : result.body;
+        if (scanForInjection(body, "tool-result").issues.length > 0) {
+          return { ok: false, error: "content_blocked_by_security" };
+        }
+        return {
+          ok: true,
+          status: result.status,
+          statusText: result.statusText,
+          url: result.url,
+          durationMs: result.durationMs,
+          bytes: result.bytes,
+          redirects: result.redirects,
+          body,
+          ...(result.bodyEncoding ? { bodyEncoding: result.bodyEncoding } : {}),
+        };
+      } catch (error) {
+        if (error instanceof HttpToolError) {
+          return { ok: false, error: error.code, message: error.message };
+        }
+        return { ok: false, error: error instanceof Error ? error.message : "http_request_failed" };
+      }
+    }
     return { ok: false, error: "unknown_tool" };
   }
 
@@ -723,7 +799,7 @@ export class TurnWorker {
       const tc = toolCalls[i]!;
       const args = parseToolArgs(tc.arguments);
       const digest = actionHash({ tool: tc.name, args, turnId: turn.id, toolCallId: tc.id });
-      const meta = TOOL_META[tc.name];
+      const meta = toolMetaFor(tc.name, args);
       let result: unknown;
       if (meta && !isToolAllowedForUser({ role: user?.role ?? "member", toolName: tc.name, assignments: employeeAssignments, enforce: enforceToolAllowlist })) {
         this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "permission_denied" });

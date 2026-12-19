@@ -99,6 +99,8 @@ describe("economy dialogue mode", () => {
     const agentChat = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Что у меня в списке задач?", requestedMode: "agent" });
     assert.ok(agentChat.selectedToolNames.includes("task_list"));
     assert.equal(agentChat.maxOutputTokens, 600);
+    const httpChat = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Сделай HTTP запрос к https://app.67coffee.ru/api/health", requestedMode: "agent" });
+    assert.ok(httpChat.selectedToolNames.includes("http_request"));
   });
 
   it("stores turn mode, records usage breakdown and enforces daily budget", async () => {

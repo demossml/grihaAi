@@ -74,7 +74,7 @@ interface ChatMessage {
   replyToMessageId?: string;
   attachments?: AttachmentMeta[];
 }
-interface SkillSummary { name: string; description: string; version?: string; tags?: string[]; commands?: string[]; autoCreated?: boolean; }
+interface SkillSummary { name: string; description: string; version?: string; tags?: string[]; commands?: string[]; autoCreated?: boolean; enabled?: boolean; }
 interface ProviderPublic { id: string; kind: string; label?: string; baseUrl?: string; models: { main: string; fast?: string; reasoning?: string; vision?: string }; enabled: boolean; hasApiKey: boolean; keyHint?: string; legacyModels?: string[]; }
 interface TaskItem { id: string; title: string; details?: string; status: string; dueAt?: string; priority?: string; timezone: string; }
 interface ReminderItem { id: string; text: string; nextRunAt?: string; status: string; timezone: string; channel: string; schedule: { kind: string; at?: string; dtstart?: string; rrule?: string }; }
@@ -2314,14 +2314,14 @@ async function loadSkills(): Promise<void> {
 
 function skillsHtml(): string {
   const cards = state.skills.map((skill) => `<div class="card flat" style="margin-bottom:8px">
-    <div class="row between"><b>${esc(skill.name)}</b>${skill.version ? `<span class="chip">v${esc(skill.version)}</span>` : ""}</div>
+    <div class="row between"><b>${esc(skill.name)}</b><span class="row" style="gap:6px;align-items:center">${skill.name === "http-client" ? `<span class="chip ${skill.enabled === false ? "warn" : "ok"}">${skill.enabled === false ? "выключен" : "включён"}</span><button class="btn small ${skill.enabled === false ? "" : "sec"}" type="button" data-action="toggle-skill" data-name="http-client">${skill.enabled === false ? "Включить" : "Выключить"}</button>` : ""}${skill.version ? `<span class="chip">v${esc(skill.version)}</span>` : ""}</span></div>
     <div class="tiny">${esc(skill.description)}</div>
     ${skill.commands?.length ? `<div class="tiny" style="margin-top:6px">Команды: ${esc(skill.commands.join(", "))}</div>` : ""}
     ${skill.tags?.length ? `<div class="chips" style="margin-top:6px">${skill.tags.map((tag) => `<span class="chip">${esc(tag)}</span>`).join("")}</div>` : ""}
   </div>`).join("");
   return `<div class="card">
     <div class="card-title">Доступные скиллы</div>
-    <div class="tiny">Скиллы подключаются в агенте/workspace; здесь показан каталог и команды.</div>
+    <div class="tiny">http-client включён по умолчанию; его можно выключить для своего профиля.</div>
     <div style="margin-top:10px">${cards || `<div class="tiny">Скиллы не найдены</div>`}</div>
   </div>`;
 }
@@ -2745,6 +2745,20 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         await loadEnvironments();
         render();
         toast("Окружение отключено");
+        return;
+      }
+      case "toggle-skill": {
+        const name = el.dataset.name ?? "";
+        const current = state.skills.find((skill) => skill.name === name);
+        if (!current) return;
+        const res = await apiFetch<{ skill: { name: string; enabled: boolean } }>(`/skills/${encodeURIComponent(name)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ enabled: !(current.enabled !== false) }),
+        });
+        const item = state.skills.find((skill) => skill.name === res.skill.name);
+        if (item) item.enabled = res.skill.enabled;
+        render();
+        toast(res.skill.enabled ? "Скилл включён" : "Скилл выключен");
         return;
       }
       case "go-screen": {

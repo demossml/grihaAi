@@ -888,6 +888,7 @@ export class SecretaryStore {
     this.ensureColumn("provider_usage", "memory_tokens", "INTEGER");
     this.ensureColumn("provider_usage", "tool_schema_tokens", "INTEGER");
     this.ensureColumn("user_settings", "daily_token_budget", "INTEGER");
+    this.ensureColumn("user_settings", "http_skill_enabled", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("conversations", "visibility", "TEXT NOT NULL DEFAULT 'private'");
     this.ensureColumn("conversations", "kind", "TEXT NOT NULL DEFAULT 'personal'");
     this.ensureColumn("conversations", "ai_mode", "TEXT NOT NULL DEFAULT 'always'");
@@ -3008,6 +3009,20 @@ export class SecretaryStore {
     this.db
       .prepare(`INSERT INTO user_settings (user_id, permission_mode, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET permission_mode = excluded.permission_mode, updated_at = excluded.updated_at`)
       .run(userId, mode, this.nowIso);
+  }
+
+  getHttpSkillEnabled(userId: string): boolean {
+    const row = this.db.prepare(`SELECT http_skill_enabled FROM user_settings WHERE user_id = ?`).get(userId) as { http_skill_enabled?: number | null } | undefined;
+    return row?.http_skill_enabled === undefined || row.http_skill_enabled === null ? true : Number(row.http_skill_enabled) !== 0;
+  }
+
+  setHttpSkillEnabled(userId: string, enabled: boolean): void {
+    this.db
+      .prepare(
+        `INSERT INTO user_settings (user_id, http_skill_enabled, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET http_skill_enabled = excluded.http_skill_enabled, updated_at = excluded.updated_at`,
+      )
+      .run(userId, enabled ? 1 : 0, this.nowIso);
   }
 
   createApproval(input: {
