@@ -198,3 +198,39 @@ typecheck **37/37**, lint **PASS**, build **22/22**; secretary-core 6/6, secreta
 - Подтвердить ADR-001 (единый ledger; cross-DB исключения Mini App до Wave 3).
 - Прогнать e2e в CI (включая `e2e/mobile.spec.ts`), заполнить `docs/MOBILE-CHECKLIST.md` на iPhone/Telegram WebView.
 - Далее Wave 3: R-42…R-46 (репозитории, Postgres/pgvector, Redis/S3, мультитенант/RLS, нагрузка/DR) — фактически требует решений/инфраструктуры владельца; из кодового в sandbox достижимо: R-42 (интерфейс репозиториев) и часть R-45 (квоты) — помечать `BLOCKED`/`partial` честно.
+
+---
+
+# ДОПОЛНЕНИЕ 3 — Wave 3 (R-42…R-46) и Wave 4 (R-47…R-50)
+
+**Дата:** 2026-12-19 · **HEAD кода:** `9b2d6bf` (+ docs-коммит отчёта) · **Push:** `BLOCKED`.
+
+## W3. Сводка по задачам Wave 3
+
+| ID | Статус | Commit | Что сделано | Доказательство | Остаток / блокер |
+|---|---|---|---|---|---|
+| **R-42** абстракция репозиториев | **partial** | `6851c53` | `packages/secretary-data/src/repositories.ts`: интерфейсы `ConversationRepository`, `MessageRepository`, `TurnRepository`, `UsageRepository`, `ApprovalRepository`, `NotificationRepository`, `AttachmentRepository`, `Repositories`; SQLite-адаптер `createSqliteRepositories(store)`; `RepositoryOverrides` (per-repo partial) + `withRepositoryOverrides`; в `createSecretaryRuntime` — `options.repositories`, `runtime.repositories`, маршрут `GET /usage` читает `repositories.usage.summary` (API зависит от интерфейса, не от store). | Контрактный тест `packages/secretary-data/src/repositories.test.ts` (все 7 репозиториев: idempotent append, claim/events, approvals consume/expire, notifications, attachments, overrides); `apps/api/src/repositories.test.ts` (инъецированный `usage.summary` виден в `/usage`; дефолтные репозитории на runtime) — api 182/182, data 12/12 | Полный перевод всех роутов/worker на репозитории (сейчас через интерфейс идёт `/usage` + точка инъекции; остальное — напрямую store) — следующий шаг; вынос rate-limit/queue/SSE за интерфейсы: rate-limit seam сделан (R-44), SSE-транспорт — in-process store listeners (R-26) |
+| **R-43** PostgreSQL + pgvector | **partial / BLOCKED** (нужен PG) | `9b2d6bf` | `scripts/pg-migration.ts export|verify`: детерминированный SQLite→NDJSON (stable-stringify + сортировка) с `manifest.json` (rows + sha256 по каждой таблице) и проверкой идентичности; `docs/POSTGRES-MIGRATION.md`: таблица соответствий SQLite→PG, эскиз DDL (JSONB, TIMESTAMPTZ, `vector(384)` + HNSW), порядок миграции, тест идентичности, RLS-план, откат через `GRIHA_STORAGE_DRIVER`. | `npx tsx scripts/pg-migration.ts export … && verify …` на сиде: **export: 39 tables, 12 rows; verify OK: 39 tables identical** | **BLOCKED (owner+engineer):** PostgreSQL 16 + pgvector на staging, `GRIHA_PG_URL`; реализация `@griha/secretary-data-pg` и загрузка NDJSON → PG; feature flag `GRIHA_STORAGE_DRIVER` |
+| **R-44** Redis/S3 | **partial / BLOCKED** (нужна инфраструктура) | `9b2d6bf` | В `apps/api/src/app/rate-limit.ts`: интерфейс `RateLimitStore` + `MemoryRateLimitStore` (по умолчанию) + инъекция `createRateLimiter({ store })` — готовая точка для Redis-адаптера без изменения роутов. `docs/SCALE-INFRA-REDIS-S3.md`: план (Redis rate-limit/pub-sub, S3/MinIO ключи объектов, fallback, тесты, откат env). | `apps/api/src/security-hardening.test.ts` describe «rate-limit store seam» (кастомный store получает счётчики, 3-й запрос → 429) | **BLOCKED:** Redis 7 + MinIO на staging, креды; адаптеры `RedisRateLimitStore`, Redis pub/sub для SSE (сейчас fallback на поллинг БД уже есть), `S3BlobStore` |
+| **R-45** multi-tenant/RLS, квоты, onboarding | **partial** | `9b2d6bf` | Квота пользователей на tenant: `GRIHA_TENANT_MAX_USERS` (default 100, `0` = без лимита), проверка в `POST /api/app/auth/invite/claim` по `peekInvite` (невалидный/использованный invite не расходуется, `429 tenant_user_quota_exceeded`); `tenantUserCount`/`peekInvite` в store; invite-only остаётся по умолчанию. | `apps/api/src/tenants.test.ts`: изоляция tenant A↔B (чат/вложения/память/members/usage/grants → 404/пусто); квота (2-й пользователь ok, 3-й → 429, invite не сгорает, `0` = unlimited) — api 182/182 | **BLOCKED:** RLS-политики — только на PostgreSQL (после R-43); квоты по количеству чатов/сообщений/размера файлов на tenant не добавлялись (только users); открытая регистрация — существующий флаг агента `GRIHA_OPEN_REGISTRATION` (вне API) |
+| **R-46** нагрузка, хаос, DR | **partial** (отчёт готов; staging/имя) | `9b2d6bf` | `scripts/load-test.ts` (in-process, НЕ на проде): датасет 1000 сообщений / 1000 памяти / 100 задач / 100 напоминаний; замеры p50/p95: `appendMessage` 0.35/0.48 мс, `listMessages(60)` 0.17/0.26, `appendEvent` 0.14/0.21, `listEvents(afterSeq)` 0.06/0.12, `buildDialogueContext` (1000 памяти) 1.19/1.49, turn pipeline (mock) ~7.6/14.0; **SSE fan-out 50 подписчиков → 50/50 за ~9 мс**; chaos: провайдер 503 → turn failed, следующий turn completed; отчёт `docs/audit/load-report-2026-12-19.json`. `scripts/restore-drill.ts`: seed → `backupFullState` → restore в новый каталог → sha256 манифеста, `quick_check`, совпадение counts (users/messages/conversations/usage), master.key/attachments/exports. CI-шаги: restore-drill + load-test. | `npx tsx scripts/load-test.ts` — отчёт; `npx tsx scripts/restore-drill.ts` → **restore drill OK** (users=1, conversations=1, messages=5, usage=120, checksums OK, quick_check ok) | Нагрузка k6/внешние клиенты и 2-процессный режим — **BLOCKED** (нужен staging); kill -9 worker/реальный рестарт под нагрузкой — не моделировались; отчёт — на текущем single-node |
+
+## W4. Wave 4 (R-47…R-50) — не выполняется (out-of-scope / BLOCKED по DECISIONS)
+
+| ID | Статус | Причина |
+|---|---|---|
+| R-47 Биллинг/тарифы | **out-of-scope / BLOCKED** | DECISIONS §3: «проект пока бесплатный; биллинг/платежи/тарифы откладываются; провайдер оплаты — отдельным решением позже». Нужно решение владельца и платёжный провайдер. |
+| R-48 Google OAuth Calendar/Gmail | **BLOCKED** | DECISIONS §2: Google login не делаем, OAuth-интеграция отложена; нужны OAuth-креды владельца (`GRIHA_GOOGLE_CLIENT_ID/SECRET`). Код коннекторов (включая mock) уже есть. |
+| R-49 Realtime speech-to-speech | **out-of-scope** | DECISIONS §6: вне первого релиза; платный трафик/провайдер. Текущий контур: запись → STT → ответ → TTS (R-17/R-23). |
+| R-50 Native iOS/Android, ACP/coding sandbox | **out-of-scope** | DECISIONS §6: отдельный продукт, не входит в 100/100 первого релиза. |
+
+## W3.2 Проверки после последней правки (`9b2d6bf`)
+
+typecheck **37/37**, lint **PASS**, build **22/22**; secretary-core 6/6, secretary-data 12/12, providers 16/16, tts 5/5, stt 12/12, **api 182/182**; `npx tsx scripts/eval.ts` **13/13**; `npx tsx scripts/load-test.ts` — отчёт сгенерирован (SSE 50/50, chaos recovered); `npx tsx scripts/restore-drill.ts` — OK; `npx tsx scripts/pg-migration.ts export|verify` — OK (39 таблиц); `deploy/test-update-safe.sh` PASS; `scripts/doc-check.sh` PASS; `npm run test:e2e` — **BLOCKED** (`libglib-2.0.so.0`, CI); `npm audit --omit=dev --audit-level=high` — 0 high/critical.
+
+## W3.3 Что осталось владельцу/инженеру (Wave 3)
+
+1. R-43: PostgreSQL 16 + `pgvector`/`pg_trgm` на staging + `GRIHA_PG_URL` → реализация PG-репозиториев, загрузка `pg-migration.ts export` и `verify`, тест на копии дампа, `GRIHA_STORAGE_DRIVER=postgres`.
+2. R-44: Redis 7 + MinIO (креды) → Redis rate-limit store (та же `RateLimitStore`), Redis pub/sub для SSE, S3-адаптер блобов.
+3. R-45: RLS-политики на PG (после R-43); согласовать лимиты tenant (сейчас только `GRIHA_TENANT_MAX_USERS=100`).
+4. R-46: повторный load-test/restore-drill на staging-копии (реальные 2 процесса, k6), приложить отчёт; решения по Wave 4 (R-47…R-50) — отдельные.
