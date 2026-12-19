@@ -28,6 +28,7 @@ import type {
   ProviderConfig,
   ProviderConfigPublic,
   PushSubscriptionRecord,
+  ResourceGrantRecord,
   ReminderRecord,
   ReminderSchedule,
   TaskRecord,
@@ -417,6 +418,21 @@ CREATE TABLE IF NOT EXISTS app_approvals (
   decided_by TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_app_approvals_user ON app_approvals(tenant_id, user_id, status, created_at DESC);
+CREATE TABLE IF NOT EXISTS resource_grants (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  resource_type TEXT NOT NULL,
+  resource_id TEXT NOT NULL,
+  subject_id TEXT NOT NULL,
+  permission TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT,
+  UNIQUE(tenant_id, resource_type, resource_id, subject_id)
+);
+CREATE INDEX IF NOT EXISTS idx_resource_grants_subject ON resource_grants(tenant_id, subject_id, resource_type);
+CREATE INDEX IF NOT EXISTS idx_resource_grants_resource ON resource_grants(tenant_id, resource_type, resource_id);
+
 CREATE TABLE IF NOT EXISTS provider_cooldowns (
   provider_config_id TEXT PRIMARY KEY,
   until TEXT NOT NULL,
@@ -776,6 +792,21 @@ function rowToAssignmentEvent(row: Record<string, unknown>): AssignmentEventReco
   payload: parseJson(row.payload_json as string, {}),
   createdAt: String(row.created_at),
  };
+}
+
+function rowToGrant(row: Record<string, unknown>): ResourceGrantRecord {
+  const type = String(row.resource_type);
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    resourceType: (type === "memory" || type === "file" || type === "chat" || type === "task" ? type : "file") as ResourceGrantRecord["resourceType"],
+    resourceId: String(row.resource_id),
+    subjectId: String(row.subject_id),
+    permission: row.permission === "read_write" ? "read_write" : "read",
+    createdBy: String(row.created_by),
+    createdAt: String(row.created_at),
+    ...(row.expires_at ? { expiresAt: String(row.expires_at) } : {}),
+  };
 }
 
 function rowToMemory(row: Record<string, unknown>): MemoryItem {
@@ -1242,7 +1273,71 @@ export class SecretaryStore {
   canAccessConversation(conversationId: string, tenantId: string, userId: string): boolean {
     const conv = this.getConversation(conversationId);
     if (!conv || conv.tenantId !== tenantId) return false;
-    return this.getConversationRole(conversationId, userId) !== null;
+    if (this.getConversationRole(conversationId, userId) !== null) return true;
+    // R-38: an explicit chat grant also gives access (read-only unless read_write).
+    return this.grantPermission({ tenantId, resourceType: "chat", resourceId: conversationId, subjectId: userId }) !== null;
+  }
+
+  // ---------- resource grants (R-38) ----------
+  createGrant(input: {
+    tenantId: string;
+    resourceType: "memory" | "file" | "chat" | "task";
+    resourceId: string;
+    subjectId: string;
+    permission: "read" | "read_write";
+    createdBy: string;
+    expiresAt?: string;
+  }): ResourceGrantRecord {
+    const id = shortId("gr");
+    this.db
+      .prepare(
+        `INSERT INTO resource_grants (id, tenant_id, resource_type, resource_id, subject_id, permission, created_by, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(tenant_id, resource_type, resource_id, subject_id) DO UPDATE SET permission = excluded.permission, expires_at = excluded.expires_at, created_by = excluded.created_by`,
+      )
+      .run(id, input.tenantId, input.resourceType, input.resourceId, input.subjectId, input.permission, input.createdBy, this.nowIso, input.expiresAt ?? null);
+    const row = this.db
+      .prepare(`SELECT * FROM resource_grants WHERE tenant_id = ? AND resource_type = ? AND resource_id = ? AND subject_id = ?`)
+      .get(input.tenantId, input.resourceType, input.resourceId, input.subjectId) as Record<string, unknown>;
+    return rowToGrant(row);
+  }
+
+  listGrants(tenantId: string, filter: { resourceType?: string; resourceId?: string; subjectId?: string } = {}): ResourceGrantRecord[] {
+    const clauses = ["tenant_id = ?"];
+    const params: unknown[] = [tenantId];
+    if (filter.resourceType) {
+      clauses.push("resource_type = ?");
+      params.push(filter.resourceType);
+    }
+    if (filter.resourceId) {
+      clauses.push("resource_id = ?");
+      params.push(filter.resourceId);
+    }
+    if (filter.subjectId) {
+      clauses.push("subject_id = ?");
+      params.push(filter.subjectId);
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM resource_grants WHERE ${clauses.join(" AND ")} ORDER BY created_at DESC LIMIT 200`)
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map(rowToGrant);
+  }
+
+  deleteGrant(id: string, tenantId: string): boolean {
+    return this.db.prepare(`DELETE FROM resource_grants WHERE id = ? AND tenant_id = ?`).run(id, tenantId).changes > 0;
+  }
+
+  /** Highest active permission a subject has on a resource, or null. */
+  grantPermission(input: { tenantId: string; resourceType: string; resourceId: string; subjectId: string }): "read" | "read_write" | null {
+    const row = this.db
+      .prepare(
+        `SELECT permission FROM resource_grants
+         WHERE tenant_id = ? AND resource_type = ? AND resource_id = ? AND subject_id = ?
+           AND (expires_at IS NULL OR expires_at > ?)`,
+      )
+      .get(input.tenantId, input.resourceType, input.resourceId, input.subjectId, this.nowIso) as { permission?: string } | undefined;
+    if (!row) return null;
+    return row.permission === "read_write" ? "read_write" : "read";
   }
 
   addConversationMember(input: { conversationId: string; tenantId: string; userId: string; role: ConversationMemberRole }): void {

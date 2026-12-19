@@ -60,6 +60,15 @@ export function createMemoryRoutes(store: SecretaryStore, options: MemoryRoutesO
       const rawKind = c.req.query("kind");
       const kind = rawKind && KINDS.includes(rawKind as (typeof KINDS)[number]) ? (rawKind as MemoryKind) : undefined;
       const lexical = store.listMemory(user.tenantId, user.id, query, kind);
+      // R-38: include memories shared via a `memory` grant (resourceId = owner user id).
+      if (c.req.query("include") === "shared") {
+        const grants = store.listGrants(user.tenantId, { resourceType: "memory", subjectId: user.id });
+        for (const grant of grants) {
+          for (const item of store.listMemory(user.tenantId, grant.resourceId, query, kind)) {
+            if (!lexical.some((existing) => existing.id === item.id)) lexical.push(item);
+          }
+        }
+      }
       if (!query || !options.embeddings) {
         return c.json({ ok: true, items: lexical, retrieval: "lexical" });
       }
@@ -122,7 +131,14 @@ export function createMemoryRoutes(store: SecretaryStore, options: MemoryRoutesO
       const parsed = PatchSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
       if (parsed.data.text && SECRET_RE.test(parsed.data.text)) throw new AppError(400, "secret_not_allowed");
-      const item = store.updateMemory(c.req.param("id"), user.tenantId, user.id, parsed.data);
+      const existing = store.getMemory(c.req.param("id"));
+      if (!existing || existing.tenantId !== user.tenantId) throw new AppError(404, "memory_not_found");
+      // R-38: another user's memory is writable only with a read_write grant (resourceId = owner id).
+      const ownerId = existing.userId === user.id || store.grantPermission({ tenantId: user.tenantId, resourceType: "memory", resourceId: existing.userId, subjectId: user.id }) === "read_write"
+        ? existing.userId
+        : null;
+      if (!ownerId) throw new AppError(404, "memory_not_found");
+      const item = store.updateMemory(c.req.param("id"), user.tenantId, ownerId, parsed.data);
       if (!item) throw new AppError(404, "memory_not_found");
       if ((parsed.data.text || parsed.data.status === "superseded") && item.status !== "superseded") {
         await indexMemory(item);
@@ -136,7 +152,11 @@ export function createMemoryRoutes(store: SecretaryStore, options: MemoryRoutesO
   app.delete("/:id", (c) => {
     try {
       const user = appUser(c);
-      const ok = store.deleteMemory(c.req.param("id"), user.tenantId, user.id);
+      const existing = store.getMemory(c.req.param("id"));
+      const ownerId = existing && existing.tenantId === user.tenantId && (existing.userId === user.id || store.grantPermission({ tenantId: user.tenantId, resourceType: "memory", resourceId: existing.userId, subjectId: user.id }) === "read_write")
+        ? existing.userId
+        : null;
+      const ok = ownerId ? store.deleteMemory(c.req.param("id"), user.tenantId, ownerId) : false;
       if (!ok) throw new AppError(404, "memory_not_found");
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "memory.delete", targetType: "memory", targetId: c.req.param("id") });
       return c.json({ ok: true });

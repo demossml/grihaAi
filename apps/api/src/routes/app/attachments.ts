@@ -135,7 +135,9 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
       const record = store.getAttachment(c.req.param("id"));
       if (!record || record.tenantId !== user.tenantId) throw new AppError(404, "attachment_not_found");
       // R-36: the uploader or a member of a conversation where the file was shared may read it.
-      if (record.userId !== user.id && !store.canAccessAttachment(record.id, user.tenantId, user.id)) throw new AppError(404, "attachment_not_found");
+      const hasGrant = record.userId !== user.id
+        && store.grantPermission({ tenantId: user.tenantId, resourceType: "file", resourceId: record.id, subjectId: user.id }) !== null;
+      if (record.userId !== user.id && !hasGrant && !store.canAccessAttachment(record.id, user.tenantId, user.id)) throw new AppError(404, "attachment_not_found");
       const data = await fs.promises.readFile(record.path).catch(() => null);
       if (!data) throw new AppError(404, "attachment_not_found");
       const encoded = encodeURIComponent(record.name);

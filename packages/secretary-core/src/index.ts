@@ -398,6 +398,18 @@ export interface AppApproval {
   decidedBy?: string;
 }
 
+export interface ResourceGrantRecord {
+  id: string;
+  tenantId: string;
+  resourceType: "memory" | "file" | "chat" | "task";
+  resourceId: string;
+  subjectId: string;
+  permission: "read" | "read_write";
+  createdBy: string;
+  createdAt: string;
+  expiresAt?: string;
+}
+
 export interface AuthSession {
   id: string;
   userId: string;

@@ -137,6 +137,10 @@ export function createChatRoutes(store: SecretaryStore): Hono {
       if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
       const convRole = store.getConversationRole(conv.id, user.id);
       if (user.role === "viewer" || convRole === "viewer") throw new AppError(403, "conversation_read_only");
+      // R-38: access via a chat grant is read-only unless the grant is read_write.
+      if (convRole === null && store.grantPermission({ tenantId: user.tenantId, resourceType: "chat", resourceId: conv.id, subjectId: user.id }) !== "read_write") {
+        throw new AppError(403, "conversation_read_only");
+      }
       const body = await c.req.json().catch(() => null);
       const parsed = MessageSchema.safeParse(body);
       if (!parsed.success) throw new AppError(400, "validation_error");
