@@ -104,6 +104,16 @@ test("thread layout stays fixed when composer is focused", async ({ page }) => {
   expect(layout.pageOverflow).toBeLessThanOrEqual(1);
 });
 
+test("paperclip control opens the native file chooser", async ({ page }) => {
+  await loginDev(page);
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.locator(".attach-btn").click(),
+  ]);
+  await chooser.setFiles({ name: "picked.txt", mimeType: "text/plain", buffer: Buffer.from("picked file") });
+  await expect(page.locator(".composer-card .attachment-chip")).toContainText("picked.txt");
+});
+
 test("attaches a text file and opens the skills catalog", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
