@@ -10,6 +10,7 @@ import {
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 import { getConfigDir, loadConfig } from "@griha/config";
+import { getTelegramUsageLedger, recordAssistantMessageUsage, recordEstimatedTurnUsage } from "../../../src/runtime/providers/telegram-usage.js";
 import { applyConfig } from "../../../src/utils/bootstrap/provider-bootstrap.js";
 import { takeSessionFileRecord, takeSessionInlineButtons, type InlineButton } from "../../../src/utils/telegram/session-files.js";
 import {
@@ -887,7 +888,16 @@ export class TelegramSessionPool {
     });
 
     let streamedText = "";
+    let usageRecorded = false;
     unsubscribe = session.subscribe((event) => {
+      // R-08: record usage for every assistant message reported by the pi session.
+      if (event.type === "message_end") {
+        const msg = (event as { message?: { role?: string; model?: string; provider?: string; usage?: { input?: number; output?: number; cacheRead?: number } } }).message;
+        if (recordAssistantMessageUsage(msg, { ...(userId ? { telegramId: userId } : {}), ...(userId ? { userId } : {}) })) {
+          usageRecorded = true;
+        }
+        return;
+      }
       if (event.type === "message_update") {
         const assistantEvent = (event as {
           assistantMessageEvent?: { type?: string; delta?: string };
@@ -984,6 +994,15 @@ export class TelegramSessionPool {
       }
       if (event.type !== "agent_end") return;
       const text = session.getLastAssistantText();
+      // R-08: if the provider gave no usage events, record a length-based estimate.
+      if (!usageRecorded && text && text.trim()) {
+        usageRecorded = recordEstimatedTurnUsage({
+          prompt: message,
+          reply: text,
+          model: loadConfig()?.models?.main?.model,
+          attribution: { ...(userId ? { telegramId: userId } : {}), ...(userId ? { userId } : {}) },
+        });
+      }
       // Pick up any file a tool registered for this session (report-generator)
       // plus inline buttons (approval-gate) queued during the turn.
       const file = takeSessionFileRecord(sessionId);
@@ -1202,6 +1221,22 @@ export class TelegramSessionPool {
     }
 
     try {
+      // R-08: daily token budget for the Telegram runtime (accounting is always on;
+      // the limit activates when GRIHA_TELEGRAM_DAILY_TOKEN_BUDGET > 0).
+      const usageLedger = getTelegramUsageLedger();
+      if (usageLedger?.isBudgetExceeded()) {
+        logTelegramEvent({
+          event: "session.prompt.budget_exceeded",
+          ...baseEvent,
+          durationMs: Date.now() - startedAt,
+          status: "blocked",
+          reason: "daily_budget_exceeded",
+        });
+        turnOk = false;
+        turnCode = "daily_budget_exceeded";
+        finish({ text: usageLedger.budgetExceededMessage() });
+        return reply;
+      }
       // R-GR-3: rulesContext — явный per-turn префикс (не только первый ход).
       const fullMessage = rulesContext ? `${rulesContext}\n\n${message}` : message;
       // Flash contract: report_dispatch → guidance брать данные из tools/БД.

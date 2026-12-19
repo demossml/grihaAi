@@ -40,6 +40,18 @@ CREATE TABLE IF NOT EXISTS provider_usage (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (provider_id, model, account)
 );
+CREATE TABLE IF NOT EXISTS provider_usage_daily (
+  day TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  model TEXT NOT NULL,
+  account TEXT NOT NULL DEFAULT '',
+  calls INTEGER NOT NULL DEFAULT 0,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  cost_usd REAL NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (day, provider_id, model, account)
+);
 CREATE TABLE IF NOT EXISTS provider_quota (
   provider_id TEXT NOT NULL,
   account TEXT NOT NULL DEFAULT '',
@@ -51,6 +63,15 @@ CREATE TABLE IF NOT EXISTS provider_quota (
   PRIMARY KEY (provider_id, account)
 );
 `;
+
+/** Local calendar day key (YYYY-MM-DD) in GRIHA_TZ, default Europe/Moscow. */
+export function usageDayKey(date: Date = new Date(), timeZone: string = process.env.GRIHA_TZ?.trim() || "Europe/Moscow"): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
 
 export function defaultQuotaDbPath(): string {
   return path.join(getConfigDir(), "providers.sqlite");
@@ -68,28 +89,70 @@ export class QuotaStore {
   }
 
   recordUsage(input: ProviderUsageInput): void {
-    const at = this.now().toISOString();
+    const now = this.now();
+    const at = now.toISOString();
     const account = input.account ?? "";
-    this.db
+    const day = usageDayKey(now);
+    const write = this.db.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO provider_usage (provider_id, model, account, calls, input_tokens, output_tokens, cost_usd, updated_at)
+           VALUES (?, ?, ?, 1, ?, ?, ?, ?)
+           ON CONFLICT(provider_id, model, account) DO UPDATE SET
+             calls = calls + 1,
+             input_tokens = input_tokens + excluded.input_tokens,
+             output_tokens = output_tokens + excluded.output_tokens,
+             cost_usd = cost_usd + excluded.cost_usd,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          input.providerId,
+          input.model,
+          account,
+          input.inputTokens ?? 0,
+          input.outputTokens ?? 0,
+          input.costUsd ?? 0,
+          at,
+        );
+      this.db
+        .prepare(
+          `INSERT INTO provider_usage_daily (day, provider_id, model, account, calls, input_tokens, output_tokens, cost_usd, updated_at)
+           VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)
+           ON CONFLICT(day, provider_id, model, account) DO UPDATE SET
+             calls = calls + 1,
+             input_tokens = input_tokens + excluded.input_tokens,
+             output_tokens = output_tokens + excluded.output_tokens,
+             cost_usd = cost_usd + excluded.cost_usd,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          day,
+          input.providerId,
+          input.model,
+          account,
+          input.inputTokens ?? 0,
+          input.outputTokens ?? 0,
+          input.costUsd ?? 0,
+          at,
+        );
+    });
+    write();
+  }
+
+  /** Aggregated usage for one local day (default: today in GRIHA_TZ). */
+  dailyUsage(day: string = usageDayKey(this.now())): { calls: number; inputTokens: number; outputTokens: number; costUsd: number } {
+    const row = this.db
       .prepare(
-        `INSERT INTO provider_usage (provider_id, model, account, calls, input_tokens, output_tokens, cost_usd, updated_at)
-         VALUES (?, ?, ?, 1, ?, ?, ?, ?)
-         ON CONFLICT(provider_id, model, account) DO UPDATE SET
-           calls = calls + 1,
-           input_tokens = input_tokens + excluded.input_tokens,
-           output_tokens = output_tokens + excluded.output_tokens,
-           cost_usd = cost_usd + excluded.cost_usd,
-           updated_at = excluded.updated_at`,
+        `SELECT COALESCE(SUM(calls),0) AS calls, COALESCE(SUM(input_tokens),0) AS input, COALESCE(SUM(output_tokens),0) AS output, COALESCE(SUM(cost_usd),0) AS cost
+         FROM provider_usage_daily WHERE day = ?`,
       )
-      .run(
-        input.providerId,
-        input.model,
-        account,
-        input.inputTokens ?? 0,
-        input.outputTokens ?? 0,
-        input.costUsd ?? 0,
-        at,
-      );
+      .get(day) as { calls?: number; input?: number; output?: number; cost?: number } | undefined;
+    return {
+      calls: Number(row?.calls ?? 0),
+      inputTokens: Number(row?.input ?? 0),
+      outputTokens: Number(row?.output ?? 0),
+      costUsd: Number(row?.cost ?? 0),
+    };
   }
 
   setQuota(snapshot: GrihaQuotaSnapshot): void {

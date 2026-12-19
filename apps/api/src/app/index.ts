@@ -1,5 +1,8 @@
+import { timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
+import { z } from "zod";
 import { ROLE_CAPABILITIES, type User } from "@griha/secretary-core";
+import { estimateCostUsd } from "@griha/providers";
 import { openSecretaryStore, type SecretaryStore } from "@griha/secretary-data";
 import { createWidgetRepository, type WidgetRepository } from "@griha/widgets";
 import { createSttProviderFromEnv, type SttProvider } from "@griha/stt";
@@ -106,7 +109,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   const sessionMiddleware = requireAppSession(store);
   routes.use("*", async (c, next) => {
     const path = c.req.path;
-    if (path.endsWith("/meta") || path.includes("/auth/")) {
+    if (path.endsWith("/meta") || path.includes("/auth/") || path.endsWith("/usage/record")) {
       await next();
       return;
     }
@@ -115,7 +118,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   const capabilityMiddleware = requireAppCapability(store);
   routes.use("*", async (c, next) => {
     const path = c.req.path;
-    if (path.endsWith("/meta") || path.includes("/auth/")) {
+    if (path.endsWith("/meta") || path.includes("/auth/") || path.endsWith("/usage/record")) {
       await next();
       return;
     }
@@ -218,6 +221,63 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/push", createPushRoutes(store));
   routes.route("/approvals", createApprovalRoutes(store));
   routes.route("/jobs", createJobRoutes(store));
+
+  // R-08: service-to-service usage ingest for the Telegram runtime.
+  // Disabled unless GRIHA_USAGE_INGEST_TOKEN is configured; authenticated by
+  // that bearer token instead of a user session cookie.
+  const UsageIngestSchema = z.object({
+    source: z.string().min(1).max(40).optional(),
+    model: z.string().min(1).max(120),
+    inputTokens: z.number().int().nonnegative(),
+    outputTokens: z.number().int().nonnegative(),
+    cacheHitTokens: z.number().int().nonnegative().optional(),
+    costUsd: z.number().nonnegative().optional(),
+    telegramId: z.string().min(1).max(64).optional(),
+    userId: z.string().min(1).max(80).optional(),
+  });
+  routes.post("/usage/record", async (c) => {
+    try {
+      const expected = process.env.GRIHA_USAGE_INGEST_TOKEN?.trim();
+      if (!expected) throw new AppError(404, "not_found");
+      const header = c.req.header("authorization") ?? "";
+      const provided = header.replace(/^Bearer\s+/i, "").trim();
+      const a = Buffer.from(provided);
+      const b = Buffer.from(expected);
+      if (!provided || a.length !== b.length || !timingSafeEqual(a, b)) throw new AppError(401, "ingest_unauthorized");
+      const parsed = UsageIngestSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const body = parsed.data;
+      const user = body.userId
+        ? store.getUser(body.userId)
+        : body.telegramId
+          ? store.getUserByTelegramId(body.telegramId)
+          : undefined;
+      if (!user) throw new AppError(404, "user_not_found");
+      const cacheHitTokens = Math.min(body.inputTokens, body.cacheHitTokens ?? 0);
+      const costUsd = body.costUsd ?? estimateCostUsd(body.model, { inputTokens: body.inputTokens, outputTokens: body.outputTokens, cacheHitTokens });
+      store.recordUsage({
+        tenantId: user.tenantId,
+        userId: user.id,
+        model: body.model,
+        inputTokens: body.inputTokens,
+        outputTokens: body.outputTokens,
+        cacheHitTokens,
+        costUsd,
+        mode: `ingest:${body.source ?? "external"}`,
+      });
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "usage.ingest",
+        targetType: "user",
+        targetId: user.id,
+        meta: { source: body.source ?? "external", model: body.model, inputTokens: body.inputTokens, outputTokens: body.outputTokens, costUsd },
+      });
+      return c.json({ ok: true, costUsd });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
 
   routes.get("/usage", (c) => {
     try {

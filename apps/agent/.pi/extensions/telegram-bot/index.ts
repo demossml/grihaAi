@@ -69,7 +69,7 @@ import {
 import { handleGroupCallback, runGroupsCommand } from "../chat-setup/groups.js";
 import { presetRulesWithActor, presetMarkerKey, type PresetId } from "../chat-setup/RulePresets.js";
 import { mapChatMemberStatus } from "./chat-auth.js";
-import { QuotaStore } from "../../../src/runtime/providers/quota-store.js";
+import { getTelegramUsageLedger } from "../../../src/runtime/providers/telegram-usage.js";
 import { setTelegramFileAclCheck } from "./file-send-bridge.js";
 import { setTelegramWidgetRawCall } from "./widget-send-bridge.js";
 import { telegramInlineKeyboard } from "../../../src/utils/telegram/session-files.js";
@@ -1105,19 +1105,22 @@ function getController(): TelegramBotController {
           return list;
         })(),
         usageHandler: async () => {
-          const store = new QuotaStore();
-          try {
-            const rows = store.report();
-            if (rows.length === 0) return "Расход токенов пока не зафиксирован.";
-            const lines = rows.map(
-              (r) =>
-                `• ${r.providerId}/${r.model}: ${r.calls} вызовов, ` +
-                `${r.inputTokens + r.outputTokens} токенов, $${r.costUsd.toFixed(4)}`,
-            );
-            return `Использование провайдеров:\n${lines.join("\n")}`;
-          } finally {
-            store.close();
-          }
+          // R-08: /usage reads the Telegram usage ledger (provider_usage + daily).
+          const ledger = getTelegramUsageLedger();
+          if (!ledger) return "Учёт расхода токенов отключён (GRIHA_TELEGRAM_USAGE=0).";
+          const rows = ledger.report();
+          const today = ledger.dailyUsage();
+          const todayLine =
+            `Сегодня (${today.day}, ${process.env.GRIHA_TZ?.trim() || "Europe/Moscow"}): ${today.totalTokens} токенов, ` +
+            `${today.calls} вызовов, $${today.costUsd.toFixed(4)}` +
+            (today.budget > 0 ? `, дневной лимит ${today.budget}${today.exceeded ? " — исчерпан" : ""}` : "");
+          if (rows.length === 0) return `Расход токенов пока не зафиксирован.\n${todayLine}`;
+          const lines = rows.map(
+            (r) =>
+              `• ${r.providerId}/${r.model}: ${r.calls} вызовов, ` +
+              `${r.inputTokens + r.outputTokens} токенов, $${r.costUsd.toFixed(4)}`,
+          );
+          return `Использование провайдеров:\n${todayLine}\n${lines.join("\n")}`;
         },
         queueHandler: async (args, ctx) => {
           if (!pool) return "Гриша временно недоступен.";

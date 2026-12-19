@@ -333,3 +333,62 @@ describe("unified provider call: usage ledger, limits, cost (R-05, R-06, R-07)",
     }
   });
 });
+
+describe("usage ingest endpoint for Telegram runtime (R-08)", () => {
+  it("accepts bearer-authenticated rows, computes cost and is disabled without a token", async () => {
+    const { Hono } = await import("hono");
+    const { createSecretaryRuntime } = await import("./app/index.js");
+    const ctx = setup();
+    try {
+      const runtime = createSecretaryRuntime({ store: ctx.store, config: { enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 5) } });
+      const app = new Hono().route("/api/app", runtime.routes);
+
+      // disabled by default
+      delete process.env.GRIHA_USAGE_INGEST_TOKEN;
+      const disabled = await app.request("/api/app/usage/record", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer whatever" },
+        body: JSON.stringify({ model: "deepseek-flash", inputTokens: 10, outputTokens: 5 }),
+      });
+      assert.equal(disabled.status, 404);
+
+      process.env.GRIHA_USAGE_INGEST_TOKEN = "ingest-secret-token";
+      const payload = { source: "telegram", model: "deepseek-flash", inputTokens: 1000, outputTokens: 500, cacheHitTokens: 200, telegramId: OWNER_TG };
+      const unauthorized = await app.request("/api/app/usage/record", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer wrong-token" },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(unauthorized.status, 401);
+
+      const ok = await app.request("/api/app/usage/record", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer ingest-secret-token" },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(ok.status, 200);
+      const okBody = (await ok.json()) as { ok: boolean; costUsd: number };
+      assert.equal(okBody.ok, true);
+      assert.equal(okBody.costUsd, estimateCostUsd("deepseek-flash", { inputTokens: 1000, outputTokens: 500, cacheHitTokens: 200 }));
+      const summary = ctx.store.getUsageSummary(ctx.owner.tenantId, ctx.owner.id);
+      assert.equal(summary.today.totalTokens, 1500);
+      assert.ok(summary.month.costUsd > 0);
+      const rows = usageRows(ctx.store, ctx.owner.tenantId);
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0]?.mode, "ingest:telegram");
+      assert.equal(rows[0]?.cache_hit_tokens, 200);
+      const audit = ctx.store.listAudit({ tenantId: ctx.owner.tenantId, limit: 20, action: "usage.ingest" });
+      assert.equal(audit.length, 1);
+
+      const unknownUser = await app.request("/api/app/usage/record", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer ingest-secret-token" },
+        body: JSON.stringify({ ...payload, telegramId: "000000000" }),
+      });
+      assert.equal(unknownUser.status, 404);
+    } finally {
+      delete process.env.GRIHA_USAGE_INGEST_TOKEN;
+      ctx.cleanup();
+    }
+  });
+});
