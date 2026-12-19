@@ -1892,6 +1892,55 @@ function providersHtml(): string {
   `;
 }
 
+/** R-33/R-40: month grid for "calendar" widget blocks (parity with the Mini App calendar). */
+function calendarGridHtml(events: Array<{ date?: string; title?: string; hours?: number; status?: string }>): string {
+  const byDate = new Map<string, Array<{ date?: string; title?: string; hours?: number; status?: string }>>();
+  for (const ev of events) {
+    const key = (ev.date ?? "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) continue;
+    const list = byDate.get(key) ?? [];
+    list.push(ev);
+    byDate.set(key, list);
+  }
+  const firstDate = [...byDate.keys()].sort()[0];
+  const now = new Date();
+  const anchor = firstDate ? new Date(`${firstDate}T00:00:00Z`) : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const year = anchor.getUTCFullYear();
+  const month = anchor.getUTCMonth();
+  const monthLabel = anchor.toLocaleDateString("ru-RU", { month: "long", year: "numeric", timeZone: "UTC" });
+  const firstWeekday = (new Date(Date.UTC(year, month, 1)).getUTCDay() + 6) % 7; // Monday = 0
+  const daysInMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const weekdays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+  const cells: string[] = [];
+  const total = Math.ceil((firstWeekday + daysInMonth) / 7) * 7;
+  for (let i = 0; i < total; i++) {
+    const dayNum = i - firstWeekday + 1;
+    const inMonth = dayNum >= 1 && dayNum <= daysInMonth;
+    const date = inMonth ? `${year}-${String(month + 1).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}` : "";
+    const dayEvents = date ? byDate.get(date) ?? [] : [];
+    const classes = ["calendar-cell", inMonth ? "" : "outside", date === todayKey ? "today" : ""].filter(Boolean).join(" ");
+    cells.push(
+      `<div class="${classes}"><span class="calendar-daynum">${inMonth ? dayNum : ""}</span>` +
+        dayEvents
+          .slice(0, 3)
+          .map((ev) => `<span class="calendar-event"><b class="calendar-event-name">${esc(ev.title ?? "")}</b>${ev.hours !== undefined ? `<span class="calendar-event-hours">${esc(String(ev.hours))}ч</span>` : ev.status ? `<span class="calendar-event-sub">${esc(ev.status)}</span>` : ""}</span>`)
+          .join("") +
+        (dayEvents.length > 3 ? `<span class="calendar-more">+${dayEvents.length - 3}</span>` : "") +
+        "</div>",
+    );
+  }
+  const unscheduled = events.filter((ev) => !/^\d{4}-\d{2}-\d{2}/.test(ev.date ?? ""));
+  return `<div class="calendar-card">
+    <div class="calendar-head"><div class="calendar-title">${esc(monthLabel)}</div></div>
+    <div class="calendar-grid">
+      ${weekdays.map((day) => `<div class="calendar-weekday">${esc(day)}</div>`).join("")}
+      ${cells.join("")}
+    </div>
+    ${unscheduled.length ? `<div>${unscheduled.map((ev) => `<div class="kv-line"><span>${esc(ev.date ?? "")} ${esc(ev.title ?? "")}</span><span>${esc(ev.status ?? "")}</span></div>`).join("")}</div>` : ""}
+  </div>`;
+}
+
 function widgetBlocksHtml(blocks: WidgetBlock[]): string {
   return blocks
     .map((b) => {
@@ -1913,9 +1962,8 @@ function widgetBlocksHtml(blocks: WidgetBlock[]): string {
       }
       if (b.type === "calendar") {
         const events = b.events ?? [];
-        return `<div>${events
-          .map((ev) => `<div class="kv-line"><span>${esc(ev.date)} ${esc(ev.title)}</span><span>${esc(ev.hours !== undefined ? `${ev.hours}ч` : ev.status ?? "")}</span></div>`)
-          .join("")}</div>`;
+        if (events.length === 0) return `<div class="empty"><div class="tiny">Событий нет</div></div>`;
+        return calendarGridHtml(events);
       }
       if (b.type === "tabs") {
         return (b.tabs ?? []).map((tab) => `<div><div class="tiny">${esc(tab.label)}</div>${widgetBlocksHtml(tab.blocks ?? [])}</div>`).join("");
