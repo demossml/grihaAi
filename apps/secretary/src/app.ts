@@ -702,7 +702,8 @@ async function startMediaRecorder(): Promise<void> {
       render();
       try {
         const form = new FormData();
-        form.append("audio", blob, "voice.webm");
+        const ext = blob.type.includes("mp4") ? "m4a" : blob.type.includes("wav") ? "wav" : blob.type.includes("ogg") ? "ogg" : "webm";
+        form.append("audio", blob, `voice.${ext}`);
         const res = await apiFetch<{ text: string }>("/voice/transcribe", { method: "POST", body: form });
         if (res.text) {
           state.speakNextReply = true;
