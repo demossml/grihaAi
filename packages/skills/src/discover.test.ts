@@ -85,5 +85,9 @@ describe("discoverSkills", () => {
     const skills = await discoverSkills();
     const names = skills.map((s) => s.name);
     assert.ok(names.includes("core"));
+    const httpSkill = skills.find((s) => s.name === "http-client");
+    assert.ok(httpSkill, "shipped http-client skill is discoverable");
+    assert.deepEqual(httpSkill?.commands, ["http"]);
+    assert.ok(httpSkill?.tags?.includes("http"));
   });
 });

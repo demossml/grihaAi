@@ -84,6 +84,7 @@ const TOOL_CAPABILITY: Readonly<Record<string, Capability>> = {
   grep: "tools:read",
   find: "tools:read",
   ls: "tools:read",
+  http_request: "tools:write",
   send_file: "chat:send",
   generate_report: "report:render",
   generate_presentation: "report:render",
