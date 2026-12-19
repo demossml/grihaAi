@@ -1,4 +1,4 @@
-const CACHE = "griha-secretary-v2";
+const CACHE = "griha-secretary-v3";
 const SHELL = ["./", "./index.html", "./app.js", "./styles.css", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png"];
 
 self.addEventListener("install", (event) => {
@@ -24,13 +24,13 @@ self.addEventListener("fetch", (event) => {
   }
   if (url.origin === self.location.origin) {
     event.respondWith(
-      caches.match(req).then((cached) => cached || fetch(req).then((res) => {
-        if (res.ok && (url.pathname.endsWith(".js") || url.pathname.endsWith(".css") || url.pathname.endsWith(".png"))) {
+      fetch(req).then((res) => {
+        if (res.ok && (url.pathname.endsWith(".js") || url.pathname.endsWith(".css") || url.pathname.endsWith(".png") || url.pathname.endsWith(".webmanifest"))) {
           const copy = res.clone();
           caches.open(CACHE).then((cache) => cache.put(req, copy));
         }
         return res;
-      })),
+      }).catch(() => caches.match(req).then((cached) => cached || new Response("Offline", { status: 503 }))),
     );
   }
 });
