@@ -197,7 +197,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   });
 
   routes.route("/providers", createProviderRoutes(providers));
-  routes.route("/chat", createChatRoutes(store));
+  routes.route("/chat", createChatRoutes(store, repositories));
   routes.route("/voice", createVoiceRoutes({
     store,
     config,
@@ -211,7 +211,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/members", createMemberRoutes(store));
   routes.route("/assignments", createAssignmentRoutes(store));
   routes.route("/grants", createGrantRoutes(store));
-  routes.route("/attachments", createAttachmentRoutes(store, config));
+  routes.route("/attachments", createAttachmentRoutes(store, config, repositories));
   routes.route("/skills", createSkillRoutes());
   routes.route("/environments", createEnvironmentRoutes(peerStore, store));
   routes.get("/mcp", (c) => {
@@ -230,7 +230,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/", createTaskRoutes(store));
   routes.route("/widgets", createAppWidgetRoutes(store, widgetRepo));
   routes.route("/push", createPushRoutes(store));
-  routes.route("/approvals", createApprovalRoutes(store));
+  routes.route("/approvals", createApprovalRoutes(store, repositories));
   routes.route("/jobs", createJobRoutes(store));
 
   // R-08: service-to-service usage ingest for the Telegram runtime.

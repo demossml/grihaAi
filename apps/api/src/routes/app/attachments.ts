@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
-import type { SecretaryStore } from "@griha/secretary-data";
+import { createSqliteRepositories, type Repositories, type SecretaryStore } from "@griha/secretary-data";
 import type { SecretaryAppConfig } from "../../app/config.js";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
@@ -74,7 +74,9 @@ function publicAttachment(record: {
   };
 }
 
-export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryAppConfig): Hono {
+export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryAppConfig, repositories: Repositories = createSqliteRepositories(store)): Hono {
+  // R-42: attachments go through the repository interface.
+  const { attachments } = repositories;
   const app = new Hono();
 
   app.post("/", async (c) => {
@@ -100,7 +102,7 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
       const textContent = await extractText(mime, name, data);
       let record;
       try {
-        record = store.createAttachment({
+        record = attachments.create({
           id,
           tenantId: user.tenantId,
           userId: user.id,
@@ -132,12 +134,12 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
   app.get("/:id", async (c) => {
     try {
       const user = appUser(c);
-      const record = store.getAttachment(c.req.param("id"));
+      const record = attachments.get(c.req.param("id"));
       if (!record || record.tenantId !== user.tenantId) throw new AppError(404, "attachment_not_found");
       // R-36: the uploader or a member of a conversation where the file was shared may read it.
       const hasGrant = record.userId !== user.id
         && store.grantPermission({ tenantId: user.tenantId, resourceType: "file", resourceId: record.id, subjectId: user.id }) !== null;
-      if (record.userId !== user.id && !hasGrant && !store.canAccessAttachment(record.id, user.tenantId, user.id)) throw new AppError(404, "attachment_not_found");
+      if (record.userId !== user.id && !hasGrant && !attachments.canAccess(record.id, user.tenantId, user.id)) throw new AppError(404, "attachment_not_found");
       const data = await fs.promises.readFile(record.path).catch(() => null);
       if (!data) throw new AppError(404, "attachment_not_found");
       const encoded = encodeURIComponent(record.name);
@@ -157,10 +159,10 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
   app.delete("/:id", (c) => {
     try {
       const user = appUser(c);
-      const record = store.getAttachment(c.req.param("id"));
+      const record = attachments.get(c.req.param("id"));
       if (!record || record.tenantId !== user.tenantId || record.userId !== user.id) throw new AppError(404, "attachment_not_found");
       try { if (fs.existsSync(record.path)) fs.unlinkSync(record.path); } catch { /* ignore */ }
-      store.deleteAttachment(record.id, user.tenantId, user.id);
+      attachments.delete(record.id, user.tenantId, user.id);
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "attachment.delete", targetType: "attachment", targetId: record.id });
       return c.json({ ok: true });
     } catch (error) {

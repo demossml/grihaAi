@@ -42,6 +42,26 @@ describe("API depends on repository interfaces, not on the concrete store (R-42)
       // Non-overridden repositories keep the SQLite behaviour.
       const me = await app.request("/api/app/me", { headers: { Cookie: cookie } });
       assert.equal(me.status, 200);
+
+      // Chat and attachment routes also go through injected repositories.
+      const owner = store.getUserByTelegramId(OWNER_TG)!;
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "Repos" });
+      const defaultAccess = await app.request(`/api/app/chat/${conv.id}/messages`, { headers: { Cookie: cookie } });
+      assert.equal(defaultAccess.status, 200);
+
+      const runtimeWithOverrides = createSecretaryRuntime({
+        store,
+        config: { enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 111), voiceDir: path.join(home, "voice") },
+        repositories: { conversations: { get: () => null } },
+      });
+      const app2 = new Hono().route("/api/app", runtimeWithOverrides.routes);
+      const login2 = await app2.request("/api/app/auth/dev-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const cookie2 = (login2.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+      // With conversations.get overridden to null, the chat route reports the conversation as missing.
+      const hidden = await app2.request(`/api/app/chat/${conv.id}/messages`, { headers: { Cookie: cookie2 } });
+      assert.equal(hidden.status, 404, "chat routes must read conversations via repositories.conversations.get");
+      // The injected runtime shares the same underlying store, so nothing was deleted.
+      assert.ok(store.getConversation(conv.id));
     } finally {
       store.close();
       delete process.env.GRISH_AI_HOME;
