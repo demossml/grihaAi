@@ -9,7 +9,7 @@ const API_BASE = (() => {
   return "/api/app";
 })();
 
-type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "more" | "settings";
+type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "more" | "settings";
 
 interface AppUser {
   id: string;
@@ -43,7 +43,9 @@ interface MetaInfo {
   appBaseUrl: string;
 }
 interface Conversation { id: string; title?: string; channel: string; updatedAt: string; }
-interface ChatMessage { id: string; role: string; content: string; createdAt: string; turnId?: string; }
+interface AttachmentMeta { id: string; name: string; mime?: string; kind?: string; sizeBytes?: number; url?: string; }
+interface ChatMessage { id: string; role: string; content: string; createdAt: string; turnId?: string; attachments?: AttachmentMeta[]; }
+interface SkillSummary { name: string; description: string; version?: string; tags?: string[]; commands?: string[]; autoCreated?: boolean; }
 interface ProviderPublic { id: string; kind: string; label?: string; baseUrl?: string; models: { main: string; fast?: string; reasoning?: string }; enabled: boolean; hasApiKey: boolean; keyHint?: string; }
 interface TaskItem { id: string; title: string; details?: string; status: string; dueAt?: string; priority?: string; timezone: string; }
 interface ReminderItem { id: string; text: string; nextRunAt?: string; status: string; timezone: string; channel: string; schedule: { kind: string; at?: string; dtstart?: string; rrule?: string }; }
@@ -133,6 +135,7 @@ interface AppState {
   conversationId: string | null;
   messages: ChatMessage[];
   composerText: string;
+  pendingAttachments: AttachmentMeta[];
   sending: boolean;
   turnId: string | null;
   streamingText: string;
@@ -161,6 +164,7 @@ interface AppState {
   connectorResult: { title: string; lines: string[] } | null;
   environments: EnvironmentSummary[];
   mcpTools: McpToolSummary[];
+  skills: SkillSummary[];
   // widgets
   widgets: WidgetSummary[];
   widgetDoc: WidgetDetail | null;
@@ -193,6 +197,7 @@ const state: AppState = {
   conversationId: null,
   messages: [],
   composerText: "",
+  pendingAttachments: [],
   sending: false,
   turnId: null,
   streamingText: "",
@@ -218,6 +223,7 @@ const state: AppState = {
   connectorResult: null,
   environments: [],
   mcpTools: [],
+  skills: [],
   widgets: [],
   widgetDoc: null,
   recording: false,
@@ -374,6 +380,7 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "jobs") await loadJobs();
     else if (state.screen === "connectors") await loadConnectors();
     else if (state.screen === "environments") await loadEnvironments();
+    else if (state.screen === "skills") await loadSkills();
     else if (state.screen === "settings") await Promise.all([loadUsage(), loadPushState()]);
   } catch (error) {
     handleError(error);
@@ -410,12 +417,14 @@ function makeIdempotencyKey(): string {
 
 async function sendMessage(): Promise<void> {
   const text = state.composerText.trim();
-  if (!text || state.sending || state.recording || state.voiceTranscribing) return;
+  const pendingAttachments = [...state.pendingAttachments];
+  if ((!text && pendingAttachments.length === 0) || state.sending || state.recording || state.voiceTranscribing) return;
   const wantsVoice = state.speakNextReply || state.voiceActive || state.continuousVoice;
   stopSpeech();
   state.sending = true;
   state.error = null;
   state.composerText = "";
+  state.pendingAttachments = [];
   state.streamingText = "";
   state.activity = null;
   state.chatPinnedToBottom = true;
@@ -429,9 +438,9 @@ async function sendMessage(): Promise<void> {
     const res = await apiFetch<{ turnId: string }>(`/chat/${encodeURIComponent(state.conversationId)}/messages`, {
       method: "POST",
       headers: { "Idempotency-Key": makeIdempotencyKey() },
-      body: JSON.stringify({ text, dialogueMode: state.dialogueMode }),
+      body: JSON.stringify({ text, dialogueMode: state.dialogueMode, ...(pendingAttachments.length ? { attachments: pendingAttachments.map((a) => ({ id: a.id })) } : {}) }),
     });
-    state.messages.push({ id: `local-${Date.now()}`, role: "user", content: text, createdAt: new Date().toISOString() });
+    state.messages.push({ id: `local-${Date.now()}`, role: "user", content: text, createdAt: new Date().toISOString(), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}) });
     localUserAdded = true;
     state.turnId = res.turnId;
     render();
@@ -441,7 +450,10 @@ async function sendMessage(): Promise<void> {
     subscribeTurn(res.turnId);
     if (wantsVoice) scheduleThinkingFiller();
   } catch (error) {
-    if (!localUserAdded) state.composerText = text;
+    if (!localUserAdded) {
+      state.composerText = text;
+      state.pendingAttachments = pendingAttachments;
+    }
     state.sending = false;
     handleError(error);
     focusComposer();
@@ -1254,6 +1266,7 @@ function screenTitle(): string {
     jobs: "Фоновые задачи",
     connectors: "Коннекторы",
     environments: "Окружения и MCP",
+    skills: "Скиллы",
     more: "Ещё",
     settings: "Настройки",
   };
@@ -1309,7 +1322,7 @@ function threadAppBarHtml(): string {
 
 function composerSendDisabled(): boolean {
   const streaming = state.sending && Boolean(state.turnId);
-  return !streaming && (state.recording || state.voiceTranscribing || state.composerText.trim().length === 0);
+  return !streaming && (state.recording || state.voiceTranscribing || (state.composerText.trim().length === 0 && state.pendingAttachments.length === 0));
 }
 
 function threadComposerHtml(): string {
@@ -1324,11 +1337,13 @@ function threadComposerHtml(): string {
         : "";
   return `<div class="composer-dock" id="composer-dock">
     <form id="composer-form" class="composer-card" autocomplete="off" data-form="composer">
+      ${state.pendingAttachments.length ? `<div class="attachment-chips">${state.pendingAttachments.map((a) => `<span class="attachment-chip">${esc(a.name)}<button type="button" data-action="remove-attachment" data-id="${esc(a.id)}" aria-label="Удалить вложение">×</button></span>`).join("")}</div>` : ""}
       <textarea id="composer-input" rows="1" placeholder="Сообщение..." data-input="composer" aria-label="Сообщение">${esc(state.composerText)}</textarea>
+      <input id="attachment-input" type="file" multiple hidden accept=".pdf,.txt,.md,.markdown,.csv,.json,.log,.png,.jpg,.jpeg,.webp,.docx,.xlsx,.xls,.pptx,image/*,text/*,application/pdf" />
       ${voiceStatus}
       <div class="composer-toolbar">
         <div class="composer-left">
-          <button class="tool-btn" type="button" data-action="attach" aria-label="Вложение" title="Вложения скоро" disabled>${icon("attach")}</button>
+          <button class="tool-btn" type="button" data-action="attach" aria-label="Вложение" title="Прикрепить файл">${icon("attach")}</button>
           <button class="mode-chip ${state.dialogueMode}" type="button" data-action="cycle-dialogue-mode" title="Режим диалога" aria-label="Режим диалога">${state.dialogueMode === "chat" ? "Диалог" : state.dialogueMode === "agent" ? "Секретарь" : "Авто"}</button>
           <button class="mode-chip continuous ${state.continuousVoice ? "active" : ""}" type="button" data-action="toggle-continuous" title="Автоголос: слушать и отвечать без нажатия микрофона" aria-label="Автоголос">${state.continuousVoice ? "Автоголос ✓" : "Автоголос"}</button>
           <span class="composer-model">${esc(activeModelLabel())}</span>
@@ -1346,7 +1361,8 @@ function threadTimelineHtml(): string {
   const messages = state.messages
     .map((m, idx) => {
       const role = m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "system";
-      return `<div class="msg ${role}"><div class="msg-content">${esc(m.content)}</div>
+      const attachments = (m.attachments ?? []).map((a) => `<a class="attachment-chip" href="${esc(a.url ?? `/api/app/attachments/${a.id}`)}" target="_blank" rel="noopener">${esc(a.name ?? a.kind ?? "Файл")}</a>`).join("");
+      return `<div class="msg ${role}"><div class="msg-content">${m.content ? esc(m.content) : ""}${attachments ? `<div class="msg-attachments">${attachments}</div>` : ""}</div>
         <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span>${role === "assistant" ? `<span class="msg-actions"><button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button></span>` : ""}</div></div>`;
     })
     .join("");
@@ -1748,10 +1764,49 @@ function moreHtml(): string {
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="jobs">Фоновые задачи</button>
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="connectors">Коннекторы (календарь/почта)</button>
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="environments">Окружения и MCP</button>
+      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="skills">Скиллы</button>
       <button class="btn sec" style="width:100%" data-action="go-screen" data-screen="settings">Настройки</button>
     </div>
     <div class="card flat"><div class="muted">Гриша-Секретарь: чат, голос, задачи, память, BYOK. Тот же агент, что в Telegram.</div></div>
   `;
+}
+
+async function uploadAttachmentFiles(files: FileList | null): Promise<void> {
+  if (!files || files.length === 0) return;
+  for (const file of Array.from(files)) {
+    if (state.pendingAttachments.length >= 5) {
+      toast("Максимум 5 вложений", "error");
+      break;
+    }
+    try {
+      const form = new FormData();
+      form.append("file", file, file.name);
+      const res = await apiFetch<{ attachment: AttachmentMeta }>("/attachments", { method: "POST", body: form });
+      state.pendingAttachments.push(res.attachment);
+      render();
+    } catch (error) {
+      handleError(error);
+    }
+  }
+}
+
+async function loadSkills(): Promise<void> {
+  const res = await apiFetch<{ skills: SkillSummary[] }>("/skills");
+  state.skills = res.skills;
+}
+
+function skillsHtml(): string {
+  const cards = state.skills.map((skill) => `<div class="card flat" style="margin-bottom:8px">
+    <div class="row between"><b>${esc(skill.name)}</b>${skill.version ? `<span class="chip">v${esc(skill.version)}</span>` : ""}</div>
+    <div class="tiny">${esc(skill.description)}</div>
+    ${skill.commands?.length ? `<div class="tiny" style="margin-top:6px">Команды: ${esc(skill.commands.join(", "))}</div>` : ""}
+    ${skill.tags?.length ? `<div class="chips" style="margin-top:6px">${skill.tags.map((tag) => `<span class="chip">${esc(tag)}</span>`).join("")}</div>` : ""}
+  </div>`).join("");
+  return `<div class="card">
+    <div class="card-title">Доступные скиллы</div>
+    <div class="tiny">Скиллы подключаются в агенте/workspace; здесь показан каталог и команды.</div>
+    <div style="margin-top:10px">${cards || `<div class="tiny">Скиллы не найдены</div>`}</div>
+  </div>`;
 }
 
 async function loadConnectors(): Promise<void> {
@@ -1976,6 +2031,7 @@ function screenBodyHtml(): string {
     case "jobs": return jobsHtml();
     case "connectors": return connectorsHtml();
     case "environments": return environmentsHtml();
+    case "skills": return skillsHtml();
     case "settings": return settingsHtml();
     case "more": return moreHtml();
   }
@@ -1993,7 +2049,7 @@ function render(): void {
     return;
   }
   const nav = NAV.map((item) => {
-    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals" || state.screen === "jobs" || state.screen === "connectors" || state.screen === "environments"));
+    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals" || state.screen === "jobs" || state.screen === "connectors" || state.screen === "environments" || state.screen === "skills"));
     return `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
   }).join("");
   app.innerHTML = `<div class="mini-shell">
@@ -2210,7 +2266,14 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         return;
       }
       case "attach": {
-        toast("Вложения скоро", "error");
+        const input = document.getElementById("attachment-input") as HTMLInputElement | null;
+        input?.click();
+        return;
+      }
+      case "remove-attachment": {
+        const id = el.dataset.id ?? "";
+        state.pendingAttachments = state.pendingAttachments.filter((item) => item.id !== id);
+        render();
         return;
       }
       case "new-chat": {
@@ -2358,6 +2421,11 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
 }
 
 function handleChange(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement): void {
+  if (el instanceof HTMLInputElement && el.id === "attachment-input") {
+    void uploadAttachmentFiles(el.files);
+    el.value = "";
+    return;
+  }
   const kind = el.dataset.change;
   if (kind === "select-conversation" && el instanceof HTMLSelectElement) {
     const id = el.value;

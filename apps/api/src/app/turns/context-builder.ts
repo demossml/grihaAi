@@ -116,7 +116,9 @@ function historyMessages(store: SecretaryStore, turn: Turn, userMessage: string,
   let tokens = 0;
   for (let i = candidates.length - 1; i >= 0; i--) {
     const msg = candidates[i]!;
-    const text = clampText(msg.content, 900);
+    const attachmentNames = (msg.attachments ?? []).map((attachment) => attachment.name ?? attachment.id);
+    const content = [msg.content, attachmentNames.length ? `[Вложения: ${attachmentNames.join(", ")}]` : ""].filter(Boolean).join("\n");
+    const text = clampText(content, 900);
     const msgTokens = estimateTokens(text);
     if (picked.length > 0 && tokens + msgTokens > budget.recentMessages) break;
     picked.unshift(msg);

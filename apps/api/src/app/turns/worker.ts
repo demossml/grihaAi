@@ -254,11 +254,18 @@ export class TurnWorker {
     const all = this.store.listMessages(turn.conversationId, { limit: 60 });
     const turnUser = [...all].reverse().find((m) => m.role === "user" && m.turnId === turn.id);
     const lastUser = turnUser ?? [...all].reverse().find((m) => m.role === "user");
+    const attachmentParts = (lastUser?.attachments ?? []).map((attachment) => {
+      const record = this.store.getAttachment(attachment.id);
+      const name = attachment.name ?? record?.name ?? attachment.id;
+      if (record?.textContent) return `[Вложение ${name}]\n${record.textContent.slice(0, 2000)}`;
+      return `[Вложение: ${name}${attachment.mime ? ` (${attachment.mime})` : ""}]`;
+    });
+    const userMessage = [lastUser?.content ?? "", ...attachmentParts].filter(Boolean).join("\n\n");
     return buildDialogueContext({
       store: this.store,
       turn,
       user,
-      userMessage: lastUser?.content ?? "",
+      userMessage,
       requestedMode: turn.mode ?? "auto",
     });
   }

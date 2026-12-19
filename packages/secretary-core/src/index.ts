@@ -43,8 +43,22 @@ export interface Message {
   turnId?: string;
   role: "user" | "assistant" | "system" | "tool";
   content: string;
-  attachments?: Array<{ id: string; kind: string; mime?: string; url?: string }>;
+  attachments?: Array<{ id: string; kind: string; mime?: string; url?: string; name?: string; sizeBytes?: number }>;
   createdAt: string;
+}
+
+export interface AttachmentRecord {
+  id: string;
+  tenantId: string;
+  userId: string;
+  name: string;
+  mime: string;
+  kind: string;
+  sizeBytes: number;
+  path: string;
+  textContent?: string;
+  createdAt: string;
+  expiresAt?: string;
 }
 
 export type TurnStatus = "queued" | "running" | "waiting_approval" | "completed" | "failed" | "cancelled";

@@ -6,6 +6,7 @@ import * as sqliteVec from "sqlite-vec";
 import { getConfigDir } from "@griha/config";
 import type {
   AppApproval,
+  AttachmentRecord,
   AuditEvent,
   BackgroundJob,
   AuthSession,
@@ -294,6 +295,20 @@ CREATE TABLE IF NOT EXISTS memory_embeddings (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_memory_embeddings_user ON memory_embeddings(tenant_id, user_id, model);
+CREATE TABLE IF NOT EXISTS attachments (
+ id TEXT PRIMARY KEY,
+ tenant_id TEXT NOT NULL,
+ user_id TEXT NOT NULL,
+ name TEXT NOT NULL,
+ mime TEXT NOT NULL,
+ kind TEXT NOT NULL,
+ size_bytes INTEGER NOT NULL,
+ path TEXT NOT NULL,
+ text_content TEXT,
+ created_at TEXT NOT NULL,
+ expires_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_attachments_user ON attachments(tenant_id, user_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS voice_assets (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -601,6 +616,22 @@ function rowToNotification(row: Record<string, unknown>): NotificationRecord {
     idempotencyKey: String(row.idempotency_key),
     createdAt: String(row.created_at),
   };
+}
+
+function rowToAttachment(row: Record<string, unknown>): AttachmentRecord {
+ return {
+ id: String(row.id),
+ tenantId: String(row.tenant_id),
+ userId: String(row.user_id),
+ name: String(row.name),
+ mime: String(row.mime),
+ kind: String(row.kind),
+ sizeBytes: Number(row.size_bytes ?? 0),
+ path: String(row.path),
+ ...(row.text_content ? { textContent: String(row.text_content) } : {}),
+ createdAt: String(row.created_at),
+ ...(row.expires_at ? { expiresAt: String(row.expires_at) } : {}),
+ };
 }
 
 function rowToMemory(row: Record<string, unknown>): MemoryItem {
@@ -1836,7 +1867,40 @@ export class SecretaryStore {
       .run(tenantId, userId, provider).changes > 0;
   }
 
-  // ---------- voice assets ----------
+  // ---------- attachments ----------
+ createAttachment(input: Omit<AttachmentRecord, "id" | "createdAt"> & { id?: string }): AttachmentRecord {
+ const id = input.id ?? shortId("att");
+ this.db
+ .prepare(
+ `INSERT INTO attachments (id, tenant_id, user_id, name, mime, kind, size_bytes, path, text_content, created_at, expires_at)
+ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+ )
+ .run(
+ id,
+ input.tenantId,
+ input.userId,
+ input.name,
+ input.mime,
+ input.kind,
+ input.sizeBytes,
+ input.path,
+ input.textContent ?? null,
+ this.nowIso,
+ input.expiresAt ?? null,
+ );
+ return this.getAttachment(id)!;
+ }
+
+ getAttachment(id: string): AttachmentRecord | null {
+ const row = this.db.prepare(`SELECT * FROM attachments WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+ return row ? rowToAttachment(row) : null;
+ }
+
+ deleteAttachment(id: string, tenantId: string, userId: string): boolean {
+ return this.db.prepare(`DELETE FROM attachments WHERE id = ? AND tenant_id = ? AND user_id = ?`).run(id, tenantId, userId).changes > 0;
+ }
+
+ // ---------- voice assets ----------
   createVoiceAsset(input: Omit<VoiceAsset, "id" | "createdAt"> & { id?: string }): VoiceAsset {
     const id = input.id ?? shortId("va");
     this.db

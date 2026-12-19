@@ -16,6 +16,7 @@ const RULES: RateRule[] = [
   { id: "chat-message", methods: ["POST"], pattern: /^\/chat\/[^/]+\/messages$/, limit: 30, windowMs: MINUTE },
   { id: "chat-steer", methods: ["POST"], pattern: /^\/chat\/turns\/[^/]+\/steer$/, limit: 20, windowMs: MINUTE },
   { id: "chat-stream", methods: ["GET"], pattern: /^\/chat\/turns\/[^/]+\/stream$/, limit: 60, windowMs: MINUTE },
+  { id: "attachment-upload", methods: ["POST"], pattern: /^\/attachments$/, limit: 30, windowMs: 10 * MINUTE },
   { id: "voice-upload", methods: ["POST"], pattern: /^\/voice\/transcribe$/, limit: 10, windowMs: 10 * MINUTE },
   { id: "voice-tts", methods: ["POST"], pattern: /^\/voice\/tts$/, limit: 30, windowMs: MINUTE },
   { id: "default-app", methods: ["*"], pattern: /^.*$/, limit: 300, windowMs: MINUTE },

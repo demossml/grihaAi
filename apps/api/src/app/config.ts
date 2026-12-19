@@ -11,6 +11,8 @@ export interface SecretaryAppConfig {
   masterKey: Buffer;
   appBaseUrl: string;
   voiceDir: string;
+  attachmentsDir: string;
+  maxAttachmentBytes: number;
   maxAudioBytes: number;
  voiceDailyBytes: number;
   devToken?: string;
@@ -24,6 +26,8 @@ export interface SecretaryConfigOverrides {
   masterKey?: Buffer | string;
   appBaseUrl?: string;
   voiceDir?: string;
+  attachmentsDir?: string;
+  maxAttachmentBytes?: number;
   maxAudioBytes?: number;
  voiceDailyBytes?: number;
   devToken?: string;
@@ -68,6 +72,8 @@ export function resolveSecretaryConfig(overrides: SecretaryConfigOverrides = {})
     masterKey: resolveMasterKey(overrides.masterKey),
     appBaseUrl: (overrides.appBaseUrl ?? process.env.GRIHA_APP_URL ?? "").replace(/\/+$/, ""),
     voiceDir: overrides.voiceDir ?? process.env.GRIHA_VOICE_DIR ?? path.join(dir, "voice"),
+    attachmentsDir: overrides.attachmentsDir ?? process.env.GRIHA_ATTACHMENT_DIR ?? path.join(dir, "attachments"),
+    maxAttachmentBytes: overrides.maxAttachmentBytes ?? Number(process.env.GRIHA_MAX_ATTACHMENT_BYTES ?? 20 * 1024 * 1024),
     maxAudioBytes: overrides.maxAudioBytes ?? 25 * 1024 * 1024,
     voiceDailyBytes: overrides.voiceDailyBytes ?? Number(process.env.GRIHA_VOICE_DAILY_BYTES ?? 50 * 1024 * 1024),
     ...(overrides.devToken ?? process.env.GRIHA_SECRETARY_DEV_TOKEN ? { devToken: overrides.devToken ?? process.env.GRIHA_SECRETARY_DEV_TOKEN } : {}),

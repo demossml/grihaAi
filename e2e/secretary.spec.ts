@@ -104,6 +104,27 @@ test("thread layout stays fixed when composer is focused", async ({ page }) => {
   expect(layout.pageOverflow).toBeLessThanOrEqual(1);
 });
 
+test("attaches a text file and opens the skills catalog", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+
+  await page.locator("#attachment-input").setInputFiles({
+    name: "note.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("hello file"),
+  });
+  await expect(page.locator(".composer-card .attachment-chip")).toContainText("note.txt");
+  await page.locator('[data-action="remove-attachment"]').click();
+  await expect(page.locator(".composer-card .attachment-chip")).toHaveCount(0);
+
+  await page.locator('[data-action="chat-back"]').click();
+  await page.locator('[data-action="go-screen"][data-screen="skills"]').click();
+  await expect(page.getByText("Доступные скиллы")).toBeVisible();
+  await expect(page.locator(".card.flat").filter({ hasText: "core" })).toBeVisible();
+  expect(pageErrors).toEqual([]);
+});
+
 test("continuous voice mode toggles hands-free listening without page errors", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));

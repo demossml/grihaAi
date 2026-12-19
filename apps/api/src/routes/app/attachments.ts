@@ -1,0 +1,144 @@
+import fs from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { Hono } from "hono";
+import type { SecretaryStore } from "@griha/secretary-data";
+import type { SecretaryAppConfig } from "../../app/config.js";
+import { AppError, appErrorResponse } from "../../app/errors.js";
+import { appUser } from "../../app/auth/middleware.js";
+
+function attachmentKind(mime: string, name: string): string {
+  const lower = name.toLowerCase();
+  if (mime.startsWith("image/")) return "image";
+  if (mime.startsWith("audio/")) return "audio";
+  if (mime.startsWith("video/")) return "video";
+  if (mime === "application/pdf" || lower.endsWith(".pdf")) return "pdf";
+  if (mime.includes("spreadsheet") || /\.(xlsx?|csv)$/i.test(lower)) return "spreadsheet";
+  if (mime.includes("word") || /\.(docx?|rtf)$/i.test(lower)) return "document";
+  if (mime.startsWith("text/") || /\.(txt|md|markdown|json|log)$/i.test(lower)) return "text";
+  return "file";
+}
+
+function safeFileName(raw: string): string {
+  const base = path.basename(raw || "file");
+  const cleaned = base.replace(/[^\w.\-() ]+/g, "_").trim().slice(0, 120);
+  return cleaned || "file";
+}
+
+function extractText(mime: string, name: string, data: Buffer): string | undefined {
+  const textLike = mime.startsWith("text/") || mime === "application/json" || mime === "text/csv" || /\.(txt|md|markdown|csv|json|log)$/i.test(name);
+  if (!textLike) return undefined;
+  const text = data.toString("utf8").replace(/\u0000/g, "").trim();
+  if (!text) return undefined;
+  return text.slice(0, 8000);
+}
+
+function publicAttachment(record: {
+  id: string;
+  name: string;
+  mime: string;
+  kind: string;
+  sizeBytes: number;
+  textContent?: string;
+}): Record<string, unknown> {
+  return {
+    id: record.id,
+    name: record.name,
+    mime: record.mime,
+    kind: record.kind,
+    sizeBytes: record.sizeBytes,
+    url: `/api/app/attachments/${record.id}`,
+    ...(record.textContent ? { hasText: true } : {}),
+  };
+}
+
+export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryAppConfig): Hono {
+  const app = new Hono();
+
+  app.post("/", async (c) => {
+    try {
+      const user = appUser(c);
+      const form = await c.req.formData();
+      const file = form.get("file");
+      if (!(file instanceof File)) throw new AppError(400, "attachment_file_required");
+      if (file.size <= 0) throw new AppError(400, "attachment_empty");
+      if (file.size > config.maxAttachmentBytes) throw new AppError(413, "attachment_too_large", { maxBytes: config.maxAttachmentBytes });
+      const data = Buffer.from(await file.arrayBuffer());
+      if (data.length > config.maxAttachmentBytes) throw new AppError(413, "attachment_too_large", { maxBytes: config.maxAttachmentBytes });
+      const name = safeFileName(file.name);
+      const mime = file.type || "application/octet-stream";
+      const kind = attachmentKind(mime, name);
+      const id = `att_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+      const ext = path.extname(name).slice(0, 16).replace(/[^a-zA-Z0-9.]/g, "");
+      fs.mkdirSync(config.attachmentsDir, { recursive: true, mode: 0o700 });
+      const filePath = path.join(config.attachmentsDir, `${id}${ext}`);
+      fs.writeFileSync(filePath, data, { mode: 0o600 });
+      const textContent = extractText(mime, name, data);
+      let record;
+      try {
+        record = store.createAttachment({
+          id,
+          tenantId: user.tenantId,
+          userId: user.id,
+          name,
+          mime,
+          kind,
+          sizeBytes: data.length,
+          path: filePath,
+          ...(textContent ? { textContent } : {}),
+        });
+      } catch (error) {
+        try { fs.unlinkSync(filePath); } catch { /* ignore */ }
+        throw error;
+      }
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "attachment.upload",
+        targetType: "attachment",
+        targetId: record.id,
+        meta: { name: record.name, mime: record.mime, sizeBytes: record.sizeBytes },
+      });
+      return c.json({ ok: true, attachment: publicAttachment(record) }, 201);
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/:id", (c) => {
+    try {
+      const user = appUser(c);
+      const record = store.getAttachment(c.req.param("id"));
+      if (!record || record.tenantId !== user.tenantId || record.userId !== user.id) throw new AppError(404, "attachment_not_found");
+      if (!fs.existsSync(record.path)) throw new AppError(404, "attachment_not_found");
+      const data = fs.readFileSync(record.path);
+      const encoded = encodeURIComponent(record.name);
+      return new Response(new Uint8Array(data), {
+        headers: {
+          "Content-Type": record.mime || "application/octet-stream",
+          "Content-Disposition": `attachment; filename*=UTF-8''${encoded}`,
+          "Cache-Control": "private, max-age=300",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.delete("/:id", (c) => {
+    try {
+      const user = appUser(c);
+      const record = store.getAttachment(c.req.param("id"));
+      if (!record || record.tenantId !== user.tenantId || record.userId !== user.id) throw new AppError(404, "attachment_not_found");
+      try { if (fs.existsSync(record.path)) fs.unlinkSync(record.path); } catch { /* ignore */ }
+      store.deleteAttachment(record.id, user.tenantId, user.id);
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "attachment.delete", targetType: "attachment", targetId: record.id });
+      return c.json({ ok: true });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  return app;
+}

@@ -6,7 +6,8 @@ import { appUser } from "../../app/auth/middleware.js";
 import { addStreamPayload, createStreamBudget } from "../../app/turns/stream-budget.js";
 
 const MessageSchema = z.object({
-  text: z.string().trim().min(1).max(20_000),
+  text: z.string().trim().max(20_000).optional(),
+  attachments: z.array(z.object({ id: z.string().min(1) })).max(5).optional(),
   clientMessageId: z.string().max(120).optional(),
   mode: z.enum(["normal", "queue", "steer", "interrupt", "chat", "agent", "auto"]).optional(),
   dialogueMode: z.enum(["chat", "agent", "auto"]).optional(),
@@ -82,13 +83,28 @@ export function createChatRoutes(store: SecretaryStore): Hono {
       const body = await c.req.json().catch(() => null);
       const parsed = MessageSchema.safeParse(body);
       if (!parsed.success) throw new AppError(400, "validation_error");
+      const text = parsed.data.text ?? "";
+      if (!text && !(parsed.data.attachments?.length)) throw new AppError(400, "validation_error");
+      const attachmentRecords = (parsed.data.attachments ?? []).map((item) => {
+        const record = store.getAttachment(item.id);
+        if (!record || record.tenantId !== user.tenantId || record.userId !== user.id) throw new AppError(404, "attachment_not_found");
+        return record;
+      });
+      const messageAttachments = attachmentRecords.map((record) => ({
+        id: record.id,
+        kind: record.kind,
+        mime: record.mime,
+        url: `/api/app/attachments/${record.id}`,
+        name: record.name,
+        sizeBytes: record.sizeBytes,
+      }));
       const rawMode = parsed.data.mode ?? "normal";
       const mode = rawMode === "queue" || rawMode === "steer" || rawMode === "interrupt" ? rawMode : "normal";
       const dialogueMode = parsed.data.dialogueMode ?? (rawMode === "chat" || rawMode === "agent" || rawMode === "auto" ? rawMode : undefined);
       const active = activeTurn(conv.id);
       if (mode === "steer" && active) {
-        const steer = store.addSteering(active.id, user.id, parsed.data.text);
-        store.appendEvent(active.id, "steer.queued", { id: steer.id, text: parsed.data.text });
+        const steer = store.addSteering(active.id, user.id, text);
+        store.appendEvent(active.id, "steer.queued", { id: steer.id, text });
         store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.steered", targetType: "turn", targetId: active.id });
         return c.json({ ok: true, steered: true, turnId: active.id, conversationId: conv.id, status: active.status }, 202);
       }
@@ -109,7 +125,7 @@ export function createChatRoutes(store: SecretaryStore): Hono {
         ...(dialogueMode ? { mode: dialogueMode } : {}),
       });
       if (created.created) {
-        store.appendMessage({ conversationId: conv.id, turnId: created.turn.id, role: "user", content: parsed.data.text });
+        store.appendMessage({ conversationId: conv.id, turnId: created.turn.id, role: "user", content: text, ...(messageAttachments.length ? { attachments: messageAttachments } : {}) });
         store.appendEvent(created.turn.id, "turn.queued", { conversationId: conv.id, mode, ...(dialogueMode ? { dialogueMode } : {}) });
         store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.created", targetType: "turn", targetId: created.turn.id });
       }
