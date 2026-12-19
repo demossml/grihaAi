@@ -72,10 +72,13 @@ test("economy chat: mode, streaming response, usage and daily budget", async ({ 
 
   await page.locator('[data-action="chat-back"]').click();
   await expect(page.locator(".bottomnav")).toBeVisible();
+  const usageLoaded = page.waitForResponse((response) => response.url().includes("/api/app/usage") && response.status() === 200);
   await page.locator('[data-action="go-screen"][data-screen="settings"]').click();
+  await usageLoaded;
   await expect(page.getByText("Расход токенов", { exact: false })).toBeVisible();
   await expect(page.locator(".kv-line").filter({ hasText: "Сегодня" }).first()).toBeVisible();
 
+  await page.waitForLoadState("networkidle");
   await page.locator("#daily-budget").fill("12345");
   await page.locator('[data-action="save-budget"]').click();
   await expect.poll(async () => readDailyBudget(page)).toBe(12345);

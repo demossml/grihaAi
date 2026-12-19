@@ -6,7 +6,7 @@ import path from "node:path";
 import { Hono } from "hono";
 import { createSecretaryRuntime } from "./app/index.js";
 import { openSecretaryStore } from "@griha/secretary-data";
-import { buildDialogueContext, estimateTokens, maybeSummarizeDialogue } from "./app/turns/context-builder.js";
+import { buildDialogueContext, estimateTokens, maybeSummarizeDialogue, selectToolNames } from "./app/turns/context-builder.js";
 
 const OWNER = "777000111";
 const MASTER = Buffer.alloc(32, 9);
@@ -84,7 +84,7 @@ describe("economy dialogue mode", () => {
     const autoAgent = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Напомни завтра в 10 позвонить Ивану", requestedMode: "auto" });
     assert.equal(autoAgent.mode, "agent");
     assert.ok(autoAgent.selectedToolNames.includes("reminder_create"));
-    assert.ok(autoAgent.selectedToolNames.length <= 2);
+    assert.ok(autoAgent.selectedToolNames.length <= 8);
     assert.ok(autoAgent.maxOutputTokens <= 600);
 
     const autoChat = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Как дела?", requestedMode: "auto" });
@@ -95,12 +95,17 @@ describe("economy dialogue mode", () => {
     assert.ok(longChat.messages.some((m) => m.role === "user" && m.content.length <= 1001));
     assert.equal(longChat.maxOutputTokens, 300);
     const agentToolCount = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Создай задачу и напомни завтра", requestedMode: "agent" });
-    assert.ok(agentToolCount.selectedToolNames.length <= 2);
+    assert.ok(agentToolCount.selectedToolNames.length <= 8);
     const agentChat = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Что у меня в списке задач?", requestedMode: "agent" });
     assert.ok(agentChat.selectedToolNames.includes("task_list"));
     assert.equal(agentChat.maxOutputTokens, 600);
     const httpChat = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Сделай HTTP запрос к https://app.67coffee.ru/api/health", requestedMode: "agent" });
     assert.ok(httpChat.selectedToolNames.includes("http_request"));
+    const coffeeDigest = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Собери сводку по кофейне", requestedMode: "auto" });
+    assert.equal(coffeeDigest.mode, "agent");
+    assert.ok(coffeeDigest.selectedToolNames.includes("http_request"));
+    const prioritized = selectToolNames("agent", "Создай задачу и сделай HTTP запрос к https://app.67coffee.ru/api/health", 2);
+    assert.ok(prioritized.includes("http_request"));
   });
 
   it("stores turn mode, records usage breakdown and enforces daily budget", async () => {

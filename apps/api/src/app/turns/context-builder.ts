@@ -70,12 +70,14 @@ export function resolveDialogueBudget(overrides: Partial<DialogueContextBudget> 
     maxOutputAgent: overrides.maxOutputAgent ?? numberEnv("GRIHA_DIALOGUE_MAX_OUTPUT_AGENT", 600),
     maxRecentMessages: overrides.maxRecentMessages ?? numberEnv("GRIHA_DIALOGUE_MAX_RECENT", 8),
     maxMemoryItems: overrides.maxMemoryItems ?? numberEnv("GRIHA_DIALOGUE_MAX_MEMORY", 3),
-    maxToolSchemas: overrides.maxToolSchemas ?? numberEnv("GRIHA_DIALOGUE_MAX_TOOLS", 2),
+    maxToolSchemas: overrides.maxToolSchemas ?? numberEnv("GRIHA_DIALOGUE_MAX_TOOLS", 8),
   };
 }
 
+const HTTP_INTENT_PATTERN =
+  /https?:\/\/|app\.67coffee|67coffee|http[- ]?запрос|api|сайт|веб|curl|сводк|сводку|выручк|продаж|кофейн|статистик|метрик|показател|баланс|заказ|меню|цен/i;
 const ACTION_PATTERN =
-  /напомн|напомин|созда|добав|запиш|запиши|сохран|постав|удал|перенес|измен|покаж|список|найд|вспомн|что\s+у\s+меня|табел|отч[её]т|календар|встреч|событ|почт|письм|gmail|email|задач|напиши\s+заметк|http|https?:\/\/|api|сайт|веб|curl|app\.67coffee/i;
+  /напомн|напомин|созда|добав|запиш|запиши|сохран|постав|удал|перенес|измен|покаж|список|найд|вспомн|что\s+у\s+меня|табел|отч[её]т|календар|встреч|событ|почт|письм|gmail|email|задач|напиши\s+заметк|сводк|сводку|выручк|продаж|кофейн|статистик|метрик|показател|баланс|заказ|меню|цен|http|https?:\/\/|api|сайт|веб|curl|app\.67coffee/i;
 
 export function resolveDialogueMode(requested: DialogueMode | undefined, userText: string): "chat" | "agent" {
   const mode = requested ?? "auto";
@@ -84,13 +86,14 @@ export function resolveDialogueMode(requested: DialogueMode | undefined, userTex
   return ACTION_PATTERN.test(userText) ? "agent" : "chat";
 }
 
-export function selectToolNames(mode: "chat" | "agent", userText: string, maxTools = 2, allowed?: ReadonlySet<string> | null): string[] {
+export function selectToolNames(mode: "chat" | "agent", userText: string, maxTools = 8, allowed?: ReadonlySet<string> | null): string[] {
   if (mode === "chat") return [];
   const selected: string[] = [];
   const add = (name: string) => {
     if (allowed && !allowed.has(name)) return;
     if (!selected.includes(name) && selected.length < maxTools) selected.push(name);
   };
+  if (HTTP_INTENT_PATTERN.test(userText)) add("http_request");
   if (/напомн|напомин|remind/i.test(userText)) add("reminder_create");
   if (/созда|добав|постав|надо\s+сделать|задач/i.test(userText)) add("task_create");
   if (/список|покаж|что\s+у\s+меня|какие\s+задач|задач/i.test(userText)) add("task_list");
@@ -98,7 +101,9 @@ export function selectToolNames(mode: "chat" | "agent", userText: string, maxToo
   if (/найд|вспомн|из\s+памяти|что\s+ты\s+помн/i.test(userText)) add("memory_search");
   if (/календар|встреч|событ/i.test(userText)) add("calendar_list");
   if (/почт|письм|gmail|email/i.test(userText)) add("email_summary");
-  if (/https?:\/\/|app\.67coffee|http[- ]?запрос|api|сайт|веб|curl/i.test(userText)) add("http_request");
+  // The HTTP skill is enabled by default; keep its schema available to the model even when
+  // the request is phrased without an explicit URL/API word. Worker removes it if the skill is off.
+  add("http_request");
   if (!selected.length) {
     add("task_create");
     add("task_list");
