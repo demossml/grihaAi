@@ -8,6 +8,9 @@
 #   - its own data volume /var/lib/griha/clients/%i -> /data
 #   - its own optional env file /etc/griha/%i.env
 #   - resource limits and restart policy
+#
+# This template runs the agent (Telegram bot, Containerfile target `runtime`).
+# For the API + PWA process sharing the same volume/env use deploy/griha-api@.container.
 [Unit]
 Description=Griha AI instance %i
 After=network-online.target
@@ -21,7 +24,7 @@ Environment=GRISH_AI_HOME=/data
 Volume=/var/lib/griha/clients/%i:/data:Z
 PublishPort=0
 AutoUpdate=registry
-HealthCmd=node -e "fetch('http://127.0.0.1:8787/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+HealthCmd=node -e "fetch('http://127.0.0.1:8787/ready').then(r=>r.json()).then(j=>process.exit(j.ok&&j.status==='ready'?0:1)).catch(()=>process.exit(1))"
 HealthInterval=30s
 HealthTimeout=5s
 HealthRetries=3

@@ -40,3 +40,52 @@
 1. Run SLO gates in `docs/SLO.md`.
 2. Canary one client; watch dead letters, queue lag, provider errors.
 3. Promote; keep pre-update snapshots per retention policy.
+
+## Update / backup / restore (R-12)
+
+### Update with automatic rollback
+
+```bash
+APP_DIR=$HOME/grihaAi ./deploy/update-safe.sh
+```
+
+- Snapshots the full data dir (`GRISH_AI_HOME`) into `$GRIHA_STATE_DIR/backup-<stamp>/data`:
+  SQLite via `VACUUM INTO` / `sqlite3 .backup`, `master.key`, `config.json`, `attachments/`, `voice/`, `exports/`, `reports/`.
+- Records the previous git SHA, runs `git pull --ff-only` → `npm ci` → `npm run build` → restart → waits for
+  `/ready` with `{"ok":true,"status":"ready"}`.
+- On ANY failure it rolls back automatically: `git reset --hard <previousSha>`, restores the data snapshot,
+  rebuilds, restarts and waits for `/ready` again (exit 1 on successful rollback, exit 2 if rollback failed).
+- Test on a copy/CI: `bash deploy/test-update-safe.sh` (creates a throwaway repo + fake `/ready` server).
+
+### Backup (agent script, systemd timer)
+
+```bash
+npx tsx apps/agent/scripts/backup.ts   # via deploy/griha-ai-backup.timer
+```
+
+Writes `$GRISH_AI_HOME/backups/<stamp>/` with consistent SQLite snapshots (`VACUUM INTO`) + `master.key` +
+`config.json` + `attachments/ voice/ exports/ reports/` + `manifest.json` (sha256 per file, integrity results).
+Rotation keeps `BACKUP_KEEP` (default 7) newest backups.
+
+### Backup / restore one client volume (containers)
+
+```bash
+./deploy/backup-client.sh <client-id> [dest-dir]
+```
+
+Creates `backup.tar.gz` (chmod 600) with SQLite snapshots (integrity-checked), `master.key`, dirs and
+`manifest.sha256`; keeps `GRIHA_BACKUP_KEEP` (default 14) archives.
+
+Restore:
+
+```bash
+systemctl --user stop griha-api@<client> griha@<client>
+rm -rf /var/lib/griha/clients/<client>/*
+tar -xzf <dest>/<stamp>/backup.tar.gz -C /var/lib/griha/clients/<client>
+(cd /var/lib/griha/clients/<client> && sha256sum -c manifest.sha256)
+systemctl --user start griha-api@<client> griha@<client>
+curl -fsS http://127.0.0.1:8787/ready
+```
+
+`/ready` gate for the API: `{"ok":true,"status":"ready"}`. `checks.vectorIndex` reports `sqlite-vec`
+degradation (non-critical: cosine fallback is used).

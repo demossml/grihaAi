@@ -166,7 +166,7 @@ export class TurnWorker {
     private readonly connectors?: ConnectorService,
   ) {}
 
-  start(intervalMs = 500): void {
+  start(intervalMs = 200): void {
     if (this.timer) return;
     this.timer = setInterval(() => {
       void this.tick().catch((err: unknown) => console.error("[app-worker]", err instanceof Error ? err.message : String(err)));

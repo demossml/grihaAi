@@ -102,3 +102,27 @@ npm run build -w @griha/stt
 - Модель скачивается один раз (нужен интернет только на этом шаге).
 - Mac mini без GPU → CPU `int8`, скорость около реального времени или медленнее.
 - Fallback всегда есть: текстовое сообщение обрабатывается так же.
+
+## 7. Production: включение локальных STT/TTS и smoke (R-17)
+
+1. На сервере: `python3 -m venv .venv-stt && .venv-stt/bin/pip install -r apps/agent/scripts/requirements.txt`, поставить `ffmpeg`, бинарник `piper` и русскую `.onnx`-модель (например `ru_RU-irina-medium.onnx`).
+2. В окружение API (`deploy/griha-api.service` / `/etc/griha/<client>.env`, см. `deploy/griha-ai.env.example`):
+   ```
+   GRIHA_STT_PROVIDER=local
+   GRIHA_STT_PYTHON=/path/to/.venv-stt/bin/python3
+   GRIHA_STT_SCRIPT=/path/to/repo/apps/agent/scripts/stt_local.py
+   GRIHA_TTS_PROVIDER=local
+   GRIHA_PIPER_BIN=/usr/local/bin/piper
+   GRIHA_PIPER_MODEL=/opt/piper/ru_RU-irina-medium.onnx
+   ```
+   Перезапустить `griha-api.service`.
+3. Проверить `GET /api/app/meta` → `features.serverStt: true`, `features.serverTts: true`.
+4. Smoke (нужны 3 короткие русские записи в `scripts/voice-smoke-audio/`, формат `.ogg/.wav/.mp3`):
+   ```bash
+   GRIHA_APP_URL=https://<host> GRIHA_COOKIE="griha_app_session=..." bash scripts/voice-smoke.sh
+   ```
+   Ожидаемо: 3/3 транскрибации с непустым текстом и 3/3 WAV-озвучки; скрипт печатает latency по каждому вызову.
+5. Записать фактические latency (STT/TTS p50) в этот файл/`docs/SLO.md` (CPU-only: ориентир — STT около реального времени, TTS < 2 с на короткую фразу).
+6. iPhone-чек-лист (ручной, владелец): Автоголос в PWA, пауза/VAD, barge-in (перебивание ответа), ответ голосом, переключение на браузерный fallback при недоступном сервере.
+
+Статус на 2026-12-19: код и smoke-скрипт готовы; реальные faster-whisper/Piper/модели на сервере и iPhone-проверка — `BLOCKED` (нужен доступ владельца к серверу и устройству).

@@ -1,0 +1,38 @@
+# Podman Quadlet template for the Griha API + PWA instance (R-12).
+# Install:
+#   cp griha-api@.container ~/.config/containers/systemd/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now griha-api@client001
+#
+# Same data volume and env file as griha@<client>.container (agent), so both
+# processes share /data (GRISH_AI_HOME): master.key, secretary.sqlite, voice, exports.
+# PublishPort binds the API on loopback; put a reverse proxy (Caddy/nginx) in front.
+[Unit]
+Description=Griha AI API + PWA instance %i
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=localhost/griha-api:latest
+ContainerName=griha-api-%i
+EnvironmentFile=/etc/griha/%i.env
+Environment=GRISH_AI_HOME=/data
+Environment=GRIHA_SECRETARY_PWA=1
+Environment=GRIHA_SECRETARY_WORKER=1
+Environment=PORT=8787
+Volume=/var/lib/griha/clients/%i:/data:Z
+PublishPort=127.0.0.1:8787:8787
+HealthCmd=node -e "fetch('http://127.0.0.1:8787/ready').then(r=>r.json()).then(j=>process.exit(j.ok&&j.status==='ready'?0:1)).catch(()=>process.exit(1))"
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=60
+
+[Install]
+WantedBy=default.target

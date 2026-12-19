@@ -19,3 +19,11 @@ USER griha
 VOLUME ["/data"]
 WORKDIR /app/apps/agent
 CMD ["node", "--import", "tsx", "src/bot.ts"]
+
+# API + PWA (secretary) runtime target (R-12):
+#   podman build --target runtime-api -t localhost/griha-api:latest .
+# Serves the PWA + /api/app on PORT (default 8787) with /ready as the gate.
+FROM runtime AS runtime-api
+EXPOSE 8787
+WORKDIR /app/apps/api
+CMD ["node", "--import", "tsx", "src/index.ts"]

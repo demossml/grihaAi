@@ -1,0 +1,31 @@
+# Griha API + PWA (secretary) systemd unit — R-12.
+# Install as a user-unit:
+#   cp deploy/griha-api.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now griha-api.service
+#
+# Needs the same environment as the agent (deploy/griha-ai.env.example):
+#   GRIHA_MASTER_KEY, GRIHA_APP_URL, GRIHA_SECRETARY_PWA=1, DeepSeek key/VAPID/STT/TTS...
+# /ready is the update gate: {"ok":true,"status":"ready"}.
+[Unit]
+Description=Griha AI API + PWA (secretary)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=admingimolost
+WorkingDirectory=/home/admingimolost/grihaAi/apps/api
+Environment=NODE_ENV=production
+Environment=PORT=8787
+Environment=GRIHA_SECRETARY_PWA=1
+Environment=GRIHA_SECRETARY_WORKER=1
+EnvironmentFile=-/home/admingimolost/grihaAi/.env
+ExecStart=/home/admingimolost/grihaAi/node_modules/.bin/tsx /home/admingimolost/grihaAi/apps/api/src/index.ts
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
