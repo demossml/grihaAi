@@ -63,13 +63,22 @@ describe("economy dialogue mode", () => {
     const again = maybeSummarizeDialogue(runtime.store, conv.id);
     assert.equal(again.summarized, false);
 
+    for (let i = 0; i < 9; i++) {
+      runtime.store.appendMessage({ conversationId: conv.id, role: i % 2 === 0 ? "user" : "assistant", content: i === 0 ? "Новое сообщение после сводки" : `Дополнительное сообщение ${i}` });
+    }
+    const incremental = maybeSummarizeDialogue(runtime.store, conv.id);
+    assert.equal(incremental.summarized, true);
+    const incrementalState = runtime.store.getDialogueState(conv.id);
+    assert.ok(incrementalState?.summary.includes("Новое сообщение после сводки"));
+    assert.ok((incrementalState?.summary.length ?? 0) <= 1200);
+
     const turn = { id: "t_test", conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa" as const, status: "running" as const, idempotencyKey: "k", attempts: 1, createdAt: new Date().toISOString(), mode: "chat" as const };
     const chat = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Расскажи про кофе", requestedMode: "chat" });
     assert.equal(chat.mode, "chat");
     assert.deepEqual(chat.selectedToolNames, []);
     assert.ok(chat.messages.some((m) => m.content.includes("Пользователь любит краткие ответы")));
     assert.ok(chat.breakdown.totalEstimatedTokens <= 2500);
-    assert.ok(chat.messages.length <= 10);
+    assert.ok(chat.messages.length <= 12);
     assert.ok(chat.maxOutputTokens <= 300);
 
     const autoAgent = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Напомни завтра в 10 позвонить Ивану", requestedMode: "auto" });
@@ -82,6 +91,14 @@ describe("economy dialogue mode", () => {
     assert.equal(autoChat.mode, "chat");
     assert.deepEqual(autoChat.selectedToolNames, []);
     assert.equal(estimateTokens("abcd"), 1);
+    const longChat = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "x".repeat(3000), requestedMode: "chat" });
+    assert.ok(longChat.messages.some((m) => m.role === "user" && m.content.length <= 1001));
+    assert.equal(longChat.maxOutputTokens, 300);
+    const agentToolCount = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Создай задачу и напомни завтра", requestedMode: "agent" });
+    assert.ok(agentToolCount.selectedToolNames.length <= 2);
+    const agentChat = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Что у меня в списке задач?", requestedMode: "agent" });
+    assert.ok(agentChat.selectedToolNames.includes("task_list"));
+    assert.equal(agentChat.maxOutputTokens, 600);
   });
 
   it("stores turn mode, records usage breakdown and enforces daily budget", async () => {

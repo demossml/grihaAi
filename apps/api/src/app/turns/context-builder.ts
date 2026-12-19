@@ -198,19 +198,33 @@ export function buildDialogueContext(input: {
  * Triggered only after enough history; keeps the last 8 messages untouched.
  */
 export function maybeSummarizeDialogue(store: SecretaryStore, conversationId: string): { summarized: boolean; tokens: number } {
-  const all = store.listMessages(conversationId, { limit: 120 });
+  const all = store.listMessages(conversationId, { limit: 200 });
   if (all.length <= 12) return { summarized: false, tokens: 0 };
-  const old = all.slice(0, -8);
-  const lastOld = old[old.length - 1];
-  if (!lastOld) return { summarized: false, tokens: 0 };
   const current = store.getDialogueState(conversationId);
-  if (current?.lastSummarizedMessageId === lastOld.id) return { summarized: false, tokens: current.summaryTokens };
-  const previous = current?.summary ? `${current.summary}\n` : "";
+  let start = 0;
+  if (current?.lastSummarizedMessageId) {
+    const idx = all.findIndex((m) => m.id === current.lastSummarizedMessageId);
+    if (idx >= 0) start = idx + 1;
+  }
+  const old = all.slice(start, all.length - 8);
+  const lastOld = old[old.length - 1];
+  if (!lastOld) return { summarized: false, tokens: current?.summaryTokens ?? 0 };
   const lines = old
     .filter((m) => m.role === "user" || m.role === "assistant")
     .slice(-12)
     .map((m) => `${m.role === "user" ? "Пользователь" : "Гриша"}: ${clampText(m.content.replace(/\s+/g, " "), 160)}`);
-  const summary = clampText(`${previous}${lines.join("\n")}`, 1200);
+  let newText = lines.join("\n");
+  if (newText.length > 1200) {
+    const cut = newText.length - 1200;
+    const nextLine = newText.indexOf("\n", cut);
+    newText = nextLine >= 0 ? newText.slice(nextLine + 1) : newText.slice(cut);
+  }
+  let previous = current?.summary ?? "";
+  if (newText && previous) {
+    const maxPrevious = Math.max(0, 1200 - newText.length - 1);
+    if (previous.length > maxPrevious) previous = previous.slice(previous.length - maxPrevious).trimStart();
+  }
+  const summary = clampText([previous, newText].filter(Boolean).join("\n"), 1200);
   const summaryTokens = estimateTokens(summary);
   store.upsertDialogueState({ conversationId, summary, summaryTokens, lastSummarizedMessageId: lastOld.id });
   return { summarized: true, tokens: summaryTokens };

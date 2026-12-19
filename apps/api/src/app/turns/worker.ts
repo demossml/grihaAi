@@ -7,7 +7,7 @@ import {
   type ToolDefinition,
 } from "@griha/providers";
 import type { ProviderService } from "../providers/service.js";
-import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
+import { buildDialogueContext, estimateTokens, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
 
 const TOOLS: ToolDefinition[] = [
   {
@@ -216,13 +216,13 @@ export class TurnWorker {
     });
   }
 
-  private recordDialogueUsage(turn: Turn, runtime: { config: { id: string; models: { main: string } } }, context: DialogueContext, inputTokens: number, outputTokens: number, actualToolTokens: number): void {
-    if (inputTokens <= 0 && outputTokens <= 0) return;
+  private recordDialogueUsage(turn: Turn, runtime: { config: { id: string; models: { main: string; fast?: string } } }, context: DialogueContext, inputTokens: number, outputTokens: number, actualToolTokens: number): void {
+    const model = context.mode === "chat" ? runtime.config.models.fast ?? runtime.config.models.main : runtime.config.models.main;
     this.store.recordUsage({
       tenantId: turn.tenantId,
       userId: turn.userId,
       providerConfigId: runtime.config.id,
-      model: runtime.config.models.main,
+      model,
       turnId: turn.id,
       inputTokens,
       outputTokens,
@@ -587,7 +587,14 @@ export class TurnWorker {
       if (this.store.getTurn(turn.id)?.status === "cancelled") return;
       const content = finalText.trim() || "Готово.";
       const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "assistant", content });
-      this.recordDialogueUsage(turn, runtime, context, usageInput, usageOutput, toolSchemaTokens);
+      this.recordDialogueUsage(
+        turn,
+        runtime,
+        context,
+        usageInput > 0 ? usageInput : context.breakdown.totalEstimatedTokens,
+        usageOutput > 0 ? usageOutput : estimateTokens(content),
+        toolSchemaTokens,
+      );
       maybeSummarizeDialogue(this.store, turn.conversationId);
       this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content });
       this.store.appendEvent(turn.id, "done", { status: "completed" });
