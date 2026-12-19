@@ -434,7 +434,7 @@ export const ROLE_CAPABILITIES: Record<Role, string[]> = {
     "assignments.manage",
     "assignments.read",
   ],
-  employee: ["chat", "voice", "voice.read", "tasks", "memory.read", "memory.write", "notifications.read", "assignments.read"],
+  employee: ["chat", "voice", "voice.read", "tasks", "memory.read", "memory.write", "notifications.read", "assignments.read", "usage.read"],
   member: ["chat", "voice", "voice.read", "tasks", "memory.write", "memory.read", "widgets.read", "notifications.read",
     "jobs.read", "jobs.write", "usage.read"],
   viewer: ["chat", "memory.read", "voice.read", "notifications.read"],

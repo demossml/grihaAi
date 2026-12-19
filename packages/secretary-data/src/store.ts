@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import Database from "better-sqlite3";
-import { hasCapability, startOfDayInTimeZone, startOfMonthInTimeZone } from "@griha/secretary-core";
+import { hasCapability, ROLE_CAPABILITIES, startOfDayInTimeZone, startOfMonthInTimeZone } from "@griha/secretary-core";
 import * as sqliteVec from "sqlite-vec";
 import { getConfigDir } from "@griha/config";
 import type {
@@ -2583,6 +2583,17 @@ export class SecretaryStore {
    for (const override of overrides) stmt.run(userId, override.capability, override.effect, this.nowIso);
   });
   tx();
+ }
+
+ /** R-32: effective capabilities = role capabilities + per-user allow/deny overrides. */
+ effectiveCapabilities(user: User): string[] {
+   if (user.role === "owner") return ["*"];
+   const base = new Set<string>(ROLE_CAPABILITIES[user.role] ?? []);
+   for (const override of this.listCapabilityOverrides(user.id)) {
+     if (override.effect === "allow") base.add(override.capability);
+     else base.delete(override.capability);
+   }
+   return [...base].sort();
  }
 
  hasUserCapability(user: User, capability: string): boolean {

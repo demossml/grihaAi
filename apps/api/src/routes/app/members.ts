@@ -10,7 +10,26 @@ export function createMemberRoutes(store: SecretaryStore): Hono {
   app.get("/", (c) => {
     try {
       const user = appUser(c);
-      return c.json({ ok: true, members: store.listUsers(user.tenantId).map((m) => ({ id: m.id, displayName: m.displayName, telegramId: m.telegramId, role: m.role, timezone: m.timezone, capabilities: store.listCapabilityOverrides(m.id), dailyTokenBudget: store.getDailyTokenBudget(m.id), createdAt: m.createdAt })) });
+      // R-32: owners/admins see each member's budget and aggregated usage (today/month).
+      return c.json({
+        ok: true,
+        members: store.listUsers(user.tenantId).map((m) => {
+          const usage = store.getUsageSummary(user.tenantId, m.id);
+          return {
+            id: m.id,
+            displayName: m.displayName,
+            telegramId: m.telegramId,
+            role: m.role,
+            timezone: m.timezone,
+            capabilities: store.listCapabilityOverrides(m.id),
+            effectiveCapabilities: store.effectiveCapabilities(m),
+            dailyTokenBudget: store.getDailyTokenBudget(m.id),
+            usageToday: { totalTokens: usage.today.totalTokens, costUsd: usage.today.costUsd, calls: usage.today.calls },
+            usageMonth: { totalTokens: usage.month.totalTokens, costUsd: usage.month.costUsd, calls: usage.month.calls },
+            createdAt: m.createdAt,
+          };
+        }),
+      });
     } catch (error) {
       return appErrorResponse(error);
     }

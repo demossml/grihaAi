@@ -136,7 +136,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
       return c.json({
         ok: true,
         user,
-        capabilities: ROLE_CAPABILITIES[user.role] ?? [],
+        capabilities: store.effectiveCapabilities(user),
         permissionMode: store.getPermissionMode(user.id),
         dailyTokenBudget: store.getDailyTokenBudget(user.id),
       });

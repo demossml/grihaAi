@@ -55,7 +55,7 @@ interface Conversation {
   tokenBudgetDaily?: number;
   updatedAt: string;
 }
-interface MemberSummary { id: string; displayName?: string; telegramId?: string; role: string; }
+interface MemberSummary { id: string; displayName?: string; telegramId?: string; role: string; dailyTokenBudget?: number; usageToday?: { totalTokens: number; costUsd: number; calls: number }; usageMonth?: { totalTokens: number; costUsd: number; calls: number }; }
 interface AssignmentSummary { id: string; title: string; instructions: string; status: string; allowedTools: string[]; assigneeUserId: string; assigneeName?: string; eventsCount?: number; createdAt: string; updatedAt: string; }
 interface AssignmentEvent { id: number; type: string; actorUserId: string; payload: Record<string, unknown>; createdAt: string; }
 interface AttachmentMeta { id: string; name: string; mime?: string; kind?: string; sizeBytes?: number; url?: string; }
@@ -2074,10 +2074,14 @@ function membersHtml(): string {
   const rows = state.members.map((m) => `<div class="card flat" style="margin-bottom:8px">
     <div class="row between"><b>${esc(m.displayName ?? m.id)}</b><span class="chip">${esc(m.role)}</span></div>
     <div class="tiny">${m.telegramId ? `Telegram: ${esc(m.telegramId)}` : "вход по приглашению"}</div>
+    ${m.usageToday ? `<div class="kv-line"><span>Сегодня</span><span>${m.usageToday.totalTokens} ток. · $${m.usageToday.costUsd.toFixed(4)}</span></div>` : ""}
+    ${m.usageMonth ? `<div class="kv-line"><span>За месяц</span><span>${m.usageMonth.totalTokens} ток. · $${m.usageMonth.costUsd.toFixed(4)}</span></div>` : ""}
+    <div class="kv-line"><span>Дневной лимит</span><span>${m.dailyTokenBudget && m.dailyTokenBudget > 0 ? `${m.dailyTokenBudget} ток.` : "без лимита"}</span></div>
     ${m.role !== "owner" ? `<div class="row" style="margin-top:8px;gap:8px">
       <select id="member-role-${esc(m.id)}" class="search" style="margin:0;flex:1">
         ${["admin", "employee", "member", "viewer"].map((role) => `<option value="${role}" ${m.role === role ? "selected" : ""}>${role}</option>`).join("")}
       </select>
+      <input id="member-budget-${esc(m.id)}" class="search" style="margin:0;flex:1" type="number" min="0" step="1000" placeholder="дневной лимит" value="${esc(m.dailyTokenBudget && m.dailyTokenBudget > 0 ? m.dailyTokenBudget : 0)}" />
       <button class="btn small" data-action="member-save" data-id="${esc(m.id)}">Сохранить</button>
     </div>` : ""}
   </div>`).join("");
@@ -2150,7 +2154,7 @@ function settingsHtml(): string {
     </div>
     <div class="card">
       <div class="card-title">Расход токенов (экономный диалог)</div>
-      ${state.usage ? `<div class="kv-line"><span>Сегодня</span><span>${state.usage.today.totalTokens} ток. (${state.usage.today.calls} вызовов)</span></div>
+      ${state.usage ? `<div class="kv-line"><span>Сегодня</span><span>${state.usage.today.totalTokens} ток. (${state.usage.today.calls} вызовов)${state.dailyTokenBudget > 0 ? ` · остаток ${Math.max(0, state.dailyTokenBudget - state.usage.today.totalTokens)} из ${state.dailyTokenBudget}` : ""}</span></div>
       <div class="kv-line"><span>За месяц</span><span>${state.usage.month.totalTokens} ток. · $${state.usage.month.costUsd.toFixed(4)} <span class="tiny">(оценка по прайсу peak)</span></span></div>
       <div class="kv-line"><span>Сегодня: контекст/сводка/память/инструменты/кэш</span><span>${state.usage.breakdown.contextTokens}/${state.usage.breakdown.summaryTokens}/${state.usage.breakdown.memoryTokens}/${state.usage.breakdown.toolSchemaTokens}/${state.usage.breakdown.cacheHitTokens}</span></div>${state.usage.breakdownMonth ? `<div class="kv-line"><span>За месяц: контекст/сводка/память/инструменты/кэш</span><span>${state.usage.breakdownMonth.contextTokens}/${state.usage.breakdownMonth.summaryTokens}/${state.usage.breakdownMonth.memoryTokens}/${state.usage.breakdownMonth.toolSchemaTokens}/${state.usage.breakdownMonth.cacheHitTokens}</span></div>` : ""}` : `<div class="tiny">Нет данных расхода</div>`}
       ${user?.role === "owner" || user?.role === "admin" ? `<label class="field-label" style="margin-top:8px">Дневной лимит токенов (0 — без лимита)</label>
@@ -2502,7 +2506,12 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         const id = el.dataset.id ?? "";
         const select = document.getElementById(`member-role-${id}`) as HTMLSelectElement | null;
         if (!id || !select) return;
-        await apiFetch(`/members/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ role: select.value }) });
+        const budgetInput = document.getElementById(`member-budget-${id}`) as HTMLInputElement | null;
+        const budget = budgetInput ? Number(budgetInput.value) : Number.NaN;
+        await apiFetch(`/members/${encodeURIComponent(id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ role: select.value, ...(Number.isFinite(budget) && budget >= 0 ? { dailyTokenBudget: Math.floor(budget) } : {}) }),
+        });
         await loadMembers();
         render();
         toast("Права обновлены");
