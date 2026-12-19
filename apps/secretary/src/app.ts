@@ -793,13 +793,16 @@ function startVad(stream: MediaStream, rec: MediaRecorder): void {
         sum += x * x;
       }
       const rms = Math.sqrt(sum / data.length);
-      if (rms > 0.035) {
+      if (rms > 0.02) {
         voiceSpeechDetected = true;
         voiceLastSpeechAt = now;
       }
       const elapsed = now - voiceRecordStartedAt;
       if ((voiceSpeechDetected && now - voiceLastSpeechAt >= 900) || elapsed > 30_000) {
-        stopVad();
+        if (voiceVadTimer !== null) {
+          clearInterval(voiceVadTimer);
+          voiceVadTimer = null;
+        }
         try { rec.stop(); } catch { /* ignore */ }
       }
     }, 100);
@@ -846,13 +849,13 @@ async function startMediaRecorder(continuousSession = false): Promise<void> {
       if (ev.data.size > 0) chunks.push(ev.data);
     };
     rec.onstop = async () => {
+      const spoke = voiceSpeechDetected;
       stopVad();
       stopVoiceTimer();
       state.recording = false;
       state.mediaRecorder = null;
       stream.getTracks().forEach((t) => t.stop());
       state.mediaStream = null;
-      const spoke = voiceSpeechDetected;
       const activeContinuous = state.voiceActive || continuousSession;
       const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
       if (activeContinuous && !spoke) {
