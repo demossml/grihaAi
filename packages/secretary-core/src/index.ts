@@ -187,7 +187,7 @@ export interface NotificationRecord {
   kind: "reminder" | "approval" | "task" | "digest" | "system" | "chat";
   channels: Array<"telegram" | "webpush">;
   payload: { title: string; body: string; url?: string; tag?: string; data?: Record<string, unknown> };
-  status: "pending" | "delivered" | "partial" | "failed" | "cancelled";
+  status: "pending" | "sending" | "delivered" | "partial" | "failed" | "cancelled";
   attempts: number;
   nextAttemptAt?: string;
   deliveredAt?: string;

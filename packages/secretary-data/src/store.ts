@@ -1274,6 +1274,44 @@ export class SecretaryStore {
       .run(status, error ?? null, status, ts, id);
   }
 
+  claimDueNotifications(nowIso: string, limit = 20): NotificationRecord[] {
+    const leaseUntil = new Date(Date.parse(nowIso) + 120_000).toISOString();
+    const claim = this.db.transaction((now: string, max: number) => {
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM notifications WHERE status = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY created_at ASC LIMIT ?`,
+        )
+        .all(now, max) as Array<Record<string, unknown>>;
+      for (const row of rows) {
+        this.db
+          .prepare(`UPDATE notifications SET status = 'sending', attempts = attempts + 1, next_attempt_at = ?, error = NULL WHERE id = ? AND status = 'pending'`)
+          .run(leaseUntil, String(row.id));
+      }
+      return rows.map((row) => ({
+        ...rowToNotification(row),
+        status: "sending" as const,
+        attempts: Number(row.attempts ?? 0) + 1,
+        nextAttemptAt: leaseUntil,
+      }));
+    });
+    return claim(nowIso, Math.max(1, Math.min(limit, 200)));
+  }
+
+  finishNotification(id: string, status: NotificationRecord["status"], error?: string, nextAttemptAt?: string): void {
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `UPDATE notifications SET status = ?, error = ?, next_attempt_at = ?, delivered_at = CASE WHEN ? = 'delivered' THEN ? ELSE delivered_at END WHERE id = ?`,
+      )
+      .run(status, error ?? null, nextAttemptAt ?? null, status, ts, id);
+  }
+
+  requeueStaleNotifications(nowIso: string): void {
+    this.db
+      .prepare(`UPDATE notifications SET status = 'pending', next_attempt_at = NULL WHERE status = 'sending' AND next_attempt_at IS NOT NULL AND next_attempt_at <= ?`)
+      .run(nowIso);
+  }
+
   addPushSubscription(input: Omit<PushSubscriptionRecord, "id" | "createdAt">): PushSubscriptionRecord {
     const existing = this.db
       .prepare(`SELECT * FROM push_subscriptions WHERE user_id = ? AND endpoint = ?`)

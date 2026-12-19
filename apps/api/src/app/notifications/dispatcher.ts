@@ -1,0 +1,282 @@
+import * as webPush from "web-push";
+import { loadConfig } from "@griha/config";
+import type { NotificationRecord, PushSubscriptionRecord } from "@griha/secretary-core";
+import type { SecretaryStore } from "@griha/secretary-data";
+
+export interface TelegramNotificationSender {
+  send(input: { telegramId: string; text: string }): Promise<{
+    ok: boolean;
+    error?: string;
+    retryable?: boolean;
+    status?: number;
+  }>;
+}
+
+export interface WebPushNotificationSender {
+  send(input: { subscription: PushSubscriptionRecord; payload: NotificationRecord["payload"] }): Promise<{
+    ok: boolean;
+    error?: string;
+    retryable?: boolean;
+    gone?: boolean;
+    status?: number;
+  }>;
+}
+
+export interface NotificationDispatcherOptions {
+  telegram?: TelegramNotificationSender;
+  webpush?: WebPushNotificationSender;
+  maxAttempts?: number;
+  retryDelayMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+export interface NotificationDispatchResult {
+  processed: number;
+  delivered: number;
+  partial: number;
+  failed: number;
+  retried: number;
+}
+
+interface ChannelResult {
+  channel: NotificationRecord["channels"][number];
+  ok: boolean;
+  error?: string;
+  retryable: boolean;
+}
+
+function resolveTelegramToken(): string | undefined {
+  const env = process.env.TELEGRAM_BOT_TOKEN ?? process.env.GRIHA_BOT_TOKEN;
+  if (env?.trim()) return env.trim();
+  return loadConfig()?.telegram?.botToken?.trim() || undefined;
+}
+
+function createDefaultTelegramSender(fetchImpl: typeof fetch = fetch): TelegramNotificationSender | undefined {
+  const token = resolveTelegramToken();
+  if (!token) return undefined;
+  const base = (process.env.TELEGRAM_API_BASE ?? "https://api.telegram.org").replace(/\/+$/, "");
+  return {
+    async send(input) {
+      try {
+        const response = await fetchImpl(`${base}/bot${token}/sendMessage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: input.telegramId,
+            text: input.text,
+            disable_web_page_preview: true,
+          }),
+        });
+        const body = await response.text().catch(() => "");
+        if (response.ok) {
+          let ok = true;
+          try {
+            const parsed = JSON.parse(body) as { ok?: boolean };
+            ok = parsed.ok !== false;
+          } catch {
+            ok = true;
+          }
+          return ok ? { ok: true } : { ok: false, error: "telegram_api_not_ok", retryable: false, status: response.status };
+        }
+        return {
+          ok: false,
+          error: `telegram_http_${response.status}`,
+          retryable: response.status === 429 || response.status >= 500,
+          status: response.status,
+        };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? `telegram_network_error:${error.message}` : "telegram_network_error",
+          retryable: true,
+        };
+      }
+    },
+  };
+}
+
+function createDefaultWebPushSender(): WebPushNotificationSender | undefined {
+  const publicKey = process.env.GRIHA_VAPID_PUBLIC_KEY?.trim();
+  const privateKey = process.env.GRIHA_VAPID_PRIVATE_KEY?.trim();
+  if (!publicKey || !privateKey) return undefined;
+  const subject = process.env.GRIHA_VAPID_SUBJECT?.trim() || "mailto:griha@localhost";
+  try {
+    webPush.setVapidDetails(subject, publicKey, privateKey);
+  } catch {
+    return undefined;
+  }
+  return {
+    async send({ subscription, payload }) {
+      try {
+        await webPush.sendNotification(
+          {
+            endpoint: subscription.endpoint,
+            keys: { p256dh: subscription.p256dh, auth: subscription.auth },
+          },
+          JSON.stringify(payload),
+          { TTL: 3600, urgency: "normal" },
+        );
+        return { ok: true };
+      } catch (error) {
+        const status =
+          error && typeof error === "object" && "statusCode" in error && typeof error.statusCode === "number"
+            ? error.statusCode
+            : undefined;
+        return {
+          ok: false,
+          ...(status !== undefined ? { status, gone: status === 404 || status === 410 } : {}),
+          retryable: status === undefined || status === 429 || status >= 500,
+          error: status !== undefined ? `webpush_http_${status}` : "webpush_network_error",
+        };
+      }
+    },
+  };
+}
+
+export class NotificationDispatcher {
+  private readonly telegram?: TelegramNotificationSender;
+  private readonly webpush?: WebPushNotificationSender;
+  private readonly maxAttempts: number;
+  private readonly retryDelayMs: number;
+
+  constructor(
+    private readonly store: SecretaryStore,
+    options: NotificationDispatcherOptions = {},
+    private readonly now: () => Date = () => new Date(),
+  ) {
+    this.telegram = options.telegram ?? createDefaultTelegramSender(options.fetchImpl);
+    this.webpush = options.webpush ?? createDefaultWebPushSender();
+    this.maxAttempts = Math.max(1, options.maxAttempts ?? 3);
+    this.retryDelayMs = Math.max(1000, options.retryDelayMs ?? 60_000);
+  }
+
+  async dispatchDue(limit = 20): Promise<NotificationDispatchResult> {
+    const nowIso = this.now().toISOString();
+    this.store.requeueStaleNotifications(nowIso);
+    const due = this.store.claimDueNotifications(nowIso, limit);
+    const summary: NotificationDispatchResult = {
+      processed: due.length,
+      delivered: 0,
+      partial: 0,
+      failed: 0,
+      retried: 0,
+    };
+
+    for (const notification of due) {
+      try {
+        const results = await this.deliver(notification);
+        const okCount = results.filter((result) => result.ok).length;
+        const errors = results
+          .filter((result) => !result.ok)
+          .map((result) => `${result.channel}:${result.error ?? "failed"}`)
+          .join(",");
+        if (results.length > 0 && okCount === results.length) {
+          this.store.finishNotification(notification.id, "delivered");
+          summary.delivered += 1;
+        } else if (okCount > 0) {
+          this.store.finishNotification(notification.id, "partial", errors);
+          summary.partial += 1;
+        } else {
+          const retryable = results.some((result) => result.retryable);
+          if (retryable && notification.attempts < this.maxAttempts) {
+            const nextAttemptAt = new Date(
+              this.now().getTime() + this.retryDelayMs * Math.max(1, notification.attempts),
+            ).toISOString();
+            this.store.finishNotification(notification.id, "pending", errors, nextAttemptAt);
+            summary.retried += 1;
+          } else {
+            this.store.finishNotification(notification.id, "failed", errors);
+            summary.failed += 1;
+          }
+        }
+        this.store.appendAudit({
+          tenantId: notification.tenantId,
+          userId: notification.userId,
+          action: "notification.dispatched",
+          targetType: "notification",
+          targetId: notification.id,
+          meta: { kind: notification.kind, channels: notification.channels, okCount, errors: errors.slice(0, 500) },
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "dispatch_error";
+        this.store.finishNotification(notification.id, "failed", message);
+        summary.failed += 1;
+        this.store.appendAudit({
+          tenantId: notification.tenantId,
+          userId: notification.userId,
+          action: "notification.failed",
+          targetType: "notification",
+          targetId: notification.id,
+          meta: { error: message.slice(0, 500) },
+        });
+      }
+    }
+    return summary;
+  }
+
+  private async deliver(notification: NotificationRecord): Promise<ChannelResult[]> {
+    const results: ChannelResult[] = [];
+    const user = this.store.getUser(notification.userId);
+    if (!user) {
+      return notification.channels.map((channel) => ({
+        channel,
+        ok: false,
+        error: "user_not_found",
+        retryable: false,
+      }));
+    }
+    for (const channel of notification.channels) {
+      if (channel === "telegram") {
+        const telegramId = user.telegramId?.trim();
+        if (!telegramId) {
+          results.push({ channel, ok: false, error: "telegram_target_missing", retryable: false });
+          continue;
+        }
+        if (!this.telegram) {
+          results.push({ channel, ok: false, error: "telegram_not_configured", retryable: false });
+          continue;
+        }
+        const text = `${notification.payload.title}\n${notification.payload.body}`;
+        const result = await this.telegram.send({ telegramId, text });
+        results.push({
+          channel,
+          ok: result.ok,
+          ...(result.error ? { error: result.error } : {}),
+          retryable: result.retryable === true,
+        });
+        continue;
+      }
+      const subscriptions = this.store.listPushSubscriptions(user.id);
+      if (subscriptions.length === 0) {
+        results.push({ channel, ok: false, error: "no_push_subscriptions", retryable: false });
+        continue;
+      }
+      if (!this.webpush) {
+        results.push({ channel, ok: false, error: "webpush_not_configured", retryable: false });
+        continue;
+      }
+      let sent = 0;
+      let anyRetryable = false;
+      let lastError = "webpush_failed";
+      for (const subscription of subscriptions) {
+        const result = await this.webpush.send({ subscription, payload: notification.payload });
+        if (result.ok) {
+          sent += 1;
+          continue;
+        }
+        if (result.gone) {
+          this.store.deletePushSubscription(subscription.id, user.id);
+        }
+        anyRetryable = anyRetryable || result.retryable === true;
+        lastError = result.error ?? lastError;
+      }
+      results.push({
+        channel,
+        ok: sent > 0,
+        ...(sent > 0 ? {} : { error: lastError }),
+        retryable: sent === 0 && anyRetryable,
+      });
+    }
+    return results;
+  }
+}

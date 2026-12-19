@@ -7,6 +7,7 @@ import {
   type ToolDefinition,
 } from "@griha/providers";
 import type { ProviderService } from "../providers/service.js";
+import type { NotificationDispatcher } from "../notifications/dispatcher.js";
 import { buildDialogueContext, estimateTokens, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
 
 const TOOLS: ToolDefinition[] = [
@@ -127,6 +128,7 @@ export class TurnWorker {
     private readonly store: SecretaryStore,
     private readonly providers: ProviderService,
     private readonly now: () => Date = () => new Date(),
+    private readonly notifications?: NotificationDispatcher,
   ) {}
 
   start(intervalMs = 500): void {
@@ -153,6 +155,7 @@ export class TurnWorker {
     this.running = true;
     try {
       this.dispatchDueReminders();
+      const notificationResult = this.notifications ? await this.notifications.dispatchDue(20) : undefined;
       this.store.requeueStaleTurns();
       this.store.requeueStaleJobs();
       const turn = this.store.claimNextTurn(this.workerId);
@@ -165,7 +168,13 @@ export class TurnWorker {
         await this.executeJob(job);
         return true;
       }
-      return false;
+      return Boolean(
+        notificationResult &&
+          (notificationResult.delivered > 0 ||
+            notificationResult.partial > 0 ||
+            notificationResult.failed > 0 ||
+            notificationResult.retried > 0),
+      );
     } finally {
       this.running = false;
     }
@@ -243,7 +252,8 @@ export class TurnWorker {
       }
       if (job.kind === "reminder_dispatch") {
         this.dispatchDueReminders();
-        this.store.finishJob(job.id, "completed", { result: { ok: true, dispatched: true } });
+        const delivery = this.notifications ? await this.notifications.dispatchDue(50) : null;
+        this.store.finishJob(job.id, "completed", { result: { ok: true, dispatched: true, delivery } });
         return;
       }
       if (job.kind === "digest") {

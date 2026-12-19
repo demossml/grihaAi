@@ -20,6 +20,7 @@ import { createPushRoutes } from "../routes/app/push.js";
 import { createApprovalRoutes } from "../routes/app/approvals.js";
 import { createJobRoutes } from "../routes/app/jobs.js";
 import { createRateLimiter } from "./rate-limit.js";
+import { NotificationDispatcher, type NotificationDispatcherOptions } from "./notifications/dispatcher.js";
 
 export interface SecretaryRuntimeOptions {
   store?: SecretaryStore;
@@ -28,6 +29,7 @@ export interface SecretaryRuntimeOptions {
   transcribe?: (audio: Buffer, mime: string, opts: { language?: string }) => Promise<string>;
   tts?: TtsProvider;
   widgetRepo?: WidgetRepository;
+  notifications?: NotificationDispatcherOptions;
   now?: () => Date;
 }
 
@@ -44,7 +46,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   const store = options.store ?? openSecretaryStore(undefined, now);
   const config = resolveSecretaryConfig(options.config);
   const providers = new ProviderService(store, config, options.fetchImpl);
-  const worker = new TurnWorker(store, providers, now);
+  const notifications = new NotificationDispatcher(store, options.notifications ?? {}, now);
+  const worker = new TurnWorker(store, providers, now, notifications);
   const widgetRepo = options.widgetRepo ?? createWidgetRepository(undefined, now);
   const routes = new Hono();
   routes.use("*", createRateLimiter());
