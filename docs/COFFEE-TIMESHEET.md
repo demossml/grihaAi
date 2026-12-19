@@ -6,8 +6,9 @@ and in active Griha work groups.
 
 ## API
 
-Base URL: `https://app.67coffee.ru/api/agent/v1`  
-Auth: `Authorization: Bearer <agent_token>`
+ Base URL: `https://app.67coffee.ru/api/agent/v1`  
+ Публичный health: `GET https://app.67coffee.ru/health` (не `/api/health`)  
+ Auth: `Authorization: Bearer <agent_token>`
 
 The token is created by the owner/manager via admin API with scopes:
 
@@ -16,7 +17,7 @@ The token is created by the owner/manager via admin API with scopes:
 - `timesheet:propose`
 - `timesheet:proposals:read`
 
-Keep the token in server secrets only.
+ Keep the token in server secrets only. Для PWA-инструмента `http_request` передавайте токен через `secretRef` (`env:GRIHA_APP_API_TOKEN` или `env:GRIHA_COFFEE_TOKEN`), не в тексте запроса и не в ответе.
 
 ## Server configuration
 

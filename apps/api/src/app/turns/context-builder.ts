@@ -74,7 +74,8 @@ export function resolveDialogueBudget(overrides: Partial<DialogueContextBudget> 
   };
 }
 
-const HTTP_INTENT_PATTERN =
+ const COFFEE_HINT_PATTERN = /67coffee|app\.67coffee|кофейн/i;
+ const HTTP_INTENT_PATTERN =
   /https?:\/\/|app\.67coffee|67coffee|http[- ]?запрос|api|сайт|веб|curl|сводк|сводку|выручк|продаж|кофейн|статистик|метрик|показател|баланс|заказ|меню|цен/i;
 const ACTION_PATTERN =
   /напомн|напомин|созда|добав|запиш|запиши|сохран|постав|удал|перенес|измен|покаж|список|найд|вспомн|что\s+у\s+меня|табел|отч[её]т|календар|встреч|событ|почт|письм|gmail|email|задач|напиши\s+заметк|сводк|сводку|выручк|продаж|кофейн|статистик|метрик|показател|баланс|заказ|меню|цен|http|https?:\/\/|api|сайт|веб|curl|app\.67coffee/i;
@@ -120,7 +121,7 @@ function staticSystemPrompt(mode: "chat" | "agent", user: User, turn: Turn): str
   }
   return `Ты Гриша - персональный AI-секретарь. Режим: секретарь.
 Отвечай кратко и по делу, на языке пользователя.
-Для действий используй только доступные в этом запросе инструменты. Не выдумывай данные; если аргументов не хватает, задай один уточняющий вопрос.
+Для действий используй только доступные в этом запросе инструменты. Если нужный инструмент есть в списке tools — вызывай его, не утверждай, что инструмента нет. Не выдумывай данные; если аргументов не хватает, задай один уточняющий вопрос.
 Часовой пояс пользователя: ${user.timezone ?? "Europe/Moscow"}. Канал: ${turn.channel}.`;
 }
 
@@ -214,6 +215,9 @@ export function buildDialogueContext(input: {
   const dynamicParts: string[] = [];
   if (isGroupChat) {
     dynamicParts.push("Ты находишься в общем рабочем чате компании. Отвечай только когда к тебе прямо обратились (Гриша, @griha, reply на твоё сообщение). Не отвечай на обычные сообщения сотрудников. Не раскрывай личные чаты других сотрудников. Используй историю этого чата и активные поручения; отвечай кратко и по делу.");
+  }
+  if (COFFEE_HINT_PATTERN.test(userMessage)) {
+    dynamicParts.push("Справка по 6.7 Coffee API: публичный health — GET https://app.67coffee.ru/health (не /api/health). API агента: база https://app.67coffee.ru/api/agent/v1, примеры GET /me и /stores; защищённые запросы требуют Bearer-токен через secretRef env:GRIHA_APP_API_TOKEN (или GRIHA_COFFEE_TOKEN) и http_request.");
   }
   if (summary) dynamicParts.push(`Краткая сводка предыдущего диалога:\n${summary}`);
   if (memoryText) dynamicParts.push(memoryText);

@@ -101,9 +101,11 @@ describe("economy dialogue mode", () => {
     assert.equal(agentChat.maxOutputTokens, 600);
     const httpChat = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Сделай HTTP запрос к https://app.67coffee.ru/api/health", requestedMode: "agent" });
     assert.ok(httpChat.selectedToolNames.includes("http_request"));
-    const coffeeDigest = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Собери сводку по кофейне", requestedMode: "auto" });
-    assert.equal(coffeeDigest.mode, "agent");
-    assert.ok(coffeeDigest.selectedToolNames.includes("http_request"));
+     const coffeeDigest = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Собери сводку по кофейне", requestedMode: "auto" });
+     assert.equal(coffeeDigest.mode, "agent");
+     assert.ok(coffeeDigest.selectedToolNames.includes("http_request"));
+     assert.ok(coffeeDigest.messages.some((message) => message.content.includes("https://app.67coffee.ru/health")));
+     assert.ok(coffeeDigest.messages.some((message) => message.content.includes("/api/agent/v1")));
     const prioritized = selectToolNames("agent", "Создай задачу и сделай HTTP запрос к https://app.67coffee.ru/api/health", 2);
     assert.ok(prioritized.includes("http_request"));
   });
