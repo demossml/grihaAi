@@ -6,6 +6,7 @@ import { getConfigDir } from "@griha/config";
 import type {
   AppApproval,
   AuditEvent,
+  BackgroundJob,
   AuthSession,
   Channel,
   Conversation,
@@ -276,6 +277,26 @@ CREATE TABLE IF NOT EXISTS app_approvals (
   decided_by TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_app_approvals_user ON app_approvals(tenant_id, user_id, status, created_at DESC);
+CREATE TABLE IF NOT EXISTS background_jobs (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  input_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued',
+  result_json TEXT,
+  error TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  available_at TEXT NOT NULL,
+  lease_until TEXT,
+  worker_id TEXT,
+  parent_job_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_background_jobs_claim ON background_jobs(status, available_at);
+CREATE INDEX IF NOT EXISTS idx_background_jobs_user ON background_jobs(tenant_id, user_id, created_at DESC);
 `;
 
 const DEFAULT_TENANT_ID = "default";
@@ -300,6 +321,27 @@ function parseJson<T>(raw: string | null | undefined, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+function rowToJob(row: Record<string, unknown>): BackgroundJob {
+  const kind = row.kind === "reminder_dispatch" || row.kind === "digest" || row.kind === "subagent" ? row.kind : "noop";
+  const status = row.status === "running" || row.status === "completed" || row.status === "failed" || row.status === "cancelled" ? row.status : "queued";
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    userId: String(row.user_id),
+    kind,
+    input: parseJson<Record<string, unknown>>(row.input_json as string, {}),
+    status,
+    ...(row.result_json ? { result: parseJson<unknown>(row.result_json as string, null) } : {}),
+    ...(row.error ? { error: String(row.error) } : {}),
+    attempts: Number(row.attempts ?? 0),
+    availableAt: String(row.available_at),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    ...(row.finished_at ? { finishedAt: String(row.finished_at) } : {}),
+    ...(row.parent_job_id ? { parentJobId: String(row.parent_job_id) } : {}),
+  };
 }
 
 function rowToApproval(row: Record<string, unknown>): AppApproval {
@@ -1400,6 +1442,76 @@ export class SecretaryStore {
       .prepare(`UPDATE app_approvals SET status = 'consumed' WHERE id = ? AND status = 'approved'`)
       .run(id);
     return info.changes > 0;
+  }
+
+  // ---------- background jobs ----------
+  createJob(input: { tenantId: string; userId: string; kind: BackgroundJob["kind"]; input?: Record<string, unknown>; availableAt?: string; parentJobId?: string }): BackgroundJob {
+    const id = shortId("job");
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO background_jobs (id, tenant_id, user_id, kind, input_json, status, available_at, parent_job_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)`,
+      )
+      .run(id, input.tenantId, input.userId, input.kind, JSON.stringify(input.input ?? {}), input.availableAt ?? ts, input.parentJobId ?? null, ts, ts);
+    return this.getJob(id)!;
+  }
+
+  getJob(id: string): BackgroundJob | null {
+    const row = this.db.prepare(`SELECT * FROM background_jobs WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? rowToJob(row) : null;
+  }
+
+  listJobs(tenantId: string, userId: string, limit = 50): BackgroundJob[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM background_jobs WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ?`)
+      .all(tenantId, userId, Math.min(Math.max(limit, 1), 200)) as Array<Record<string, unknown>>;
+    return rows.map(rowToJob);
+  }
+
+  claimNextJob(workerId: string, leaseMs = 60_000): BackgroundJob | null {
+    const ts = this.nowIso;
+    const leaseUntil = new Date(this.now().getTime() + leaseMs).toISOString();
+    const row = this.db
+      .prepare(
+        `SELECT * FROM background_jobs WHERE status = 'queued' AND available_at <= ? ORDER BY created_at ASC LIMIT 1`,
+      )
+      .get(ts) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const info = this.db
+      .prepare(`UPDATE background_jobs SET status = 'running', worker_id = ?, lease_until = ?, attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = 'queued'`)
+      .run(workerId, leaseUntil, ts, row.id);
+    if (info.changes === 0) return null;
+    return this.getJob(String(row.id));
+  }
+
+  finishJob(id: string, status: "completed" | "failed" | "cancelled", output: { result?: unknown; error?: string } = {}): BackgroundJob | null {
+    const ts = this.nowIso;
+    this.db
+      .prepare(`UPDATE background_jobs SET status = ?, result_json = ?, error = ?, finished_at = ?, updated_at = ?, lease_until = NULL WHERE id = ?`)
+      .run(status, output.result === undefined ? null : JSON.stringify(output.result), output.error ?? null, ts, ts, id);
+    return this.getJob(id);
+  }
+
+  cancelJob(id: string, tenantId: string, userId: string): BackgroundJob | null {
+    const job = this.getJob(id);
+    if (!job || job.tenantId !== tenantId || job.userId !== userId) return null;
+    if (job.status !== "queued" && job.status !== "running") return job;
+    if (job.status === "running") {
+      // Worker checks status on next heartbeat; mark cancelled now.
+      this.db.prepare(`UPDATE background_jobs SET status = 'cancelled', finished_at = ?, updated_at = ? WHERE id = ?`).run(this.nowIso, this.nowIso, id);
+      return this.getJob(id);
+    }
+    this.db.prepare(`UPDATE background_jobs SET status = 'cancelled', finished_at = ?, updated_at = ? WHERE id = ?`).run(this.nowIso, this.nowIso, id);
+    return this.getJob(id);
+  }
+
+  requeueStaleJobs(leaseMs = 60_000): number {
+    const cutoff = new Date(this.now().getTime() - leaseMs).toISOString();
+    const info = this.db
+      .prepare(`UPDATE background_jobs SET status = 'queued', worker_id = NULL, lease_until = NULL, updated_at = ? WHERE status = 'running' AND lease_until IS NOT NULL AND lease_until < ?`)
+      .run(this.nowIso, cutoff);
+    return info.changes;
   }
 
   // ---------- audit/usage ----------

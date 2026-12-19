@@ -9,7 +9,7 @@ const API_BASE = (() => {
   return "/api/app";
 })();
 
-type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "more" | "settings";
+type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "more" | "settings";
 
 interface AppUser {
   id: string;
@@ -75,6 +75,16 @@ type ApprovalItem = {
 };
 
 type PermissionMode = "readonly" | "strict" | "default" | "auto_safe";
+interface BackgroundJob {
+  id: string;
+  kind: string;
+  status: string;
+  input: Record<string, unknown>;
+  result?: unknown;
+  error?: string;
+  attempts: number;
+  createdAt: string;
+}
 
 interface AppState {
   meta: MetaInfo | null;
@@ -106,6 +116,7 @@ interface AppState {
   providers: ProviderPublic[];
   approvals: ApprovalItem[];
   permissionMode: PermissionMode;
+  jobs: BackgroundJob[];
   // widgets
   widgets: WidgetSummary[];
   widgetDoc: WidgetDetail | null;
@@ -142,6 +153,7 @@ const state: AppState = {
   providers: [],
   approvals: [],
   permissionMode: "default",
+  jobs: [],
   widgets: [],
   widgetDoc: null,
   recording: false,
@@ -278,6 +290,7 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "providers") await loadProviders();
     else if (state.screen === "widgets") await loadWidgets();
     else if (state.screen === "approvals") await loadApprovals();
+    else if (state.screen === "jobs") await loadJobs();
   } catch (error) {
     handleError(error);
   }
@@ -726,6 +739,7 @@ function screenTitle(): string {
     providers: "Провайдеры",
     widgets: "Виджеты",
     approvals: "Подтверждения",
+    jobs: "Фоновые задачи",
     more: "Ещё",
     settings: "Настройки",
   };
@@ -1001,12 +1015,50 @@ function approvalsHtml(): string {
     <div class="section-title">Запросы (${state.approvals.length})</div><div class="card">${list}</div>`;
 }
 
+async function loadJobs(): Promise<void> {
+  const res = await apiFetch<{ jobs: BackgroundJob[] }>("/jobs");
+  state.jobs = res.jobs;
+}
+
+function jobsHtml(): string {
+  const list = state.jobs.length
+    ? state.jobs.map((job) => `<div class="provider-item">
+        <div class="row between"><b>${esc(job.kind)}</b><span class="chip ${job.status === "completed" ? "ok" : job.status === "failed" ? "danger" : job.status === "cancelled" ? "" : "warn"}">${esc(job.status)}</span></div>
+        <div class="tiny">${esc(fmtDate(job.createdAt))} · попыток: ${job.attempts}</div>
+        ${job.error ? `<div class="tiny">Ошибка: ${esc(job.error)}</div>` : ""}
+        ${job.result !== undefined ? `<details><summary>Результат</summary><pre class="tiny" style="white-space:pre-wrap">${esc(JSON.stringify(job.result, null, 2))}</pre></details>` : ""}
+        ${job.status === "queued" || job.status === "running" ? `<div class="row-actions"><button class="btn small sec" data-action="job-cancel" data-id="${esc(job.id)}">Отменить</button></div>` : ""}
+      </div>`).join("")
+    : `<div class="empty"><div class="tiny">Фоновых задач нет</div></div>`;
+  return `
+    <div class="card">
+      <div class="card-title">Запустить фоновую задачу</div>
+      <label class="field-label">Тип</label>
+      <select id="job-kind">
+        <option value="digest">Дайджест задач и напоминаний</option>
+        <option value="reminder_dispatch">Отправить напоминания</option>
+        <option value="subagent">Subagent (поручение)</option>
+        <option value="noop">Проверка очереди</option>
+      </select>
+      <label class="field-label" style="margin-top:8px">Поручение (для subagent)</label>
+      <input id="job-prompt" type="text" placeholder="Например: собери краткий план" />
+      <div class="btn-row" style="margin-top:8px">
+        <button class="btn small" data-action="job-create">Запустить</button>
+        <button class="btn small sec" data-action="job-refresh">Обновить</button>
+      </div>
+    </div>
+    <div class="section-title">Задачи (${state.jobs.length})</div>
+    <div class="card">${list}</div>
+  `;
+}
+
 function moreHtml(): string {
   return `
     <div class="card">
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="providers">Провайдеры и API-ключи</button>
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="approvals">Подтверждения</button>
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="widgets">Виджеты</button>
+      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="jobs">Фоновые задачи</button>
       <button class="btn sec" style="width:100%" data-action="go-screen" data-screen="settings">Настройки</button>
     </div>
     <div class="card flat"><div class="muted">Гриша-Секретарь: чат, голос, задачи, память, BYOK. Тот же агент, что в Telegram.</div></div>
@@ -1066,6 +1118,7 @@ function screenBodyHtml(): string {
     case "providers": return providersHtml();
     case "widgets": return widgetsHtml();
     case "approvals": return approvalsHtml();
+    case "jobs": return jobsHtml();
     case "settings": return settingsHtml();
     case "more": return moreHtml();
   }
@@ -1079,7 +1132,7 @@ function render(): void {
     return;
   }
   const nav = NAV.map((item) => {
-    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals"));
+    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals" || state.screen === "jobs"));
     return `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
   }).join("");
   app.innerHTML = `<div class="mini-shell">
@@ -1119,6 +1172,30 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
           await loadCurrent();
           render();
         }
+        return;
+      }
+      case "job-create": {
+        const kind = readValue("job-kind") || "digest";
+        const prompt = readValue("job-prompt");
+        await apiFetch("/jobs", { method: "POST", body: JSON.stringify({ kind, ...(kind === "subagent" ? { input: { prompt } } : {}) }) });
+        toast("Задача поставлена");
+        if (state.meta?.devLogin) kickDevWorker();
+        await loadJobs();
+        render();
+        return;
+      }
+      case "job-refresh": {
+        await loadJobs();
+        render();
+        return;
+      }
+      case "job-cancel": {
+        const id = el.dataset.id;
+        if (!id) return;
+        await apiFetch(`/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" });
+        toast("Отменено");
+        await loadJobs();
+        render();
         return;
       }
       case "go-screen": {

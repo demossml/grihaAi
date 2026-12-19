@@ -247,6 +247,26 @@ export interface AuditEvent {
 
 export type AppApprovalStatus = "pending" | "approved" | "rejected" | "expired" | "consumed";
 
+export type BackgroundJobStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+export type BackgroundJobKind = "noop" | "reminder_dispatch" | "digest" | "subagent";
+
+export interface BackgroundJob {
+  id: string;
+  tenantId: string;
+  userId: string;
+  kind: BackgroundJobKind;
+  input: Record<string, unknown>;
+  status: BackgroundJobStatus;
+  result?: unknown;
+  error?: string;
+  attempts: number;
+  availableAt: string;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+  parentJobId?: string;
+}
+
 export interface AppApproval {
   id: string;
   tenantId: string;
@@ -294,10 +314,12 @@ export const ROLE_CAPABILITIES: Record<Role, string[]> = {
     "notifications.read",
     "approvals.read",
     "approvals.decide",
+    "jobs",
     "remote.control",
     "audit.read",
   ],
-  member: ["chat", "voice", "voice.read", "tasks", "memory.read", "widgets.read", "notifications.read"],
+  member: ["chat", "voice", "voice.read", "tasks", "memory.read", "widgets.read", "notifications.read",
+    "jobs"],
   viewer: ["chat", "memory.read", "voice.read", "notifications.read"],
 };
 

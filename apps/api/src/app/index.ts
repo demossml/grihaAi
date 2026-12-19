@@ -18,6 +18,7 @@ import { createTaskRoutes } from "../routes/app/tasks.js";
 import { createAppWidgetRoutes } from "../routes/app/widgets.js";
 import { createPushRoutes } from "../routes/app/push.js";
 import { createApprovalRoutes } from "../routes/app/approvals.js";
+import { createJobRoutes } from "../routes/app/jobs.js";
 
 export interface SecretaryRuntimeOptions {
   store?: SecretaryStore;
@@ -126,6 +127,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/widgets", createAppWidgetRoutes(store, widgetRepo));
   routes.route("/push", createPushRoutes(store));
   routes.route("/approvals", createApprovalRoutes(store));
+  routes.route("/jobs", createJobRoutes(store));
 
   routes.get("/audit", (c) => {
     try {

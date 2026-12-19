@@ -21,6 +21,7 @@ const RULES: CapabilityRule[] = [
   { method: "GET", pattern: /^\/audit$/, capability: "audit.read" },
   { method: "POST", pattern: /^\/approvals\/[^/]+\/decide$/, capability: "approvals.decide" },
   { method: "GET", pattern: /^\/approvals(?:\/|$)/, capability: "approvals.read" },
+  { method: "*", pattern: /^\/jobs(?:\/|$)/, capability: "jobs" },
   { method: "GET", pattern: /^\/providers(?:\/catalog)?$/, capability: "providers.read" },
   { method: "POST", pattern: /^\/providers$/, capability: "providers.manage" },
   { method: "PATCH", pattern: /^\/providers\/[^/]+$/, capability: "providers.manage" },

@@ -290,6 +290,40 @@ describe("Secretary tasks, reminders, memory, widgets, voice", () => {
     assert.ok((await tts.arrayBuffer()).byteLength > 44);
   });
 
+  it("runs background jobs (digest and subagent) and cancels queued jobs", async () => {
+    // Ensure a mock provider is active (created in the providers suite).
+    const providers = await authed("/api/app/providers");
+    const list = ((await providers.json()) as { providers: Array<{ id: string; kind: string; enabled: boolean }> }).providers;
+    if (!list.some((p) => p.kind === "mock" && p.enabled)) {
+      const created = await authed("/api/app/providers", { method: "POST", body: JSON.stringify({ kind: "mock", label: "Mock jobs" }) });
+      if (created.status === 200) {
+        const p = ((await created.json()) as { provider: { id: string } }).provider;
+        await authed(`/api/app/providers/${p.id}/activate`, { method: "POST", body: "{}" });
+      }
+    }
+    const digest = await authed("/api/app/jobs", { method: "POST", body: JSON.stringify({ kind: "digest" }) });
+    assert.equal(digest.status, 200);
+    const digestJob = ((await digest.json()) as { job: { id: string } }).job;
+    const sub = await authed("/api/app/jobs", { method: "POST", body: JSON.stringify({ kind: "subagent", input: { prompt: "Кратко ответь" } }) });
+    assert.equal(sub.status, 200);
+    const subJob = ((await sub.json()) as { job: { id: string } }).job;
+    for (let i = 0; i < 4; i++) {
+      const tick = await authed("/api/app/dev/tick", { method: "POST", body: "{}" });
+      if (!((await tick.json()) as { processed: boolean }).processed) break;
+    }
+    const jobs = await authed("/api/app/jobs");
+    const body = (await jobs.json()) as { jobs: Array<{ id: string; status: string; result?: unknown }> };
+    const d = body.jobs.find((j) => j.id === digestJob.id);
+    const s = body.jobs.find((j) => j.id === subJob.id);
+    assert.equal(d?.status, "completed");
+    assert.ok(d?.result);
+    assert.equal(s?.status, "completed");
+    const queued = await authed("/api/app/jobs", { method: "POST", body: JSON.stringify({ kind: "noop", availableAt: "2099-01-01T00:00:00.000Z" }) });
+    const queuedId = ((await queued.json()) as { job: { id: string } }).job.id;
+    const cancel = await authed(`/api/app/jobs/${queuedId}/cancel`, { method: "POST", body: "{}" });
+    assert.equal(((await cancel.json()) as { job: { status: string } }).job.status, "cancelled");
+  });
+
   it("serves PWA static shell", async () => {
     const html = await app.request("/app/");
     assert.equal(html.status, 200);

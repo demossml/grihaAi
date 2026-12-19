@@ -1,4 +1,4 @@
-import { actionHash, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
+import { actionHash, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import {
   createProviderAdapter,
@@ -122,10 +122,18 @@ export class TurnWorker {
     try {
       this.dispatchDueReminders();
       this.store.requeueStaleTurns();
+      this.store.requeueStaleJobs();
       const turn = this.store.claimNextTurn(this.workerId);
-      if (!turn) return false;
-      await this.executeTurn(turn);
-      return true;
+      if (turn) {
+        await this.executeTurn(turn);
+        return true;
+      }
+      const job = this.store.claimNextJob(this.workerId);
+      if (job) {
+        await this.executeJob(job);
+        return true;
+      }
+      return false;
     } finally {
       this.running = false;
     }
@@ -175,6 +183,66 @@ export class TurnWorker {
       { role: "system", content: system },
       ...history.map((m) => ({ role: m.role === "tool" ? "assistant" : m.role, content: m.content } as ChatMessage)),
     ];
+  }
+
+  private async executeJob(job: BackgroundJob): Promise<void> {
+    try {
+      if (this.store.getJob(job.id)?.status === "cancelled") return;
+      if (job.kind === "noop") {
+        this.store.finishJob(job.id, "completed", { result: { ok: true, echo: job.input } });
+        return;
+      }
+      if (job.kind === "reminder_dispatch") {
+        this.dispatchDueReminders();
+        this.store.finishJob(job.id, "completed", { result: { ok: true, dispatched: true } });
+        return;
+      }
+      if (job.kind === "digest") {
+        const tasks = this.store.listTasks(job.tenantId, job.userId, "open");
+        const reminders = this.store.listReminders(job.tenantId, job.userId);
+        const notifications = this.store.listNotifications(job.tenantId, job.userId);
+        this.store.finishJob(job.id, "completed", {
+          result: {
+            ok: true,
+            openTasks: tasks.length,
+            upcomingReminders: reminders.filter((r) => r.status === "active").length,
+            pendingNotifications: notifications.filter((n) => n.status === "pending").length,
+          },
+        });
+        return;
+      }
+      if (job.kind === "subagent") {
+        const user = this.store.getUser(job.userId);
+        const prompt = typeof job.input.prompt === "string" ? job.input.prompt.trim() : "";
+        if (!user || !prompt) {
+          this.store.finishJob(job.id, "failed", { error: "prompt_and_user_required" });
+          return;
+        }
+        const runtime = this.providers.getRuntime(user);
+        if (!runtime) {
+          this.store.finishJob(job.id, "failed", { error: "provider_not_configured" });
+          return;
+        }
+        const adapter = createProviderAdapter(runtime.config);
+        let text = "";
+        for await (const chunk of adapter.chat({
+          config: runtime.config,
+          apiKey: runtime.apiKey,
+          role: "fast",
+          messages: [
+            { role: "system", content: "Ты вспомогательный subagent Гриши. Выполни поручение кратко и по делу." },
+            { role: "user", content: prompt },
+          ],
+        })) {
+          if (chunk.type === "text" && chunk.text) text += chunk.text;
+        }
+        this.store.finishJob(job.id, "completed", { result: { ok: true, text } });
+        return;
+      }
+      this.store.finishJob(job.id, "failed", { error: "unknown_job_kind" });
+    } catch (error) {
+      this.store.finishJob(job.id, "failed", { error: error instanceof Error ? error.message : "job_failed" });
+    }
   }
 
   private executeTool(turn: Turn, name: string, args: Record<string, unknown>): unknown {
