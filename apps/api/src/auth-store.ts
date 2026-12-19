@@ -213,7 +213,8 @@ export class AuthStore {
     const data = this.read();
     this.prune(data);
     const createdAt = this.now();
-    const code = randomBytes(4).toString("hex").toUpperCase();
+    // R-29: 8 random bytes (16 hex chars) instead of 4 bytes (8 chars).
+    const code = randomBytes(8).toString("hex").toUpperCase();
     const record: GrihaPairingCode = {
       code,
       createdAt: createdAt.toISOString(),

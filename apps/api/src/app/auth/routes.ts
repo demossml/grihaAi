@@ -23,6 +23,11 @@ function devTokenMatches(given: string, expected: string): boolean {
   return timingSafeEqual(a, b);
 }
 
+function isLoopbackAddress(address: string): boolean {
+  const addr = address.trim().toLowerCase();
+  return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1" || addr.startsWith("127.");
+}
+
 function assertDevAccess(
   c: { req: { url: string; header: (name: string) => string | undefined } },
   config: SecretaryAppConfig,
@@ -30,6 +35,15 @@ function assertDevAccess(
   if (!config.devMode) throw new AppError(404, "not_found");
   const token = c.req.header("x-griha-dev-token")?.trim() ?? "";
   if (token && config.devToken && devTokenMatches(token, config.devToken)) return;
+  // R-29: trust the socket address, not Host/X-Forwarded-For. A proxied request can
+  // set Host: localhost, so only a real loopback peer is allowed.
+  const remote = (c as unknown as { env?: { incoming?: { socket?: { remoteAddress?: string } } } }).env?.incoming?.socket?.remoteAddress;
+  if (remote) {
+    if (isLoopbackAddress(remote)) return;
+    throw new AppError(403, "dev_access_denied");
+  }
+  // Embedded/test callers without a socket (app.request): keep the header guard and
+  // the Host check.
   const forwarded = (c.req.header("x-forwarded-for") ?? c.req.header("x-real-ip") ?? "").trim();
   if (forwarded) throw new AppError(403, "dev_access_denied");
   try {

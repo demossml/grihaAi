@@ -22,6 +22,7 @@ import { createWidgetRoutes } from "./routes/widgets.js";
 import { createWidgetRepository } from "@griha/widgets";
 import { createSecretaryRuntime, type SecretaryRuntime } from "./app/index.js";
 import { appStaticRoutes } from "./routes/app-static.js";
+import { AUTH_RATE_RULES, createRateLimiter } from "./app/rate-limit.js";
 
 export { type AgentStatusProvider, type CreateAppOptions } from "./types.js";
 
@@ -43,6 +44,8 @@ export function createApp(options: CreateAppOptions = {}): Hono {
 
   app.route("/transcribe", transcribe(options.transcribe, apiKey));
   app.route("/admin", admin(options.statusProvider, apiKey));
+  // R-29: the control-API auth routes are rate limited too (claims are brute-force targets).
+  app.use("/api/auth/*", createRateLimiter({ rules: AUTH_RATE_RULES }));
   app.route("/api/auth", authRoutes(apiKey, authStore));
   // Mount /api/mini before generic /api middleware so owner-only Mini App auth
   // is not intercepted by the API-key guards of control/settings routes.

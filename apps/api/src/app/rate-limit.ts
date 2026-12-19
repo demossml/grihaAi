@@ -10,7 +10,43 @@ interface RateRule {
 }
 
 const MINUTE = 60_000;
+
+/**
+ * R-29: client IP resolution.
+ * X-Forwarded-For / X-Real-IP are only trusted for the configured number of proxy
+ * hops (GRIHA_TRUSTED_PROXY_HOPS, default 0 = direct connection); otherwise the
+ * socket address is used. Spoofed headers therefore cannot bypass rate limits.
+ */
+export function trustedProxyHops(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number(env.GRIHA_TRUSTED_PROXY_HOPS ?? "0");
+  return Number.isFinite(raw) && raw > 0 ? Math.min(10, Math.floor(raw)) : 0;
+}
+
+export function resolveClientIp(
+  headers: { get: (name: string) => string | undefined },
+  remoteAddress: string | undefined,
+  hops: number = trustedProxyHops(),
+): string {
+  if (hops > 0) {
+    const xff = (headers.get("x-forwarded-for") ?? "").split(",").map((part) => part.trim()).filter(Boolean);
+    if (xff.length > 0) {
+      // Right-most N-1 entries are added by our own proxies; the first untrusted hop is the client.
+      return xff[Math.max(0, xff.length - hops)] ?? xff[xff.length - 1]!;
+    }
+    const real = headers.get("x-real-ip")?.trim();
+    if (real) return real;
+  }
+  return remoteAddress?.trim() || "local";
+}
+
+/** Rate rules for the legacy control API under /api/auth (R-29). */
+export const AUTH_RATE_RULES: RateRule[] = [
+  { id: "auth-control-claim", methods: ["POST"], pattern: /^\/api\/auth\/(pairing\/claim|oauth\/token)$/, limit: 10, windowMs: 5 * MINUTE },
+  { id: "auth-control-default", methods: ["*"], pattern: /^.*$/, limit: 60, windowMs: MINUTE },
+];
+
 const RULES: RateRule[] = [
+  { id: "auth-invite-claim", methods: ["POST"], pattern: /^\/auth\/invite\/claim$/, limit: 10, windowMs: 10 * MINUTE },
   { id: "auth-dev", methods: ["POST"], pattern: /^\/auth\/(pair\/request|dev-login|claims)$/, limit: 20, windowMs: 5 * MINUTE },
   { id: "auth-pair-claim", methods: ["POST"], pattern: /^\/auth\/pair\/claim$/, limit: 10, windowMs: 5 * MINUTE },
   { id: "chat-message", methods: ["POST"], pattern: /^\/chat\/[^/]+\/messages$/, limit: 30, windowMs: MINUTE },
@@ -59,8 +95,8 @@ export function createRateLimiter(options: RateLimiterOptions = {}): MiddlewareH
     }
     const ts = now();
     sweep(ts);
-    const forwarded = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
-    const ip = forwarded || c.req.header("x-real-ip")?.trim() || "local";
+    const env = (c as { env?: { incoming?: { socket?: { remoteAddress?: string } } } }).env;
+    const ip = resolveClientIp({ get: (name: string) => c.req.header(name) }, env?.incoming?.socket?.remoteAddress);
     const key = `${rule.id}:${ip}`;
     const recent = (buckets.get(key) ?? []).filter((at) => ts - at < rule.windowMs);
     if (recent.length >= rule.limit) {
@@ -70,6 +106,11 @@ export function createRateLimiter(options: RateLimiterOptions = {}): MiddlewareH
     }
     recent.push(ts);
     buckets.set(key, recent);
+    // Bound memory: drop the oldest buckets if a flood of unique IPs appears.
+    if (buckets.size > 10_000) {
+      const oldest = [...buckets.entries()].sort((a, b) => (a[1][0] ?? 0) - (b[1][0] ?? 0)).slice(0, 1_000);
+      for (const [oldKey] of oldest) buckets.delete(oldKey);
+    }
     await next();
   };
 }

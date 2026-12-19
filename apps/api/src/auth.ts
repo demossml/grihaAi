@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import type { MiddlewareHandler } from "hono";
 import type { GrihaSessionScope } from "@griha/shared-types";
 import type { AuthStore, ValidatedToken } from "./auth-store.js";
@@ -74,6 +75,14 @@ declare module "hono" {
  * API-key guard (legacy routes). Accepts `Authorization: Bearer <key>` or
  * `X-API-Key: <key>`. Fail-closed when no key is configured.
  */
+/** Constant-time comparison of API keys/tokens (R-29). */
+export function keysEqual(given: string, expected: string): boolean {
+  const a = Buffer.from(given, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
 export function requireAuth(apiKey?: string): MiddlewareHandler {
   return async (c, next) => {
     if (!apiKey) {
@@ -82,7 +91,7 @@ export function requireAuth(apiKey?: string): MiddlewareHandler {
     const auth = c.req.header("Authorization") ?? "";
     const bearer = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : undefined;
     const provided = bearer ?? c.req.header("X-API-Key");
-    if (provided !== apiKey) {
+    if (!provided || !keysEqual(provided, apiKey)) {
       return c.json({ ok: false, error: "Unauthorized" }, 401);
     }
     await next();
@@ -97,13 +106,13 @@ export function requireAnyAuth(apiKey: string | undefined, authStore?: AuthStore
   return async (c, next) => {
     const auth = c.req.header("Authorization") ?? "";
     const bearer = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : undefined;
-    if (apiKey && bearer === apiKey) {
+    if (apiKey && bearer && keysEqual(bearer, apiKey)) {
       c.set("authPrincipal", { kind: "admin", scopes: ["full"] });
       await next();
       return;
     }
     const headerKey = c.req.header("X-API-Key");
-    if (apiKey && headerKey === apiKey) {
+    if (apiKey && headerKey && keysEqual(headerKey, apiKey)) {
       c.set("authPrincipal", { kind: "admin", scopes: ["full"] });
       await next();
       return;

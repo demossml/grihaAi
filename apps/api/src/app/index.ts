@@ -107,9 +107,15 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/auth", createAuthRoutes(store, config));
 
   const sessionMiddleware = requireAppSession(store);
+  // R-29: exact public-path allowlist (was substring/endsWith, so e.g.
+  // /attachments/meta bypassed the session middleware). normalizeAppPath strips
+  // the /api/app and /pult/api/app prefixes.
+  const isPublicAppPath = (path: string): boolean => {
+    const normalized = path.replace(/^\/(?:pult\/api\/app|api\/app)(?=\/|$)/, "") || "/";
+    return normalized === "/meta" || normalized.startsWith("/auth/") || normalized === "/usage/record";
+  };
   routes.use("*", async (c, next) => {
-    const path = c.req.path;
-    if (path.endsWith("/meta") || path.includes("/auth/") || path.endsWith("/usage/record")) {
+    if (isPublicAppPath(c.req.path)) {
       await next();
       return;
     }
@@ -117,8 +123,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   });
   const capabilityMiddleware = requireAppCapability(store);
   routes.use("*", async (c, next) => {
-    const path = c.req.path;
-    if (path.endsWith("/meta") || path.includes("/auth/") || path.endsWith("/usage/record")) {
+    if (isPublicAppPath(c.req.path)) {
       await next();
       return;
     }
