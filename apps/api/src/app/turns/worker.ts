@@ -13,6 +13,7 @@ import type { EmbeddingProvider } from "@griha/embeddings";
 import type { ConnectorService } from "../connectors/service.js";
 import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
 import { estimateInputTokens, runProviderCall, ProviderLimitError } from "./provider-call.js";
+import { escapeExternalTags, sanitizeForAgent, scanForInjection } from "../security/prompt-guard.js";
 
 const TOOLS: ToolDefinition[] = [
   {
@@ -353,7 +354,9 @@ export class TurnWorker {
       const record = this.store.getAttachment(attachment.id);
       const name = attachment.name ?? record?.name ?? attachment.id;
       if (record?.textContent) {
-        attachmentParts.push(`[Вложение ${name}]\n${record.textContent.slice(0, 2000)}`);
+        // R-30: attachment text is untrusted data — scanned and wrapped in an external_content boundary.
+        const safe = sanitizeForAgent(record.textContent.slice(0, 2000), "document");
+        attachmentParts.push(`[Вложение ${escapeExternalTags(name)}]\n${safe.text}`);
         continue;
       }
       if (record && (record.kind === "image" || record.mime.startsWith("image/"))) {
@@ -622,6 +625,10 @@ export class TurnWorker {
           ...(typeof args.to === "string" ? { to: args.to } : {}),
           ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
         });
+        // R-30: external calendar data may carry injected instructions.
+        if (scanForInjection(JSON.stringify(result), "tool-result").issues.length > 0) {
+          return { ok: false, error: "content_blocked_by_security" };
+        }
         return { ok: true, ...result };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : "connector_error" };
@@ -636,6 +643,9 @@ export class TurnWorker {
           ...(typeof args.query === "string" ? { query: args.query } : {}),
           ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
         });
+        if (scanForInjection(JSON.stringify(result), "tool-result").issues.length > 0) {
+          return { ok: false, error: "content_blocked_by_security" };
+        }
         return { ok: true, ...result };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : "connector_error" };
