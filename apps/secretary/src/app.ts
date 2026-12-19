@@ -348,12 +348,48 @@ function errorText(error: unknown): string {
       network_error: "Нет соединения с сервером",
       app_auth_required: "Нужно войти заново",
       pairing_invalid: "Код неверный или истёк",
+      invite_invalid: "Приглашение недействительно или уже использовано",
       provider_not_found: "Провайдер не найден",
       api_key_required: "Укажите API-ключ",
       stt_not_configured: "Серверный STT не настроен — используется браузерный ввод",
+      tts_not_configured: "Серверная озвучка не настроена",
+      tts_daily_quota_exceeded: "Дневной лимит озвучки исчерпан",
+      voice_daily_quota_exceeded: "Дневной лимит голосового ввода исчерпан",
       validation_error: "Проверьте поля формы",
+      capability_denied: "Недостаточно прав для этого действия",
+      conversation_read_only: "Чат доступен только для чтения",
+      conversation_manage_forbidden: "Управлять чатом может только владелец или администратор",
+      conversation_share_forbidden: "Поделиться чатом может только владелец или администратор",
+      conversation_not_found: "Чат не найден",
+      turn_not_active: "Ход уже завершён",
+      turn_not_found: "Ход не найден",
+      attachment_not_found: "Вложение не найдено или недоступно",
+      attachment_too_large: "Файл слишком большой",
+      attachment_file_required: "Выберите файл",
+      audio_too_large: "Аудио слишком большое",
+      audio_empty: "Пустая запись",
+      unsupported_audio_mime: "Этот формат аудио не поддерживается",
+      member_not_found: "Участник не найден",
+      user_not_found: "Пользователь не найден",
+      owner_role_immutable: "Роль владельца изменить нельзя",
+      admin_role_requires_owner: "Назначить администратора может только владелец",
+      role_grant_forbidden: "Нельзя назначить эту роль",
+      secret_not_allowed: "Текст похож на секрет (ключ/пароль) и не сохранён",
+      daily_budget_exceeded: "Дневной лимит токенов исчерпан",
+      provider_daily_limit_exceeded: "Дневной лимит провайдера исчерпан",
+      provider_monthly_cost_limit_exceeded: "Месячный лимит стоимости провайдера исчерпан",
+      provider_rate_limited: "Провайдер просит подождать (слишком много запросов)",
+      provider_cooldown: "Провайдер временно на паузе после лимита — попробуйте позже",
+      provider_rpm_limit_exceeded: "Слишком много запросов к провайдеру в минуту",
+      provider_not_configured: "Провайдер не настроен",
+      push_endpoint_forbidden: "Этот адрес уведомлений не поддерживается",
+      too_many_streams: "Слишком много открытых потоков — закройте лишние вкладки",
+      rate_limited: "Слишком часто — подождите немного",
+      not_found: "Не найдено",
+      internal_error: "Внутренняя ошибка сервера — попробуйте позже",
     };
-    return map[error.code] ?? error.code;
+    // R-33: always a human-readable message; unknown codes keep the technical code in parentheses.
+    return map[error.code] ?? `Ошибка: ${error.code}`;
   }
   return error instanceof Error ? error.message : "Неизвестная ошибка";
 }
@@ -1319,10 +1355,17 @@ function icon(name: string): string {
   return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[name] ?? ""}</svg>`;
 }
 
-const NAV: Array<{ screen: Screen; label: string; icon: string }> = [
-  { screen: "chat", label: "Чат", icon: "chat" },
-  { screen: "tasks", label: "Задачи", icon: "tasks" },
-  { screen: "memory", label: "Память", icon: "memory" },
+/** R-33: role-UI — a screen is shown only when the user's effective capabilities allow it. */
+function canUse(capability?: string): boolean {
+  if (!capability) return true;
+  const caps = state.me?.capabilities ?? [];
+  return caps.includes("*") || caps.includes(capability);
+}
+
+const NAV: Array<{ screen: Screen; label: string; icon: string; capability?: string }> = [
+  { screen: "chat", label: "Чат", icon: "chat", capability: "chat" },
+  { screen: "tasks", label: "Задачи", icon: "tasks", capability: "tasks" },
+  { screen: "memory", label: "Память", icon: "memory", capability: "memory.read" },
   { screen: "more", label: "Ещё", icon: "more" },
   { screen: "settings", label: "Настройки", icon: "settings" },
 ];
@@ -1411,6 +1454,10 @@ function composerSendDisabled(): boolean {
 }
 
 function threadComposerHtml(): string {
+  // R-33: tenant viewer is read-only — no composer, just a notice.
+  if (state.me?.user.role === "viewer") {
+    return `<div class="composer-dock" id="composer-dock"><div class="card flat"><div class="muted">Режим «только чтение»: вы можете просматривать чат, но не писать сообщения. Писать могут участники с ролью editor и выше.</div></div></div>`;
+  }
   const streaming = state.sending && Boolean(state.turnId);
   const disabled = composerSendDisabled();
   const voiceStatus = state.recording
@@ -1860,18 +1907,21 @@ function jobsHtml(): string {
 }
 
 function moreHtml(): string {
+  // R-33: hide sections the role cannot use.
+  const button = (capability: string | undefined, attrs: string, label: string): string =>
+    canUse(capability) ? `<button class="btn sec" style="width:100%;margin-bottom:8px" ${attrs}>${label}</button>` : "";
   return `
     <div class="card">
-      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="providers">Провайдеры и API-ключи</button>
-      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="approvals">Подтверждения</button>
-      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="widgets">Виджеты</button>
-      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="jobs">Фоновые задачи</button>
-      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="connectors">Коннекторы (календарь/почта)</button>
-      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="environments">Окружения и MCP</button>
-      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="skills">Скиллы</button>
-      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="members">Участники и права</button>
-      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="assignments">Поручения сотрудникам</button>
-      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="new-shared-chat">Создать общий чат</button>
+      ${button("providers.read", 'data-action="go-screen" data-screen="providers"', "Провайдеры и API-ключи")}
+      ${button("approvals.read", 'data-action="go-screen" data-screen="approvals"', "Подтверждения")}
+      ${button("widgets.read", 'data-action="go-screen" data-screen="widgets"', "Виджеты")}
+      ${button("jobs.read", 'data-action="go-screen" data-screen="jobs"', "Фоновые задачи")}
+      ${button("integrations", 'data-action="go-screen" data-screen="connectors"', "Коннекторы (календарь/почта)")}
+      ${button("remote.control", 'data-action="go-screen" data-screen="environments"', "Окружения и MCP")}
+      ${button("chat", 'data-action="go-screen" data-screen="skills"', "Скиллы")}
+      ${button("remote.control", 'data-action="go-screen" data-screen="members"', "Участники и права")}
+      ${button("assignments.read", 'data-action="go-screen" data-screen="assignments"', "Поручения сотрудникам")}
+      ${button("chat", 'data-action="new-shared-chat"', "Создать общий чат")}
       <button class="btn sec" style="width:100%" data-action="go-screen" data-screen="settings">Настройки</button>
     </div>
     <div class="card flat"><div class="muted">Гриша-Секретарь: чат, голос, задачи, память, BYOK. Тот же агент, что в Telegram.</div></div>
@@ -2220,7 +2270,7 @@ function render(): void {
     renderThread(app);
     return;
   }
-  const nav = NAV.map((item) => {
+  const nav = NAV.filter((item) => canUse(item.capability)).map((item) => {
     const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals" || state.screen === "jobs" || state.screen === "connectors" || state.screen === "environments" || state.screen === "skills" || state.screen === "members" || state.screen === "assignments"));
     return `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
   }).join("");
