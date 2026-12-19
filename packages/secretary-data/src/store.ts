@@ -14,6 +14,8 @@ import type {
   Conversation,
   ConnectorRecord,
   ConversationChannel,
+ ConversationMember,
+ ConversationMemberRole,
   DialogueMode,
   MemoryItem,
   MemoryKind,
@@ -89,15 +91,26 @@ CREATE TABLE IF NOT EXISTS conversations (
   channel TEXT NOT NULL,
   chat_id TEXT,
   title TEXT,
+  visibility TEXT NOT NULL DEFAULT 'private',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS conversation_members (
+  conversation_id TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'editor',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (conversation_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_conv_members_user ON conversation_members(tenant_id, user_id);
 CREATE INDEX IF NOT EXISTS idx_conv_user ON conversations(tenant_id, user_id, updated_at DESC);
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY,
   conversation_id TEXT NOT NULL,
   turn_id TEXT,
   role TEXT NOT NULL,
+  author_id TEXT,
   content TEXT NOT NULL,
   attachments_json TEXT,
   created_at TEXT NOT NULL
@@ -470,6 +483,7 @@ function rowToConversation(row: Record<string, unknown>): Conversation {
     channel: row.channel as ConversationChannel,
     ...(row.chat_id ? { chatId: String(row.chat_id) } : {}),
     ...(row.title ? { title: String(row.title) } : {}),
+    ...(row.visibility === "shared" ? { visibility: "shared" as const } : {}),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -481,6 +495,7 @@ function rowToMessage(row: Record<string, unknown>): Message {
     conversationId: String(row.conversation_id),
     ...(row.turn_id ? { turnId: String(row.turn_id) } : {}),
     role: row.role as Message["role"],
+    ...(row.author_id ? { authorId: String(row.author_id) } : {}),
     content: String(row.content),
     ...(row.attachments_json ? { attachments: parseJson(row.attachments_json as string, []) } : {}),
     createdAt: String(row.created_at),
@@ -699,6 +714,14 @@ export class SecretaryStore {
     this.ensureColumn("provider_usage", "memory_tokens", "INTEGER");
     this.ensureColumn("provider_usage", "tool_schema_tokens", "INTEGER");
     this.ensureColumn("user_settings", "daily_token_budget", "INTEGER");
+    this.ensureColumn("conversations", "visibility", "TEXT NOT NULL DEFAULT 'private'");
+    this.ensureColumn("messages", "author_id", "TEXT");
+    this.ensureColumn("invites", "conversation_id", "TEXT");
+    this.ensureColumn("invites", "conversation_role", "TEXT");
+    this.db.exec(
+      `INSERT OR IGNORE INTO conversation_members (conversation_id, tenant_id, user_id, role, created_at)
+       SELECT id, tenant_id, user_id, 'owner', created_at FROM conversations`,
+    );
   }
 
   private ensureColumn(table: string, column: string, definition: string): void {
@@ -785,7 +808,7 @@ export class SecretaryStore {
     return this.getUser(id)!;
   }
 
-  createInvite(input: { tenantId: string; createdBy: string; role?: User["role"]; ttlMs?: number }): { id: string; code: string; expiresAt: string } {
+  createInvite(input: { tenantId: string; createdBy: string; role?: User["role"]; conversationId?: string; conversationRole?: ConversationMemberRole; ttlMs?: number }): { id: string; code: string; expiresAt: string } {
     const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     const bytes = randomBytes(8);
     let code = "";
@@ -793,14 +816,14 @@ export class SecretaryStore {
     const id = shortId("inv");
     const expiresAt = new Date(this.now().getTime() + (input.ttlMs ?? 7 * 86_400_000)).toISOString();
     this.db.prepare(
-      `INSERT INTO invites (id, tenant_id, created_by, code_hash, role, expires_at, used_at, used_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
-    ).run(id, input.tenantId, input.createdBy, hash(code), input.role ?? "member", expiresAt, this.nowIso);
+      `INSERT INTO invites (id, tenant_id, created_by, code_hash, role, conversation_id, conversation_role, expires_at, used_at, used_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
+    ).run(id, input.tenantId, input.createdBy, hash(code), input.role ?? "member", input.conversationId ?? null, input.conversationRole ?? null, expiresAt, this.nowIso);
     return { id, code, expiresAt };
   }
 
-  redeemInvite(code: string, telegramId: string, displayName = "User"): User | null {
-    const existing = this.getUserByTelegramId(telegramId);
+  redeemInvite(code: string, telegramId: string | null, displayName = "User"): User | null {
+    const existing = telegramId ? this.getUserByTelegramId(telegramId) : null;
     if (existing) return existing;
     const row = this.db
       .prepare(`SELECT * FROM invites WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?`)
@@ -813,14 +836,20 @@ export class SecretaryStore {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(id, String(row.tenant_id), telegramId, displayName || "User", String(row.role), process.env.GRIHA_TZ || DEFAULT_TIMEZONE, ts, ts);
     this.db.prepare(`UPDATE invites SET used_at = ?, used_by = ? WHERE id = ?`).run(ts, id, String(row.id));
+    if (row.conversation_id) {
+      const convRole = row.conversation_role === "viewer" ? "viewer" : "editor";
+      this.addConversationMember({ conversationId: String(row.conversation_id), tenantId: String(row.tenant_id), userId: id, role: convRole });
+    }
     return this.getUser(id);
   }
 
-  listInvites(tenantId: string): Array<{ id: string; role: string; expiresAt: string; usedAt?: string; usedBy?: string; createdAt: string }> {
+  listInvites(tenantId: string): Array<{ id: string; role: string; conversationId?: string; conversationRole?: string; expiresAt: string; usedAt?: string; usedBy?: string; createdAt: string }> {
     const rows = this.db.prepare(`SELECT * FROM invites WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 100`).all(tenantId) as Array<Record<string, unknown>>;
     return rows.map((row) => ({
       id: String(row.id),
       role: String(row.role),
+      ...(row.conversation_id ? { conversationId: String(row.conversation_id) } : {}),
+      ...(row.conversation_role ? { conversationRole: String(row.conversation_role) } : {}),
       expiresAt: String(row.expires_at),
       ...(row.used_at ? { usedAt: String(row.used_at) } : {}),
       ...(row.used_by ? { usedBy: String(row.used_by) } : {}),
@@ -944,12 +973,16 @@ export class SecretaryStore {
   }
 
   // ---------- conversations/messages ----------
-  createConversation(input: { tenantId: string; userId: string; channel: ConversationChannel; chatId?: string; title?: string }): Conversation {
+  createConversation(input: { tenantId: string; userId: string; channel: ConversationChannel; chatId?: string; title?: string; visibility?: "private" | "shared" }): Conversation {
     const id = shortId("c");
     const ts = this.nowIso;
+    const visibility = input.visibility === "shared" ? "shared" : "private";
     this.db
-      .prepare(`INSERT INTO conversations (id, tenant_id, user_id, channel, chat_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, input.tenantId, input.userId, input.channel, input.chatId ?? null, input.title ?? null, ts, ts);
+      .prepare(`INSERT INTO conversations (id, tenant_id, user_id, channel, chat_id, title, visibility, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, input.tenantId, input.userId, input.channel, input.chatId ?? null, input.title ?? null, visibility, ts, ts);
+    this.db
+      .prepare(`INSERT OR IGNORE INTO conversation_members (conversation_id, tenant_id, user_id, role, created_at) VALUES (?, ?, ?, 'owner', ?)`)
+      .run(id, input.tenantId, input.userId, ts);
     return this.getConversation(id)!;
   }
 
@@ -958,11 +991,80 @@ export class SecretaryStore {
     return row ? rowToConversation(row) : null;
   }
 
-  listConversations(tenantId: string, userId: string, limit = 30): Conversation[] {
+  listConversations(tenantId: string, userId: string, limit = 50): Conversation[] {
     const rows = this.db
-      .prepare(`SELECT * FROM conversations WHERE tenant_id = ? AND user_id = ? ORDER BY updated_at DESC LIMIT ?`)
-      .all(tenantId, userId, limit) as Array<Record<string, unknown>>;
+      .prepare(
+        `SELECT c.* FROM conversations c
+         LEFT JOIN conversation_members m ON m.conversation_id = c.id AND m.user_id = ?
+         WHERE c.tenant_id = ? AND (c.user_id = ? OR m.user_id IS NOT NULL)
+         GROUP BY c.id
+         ORDER BY c.updated_at DESC LIMIT ?`,
+      )
+      .all(userId, tenantId, userId, limit) as Array<Record<string, unknown>>;
     return rows.map(rowToConversation);
+  }
+
+  getConversationRole(conversationId: string, userId: string): ConversationMemberRole | null {
+    const conv = this.getConversation(conversationId);
+    if (!conv) return null;
+    if (conv.userId === userId) return "owner";
+    const row = this.db
+      .prepare(`SELECT role FROM conversation_members WHERE conversation_id = ? AND user_id = ?`)
+      .get(conversationId, userId) as { role?: string } | undefined;
+    if (!row?.role) return null;
+    return row.role === "owner" || row.role === "viewer" ? row.role : "editor";
+  }
+
+  canAccessConversation(conversationId: string, tenantId: string, userId: string): boolean {
+    const conv = this.getConversation(conversationId);
+    if (!conv || conv.tenantId !== tenantId) return false;
+    return this.getConversationRole(conversationId, userId) !== null;
+  }
+
+  addConversationMember(input: { conversationId: string; tenantId: string; userId: string; role: ConversationMemberRole }): void {
+    this.db
+      .prepare(
+        `INSERT INTO conversation_members (conversation_id, tenant_id, user_id, role, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(conversation_id, user_id) DO UPDATE SET role = excluded.role`,
+      )
+      .run(input.conversationId, input.tenantId, input.userId, input.role, this.nowIso);
+    this.db.prepare(`UPDATE conversations SET visibility = 'shared', updated_at = ? WHERE id = ? AND tenant_id = ?`).run(this.nowIso, input.conversationId, input.tenantId);
+  }
+
+  removeConversationMember(conversationId: string, tenantId: string, userId: string): boolean {
+    const conv = this.getConversation(conversationId);
+    if (!conv || conv.tenantId !== tenantId || conv.userId === userId) return false;
+    return this.db
+      .prepare(`DELETE FROM conversation_members WHERE conversation_id = ? AND tenant_id = ? AND user_id = ?`)
+      .run(conversationId, tenantId, userId).changes > 0;
+  }
+
+  updateConversationMemberRole(conversationId: string, tenantId: string, userId: string, role: ConversationMemberRole): boolean {
+    const conv = this.getConversation(conversationId);
+    if (!conv || conv.tenantId !== tenantId || conv.userId === userId) return false;
+    return this.db
+      .prepare(`UPDATE conversation_members SET role = ? WHERE conversation_id = ? AND tenant_id = ? AND user_id = ?`)
+      .run(role, conversationId, tenantId, userId).changes > 0;
+  }
+
+  listConversationMembers(conversationId: string): ConversationMember[] {
+    const rows = this.db
+      .prepare(
+        `SELECT m.conversation_id, m.tenant_id, m.user_id, m.role, m.created_at, u.display_name, u.telegram_id
+         FROM conversation_members m LEFT JOIN users u ON u.id = m.user_id
+         WHERE m.conversation_id = ? ORDER BY m.created_at ASC`,
+      )
+      .all(conversationId) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      conversationId: String(row.conversation_id),
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      role: (row.role === "owner" || row.role === "viewer" ? row.role : "editor") as ConversationMemberRole,
+      ...(row.display_name ? { displayName: String(row.display_name) } : {}),
+      ...(row.telegram_id ? { telegramId: String(row.telegram_id) } : {}),
+      createdAt: String(row.created_at),
+    }));
   }
 
   touchConversation(id: string, title?: string): void {
@@ -971,11 +1073,11 @@ export class SecretaryStore {
     else this.db.prepare(`UPDATE conversations SET updated_at = ? WHERE id = ?`).run(ts, id);
   }
 
-  appendMessage(input: { conversationId: string; turnId?: string; role: Message["role"]; content: string; attachments?: Message["attachments"] }): Message {
+  appendMessage(input: { conversationId: string; turnId?: string; role: Message["role"]; authorId?: string; content: string; attachments?: Message["attachments"] }): Message {
     const id = shortId("m");
     this.db
-      .prepare(`INSERT INTO messages (id, conversation_id, turn_id, role, content, attachments_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, input.conversationId, input.turnId ?? null, input.role, input.content, input.attachments ? JSON.stringify(input.attachments) : null, this.nowIso);
+      .prepare(`INSERT INTO messages (id, conversation_id, turn_id, role, author_id, content, attachments_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, input.conversationId, input.turnId ?? null, input.role, input.authorId ?? null, input.content, input.attachments ? JSON.stringify(input.attachments) : null, this.nowIso);
     this.touchConversation(input.conversationId);
     const row = this.db.prepare(`SELECT * FROM messages WHERE id = ?`).get(id) as Record<string, unknown>;
     return rowToMessage(row);

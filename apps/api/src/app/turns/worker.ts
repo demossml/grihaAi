@@ -243,7 +243,7 @@ export class TurnWorker {
   private applyPendingSteering(turn: Turn, messages: ChatMessage[]): number {
     const pending = this.store.consumeSteering(turn.id);
     for (const steer of pending) {
-      this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "user", content: steer.text });
+      this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "user", authorId: steer.userId, content: steer.text });
       messages.push({ role: "user", content: `[Уточнение пользователя во время выполнения]: ${steer.text}` });
       this.store.appendEvent(turn.id, "steer.consumed", { id: steer.id });
     }

@@ -26,6 +26,9 @@ export interface User {
   updatedAt: string;
 }
 
+export type ConversationVisibility = "private" | "shared";
+export type ConversationMemberRole = "owner" | "editor" | "viewer";
+
 export interface Conversation {
   id: string;
   tenantId: string;
@@ -33,8 +36,19 @@ export interface Conversation {
   channel: ConversationChannel;
   chatId?: string;
   title?: string;
+  visibility?: ConversationVisibility;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ConversationMember {
+  conversationId: string;
+  tenantId: string;
+  userId: string;
+  role: ConversationMemberRole;
+  displayName?: string;
+  telegramId?: string;
+  createdAt: string;
 }
 
 export interface Message {
@@ -42,6 +56,8 @@ export interface Message {
   conversationId: string;
   turnId?: string;
   role: "user" | "assistant" | "system" | "tool";
+  authorId?: string;
+  authorName?: string;
   content: string;
   attachments?: Array<{ id: string; kind: string; mime?: string; url?: string; name?: string; sizeBytes?: number }>;
   createdAt: string;

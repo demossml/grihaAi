@@ -28,13 +28,20 @@ export function createChatRoutes(store: SecretaryStore): Hono {
     try {
       const user = appUser(c);
       const body = await c.req.json().catch(() => ({}));
-      const parsed = z.object({ title: z.string().max(120).optional(), channel: z.enum(["pwa", "telegram", "voice"]).optional() }).safeParse(body);
+      const parsed = z
+        .object({
+          title: z.string().max(120).optional(),
+          channel: z.enum(["pwa", "telegram", "voice"]).optional(),
+          visibility: z.enum(["private", "shared"]).optional(),
+        })
+        .safeParse(body);
       if (!parsed.success) throw new AppError(400, "validation_error");
       const conv = store.createConversation({
         tenantId: user.tenantId,
         userId: user.id,
         channel: parsed.data.channel ?? "pwa",
         ...(parsed.data.title ? { title: parsed.data.title } : {}),
+        ...(parsed.data.visibility ? { visibility: parsed.data.visibility } : {}),
       });
       return c.json({ ok: true, conversation: conv });
     } catch (error) {
@@ -46,10 +53,16 @@ export function createChatRoutes(store: SecretaryStore): Hono {
     try {
       const user = appUser(c);
       const conv = store.getConversation(c.req.param("id"));
-      if (!conv || conv.tenantId !== user.tenantId || conv.userId !== user.id) throw new AppError(404, "conversation_not_found");
+      if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
       const limit = Number(c.req.query("limit") ?? "50");
       const before = c.req.query("before");
-      return c.json({ ok: true, conversation: conv, messages: store.listMessages(conv.id, { limit: Number.isFinite(limit) ? limit : 50, ...(before ? { before } : {}) }) });
+      const messages = store.listMessages(conv.id, { limit: Number.isFinite(limit) ? limit : 50, ...(before ? { before } : {}) }).map((message) => {
+        if (!message.authorId) return message;
+        const author = store.getUser(message.authorId);
+        return author?.displayName ? { ...message, authorName: author.displayName } : message;
+      });
+      const role = store.getConversationRole(conv.id, user.id);
+      return c.json({ ok: true, conversation: conv, conversationRole: role, messages });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -65,7 +78,7 @@ export function createChatRoutes(store: SecretaryStore): Hono {
     try {
       const user = appUser(c);
       const conv = store.getConversation(c.req.param("id"));
-      if (!conv || conv.tenantId !== user.tenantId || conv.userId !== user.id) throw new AppError(404, "conversation_not_found");
+      if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
       const queue = store
         .listTurns(conv.id, 50)
         .filter((turn) => turn.status === "queued" || turn.status === "running" || turn.status === "waiting_approval");
@@ -79,7 +92,9 @@ export function createChatRoutes(store: SecretaryStore): Hono {
     try {
       const user = appUser(c);
       const conv = store.getConversation(c.req.param("id"));
-      if (!conv || conv.tenantId !== user.tenantId || conv.userId !== user.id) throw new AppError(404, "conversation_not_found");
+      if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      const convRole = store.getConversationRole(conv.id, user.id);
+      if (convRole === "viewer") throw new AppError(403, "conversation_read_only");
       const body = await c.req.json().catch(() => null);
       const parsed = MessageSchema.safeParse(body);
       if (!parsed.success) throw new AppError(400, "validation_error");
@@ -125,7 +140,7 @@ export function createChatRoutes(store: SecretaryStore): Hono {
         ...(dialogueMode ? { mode: dialogueMode } : {}),
       });
       if (created.created) {
-        store.appendMessage({ conversationId: conv.id, turnId: created.turn.id, role: "user", content: text, ...(messageAttachments.length ? { attachments: messageAttachments } : {}) });
+        store.appendMessage({ conversationId: conv.id, turnId: created.turn.id, role: "user", authorId: user.id, content: text, ...(messageAttachments.length ? { attachments: messageAttachments } : {}) });
         store.appendEvent(created.turn.id, "turn.queued", { conversationId: conv.id, mode, ...(dialogueMode ? { dialogueMode } : {}) });
         store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.created", targetType: "turn", targetId: created.turn.id });
       }
@@ -142,11 +157,76 @@ export function createChatRoutes(store: SecretaryStore): Hono {
     }
   });
 
+  app.get("/:id/members", (c) => {
+    try {
+      const user = appUser(c);
+      const conv = store.getConversation(c.req.param("id"));
+      if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      return c.json({ ok: true, members: store.listConversationMembers(conv.id), role: store.getConversationRole(conv.id, user.id) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/:id/members", async (c) => {
+    try {
+      const user = appUser(c);
+      const conv = store.getConversation(c.req.param("id"));
+      if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      const convRole = store.getConversationRole(conv.id, user.id);
+      if (convRole !== "owner" && user.role !== "owner" && user.role !== "admin") throw new AppError(403, "conversation_manage_forbidden");
+      const parsed = z.object({ userId: z.string().min(1), role: z.enum(["editor", "viewer"]).optional() }).safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const target = store.getUser(parsed.data.userId);
+      if (!target || target.tenantId !== user.tenantId) throw new AppError(404, "user_not_found");
+      store.addConversationMember({ conversationId: conv.id, tenantId: user.tenantId, userId: target.id, role: parsed.data.role ?? "editor" });
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "conversation.member.add", targetType: "conversation", targetId: conv.id, meta: { userId: target.id, role: parsed.data.role ?? "editor" } });
+      return c.json({ ok: true, members: store.listConversationMembers(conv.id) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.patch("/:id/members/:userId", async (c) => {
+    try {
+      const user = appUser(c);
+      const conv = store.getConversation(c.req.param("id"));
+      if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      const convRole = store.getConversationRole(conv.id, user.id);
+      if (convRole !== "owner" && user.role !== "owner" && user.role !== "admin") throw new AppError(403, "conversation_manage_forbidden");
+      const parsed = z.object({ role: z.enum(["editor", "viewer"]) }).safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const updated = store.updateConversationMemberRole(conv.id, user.tenantId, c.req.param("userId"), parsed.data.role);
+      if (!updated) throw new AppError(404, "member_not_found");
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "conversation.member.role", targetType: "conversation", targetId: conv.id, meta: { userId: c.req.param("userId"), role: parsed.data.role } });
+      return c.json({ ok: true, members: store.listConversationMembers(conv.id) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.delete("/:id/members/:userId", (c) => {
+    try {
+      const user = appUser(c);
+      const conv = store.getConversation(c.req.param("id"));
+      if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      const convRole = store.getConversationRole(conv.id, user.id);
+      if (convRole !== "owner" && user.role !== "owner" && user.role !== "admin") throw new AppError(403, "conversation_manage_forbidden");
+      const removed = store.removeConversationMember(conv.id, user.tenantId, c.req.param("userId"));
+      if (!removed) throw new AppError(404, "member_not_found");
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "conversation.member.remove", targetType: "conversation", targetId: conv.id, meta: { userId: c.req.param("userId") } });
+      return c.json({ ok: true, members: store.listConversationMembers(conv.id) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
   app.get("/turns/:turnId", (c) => {
     try {
       const user = appUser(c);
       const turn = store.getTurn(c.req.param("turnId"));
-      if (!turn || turn.tenantId !== user.tenantId || turn.userId !== user.id) throw new AppError(404, "turn_not_found");
+      const conv = turn ? store.getConversation(turn.conversationId) : null;
+      if (!turn || !conv || turn.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "turn_not_found");
       return c.json({ ok: true, turn });
     } catch (error) {
       return appErrorResponse(error);
@@ -157,7 +237,9 @@ export function createChatRoutes(store: SecretaryStore): Hono {
     try {
       const user = appUser(c);
       const turn = store.getTurn(c.req.param("turnId"));
-      if (!turn || turn.tenantId !== user.tenantId || turn.userId !== user.id) throw new AppError(404, "turn_not_found");
+      const conv = turn ? store.getConversation(turn.conversationId) : null;
+      if (!turn || !conv || turn.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "turn_not_found");
+      if (store.getConversationRole(conv.id, user.id) === "viewer") throw new AppError(403, "conversation_read_only");
       if (turn.status !== "queued" && turn.status !== "running" && turn.status !== "waiting_approval") {
         throw new AppError(409, "turn_not_active");
       }
@@ -176,7 +258,9 @@ export function createChatRoutes(store: SecretaryStore): Hono {
     try {
       const user = appUser(c);
       const turn = store.getTurn(c.req.param("turnId"));
-      if (!turn || turn.tenantId !== user.tenantId || turn.userId !== user.id) throw new AppError(404, "turn_not_found");
+      const conv = turn ? store.getConversation(turn.conversationId) : null;
+      if (!turn || !conv || turn.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "turn_not_found");
+      if (store.getConversationRole(conv.id, user.id) === "viewer") throw new AppError(403, "conversation_read_only");
       const cancelled = store.cancelTurn(turn.id);
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.cancelled", targetType: "turn", targetId: turn.id });
       return c.json({ ok: true, turn: cancelled });
@@ -189,7 +273,8 @@ export function createChatRoutes(store: SecretaryStore): Hono {
     try {
       const user = appUser(c);
       const turn = store.getTurn(c.req.param("turnId"));
-      if (!turn || turn.tenantId !== user.tenantId || turn.userId !== user.id) throw new AppError(404, "turn_not_found");
+      const conv = turn ? store.getConversation(turn.conversationId) : null;
+      if (!turn || !conv || turn.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "turn_not_found");
       const active = activeStreams.get(user.id) ?? 0;
       if (active >= maxStreamsPerUser) {
         return c.json({ ok: false, error: "too_many_streams" }, 429);

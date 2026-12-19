@@ -60,6 +60,21 @@ export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConf
     }
   });
 
+  app.post("/invite/claim", async (c) => {
+    try {
+      const parsed = z.object({ code: z.string().trim().min(4).max(64), displayName: z.string().trim().min(1).max(80).optional() }).safeParse(await c.req.json().catch(() => ({})));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const user = store.redeemInvite(parsed.data.code, null, parsed.data.displayName ?? "User");
+      if (!user) throw new AppError(400, "invite_invalid");
+      const session = store.createSession(user.id);
+      setSessionCookie(c, session.token, session.expiresAt);
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "auth.invite.claim" });
+      return c.json({ ok: true, user, expiresAt: session.expiresAt });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
   app.post("/pair/request", async (c) => {
     try {
       assertDevAccess(c, config);

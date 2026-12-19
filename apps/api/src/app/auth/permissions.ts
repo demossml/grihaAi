@@ -20,6 +20,8 @@ const RULES: CapabilityRule[] = [
   { method: "*", pattern: /^\/dev(?:\/|$)/, capability: "system.dev" },
   { method: "GET", pattern: /^\/audit$/, capability: "audit.read" },
   { method: "GET", pattern: /^\/usage$/, capability: "usage.read" },
+  { method: "GET", pattern: /^\/members(?:\/|$)/, capability: "remote.control" },
+  { method: "PATCH", pattern: /^\/members\/[^/]+$/, capability: "remote.control" },
   { method: "GET", pattern: /^\/invites(?:\/|$)/, capability: "remote.control" },
   { method: "POST", pattern: /^\/invites$/, capability: "remote.control" },
   { method: "GET", pattern: /^\/environments(?:\/|$)/, capability: "remote.control" },

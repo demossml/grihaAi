@@ -9,7 +9,7 @@ const API_BASE = (() => {
   return "/api/app";
 })();
 
-type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "more" | "settings";
+type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "members" | "more" | "settings";
 
 interface AppUser {
   id: string;
@@ -42,9 +42,10 @@ interface MetaInfo {
   ownerConfigured: boolean;
   appBaseUrl: string;
 }
-interface Conversation { id: string; title?: string; channel: string; updatedAt: string; }
+interface Conversation { id: string; title?: string; channel: string; visibility?: "private" | "shared"; updatedAt: string; }
+interface MemberSummary { id: string; displayName?: string; telegramId?: string; role: string; }
 interface AttachmentMeta { id: string; name: string; mime?: string; kind?: string; sizeBytes?: number; url?: string; }
-interface ChatMessage { id: string; role: string; content: string; createdAt: string; turnId?: string; attachments?: AttachmentMeta[]; }
+interface ChatMessage { id: string; role: string; content: string; createdAt: string; turnId?: string; authorId?: string; authorName?: string; attachments?: AttachmentMeta[]; }
 interface SkillSummary { name: string; description: string; version?: string; tags?: string[]; commands?: string[]; autoCreated?: boolean; }
 interface ProviderPublic { id: string; kind: string; label?: string; baseUrl?: string; models: { main: string; fast?: string; reasoning?: string }; enabled: boolean; hasApiKey: boolean; keyHint?: string; }
 interface TaskItem { id: string; title: string; details?: string; status: string; dueAt?: string; priority?: string; timezone: string; }
@@ -159,6 +160,9 @@ interface AppState {
   dailyTokenBudget: number;
   pushSubscribed: boolean;
   notifications: AppNotification[];
+  members: MemberSummary[];
+  shareInviteUrl: string | null;
+  inviteCode: string;
   jobs: BackgroundJob[];
   connectors: ConnectorSummary[];
   connectorResult: { title: string; lines: string[] } | null;
@@ -218,6 +222,9 @@ const state: AppState = {
   dailyTokenBudget: 0,
   pushSubscribed: false,
   notifications: [],
+  members: [],
+  shareInviteUrl: null,
+  inviteCode: new URLSearchParams(location.search).get("invite") ?? "",
   jobs: [],
   connectors: [],
   connectorResult: null,
@@ -382,6 +389,7 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "environments") await loadEnvironments();
     else if (state.screen === "skills") await loadSkills();
     else if (state.screen === "settings") await Promise.all([loadUsage(), loadPushState()]);
+    else if (state.screen === "members") await loadMembers();
   } catch (error) {
     handleError(error);
   }
@@ -1267,6 +1275,7 @@ function screenTitle(): string {
     connectors: "Коннекторы",
     environments: "Окружения и MCP",
     skills: "Скиллы",
+    members: "Участники и права",
     more: "Ещё",
     settings: "Настройки",
   };
@@ -1285,7 +1294,8 @@ function loginHtml(): string {
         <label class="field-label">Код из Telegram</label>
         <input id="pair-code" type="text" placeholder="ABCD-EFGH" autocomplete="one-time-code" />
         <button class="btn" data-action="pair-claim">Войти по коду</button>
-        ${meta?.devLogin ? `<button class="btn sec" data-action="dev-login">Войти локально (dev)</button>
+        ${state.inviteCode ? `<div class="card" style="margin-top:12px"><div class="card-title">Вас пригласили</div><label class="field-label">Ваше имя</label><input id="invite-name" type="text" placeholder="Имя" /><button class="btn" style="margin-top:8px" data-action="claim-invite">Присоединиться по приглашению</button></div>` : ""}
+${meta?.devLogin ? `<button class="btn sec" data-action="dev-login">Войти локально (dev)</button>
         <button class="btn sec" data-action="pair-request">Сгенерировать код (dev)</button>` : ""}
         ${state.devPairCode ? `<div class="card"><div class="tiny">Dev-код:</div><div style="font-size:20px;font-weight:600;letter-spacing:2px">${esc(state.devPairCode)}</div></div>` : ""}
         ${meta && !meta.ownerConfigured ? `<div class="tiny">На сервере не задан owner: укажите GRIHA_MINI_OWNER_IDS / config.ownerUserId.</div>` : ""}
@@ -1305,7 +1315,7 @@ function activeModelLabel(): string {
 
 function threadAppBarHtml(): string {
   const convOptions = state.conversations
-    .map((c) => `<option value="${esc(c.id)}" ${c.id === state.conversationId ? "selected" : ""}>${esc(c.title || `Чат от ${fmtDate(c.updatedAt)}`)}</option>`)
+    .map((c) => `<option value="${esc(c.id)}" ${c.id === state.conversationId ? "selected" : ""}>${c.visibility === "shared" ? "[общий] " : ""}${esc(c.title || `Чат от ${fmtDate(c.updatedAt)}`)}</option>`)
     .join("");
   return `<header class="thread-appbar">
     <button class="icon-btn" type="button" data-action="chat-back" aria-label="Назад">${icon("back")}</button>
@@ -1315,6 +1325,7 @@ function threadAppBarHtml(): string {
       </select>
       <div class="thread-subtitle">${esc(activeModelLabel())}</div>
     </div>
+    ${state.conversationId ? `<button class="icon-btn" type="button" data-action="share-chat" aria-label="Поделиться" title="Поделиться чатом">${icon("copy")}</button>` : ""}
     <button class="icon-btn" type="button" data-action="new-chat" aria-label="Новый чат">${icon("plus")}</button>
     <button class="icon-btn" type="button" data-action="toggle-theme" aria-label="Тема">${state.theme === "dark" ? icon("sun") : icon("moon")}</button>
   </header>`;
@@ -1336,6 +1347,7 @@ function threadComposerHtml(): string {
         ? `<div class="recording-strip listening"><span class="spinner-dot"></span>${state.sending ? "Думаю…" : "Слушаю…"}</div>`
         : "";
   return `<div class="composer-dock" id="composer-dock">
+    ${state.shareInviteUrl ? `<div class="share-banner"><span>Приглашение:</span><code>${esc(state.shareInviteUrl)}</code><button type="button" class="btn small" data-action="copy-share">Копировать</button><button type="button" class="icon-btn" data-action="dismiss-share" aria-label="Закрыть">×</button></div>` : ""}
     <form id="composer-form" class="composer-card" autocomplete="off" data-form="composer">
       ${state.pendingAttachments.length ? `<div class="attachment-chips">${state.pendingAttachments.map((a) => `<span class="attachment-chip">${esc(a.name)}<button type="button" data-action="remove-attachment" data-id="${esc(a.id)}" aria-label="Удалить вложение">×</button></span>`).join("")}</div>` : ""}
       <textarea id="composer-input" rows="1" placeholder="Сообщение..." data-input="composer" aria-label="Сообщение">${esc(state.composerText)}</textarea>
@@ -1362,7 +1374,8 @@ function threadTimelineHtml(): string {
     .map((m, idx) => {
       const role = m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "system";
       const attachments = (m.attachments ?? []).map((a) => `<a class="attachment-chip" href="${esc(a.url ?? `/api/app/attachments/${a.id}`)}" target="_blank" rel="noopener">${esc(a.name ?? a.kind ?? "Файл")}</a>`).join("");
-      return `<div class="msg ${role}"><div class="msg-content">${m.content ? esc(m.content) : ""}${attachments ? `<div class="msg-attachments">${attachments}</div>` : ""}</div>
+      const authorLabel = role === "user" && m.authorName && m.authorId !== state.me?.user.id ? `<div class="tiny" style="margin-bottom:4px;color:var(--muted-foreground)">${esc(m.authorName)}</div>` : "";
+      return `<div class="msg ${role}"><div class="msg-content">${authorLabel}${m.content ? esc(m.content) : ""}${attachments ? `<div class="msg-attachments">${attachments}</div>` : ""}</div>
         <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span>${role === "assistant" ? `<span class="msg-actions"><button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button></span>` : ""}</div></div>`;
     })
     .join("");
@@ -1765,6 +1778,8 @@ function moreHtml(): string {
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="connectors">Коннекторы (календарь/почта)</button>
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="environments">Окружения и MCP</button>
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="skills">Скиллы</button>
+      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="members">Участники и права</button>
+      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="new-shared-chat">Создать общий чат</button>
       <button class="btn sec" style="width:100%" data-action="go-screen" data-screen="settings">Настройки</button>
     </div>
     <div class="card flat"><div class="muted">Гриша-Секретарь: чат, голос, задачи, память, BYOK. Тот же агент, что в Telegram.</div></div>
@@ -1958,6 +1973,25 @@ async function disablePush(): Promise<void> {
   toast("Push отключён");
 }
 
+async function loadMembers(): Promise<void> {
+  const res = await apiFetch<{ members: MemberSummary[] }>("/members");
+  state.members = res.members;
+}
+
+function membersHtml(): string {
+  const rows = state.members.map((m) => `<div class="card flat" style="margin-bottom:8px">
+    <div class="row between"><b>${esc(m.displayName ?? m.id)}</b><span class="chip">${esc(m.role)}</span></div>
+    <div class="tiny">${m.telegramId ? `Telegram: ${esc(m.telegramId)}` : "вход по приглашению"}</div>
+    ${m.role !== "owner" ? `<div class="row" style="margin-top:8px;gap:8px">
+      <select id="member-role-${esc(m.id)}" class="search" style="margin:0;flex:1">
+        ${["admin", "member", "viewer"].map((role) => `<option value="${role}" ${m.role === role ? "selected" : ""}>${role}</option>`).join("")}
+      </select>
+      <button class="btn small" data-action="member-save" data-id="${esc(m.id)}">Сохранить</button>
+    </div>` : ""}
+  </div>`).join("");
+  return `<div class="card"><div class="card-title">Участники</div><div class="tiny">Роль определяет доступ к функциям: owner - всё, admin - управление, member - чат/задачи/память/голос, viewer - только чтение.</div></div>${rows || `<div class="empty">Участников пока нет</div>`}`;
+}
+
 function settingsHtml(): string {
   const user = state.me?.user;
   return `
@@ -2032,6 +2066,7 @@ function screenBodyHtml(): string {
     case "connectors": return connectorsHtml();
     case "environments": return environmentsHtml();
     case "skills": return skillsHtml();
+    case "members": return membersHtml();
     case "settings": return settingsHtml();
     case "more": return moreHtml();
   }
@@ -2049,7 +2084,7 @@ function render(): void {
     return;
   }
   const nav = NAV.map((item) => {
-    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals" || state.screen === "jobs" || state.screen === "connectors" || state.screen === "environments" || state.screen === "skills"));
+    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals" || state.screen === "jobs" || state.screen === "connectors" || state.screen === "environments" || state.screen === "skills" || state.screen === "members"));
     return `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
   }).join("");
   app.innerHTML = `<div class="mini-shell">
@@ -2278,6 +2313,48 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       }
       case "new-chat": {
         newChat();
+        return;
+      }
+      case "new-shared-chat": {
+        const res = await apiFetch<{ conversation: Conversation }>("/chat", { method: "POST", body: JSON.stringify({ title: "Общий чат", visibility: "shared" }) });
+        state.conversations.unshift(res.conversation);
+        state.conversationId = res.conversation.id;
+        await openScreen("chat");
+        return;
+      }
+      case "share-chat": {
+        if (!state.conversationId) return;
+        const res = await apiFetch<{ invite: { code: string } }>("/invites", { method: "POST", body: JSON.stringify({ conversationId: state.conversationId, role: "member", conversationRole: "editor", ttlHours: 24 }) });
+        state.shareInviteUrl = `${location.origin}/app/?invite=${res.invite.code}`;
+        try { await navigator.clipboard.writeText(state.shareInviteUrl); toast("Ссылка-приглашение скопирована"); } catch { toast("Ссылка готова"); }
+        render();
+        return;
+      }
+      case "copy-share": {
+        if (!state.shareInviteUrl) return;
+        try { await navigator.clipboard.writeText(state.shareInviteUrl); toast("Ссылка скопирована"); } catch { toast("Не удалось скопировать", "error"); }
+        return;
+      }
+      case "dismiss-share": {
+        state.shareInviteUrl = null;
+        render();
+        return;
+      }
+      case "member-save": {
+        const id = el.dataset.id ?? "";
+        const select = document.getElementById(`member-role-${id}`) as HTMLSelectElement | null;
+        if (!id || !select) return;
+        await apiFetch(`/members/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ role: select.value }) });
+        await loadMembers();
+        render();
+        toast("Права обновлены");
+        return;
+      }
+      case "claim-invite": {
+        const nameInput = document.getElementById("invite-name") as HTMLInputElement | null;
+        await apiFetch("/auth/invite/claim", { method: "POST", body: JSON.stringify({ code: state.inviteCode, displayName: nameInput?.value.trim() || "User" }) });
+        state.inviteCode = "";
+        await boot();
         return;
       }
       case "toggle-voice": {
