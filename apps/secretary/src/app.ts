@@ -98,6 +98,13 @@ interface UsageSummary {
   month: { inputTokens: number; outputTokens: number; totalTokens: number; costUsd: number; calls: number };
   breakdown: { contextTokens: number; summaryTokens: number; memoryTokens: number; toolSchemaTokens: number; cacheHitTokens: number };
 }
+interface AppNotification {
+  id: string;
+  kind: string;
+  payload: { title: string; body: string; url?: string; tag?: string };
+  status: string;
+  createdAt: string;
+}
 interface BackgroundJob {
   id: string;
   kind: string;
@@ -147,6 +154,8 @@ interface AppState {
   ttsHadDelta: boolean;
   usage: UsageSummary | null;
   dailyTokenBudget: number;
+  pushSubscribed: boolean;
+  notifications: AppNotification[];
   jobs: BackgroundJob[];
   connectors: ConnectorSummary[];
   connectorResult: { title: string; lines: string[] } | null;
@@ -202,6 +211,8 @@ const state: AppState = {
   ttsHadDelta: false,
   usage: null,
   dailyTokenBudget: 0,
+  pushSubscribed: false,
+  notifications: [],
   jobs: [],
   connectors: [],
   connectorResult: null,
@@ -363,7 +374,7 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "jobs") await loadJobs();
     else if (state.screen === "connectors") await loadConnectors();
     else if (state.screen === "environments") await loadEnvironments();
-    else if (state.screen === "settings") await loadUsage();
+    else if (state.screen === "settings") await Promise.all([loadUsage(), loadPushState()]);
   } catch (error) {
     handleError(error);
   }
@@ -1826,6 +1837,72 @@ async function loadUsage(): Promise<void> {
   state.dailyTokenBudget = res.dailyTokenBudget;
 }
 
+async function loadPushState(): Promise<void> {
+  const [subs, notes] = await Promise.all([
+    apiFetch<{ subscriptions: Array<{ id: string }> }>("/push/subscriptions"),
+    apiFetch<{ notifications: AppNotification[] }>("/push/notifications"),
+  ]);
+  state.pushSubscribed = subs.subscriptions.length > 0;
+  state.notifications = notes.notifications;
+}
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(base64);
+  const output = new Uint8Array(new ArrayBuffer(raw.length));
+  for (let i = 0; i < raw.length; i++) output[i] = raw.charCodeAt(i);
+  return output;
+}
+
+async function enablePush(): Promise<void> {
+  if (!state.meta?.features.push) {
+    toast("Push не настроен на сервере (нужен VAPID)", "error");
+    return;
+  }
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+    toast("Браузер не поддерживает Web Push", "error");
+    return;
+  }
+  const permission = await Notification.requestPermission();
+  if (permission !== "granted") {
+    toast("Разрешите уведомления в браузере", "error");
+    return;
+  }
+  const registration = await navigator.serviceWorker.ready;
+  const keyRes = await apiFetch<{ publicKey: string }>("/push/vapid-public-key");
+  const existing = await registration.pushManager.getSubscription();
+  const subscription = existing ?? (await registration.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: urlBase64ToUint8Array(keyRes.publicKey),
+  }));
+  const json = subscription.toJSON();
+  const keys = json.keys;
+  if (!json.endpoint || !keys?.p256dh || !keys.auth) throw new Error("push_subscription_invalid");
+  await apiFetch("/push/subscriptions", {
+    method: "POST",
+    body: JSON.stringify({ endpoint: json.endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth }, userAgent: navigator.userAgent }),
+  });
+  await loadPushState();
+  render();
+  toast("Push подключён");
+}
+
+async function disablePush(): Promise<void> {
+  if ("serviceWorker" in navigator && "PushManager" in window) {
+    const registration = await navigator.serviceWorker.ready;
+    const subscription = await registration.pushManager.getSubscription();
+    if (subscription) await subscription.unsubscribe();
+  }
+  const res = await apiFetch<{ subscriptions: Array<{ id: string }> }>("/push/subscriptions");
+  for (const item of res.subscriptions) {
+    await apiFetch(`/push/subscriptions/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+  }
+  await loadPushState();
+  render();
+  toast("Push отключён");
+}
+
 function settingsHtml(): string {
   const user = state.me?.user;
   return `
@@ -1860,10 +1937,18 @@ function settingsHtml(): string {
       <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="save-budget">Сохранить лимит</button></div>
     </div>
     <div class="card">
+      <div class="card-title">Уведомления</div>
+      <div class="kv-line"><span>Web Push</span><span>${!state.meta?.features.push ? "не настроен на сервере" : state.pushSubscribed ? "подключён" : "не подключён"}</span></div>
+      <div class="btn-row" style="margin-top:8px">
+        <button class="btn small" data-action="push-enable" ${!state.meta?.features.push ? "disabled" : ""}>${state.pushSubscribed ? "Переподключить" : "Включить push"}</button>
+        ${state.pushSubscribed ? `<button class="btn small sec" data-action="push-disable">Отключить</button>` : ""}
+      </div>
+      ${state.notifications.length ? `<div class="tiny" style="margin-top:8px">Последние уведомления</div>${state.notifications.slice(0, 5).map((n) => `<div class="kv-line"><span>${esc(n.payload.title)}</span><span>${esc(n.status)}</span></div>`).join("")}` : ""}
+    </div>
+    <div class="card">
       <div class="card-title">Приложение</div>
       <div class="kv-line"><span>Версия</span><span>${esc(state.meta?.version ?? "")}</span></div>
       <div class="kv-line"><span>PWA</span><span>установите через меню браузера «Добавить на экран Домой»</span></div>
-      <div class="kv-line"><span>Push</span><span>${state.meta?.features.push ? "настроен на сервере" : "не настроен (нужен VAPID)"}</span></div>
       <div class="btn-row" style="margin-top:8px">
         <button class="btn small sec" data-action="toggle-theme">Сменить тему</button>
         <button class="btn small sec" data-action="logout">Выйти</button>
@@ -2248,6 +2333,14 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         if (state.me) state.me = { ...state.me, user: res.user };
         render();
         toast("Профиль сохранён");
+        return;
+      }
+      case "push-enable": {
+        await enablePush();
+        return;
+      }
+      case "push-disable": {
+        await disablePush();
         return;
       }
       case "logout": {
