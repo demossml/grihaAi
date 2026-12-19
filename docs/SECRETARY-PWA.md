@@ -59,15 +59,17 @@ npm run dev -w @griha/api
 | `GRIHA_TZ` | часовой пояс (по умолчанию `Europe/Moscow`) |
 | `DEEPSEEK_API_KEY` | опционально: платформенный fallback-провайдер DeepSeek (иначе BYOK в UI) |
 | `GRIHA_VAPID_PUBLIC_KEY` / `GRIHA_VAPID_PRIVATE_KEY` | для Web Push (если настроены) |
+| `GRIHA_STT_PROVIDER` / `GRIHA_STT_BASE_URL` / `GRIHA_STT_API_KEY` / `GRIHA_STT_MODEL` | серверный STT (mock/local/openai-compatible) |
+| `GRIHA_TTS_PROVIDER` / `GRIHA_TTS_BASE_URL` / `GRIHA_TTS_API_KEY` / `GRIHA_TTS_MODEL` / `GRIHA_TTS_VOICE` | серверный TTS (mock/openai-compatible) |
 
 ## Голос
 - В браузере, где доступен `SpeechRecognition`/`webkitSpeechRecognition` (Chrome), голосовой ввод идёт через браузерный STT; ответ можно озвучить через `speechSynthesis`.
-- Fallback: запись `MediaRecorder` → `POST /api/app/voice/transcribe` (нужен STT-адаптер/скрипт на сервере). Серверный TTS — через `@griha/tts` (провайдер подключается отдельно; по умолчанию браузерный `speechSynthesis`).
-- DeepSeek не предоставляет STT/TTS/embeddings; для серверного голоса/семантического поиска нужен локальный или внешний STT/TTS/embeddings-провайдер. Память сейчас работает на SQLite LIKE-поиске (FTS/вектор — следующий шаг).
+- Fallback: запись `MediaRecorder` → `POST /api/app/voice/transcribe` (серверный STT: `@griha/stt` OpenAI-compatible/local/mock; при отсутствии — браузерный Web Speech API). Серверный TTS — через `@griha/tts` (`/api/app/voice/tts`); PWA использует его при `features.serverTts`, иначе `speechSynthesis`. При сбое TTS — fallback на браузер.
+- DeepSeek не предоставляет STT/TTS/embeddings; для серверного голоса нужен локальный или внешний STT/TTS-провайдер. Память пока работает на SQLite LIKE-поиске (FTS/вектор — следующий шаг P1.3).
 
 ## Ограничения v0.1 (честно)
 - Telegram-секреты (`botToken`, BotFather, owner IDs) и деплой — за инженером.
-- Web Push: подписки и VAPID-public-key endpoint готовы, service worker обрабатывает `push`; реальная отправка push требует VAPID-ключей и отправщика (следующий шаг/инженер).
+- Web Push: подписки, VAPID-public-key endpoint и серверный `NotificationDispatcher` с `web-push` готовы; для реальной доставки нужны VAPID-ключи и активные подписки PWA.
 - Модерация/внешние интеграции/календарь OAuth/биллинг/мультитенант Postgres — контракты и планы в `docs/secretary-plan/`, не включены в этот срез.
 - `worker` выполняет DeepSeek/mock chat и базовые tools (`task_create`, `task_list`, `reminder_create`, `memory_save`, `memory_search`); approvals для внешних действий — в следующих этапах.
 - PWA использует vanilla TypeScript (в окружении недоступны react-dom/Vite/Tailwind), при этом сохраняет shadcn-токены/компоненты и устанавливается как PWA.

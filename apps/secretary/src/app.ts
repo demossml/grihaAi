@@ -23,7 +23,17 @@ interface MetaInfo {
   ok: boolean;
   name: string;
   version: string;
-  features: { pwa: boolean; voice: boolean; providers: boolean; push: boolean; widgets: boolean };
+  features: {
+    pwa: boolean;
+    voice: boolean;
+    providers: boolean;
+    push: boolean;
+    widgets: boolean;
+    dialogueMode?: boolean;
+    tokenUsage?: boolean;
+    serverStt?: boolean;
+    serverTts?: boolean;
+  };
   devLogin: boolean;
   ownerConfigured: boolean;
   appBaseUrl: string;
@@ -739,11 +749,23 @@ function toggleVoice(): void {
 
 let speechQueue: string[] = [];
 let speechBusy = false;
+let speechGeneration = 0;
+let currentAudio: HTMLAudioElement | null = null;
 
 function stopSpeech(): void {
+  speechGeneration += 1;
   speechQueue = [];
   speechBusy = false;
   state.ttsBuffer = "";
+  if (currentAudio) {
+    try {
+      currentAudio.pause();
+      currentAudio.src = "";
+    } catch {
+      /* ignore */
+    }
+    currentAudio = null;
+  }
   try {
     if ("speechSynthesis" in window) speechSynthesis.cancel();
   } catch {
@@ -751,7 +773,7 @@ function stopSpeech(): void {
   }
 }
 
-function speakQueueNext(): void {
+async function speakQueueNext(): Promise<void> {
   if (speechBusy) return;
   const next = speechQueue.shift();
   if (!next) {
@@ -759,15 +781,55 @@ function speakQueueNext(): void {
     return;
   }
   speechBusy = true;
+  const generation = speechGeneration;
+  if (state.meta?.features.serverTts) {
+    try {
+      const res = await fetch(`${API_BASE}/voice/tts`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: next.slice(0, 4000), format: "mp3" }),
+      });
+      if (res.ok) {
+        const blob = await res.blob();
+        if (generation !== speechGeneration) {
+          speechBusy = false;
+          return;
+        }
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        currentAudio = audio;
+        const { promise, resolve } = Promise.withResolvers<void>();
+        const done = () => {
+          URL.revokeObjectURL(url);
+          if (currentAudio === audio) currentAudio = null;
+          resolve();
+        };
+        audio.onended = done;
+        audio.onerror = done;
+        void audio.play().catch(done);
+        await promise;
+        speechBusy = false;
+        if (generation === speechGeneration) void speakQueueNext();
+        return;
+      }
+    } catch {
+      /* fallthrough to browser speechSynthesis */
+    }
+  }
+  if (!("speechSynthesis" in window)) {
+    speechBusy = false;
+    return;
+  }
   try {
     const utterance = new SpeechSynthesisUtterance(next);
     utterance.onend = () => {
       speechBusy = false;
-      speakQueueNext();
+      if (generation === speechGeneration) void speakQueueNext();
     };
     utterance.onerror = () => {
       speechBusy = false;
-      speakQueueNext();
+      if (generation === speechGeneration) void speakQueueNext();
     };
     speechSynthesis.speak(utterance);
   } catch {
@@ -777,9 +839,9 @@ function speakQueueNext(): void {
 
 function queueSpeech(text: string): void {
   if (!text.trim()) return;
-  if (!("speechSynthesis" in window)) return;
+  if (!("speechSynthesis" in window) && !state.meta?.features.serverTts) return;
   speechQueue.push(text.trim());
-  if (!speechBusy) speakQueueNext();
+  if (!speechBusy) void speakQueueNext();
 }
 
 function flushTtsBuffer(force: boolean): void {
@@ -803,7 +865,7 @@ function flushTtsBuffer(force: boolean): void {
 }
 
 function speak(text: string): void {
-  if (!("speechSynthesis" in window)) {
+  if (!("speechSynthesis" in window) && !state.meta?.features.serverTts) {
     toast("Озвучивание недоступно", "error");
     return;
   }

@@ -2,7 +2,8 @@ import { Hono } from "hono";
 import { ROLE_CAPABILITIES, type User } from "@griha/secretary-core";
 import { openSecretaryStore, type SecretaryStore } from "@griha/secretary-data";
 import { createWidgetRepository, type WidgetRepository } from "@griha/widgets";
-import type { TtsProvider } from "@griha/tts";
+import { createSttProviderFromEnv, type SttProvider } from "@griha/stt";
+import { createTtsProviderFromEnv, type TtsProvider } from "@griha/tts";
 import { resolveSecretaryConfig, type SecretaryAppConfig, type SecretaryConfigOverrides } from "./config.js";
 import { AppError, appErrorResponse } from "./errors.js";
 import { requireAppSession, appUser } from "./auth/middleware.js";
@@ -27,6 +28,7 @@ export interface SecretaryRuntimeOptions {
   config?: SecretaryConfigOverrides;
   fetchImpl?: typeof fetch;
   transcribe?: (audio: Buffer, mime: string, opts: { language?: string }) => Promise<string>;
+  stt?: SttProvider;
   tts?: TtsProvider;
   widgetRepo?: WidgetRepository;
   notifications?: NotificationDispatcherOptions;
@@ -46,6 +48,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   const store = options.store ?? openSecretaryStore(undefined, now);
   const config = resolveSecretaryConfig(options.config);
   const providers = new ProviderService(store, config, options.fetchImpl);
+  const stt = options.stt ?? createSttProviderFromEnv(process.env, options.fetchImpl);
+  const tts = options.tts ?? createTtsProviderFromEnv(process.env, options.fetchImpl);
   const notifications = new NotificationDispatcher(store, options.notifications ?? {}, now);
   const worker = new TurnWorker(store, providers, now, notifications);
   const widgetRepo = options.widgetRepo ?? createWidgetRepository(undefined, now);
@@ -65,6 +69,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         widgets: true,
         dialogueMode: true,
         tokenUsage: true,
+        serverStt: Boolean(options.transcribe || stt),
+        serverTts: Boolean(tts),
       },
       devLogin: config.devMode,
       ownerConfigured: Boolean(config.ownerTelegramId),
@@ -142,7 +148,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     store,
     config,
     ...(options.transcribe ? { transcribe: options.transcribe } : {}),
-    ...(options.tts ? { tts: options.tts } : {}),
+    ...(stt ? { stt } : {}),
+    ...(tts ? { tts } : {}),
   }));
   routes.route("/memory", createMemoryRoutes(store));
   routes.route("/", createTaskRoutes(store));

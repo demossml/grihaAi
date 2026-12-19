@@ -1,3 +1,9 @@
+import {
+  defaultProviderUrlPolicy,
+  validateProviderBaseUrl,
+  type ProviderUrlPolicy,
+} from "@griha/providers";
+
 export interface TtsRequest {
   text: string;
   voice?: string;
@@ -13,6 +19,20 @@ export interface TtsResult {
 export interface TtsProvider {
   readonly id: string;
   synthesize(req: TtsRequest): Promise<TtsResult>;
+}
+
+export class TtsProviderError extends Error {
+  readonly code: string;
+  readonly status?: number;
+  readonly retryable: boolean;
+
+  constructor(code: string, options: { status?: number; retryable?: boolean; cause?: unknown } = {}) {
+    super(code, { cause: options.cause });
+    this.name = "TtsProviderError";
+    this.code = code;
+    this.status = options.status;
+    this.retryable = options.retryable === true;
+  }
 }
 
 /** Deterministic silent WAV (8 kHz mono 0.1s) for local dev/tests. */
@@ -44,25 +64,112 @@ export class MockTtsProvider implements TtsProvider {
 /** OpenAI-compatible /audio/speech adapter. */
 export class OpenAiCompatibleTtsProvider implements TtsProvider {
   readonly id = "openai-compatible";
+  private readonly baseUrl: string;
+  private readonly timeoutMs: number;
 
-  constructor(private readonly opts: { baseUrl: string; apiKey: string; model?: string; fetchImpl?: typeof fetch }) {}
+  constructor(
+    private readonly opts: {
+      baseUrl: string;
+      apiKey: string;
+      model?: string;
+      voice?: string;
+      timeoutMs?: number;
+      fetchImpl?: typeof fetch;
+      policy?: ProviderUrlPolicy;
+    },
+  ) {
+    this.baseUrl = validateProviderBaseUrl(
+      opts.baseUrl,
+      opts.policy ?? defaultProviderUrlPolicy(),
+    );
+    this.timeoutMs = opts.timeoutMs ?? 60_000;
+  }
 
   async synthesize(req: TtsRequest): Promise<TtsResult> {
     const fetchImpl = this.opts.fetchImpl ?? fetch;
     const format = req.format ?? "mp3";
-    const res = await fetchImpl(`${this.opts.baseUrl.replace(/\/+$/, "")}/audio/speech`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.opts.apiKey}` },
-      body: JSON.stringify({
-        model: this.opts.model ?? "tts-1",
-        input: req.text.slice(0, 4000),
-        voice: req.voice ?? "alloy",
-        response_format: format,
-      }),
-      ...(req.signal ? { signal: req.signal } : {}),
-    });
-    if (!res.ok) throw new Error(`tts_http_${res.status}`);
-    const audio = Buffer.from(await res.arrayBuffer());
-    return { audio, mime: format === "mp3" ? "audio/mpeg" : `audio/${format}` };
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.timeoutMs);
+    const onAbort = () => controller.abort();
+    if (req.signal) {
+      if (req.signal.aborted) controller.abort();
+      else req.signal.addEventListener("abort", onAbort, { once: true });
+    }
+    try {
+      let res: Response;
+      try {
+        res = await fetchImpl(`${this.baseUrl}/audio/speech`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(this.opts.apiKey ? { Authorization: `Bearer ${this.opts.apiKey}` } : {}),
+          },
+          body: JSON.stringify({
+            model: this.opts.model ?? "tts-1",
+            input: req.text.slice(0, 4000),
+            voice: req.voice ?? this.opts.voice ?? "alloy",
+            response_format: format,
+          }),
+          signal: controller.signal,
+          redirect: "manual",
+        });
+      } catch (error) {
+        if (timedOut) throw new TtsProviderError("tts_timeout", { retryable: true, cause: error });
+        if (req.signal?.aborted) throw new TtsProviderError("tts_cancelled", { retryable: false, cause: error });
+        throw new TtsProviderError("tts_network_error", { retryable: true, cause: error });
+      }
+      if (!res.ok) {
+        await res.text().catch(() => "");
+        const status = res.status;
+        throw new TtsProviderError(`tts_http_${status}`, {
+          status,
+          retryable: status === 429 || status >= 500,
+        });
+      }
+      let audio: Buffer;
+      try {
+        audio = Buffer.from(await res.arrayBuffer());
+      } catch (error) {
+        if (timedOut) throw new TtsProviderError("tts_timeout", { retryable: true, cause: error });
+        throw new TtsProviderError("tts_invalid_response", { retryable: false, cause: error });
+      }
+      if (audio.length === 0) throw new TtsProviderError("tts_empty_audio", { retryable: false });
+      return {
+        audio,
+        mime: format === "mp3" ? "audio/mpeg" : format === "opus" ? "audio/opus" : "audio/wav",
+      };
+    } finally {
+      clearTimeout(timer);
+      req.signal?.removeEventListener("abort", onAbort);
+    }
   }
+}
+
+export function createTtsProviderFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl?: typeof fetch,
+): TtsProvider | undefined {
+  const provider = (env.GRIHA_TTS_PROVIDER ?? "").trim().toLowerCase();
+  if (provider === "mock") return new MockTtsProvider();
+  const baseUrl = env.GRIHA_TTS_BASE_URL?.trim();
+  if (!baseUrl) {
+    if (provider && provider !== "openai" && provider !== "openai_compatible") {
+      throw new TtsProviderError("tts_provider_unknown", { retryable: false });
+    }
+    return undefined;
+  }
+  const timeoutRaw = Number(env.GRIHA_TTS_TIMEOUT_MS);
+  return new OpenAiCompatibleTtsProvider({
+    baseUrl,
+    apiKey: env.GRIHA_TTS_API_KEY?.trim() ?? "",
+    model: env.GRIHA_TTS_MODEL?.trim() || "tts-1",
+    ...(env.GRIHA_TTS_VOICE?.trim() ? { voice: env.GRIHA_TTS_VOICE.trim() } : {}),
+    timeoutMs: Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? Math.floor(timeoutRaw) : 60_000,
+    ...(fetchImpl ? { fetchImpl } : {}),
+    policy: defaultProviderUrlPolicy(env),
+  });
 }

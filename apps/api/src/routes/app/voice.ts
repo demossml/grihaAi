@@ -4,7 +4,8 @@ import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { SecretaryStore } from "@griha/secretary-data";
-import type { TtsProvider } from "@griha/tts";
+import { SttProviderError, type SttProvider } from "@griha/stt";
+import { TtsProviderError, type TtsProvider } from "@griha/tts";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 import type { SecretaryAppConfig } from "../../app/config.js";
@@ -13,6 +14,7 @@ export interface VoiceRoutesOptions {
   store: SecretaryStore;
   config: SecretaryAppConfig;
   transcribe?: (audio: Buffer, mime: string, opts: { language?: string }) => Promise<string>;
+  stt?: SttProvider;
   tts?: TtsProvider;
 }
 
@@ -25,9 +27,13 @@ export function createVoiceRoutes(options: VoiceRoutesOptions): Hono {
       const user = appUser(c);
       const form = await c.req.formData();
       const file = form.get("audio");
-      if (!file || typeof file === "string") throw new AppError(400, "audio_required");
-      if (!options.transcribe) throw new AppError(503, "stt_not_configured", { hint: "Set STT provider or use browser speech recognition" });
-      const mime = file.type || "audio/webm";
+    if (!file || typeof file === "string") throw new AppError(400, "audio_required");
+    if (!options.transcribe && !options.stt) {
+      throw new AppError(503, "stt_not_configured", {
+        hint: "Set GRIHA_STT_BASE_URL/API_KEY or GRIHA_STT_PROVIDER=local/mock",
+      });
+    }
+    const mime = file.type || "audio/webm";
       if (!mime.startsWith("audio/") && !mime.startsWith("video/webm")) throw new AppError(415, "unsupported_audio_mime");
       const size = typeof file.size === "number" ? file.size : 0;
       if (size > config.maxAudioBytes) throw new AppError(413, "audio_too_large");
@@ -63,15 +69,39 @@ export function createVoiceRoutes(options: VoiceRoutesOptions): Hono {
         throw error;
       }
       const language = typeof form.get("language") === "string" ? String(form.get("language")) : undefined;
+      const startedAt = Date.now();
       let text: string;
       try {
-        text = await options.transcribe(buf, mime, { ...(language ? { language } : {}) });
+        if (options.transcribe) {
+          text = await options.transcribe(buf, mime, { ...(language ? { language } : {}) });
+        } else {
+          const result = await options.stt!.transcribe({
+            audio: buf,
+            mime,
+            ...(language ? { language } : {}),
+          });
+          text = result.text;
+        }
       } catch (error) {
         store.deleteVoiceAsset(stored.id);
         try { fs.unlinkSync(filePath); } catch { /* ignore cleanup */ }
+        if (error instanceof SttProviderError) {
+          throw new AppError(error.status && error.status >= 400 && error.status < 500 ? error.status : 502, error.code, {
+            retryable: error.retryable,
+          });
+        }
         throw error;
       }
-      return c.json({ ok: true, text, assetId: stored.id });
+      const latencyMs = Date.now() - startedAt;
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "voice.transcribe",
+        targetType: "voice_asset",
+        targetId: stored.id,
+        meta: { latencyMs, sizeBytes: buf.length, mime },
+      });
+      return c.json({ ok: true, text, assetId: stored.id, latencyMs });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -79,17 +109,40 @@ export function createVoiceRoutes(options: VoiceRoutesOptions): Hono {
 
   app.post("/tts", async (c) => {
     try {
-      appUser(c);
+      const user = appUser(c);
       if (!options.tts) throw new AppError(503, "tts_not_configured");
       const parsed = z.object({ text: z.string().trim().min(1).max(4000), voice: z.string().optional(), format: z.enum(["mp3", "opus", "wav"]).optional() }).safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
+      const startedAt = Date.now();
       const result = await options.tts.synthesize({
         text: parsed.data.text,
         ...(parsed.data.voice ? { voice: parsed.data.voice } : {}),
         ...(parsed.data.format ? { format: parsed.data.format } : {}),
       });
-      return new Response(new Uint8Array(result.audio), { headers: { "Content-Type": result.mime, "Cache-Control": "no-store" } });
+      const latencyMs = Date.now() - startedAt;
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "voice.tts",
+        targetType: "tts",
+        targetId: options.tts.id,
+        meta: { latencyMs, chars: parsed.data.text.length, mime: result.mime },
+      });
+      return new Response(new Uint8Array(result.audio), {
+        headers: {
+          "Content-Type": result.mime,
+          "Cache-Control": "no-store",
+          "X-Voice-Latency-Ms": String(latencyMs),
+        },
+      });
     } catch (error) {
+      if (error instanceof TtsProviderError) {
+        return appErrorResponse(
+          new AppError(error.status && error.status >= 400 && error.status < 500 ? error.status : 502, error.code, {
+            retryable: error.retryable,
+          }),
+        );
+      }
       return appErrorResponse(error);
     }
   });

@@ -576,8 +576,10 @@ SSE headers: `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: n
 | `GRIHA_PROVIDER_ALLOW_HTTP/ALLOW_PRIVATE/ALLOWED_HOSTS` | Политика URL провайдеров; `GRIHA_OLLAMA_ALLOW_LOCAL=1` для локальной Ollama |
 | `GRIHA_PROVIDER_TIMEOUT_MS` / `GRIHA_PROVIDER_IDLE_TIMEOUT_MS` | Таймауты LLM (total/idle) |
 | `GRIHA_APP_MAX_SSE_PER_USER` | Лимит активных SSE (default 5) |
-| `GRIHA_VOICE_DAILY_BYTES`, `GRIHA_VOICE_DIR`, `GRIHA_VOICE_STT/…` | Голосовые лимиты/пути/STT-настройки |
-| `GRIHA_VAPID_PUBLIC_KEY/PRIVATE_KEY` | VAPID для push (если включён; sender ещё не подключён) |
+| `GRIHA_VOICE_DAILY_BYTES`, `GRIHA_VOICE_DIR` | Голосовые лимиты/пути |
+| `GRIHA_STT_PROVIDER=mock/local/openai_compatible`, `GRIHA_STT_BASE_URL`, `GRIHA_STT_API_KEY`, `GRIHA_STT_MODEL`, `GRIHA_STT_TIMEOUT_MS`, `GRIHA_STT_SCRIPT`, `GRIHA_STT_PYTHON` | Серверный STT: OpenAI-compatible `/audio/transcriptions`, локальный faster-whisper или mock; base URL проходит SSRF-политику |
+| `GRIHA_TTS_PROVIDER=mock/openai_compatible`, `GRIHA_TTS_BASE_URL`, `GRIHA_TTS_API_KEY`, `GRIHA_TTS_MODEL`, `GRIHA_TTS_VOICE`, `GRIHA_TTS_TIMEOUT_MS` | Серверный TTS: OpenAI-compatible `/audio/speech` или mock; PWA использует серверный TTS при наличии и падает на `speechSynthesis` |
+| `GRIHA_VAPID_PUBLIC_KEY/PRIVATE_KEY`, `GRIHA_VAPID_SUBJECT` | VAPID для Web Push; `NotificationDispatcher` отправляет push в сохранённые подписки |
 | `GRIHA_MINI_APP_URL`, `GRIHA_MINI_APP_SHORT_NAME`, `GRIHA_BOT_USERNAME` | Ссылки Mini App/виджеты/`/pult`; Main Mini App в BotFather |
 | `TELEGRAM_BOT_TOKEN` / `config.json` Telegram token | Токен бота (агент/API для widget membership) |
 | `HTTPS_PROXY` / `https-proxy-agent` | Сеть Telegram/провайдеров; API-процессу нужен доступ для `getChatMember` при strict-виджетах |
