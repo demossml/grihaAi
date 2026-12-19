@@ -164,6 +164,8 @@ interface AppState {
   voiceTimer: number | null;
   voiceTimerLabel: string;
   voiceTranscribing: boolean;
+  continuousVoice: boolean;
+  voiceActive: boolean;
 }
 
 const state: AppState = {
@@ -215,6 +217,8 @@ const state: AppState = {
   voiceTimer: null,
   voiceTimerLabel: "0:00",
   voiceTranscribing: false,
+  continuousVoice: localStorage.getItem("griha_continuous_voice") === "1",
+  voiceActive: false,
 };
 
 function esc(value: unknown): string {
@@ -396,6 +400,7 @@ function makeIdempotencyKey(): string {
 async function sendMessage(): Promise<void> {
   const text = state.composerText.trim();
   if (!text || state.sending || state.recording || state.voiceTranscribing) return;
+  const wantsVoice = state.speakNextReply || state.voiceActive || state.continuousVoice;
   stopSpeech();
   state.sending = true;
   state.error = null;
@@ -423,6 +428,7 @@ async function sendMessage(): Promise<void> {
     focusComposer();
     if (state.meta?.devLogin) kickDevWorker();
     subscribeTurn(res.turnId);
+    if (wantsVoice) scheduleThinkingFiller();
   } catch (error) {
     if (!localUserAdded) state.composerText = text;
     state.sending = false;
@@ -449,6 +455,10 @@ function subscribeTurn(turnId: string): void {
   state.eventSource = es;
   es.addEventListener("message.delta", (ev) => {
     const payload = JSON.parse((ev as MessageEvent).data) as { text?: string };
+    if (fillerActive) {
+      stopSpeech();
+      fillerActive = false;
+    }
     state.streamingText += payload.text ?? "";
     if (state.speakNextReply && payload.text) {
       state.ttsHadDelta = true;
@@ -459,6 +469,10 @@ function subscribeTurn(turnId: string): void {
   });
   es.addEventListener("message.completed", (ev) => {
     const payload = JSON.parse((ev as MessageEvent).data) as { content?: string };
+    if (fillerActive) {
+      stopSpeech();
+      fillerActive = false;
+    }
     state.streamingText = payload.content ?? state.streamingText;
     if (state.speakNextReply) {
       if (!state.ttsHadDelta && state.streamingText.trim()) queueSpeech(state.streamingText.trim());
@@ -492,6 +506,10 @@ function subscribeTurn(turnId: string): void {
     }
   });
   es.addEventListener("done", () => {
+    if (fillerActive) {
+      stopSpeech();
+      fillerActive = false;
+    }
     if (state.speakNextReply) {
       flushTtsBuffer(true);
       state.speakNextReply = false;
@@ -504,6 +522,7 @@ function subscribeTurn(turnId: string): void {
     state.streamingText = "";
     state.activity = null;
     void finishTurnRefresh();
+    if (state.continuousVoice) scheduleContinuousResume(400);
   });
   es.onerror = () => {
     // Let browser reconnect; if turn already completed, refresh on next poll.
@@ -584,10 +603,41 @@ function startVoiceTimer(): void {
   }, 500);
 }
 
+let voiceVadTimer: number | null = null;
+let voiceVadContext: AudioContext | null = null;
+let voiceSpeechDetected = false;
+let voiceLastSpeechAt = 0;
+let voiceRecordStartedAt = 0;
+let continuousRestartTimer: number | null = null;
+let fillerTimer: number | null = null;
+let fillerActive = false;
+
+function stopVad(): void {
+  if (voiceVadTimer !== null) {
+    clearInterval(voiceVadTimer);
+    voiceVadTimer = null;
+  }
+  voiceSpeechDetected = false;
+  voiceLastSpeechAt = 0;
+  if (voiceVadContext) {
+    try { void voiceVadContext.close(); } catch { /* ignore */ }
+    voiceVadContext = null;
+  }
+}
+
+function clearContinuousResume(): void {
+  if (continuousRestartTimer !== null) {
+    clearTimeout(continuousRestartTimer);
+    continuousRestartTimer = null;
+  }
+}
+
 function cleanupVoice(): void {
   const rec = state.recognition;
   state.recognition = null;
   try { rec?.stop(); } catch { /* ignore */ }
+  stopVad();
+  clearContinuousResume();
   const mediaRecorder = state.mediaRecorder;
   state.mediaRecorder = null;
   if (mediaRecorder && mediaRecorder.state !== "inactive") {
@@ -599,6 +649,7 @@ function cleanupVoice(): void {
   stopVoiceTimer();
   state.recording = false;
   state.voiceTranscribing = false;
+  state.voiceActive = false;
 }
 
 function setComposerText(text: string): void {
@@ -643,7 +694,7 @@ function startBrowserRecognition(): boolean {
       state.recording = false;
       state.recognition = null;
       setComposerText((state.composerText ? `${state.composerText} ` : "") + text);
-      if (state.dialogueMode === "chat") void sendMessage();
+      if (state.continuousVoice || state.dialogueMode === "chat") void sendMessage();
     }
   };
   rec.onend = () => {
@@ -669,37 +720,111 @@ function startBrowserRecognition(): boolean {
   }
 }
 
-async function startMediaRecorder(): Promise<void> {
+function startVad(stream: MediaStream, rec: MediaRecorder): void {
+  stopVad();
+  const w = window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext };
+  const AudioCtor = w.AudioContext ?? w.webkitAudioContext;
+  if (!AudioCtor) return;
+  try {
+    const ctx = new AudioCtor();
+    voiceVadContext = ctx;
+    void ctx.resume().catch(() => {});
+    const source = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    source.connect(analyser);
+    voiceSpeechDetected = false;
+    voiceLastSpeechAt = 0;
+    voiceRecordStartedAt = Date.now();
+    const data = new Uint8Array(analyser.fftSize);
+    voiceVadTimer = window.setInterval(() => {
+      if (!state.mediaRecorder || state.mediaRecorder.state === "inactive") {
+        stopVad();
+        return;
+      }
+      const now = Date.now();
+      analyser.getByteTimeDomainData(data);
+      let sum = 0;
+      for (let i = 0; i < data.length; i++) {
+        const x = (data[i]! - 128) / 128;
+        sum += x * x;
+      }
+      const rms = Math.sqrt(sum / data.length);
+      if (rms > 0.035) {
+        voiceSpeechDetected = true;
+        voiceLastSpeechAt = now;
+      }
+      const elapsed = now - voiceRecordStartedAt;
+      if ((voiceSpeechDetected && now - voiceLastSpeechAt >= 900) || elapsed > 30_000) {
+        stopVad();
+        try { rec.stop(); } catch { /* ignore */ }
+      }
+    }, 100);
+  } catch {
+    stopVad();
+  }
+}
+
+function scheduleContinuousResume(delayMs = 350): void {
+  if (!state.continuousVoice || !state.voiceActive || state.screen !== "chat") return;
+  clearContinuousResume();
+  continuousRestartTimer = window.setTimeout(() => {
+    continuousRestartTimer = null;
+    if (!state.continuousVoice || !state.voiceActive || state.screen !== "chat") return;
+    if (state.sending || state.recording || state.voiceTranscribing) return;
+    if (speechBusy || speechQueue.length > 0 || currentAudio) return;
+    if (state.meta?.features.serverStt && typeof MediaRecorder !== "undefined") {
+      void startMediaRecorder(true);
+    }
+  }, delayMs);
+}
+
+async function startMediaRecorder(continuousSession = false): Promise<void> {
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
     toast("Микрофон недоступен в этом браузере", "error");
     return;
   }
+  if (state.recording || state.voiceTranscribing) return;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
     const chunks: Blob[] = [];
     const rec = new MediaRecorder(stream);
     state.mediaRecorder = rec;
     state.mediaStream = stream;
     state.recording = true;
     state.voiceTranscribing = false;
+    if (continuousSession) state.voiceActive = true;
     startVoiceTimer();
+    if (state.voiceActive || continuousSession) startVad(stream, rec);
     render();
     rec.ondataavailable = (ev) => {
       if (ev.data.size > 0) chunks.push(ev.data);
     };
     rec.onstop = async () => {
+      stopVad();
       stopVoiceTimer();
       state.recording = false;
       state.mediaRecorder = null;
       stream.getTracks().forEach((t) => t.stop());
       state.mediaStream = null;
+      const spoke = voiceSpeechDetected;
+      const activeContinuous = state.voiceActive || continuousSession;
       const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+      if (activeContinuous && !spoke) {
+        render();
+        scheduleContinuousResume(250);
+        return;
+      }
       if (blob.size === 0) {
         render();
+        if (activeContinuous) scheduleContinuousResume(250);
         return;
       }
       state.voiceTranscribing = true;
       render();
+      let shouldAutoSend = false;
       try {
         const form = new FormData();
         const ext = blob.type.includes("mp4") ? "m4a" : blob.type.includes("wav") ? "wav" : blob.type.includes("ogg") ? "ogg" : "webm";
@@ -708,9 +833,12 @@ async function startMediaRecorder(): Promise<void> {
         if (res.text) {
           state.speakNextReply = true;
           setComposerText((state.composerText ? `${state.composerText} ` : "") + res.text);
+          shouldAutoSend = activeContinuous || state.voiceActive || state.dialogueMode === "chat";
         }
       } catch (error) {
         if (error instanceof ApiError && error.code === "stt_not_configured") {
+          state.continuousVoice = false;
+          state.voiceActive = false;
           toast("Голосовой ввод на сервере не настроен. Используйте Chrome или клавиатуру.", "error");
         } else {
           toast(errorText(error), "error");
@@ -718,55 +846,92 @@ async function startMediaRecorder(): Promise<void> {
       } finally {
         state.voiceTranscribing = false;
         render();
-        if (state.speakNextReply && state.composerText.trim() && state.dialogueMode === "chat") void sendMessage();
+        if (shouldAutoSend && state.composerText.trim()) void sendMessage();
+        else if (activeContinuous && state.continuousVoice && state.voiceActive) scheduleContinuousResume(600);
       }
     };
     rec.start();
   } catch {
+    stopVad();
     stopVoiceTimer();
     state.recording = false;
     state.mediaRecorder = null;
     state.mediaStream?.getTracks().forEach((t) => t.stop());
     state.mediaStream = null;
+    state.voiceActive = false;
     toast("Нет доступа к микрофону", "error");
   }
+}
+
+function stopCurrentRecording(): void {
+  if (state.recognition) {
+    const rec = state.recognition;
+    state.recognition = null;
+    try { rec.stop(); } catch { /* ignore */ }
+    stopVoiceTimer();
+    state.recording = false;
+    render();
+    return;
+  }
+  if (state.mediaRecorder && state.mediaRecorder.state !== "inactive") {
+    stopVoiceTimer();
+    state.recording = false;
+    render();
+    try { state.mediaRecorder.stop(); } catch { /* ignore */ }
+  }
+}
+
+function toggleContinuousVoice(): void {
+  if (state.continuousVoice) {
+    state.continuousVoice = false;
+    state.voiceActive = false;
+    localStorage.setItem("griha_continuous_voice", "0");
+    cleanupVoice();
+    toast("Автоголос выключен");
+    render();
+    return;
+  }
+  if (!state.meta?.features.serverStt || typeof MediaRecorder === "undefined") {
+    toast("Автоголос доступен при включённом серверном STT", "error");
+    return;
+  }
+  state.continuousVoice = true;
+  state.voiceActive = true;
+  localStorage.setItem("griha_continuous_voice", "1");
+  stopSpeech();
+  if (state.sending) void cancelTurn();
+  render();
+  void startMediaRecorder(true);
 }
 
 function toggleVoice(): void {
   if (state.voiceTranscribing) return;
   if (state.recording) {
-    if (state.recognition) {
-      const rec = state.recognition;
-      state.recognition = null;
-      try { rec.stop(); } catch { /* ignore */ }
-      stopVoiceTimer();
-      state.recording = false;
-      render();
-      return;
+    stopCurrentRecording();
+    return;
+  }
+  if (state.continuousVoice) {
+    if (state.sending) {
+      stopSpeech();
+      void cancelTurn();
     }
-    if (state.mediaRecorder && state.mediaRecorder.state !== "inactive") {
-      stopVoiceTimer();
-      state.recording = false;
-      render();
-      try { state.mediaRecorder.stop(); } catch { /* ignore */ }
-      return;
-    }
-    cleanupVoice();
+    state.voiceActive = true;
     render();
+    if (state.meta?.features.serverStt && typeof MediaRecorder !== "undefined") void startMediaRecorder(true);
     return;
   }
   stopSpeech();
   state.speakNextReply = false;
   if (state.sending) void cancelTurn();
   if (state.meta?.features.serverStt && typeof MediaRecorder !== "undefined") {
-    void startMediaRecorder();
+    void startMediaRecorder(false);
     return;
   }
   if (startBrowserRecognition()) {
     render();
     return;
   }
-  void startMediaRecorder();
+  void startMediaRecorder(false);
 }
 
 let speechQueue: string[] = [];
@@ -775,6 +940,11 @@ let speechGeneration = 0;
 let currentAudio: HTMLAudioElement | null = null;
 
 function stopSpeech(): void {
+  if (fillerTimer !== null) {
+    clearTimeout(fillerTimer);
+    fillerTimer = null;
+  }
+  fillerActive = false;
   speechGeneration += 1;
   speechQueue = [];
   speechBusy = false;
@@ -800,6 +970,7 @@ async function speakQueueNext(): Promise<void> {
   const next = speechQueue.shift();
   if (!next) {
     speechBusy = false;
+    scheduleContinuousResume(300);
     return;
   }
   speechBusy = true;
@@ -841,6 +1012,7 @@ async function speakQueueNext(): Promise<void> {
   }
   if (!("speechSynthesis" in window)) {
     speechBusy = false;
+    scheduleContinuousResume(300);
     return;
   }
   try {
@@ -856,7 +1028,19 @@ async function speakQueueNext(): Promise<void> {
     speechSynthesis.speak(utterance);
   } catch {
     speechBusy = false;
+    scheduleContinuousResume(300);
   }
+}
+
+function scheduleThinkingFiller(): void {
+  if (!(state.speakNextReply || state.voiceActive || state.continuousVoice)) return;
+  if (fillerTimer !== null) clearTimeout(fillerTimer);
+  fillerTimer = window.setTimeout(() => {
+    fillerTimer = null;
+    if (!state.sending) return;
+    fillerActive = true;
+    queueSpeech("Ага, думаю, сейчас, подожди, надо подумать.");
+  }, 250);
 }
 
 function queueSpeech(text: string): void {
@@ -1124,7 +1308,9 @@ function threadComposerHtml(): string {
     ? `<div class="recording-strip"><span class="recording-dot"></span>Запись <span id="voice-timer">${esc(state.voiceTimerLabel)}</span>…</div>`
     : state.voiceTranscribing
       ? `<div class="recording-strip"><span class="spinner-dot"></span>Распознаю…</div>`
-      : "";
+      : state.continuousVoice && state.voiceActive
+        ? `<div class="recording-strip listening"><span class="spinner-dot"></span>${state.sending ? "Думаю…" : "Слушаю…"}</div>`
+        : "";
   return `<div class="composer-dock" id="composer-dock">
     <form id="composer-form" class="composer-card" autocomplete="off" data-form="composer">
       <textarea id="composer-input" rows="1" placeholder="Сообщение..." data-input="composer" aria-label="Сообщение">${esc(state.composerText)}</textarea>
@@ -1133,6 +1319,7 @@ function threadComposerHtml(): string {
         <div class="composer-left">
           <button class="tool-btn" type="button" data-action="attach" aria-label="Вложение" title="Вложения скоро" disabled>${icon("attach")}</button>
           <button class="mode-chip ${state.dialogueMode}" type="button" data-action="cycle-dialogue-mode" title="Режим диалога" aria-label="Режим диалога">${state.dialogueMode === "chat" ? "Диалог" : state.dialogueMode === "agent" ? "Секретарь" : "Авто"}</button>
+          <button class="mode-chip continuous ${state.continuousVoice ? "active" : ""}" type="button" data-action="toggle-continuous" title="Автоголос: слушать и отвечать без нажатия микрофона" aria-label="Автоголос">${state.continuousVoice ? "Автоголос ✓" : "Автоголос"}</button>
           <span class="composer-model">${esc(activeModelLabel())}</span>
         </div>
         <div class="composer-right">
@@ -1947,6 +2134,10 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       }
       case "toggle-voice": {
         toggleVoice();
+        return;
+      }
+      case "toggle-continuous": {
+        toggleContinuousVoice();
         return;
       }
       case "speak": {

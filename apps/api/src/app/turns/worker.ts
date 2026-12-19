@@ -153,6 +153,7 @@ export class TurnWorker {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
   private readonly workerId = `worker_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
+  private lastCleanupAt = 0;
 
   constructor(
     private readonly store: SecretaryStore,
@@ -186,6 +187,11 @@ export class TurnWorker {
     if (this.running) return false;
     this.running = true;
     try {
+      const nowMs = this.now().getTime();
+      if (nowMs - this.lastCleanupAt > 60 * 60_000) {
+        this.lastCleanupAt = nowMs;
+        this.store.cleanupRetention({ now: this.now() });
+      }
       this.dispatchDueReminders();
       const notificationResult = this.notifications ? await this.notifications.dispatchDue(20) : undefined;
       this.store.requeueStaleTurns();

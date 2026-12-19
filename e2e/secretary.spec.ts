@@ -56,9 +56,9 @@ test("economy chat: mode, streaming response, usage and daily budget", async ({ 
   page.on("pageerror", (error) => pageErrors.push(error.message));
 
   await loginDev(page);
-  await expect(page.locator(".mode-chip")).toHaveText("Авто");
-  await page.locator(".mode-chip").click();
-  await expect(page.locator(".mode-chip")).toHaveText("Диалог");
+  await expect(page.locator('[data-action="cycle-dialogue-mode"]')).toHaveText("Авто");
+  await page.locator('[data-action="cycle-dialogue-mode"]').click();
+  await expect(page.locator('[data-action="cycle-dialogue-mode"]')).toHaveText("Диалог");
 
   await page.locator("#composer-input").fill("Привет, экономный Гриша");
   await page.locator("#send-btn").click();
@@ -82,6 +82,20 @@ test("economy chat: mode, streaming response, usage and daily budget", async ({ 
 
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
+  expect(pageErrors).toEqual([]);
+});
+
+test("continuous voice mode toggles hands-free listening without page errors", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+
+  const toggle = page.locator('[data-action="toggle-continuous"]');
+  await toggle.click();
+  await expect(toggle).toContainText("Автоголос ✓");
+  await expect(page.locator(".recording-strip")).toBeVisible({ timeout: 5_000 });
+  await toggle.click();
+  await expect(page.locator(".recording-strip")).toBeHidden({ timeout: 10_000 });
   expect(pageErrors).toEqual([]);
 });
 

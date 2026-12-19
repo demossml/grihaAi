@@ -363,6 +363,9 @@ CREATE TABLE IF NOT EXISTS background_jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_background_jobs_claim ON background_jobs(status, available_at);
 CREATE INDEX IF NOT EXISTS idx_background_jobs_user ON background_jobs(tenant_id, user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_turn_events_created ON turn_events(created_at);
+CREATE INDEX IF NOT EXISTS idx_audit_events_created ON audit_events(created_at);
+CREATE INDEX IF NOT EXISTS idx_provider_usage_created ON provider_usage(created_at);
 `;
 
 const DEFAULT_TENANT_ID = "default";
@@ -2223,6 +2226,46 @@ export class SecretaryStore {
     const row = this.db.prepare(`SELECT daily_token_budget FROM user_settings WHERE user_id = ?`).get(userId) as { daily_token_budget?: number | null } | undefined;
     const value = Number(row?.daily_token_budget ?? 0);
     return Number.isFinite(value) && value > 0 ? value : 0;
+  }
+
+  cleanupRetention(options: {
+    now?: Date;
+    turnEventsDays?: number;
+    auditDays?: number;
+    usageDays?: number;
+    jobsDays?: number;
+    notificationsDays?: number;
+  } = {}): { turnEvents: number; auditEvents: number; providerUsage: number; backgroundJobs: number; notifications: number; oauthStates: number } {
+    const now = options.now ?? this.now();
+    const nowIso = now.toISOString();
+    const envDays = (name: string, fallback: number): number => {
+      const parsed = Number(process.env[name]);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+    };
+    const cutoff = (days: number): string => new Date(now.getTime() - days * 86_400_000).toISOString();
+    const turnEventsDays = options.turnEventsDays ?? envDays("GRIHA_RETENTION_TURN_EVENTS_DAYS", 30);
+    const auditDays = options.auditDays ?? envDays("GRIHA_RETENTION_AUDIT_DAYS", 90);
+    const usageDays = options.usageDays ?? envDays("GRIHA_RETENTION_USAGE_DAYS", 180);
+    const jobsDays = options.jobsDays ?? envDays("GRIHA_RETENTION_JOBS_DAYS", 30);
+    const notificationsDays = options.notificationsDays ?? envDays("GRIHA_RETENTION_NOTIFICATIONS_DAYS", 30);
+    const tx = this.db.transaction(() => {
+      const turnEvents = this.db
+        .prepare(
+          `DELETE FROM turn_events WHERE created_at < ? AND turn_id IN (SELECT id FROM turns WHERE status IN ('completed','failed','cancelled'))`,
+        )
+        .run(cutoff(turnEventsDays)).changes;
+      const auditEvents = this.db.prepare(`DELETE FROM audit_events WHERE created_at < ?`).run(cutoff(auditDays)).changes;
+      const providerUsage = this.db.prepare(`DELETE FROM provider_usage WHERE created_at < ?`).run(cutoff(usageDays)).changes;
+      const backgroundJobs = this.db
+        .prepare(`DELETE FROM background_jobs WHERE created_at < ? AND status IN ('completed','failed','cancelled')`)
+        .run(cutoff(jobsDays)).changes;
+      const notifications = this.db
+        .prepare(`DELETE FROM notifications WHERE created_at < ? AND status IN ('delivered','failed','cancelled')`)
+        .run(cutoff(notificationsDays)).changes;
+      const oauthStates = this.db.prepare(`DELETE FROM oauth_states WHERE expires_at < ?`).run(nowIso).changes;
+      return { turnEvents, auditEvents, providerUsage, backgroundJobs, notifications, oauthStates };
+    });
+    return tx();
   }
 
   setDailyTokenBudget(userId: string, budget: number): void {
