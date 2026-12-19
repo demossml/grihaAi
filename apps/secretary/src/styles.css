@@ -574,3 +574,19 @@ input:focus, select:focus, textarea:focus, .search:focus { border-color: var(--r
 .attach-btn input[type="file"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 0; z-index: 2; }
 .attach-btn svg { pointer-events: none; position: relative; z-index: 1; }
 @media (max-width: 350px) { .mode-chip { padding: 3px 6px; font-size: 10px; } }
+
+/* R-40: 320px-safe layout (iPhone SE / narrow WebView). */
+@media (max-width: 360px) {
+  .topbar { padding: 10px 10px; gap: 6px; }
+  .topbar .title { font-size: 14px; }
+  .bottomnav button { min-width: 0; padding: 6px 2px; }
+  .bottomnav button span { font-size: 10px; }
+  .card { padding: 10px; }
+  .composer-card { padding: 8px; }
+  .composer-toolbar { gap: 6px; }
+  .composer-model { display: none; }
+  .bar-row { grid-template-columns: 84px 1fr 30px; }
+  .btn { white-space: normal; }
+  .msg-content { max-width: 100%; }
+  .stat-grid { gap: 8px; }
+}
