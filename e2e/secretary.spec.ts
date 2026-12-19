@@ -176,3 +176,28 @@ test("voice button toggles recording state without page errors", async ({ page }
   await expect(page.locator(".recording-strip")).toBeHidden({ timeout: 10_000 });
   expect(pageErrors).toEqual([]);
 });
+
+test("search, daily digest, slash commands and chat menu work", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await page.locator("#composer-input").fill("/task Проверить поиск E2E");
+  await page.locator("#send-btn").click();
+  await expect(page.locator(".toast")).toContainText("Задача создана", { timeout: 5000 });
+  await page.locator('[data-action="chat-back"]').click();
+  await expect(page.locator(".bottomnav")).toBeVisible();
+  await page.locator('[data-action="open-search"]').click();
+  await expect(page.locator("#search-input")).toBeVisible();
+  await page.locator("#search-input").fill("Проверить поиск E2E");
+  await page.locator('[data-action="search-run"]').click();
+  await expect(page.locator(".content")).toContainText("Проверить поиск E2E", { timeout: 5000 });
+  await page.locator('[data-action="nav"][data-screen="more"]').click();
+  await page.locator('[data-action="go-screen"][data-screen="digest"]').click();
+  await expect(page.locator(".content")).toContainText("Сводка дня", { timeout: 5000 });
+  await page.locator('[data-action="nav"][data-screen="chat"]').click();
+  await expect(page.locator(".thread-mode")).toBeVisible();
+  await page.locator('[data-action="chat-menu"]').click();
+  await page.locator('[data-action="toggle-pin-chat"]').click();
+  await expect(page.locator(".toast")).toContainText("закреплён", { timeout: 5000 });
+  expect(pageErrors).toEqual([]);
+});

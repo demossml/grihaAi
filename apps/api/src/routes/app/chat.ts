@@ -459,12 +459,68 @@ export function createChatRoutes(store: SecretaryStore, repositories: Repositori
         passiveContext: z.boolean().optional(),
         proactiveReminders: z.boolean().optional(),
         tokenBudgetDaily: z.number().int().nonnegative().optional(),
+        pinned: z.boolean().optional(),
+        archived: z.boolean().optional(),
       }).safeParse(await c.req.json().catch(() => ({})));
       if (!parsed.success) throw new AppError(400, "validation_error");
       const updated = store.updateConversationSettings(conv.id, user.tenantId, parsed.data);
       if (!updated) throw new AppError(404, "conversation_not_found");
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "conversation.settings.update", targetType: "conversation", targetId: conv.id, meta: parsed.data });
       return c.json({ ok: true, conversation: updated });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.delete("/:id", (c) => {
+    try {
+      const user = appUser(c);
+      const conv = conversations.get(c.req.param("id"));
+      if (!conv || conv.tenantId !== user.tenantId || !conversations.canAccess(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      const convRole = conversations.role(conv.id, user.id);
+      if (convRole !== "owner" && user.role !== "owner" && user.role !== "admin") throw new AppError(403, "conversation_manage_forbidden");
+      const updated = store.updateConversationSettings(conv.id, user.tenantId, { archived: true });
+      if (!updated) throw new AppError(404, "conversation_not_found");
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "conversation.archive", targetType: "conversation", targetId: conv.id });
+      return c.json({ ok: true, archived: true, conversation: updated });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/:id/messages/:messageId/regenerate", async (c) => {
+    try {
+      const user = appUser(c);
+      const conv = conversations.get(c.req.param("id"));
+      if (!conv || conv.tenantId !== user.tenantId || !conversations.canAccess(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      const convRole = conversations.role(conv.id, user.id);
+      if (user.role === "viewer" || convRole === "viewer") throw new AppError(403, "conversation_read_only");
+      if (convRole === null && store.grantPermission({ tenantId: user.tenantId, resourceType: "chat", resourceId: conv.id, subjectId: user.id }) !== "read_write") throw new AppError(403, "conversation_read_only");
+      const active = activeTurn(conv.id);
+      if (active) throw new AppError(409, "turn_active");
+      const target = store.getMessage(c.req.param("messageId"));
+      if (!target || target.conversationId !== conv.id || target.role !== "assistant") throw new AppError(404, "message_not_found");
+      const all = store.listMessages(conv.id, { limit: 200 });
+      if (all.length === 0 || all[all.length - 1]?.id !== target.id) throw new AppError(409, "message_not_last");
+      let previousUser: (typeof all)[number] | undefined;
+      for (let i = all.length - 2; i >= 0; i--) {
+        if (all[i]?.role === "user") { previousUser = all[i]; break; }
+      }
+      if (!previousUser) throw new AppError(400, "previous_message_not_found");
+      const parsed = z.object({ dialogueMode: z.enum(["chat", "agent", "auto"]).optional() }).safeParse(await c.req.json().catch(() => ({})));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      store.deleteMessage(target.id);
+      const created = turns.create({
+        conversationId: conv.id,
+        userId: user.id,
+        tenantId: user.tenantId,
+        channel: conv.channel,
+        idempotencyKey: `regen-${crypto.randomUUID()}`,
+        ...(parsed.data.dialogueMode ? { mode: parsed.data.dialogueMode } : {}),
+      });
+      turns.appendEvent(created.turn.id, "turn.queued", { conversationId: conv.id, mode: "normal", ...(parsed.data.dialogueMode ? { dialogueMode: parsed.data.dialogueMode } : {}) });
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.regenerated", targetType: "turn", targetId: created.turn.id, meta: { messageId: target.id } });
+      return c.json({ ok: true, turnId: created.turn.id, conversationId: conv.id, regeneratedFrom: target.id, userMessageId: previousUser.id }, 202);
     } catch (error) {
       return appErrorResponse(error);
     }

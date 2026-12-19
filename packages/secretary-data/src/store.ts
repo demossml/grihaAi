@@ -594,6 +594,8 @@ function rowToConversation(row: Record<string, unknown>): Conversation {
     proactiveReminders: Number(row.proactive_reminders ?? 1) !== 0,
     tokenBudgetDaily: Number(row.token_budget_daily ?? 0),
     ...(row.created_by ? { createdBy: String(row.created_by) } : {}),
+    ...(Number(row.pinned ?? 0) !== 0 ? { pinned: true } : {}),
+    ...(Number(row.archived ?? 0) !== 0 ? { archived: true } : {}),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -893,6 +895,8 @@ export class SecretaryStore {
     this.ensureColumn("conversations", "proactive_reminders", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("conversations", "token_budget_daily", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("conversations", "created_by", "TEXT");
+    this.ensureColumn("conversations", "pinned", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("conversations", "archived", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("messages", "author_id", "TEXT");
     this.ensureColumn("messages", "kind", "TEXT NOT NULL DEFAULT 'text'");
     this.ensureColumn("messages", "addressed_to_ai", "INTEGER NOT NULL DEFAULT 0");
@@ -1267,8 +1271,9 @@ export class SecretaryStore {
         `SELECT c.* FROM conversations c
          LEFT JOIN conversation_members m ON m.conversation_id = c.id AND m.user_id = ?
          WHERE c.tenant_id = ? AND (c.user_id = ? OR m.user_id IS NOT NULL)
+           AND COALESCE(c.archived, 0) = 0
          GROUP BY c.id
-         ORDER BY c.updated_at DESC LIMIT ?`,
+         ORDER BY COALESCE(c.pinned, 0) DESC, c.updated_at DESC LIMIT ?`,
       )
       .all(userId, tenantId, userId, limit) as Array<Record<string, unknown>>;
     return rows.map(rowToConversation);
@@ -1369,14 +1374,14 @@ export class SecretaryStore {
   updateConversationSettings(
     conversationId: string,
     tenantId: string,
-    patch: Partial<Pick<Conversation, "title" | "aiMode" | "passiveContext" | "proactiveReminders" | "tokenBudgetDaily">>,
+    patch: Partial<Pick<Conversation, "title" | "aiMode" | "passiveContext" | "proactiveReminders" | "tokenBudgetDaily" | "pinned" | "archived">>,
   ): Conversation | null {
     const cur = this.getConversation(conversationId);
     if (!cur || cur.tenantId !== tenantId) return null;
     const ts = this.nowIso;
     this.db
       .prepare(
-        `UPDATE conversations SET title = ?, ai_mode = ?, passive_context = ?, proactive_reminders = ?, token_budget_daily = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE conversations SET title = ?, ai_mode = ?, passive_context = ?, proactive_reminders = ?, token_budget_daily = ?, pinned = ?, archived = ?, updated_at = ? WHERE id = ?`,
       )
       .run(
         patch.title ?? cur.title ?? null,
@@ -1384,6 +1389,8 @@ export class SecretaryStore {
         patch.passiveContext === undefined ? (cur.passiveContext === false ? 0 : 1) : patch.passiveContext ? 1 : 0,
         patch.proactiveReminders === undefined ? (cur.proactiveReminders === false ? 0 : 1) : patch.proactiveReminders ? 1 : 0,
         patch.tokenBudgetDaily ?? cur.tokenBudgetDaily ?? 0,
+        patch.pinned === undefined ? (cur.pinned ? 1 : 0) : patch.pinned ? 1 : 0,
+        patch.archived === undefined ? (cur.archived ? 1 : 0) : patch.archived ? 1 : 0,
         ts,
         conversationId,
       );
@@ -1538,6 +1545,36 @@ export class SecretaryStore {
           .prepare(`SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at DESC LIMIT ?`)
           .all(conversationId, limit)) as Array<Record<string, unknown>>;
     return rows.map(rowToMessage).reverse();
+  }
+
+  getMessage(id: string): Message | null {
+    const row = this.db.prepare(`SELECT * FROM messages WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? rowToMessage(row) : null;
+  }
+
+  deleteMessage(id: string): boolean {
+    return this.db.prepare(`DELETE FROM messages WHERE id = ?`).run(id).changes > 0;
+  }
+
+  searchMessages(tenantId: string, userId: string, query: string, limit = 20): Array<{ id: string; conversationId: string; conversationTitle?: string; role: Message["role"]; content: string; createdAt: string }> {
+    const escaped = query.replace(/[\\%_]/g, "\\$&");
+    const rows = this.db
+      .prepare(
+        `SELECT m.id, m.conversation_id, m.role, m.content, m.created_at, c.title
+         FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE c.tenant_id = ? AND (c.user_id = ? OR EXISTS (SELECT 1 FROM conversation_members cm WHERE cm.conversation_id = c.id AND cm.user_id = ?))
+           AND c.archived IS NOT 1 AND m.content LIKE ? ESCAPE '\\'
+         ORDER BY m.created_at DESC LIMIT ?`,
+      )
+      .all(tenantId, userId, userId, `%${escaped}%`, Math.min(Math.max(limit, 1), 50)) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      conversationId: String(row.conversation_id),
+      ...(row.title ? { conversationTitle: String(row.title) } : {}),
+      role: row.role as Message["role"],
+      content: String(row.content),
+      createdAt: String(row.created_at),
+    }));
   }
 
   // ---------- turns/events ----------

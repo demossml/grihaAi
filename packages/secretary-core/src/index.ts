@@ -77,6 +77,8 @@ export interface Conversation {
   passiveContext?: boolean;
   proactiveReminders?: boolean;
   tokenBudgetDaily?: number;
+  pinned?: boolean;
+  archived?: boolean;
   createdBy?: string;
   createdAt: string;
   updatedAt: string;

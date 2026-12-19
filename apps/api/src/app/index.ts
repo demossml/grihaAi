@@ -19,6 +19,8 @@ import { TurnWorker } from "./turns/worker.js";
 import { createChatRoutes } from "../routes/app/chat.js";
 import { createVoiceRoutes } from "../routes/app/voice.js";
 import { createMemoryRoutes } from "../routes/app/memory.js";
+import { createSearchRoutes } from "../routes/app/search.js";
+import { createDigestRoutes } from "../routes/app/digest.js";
 import { createTaskRoutes } from "../routes/app/tasks.js";
 import { createAppWidgetRoutes } from "../routes/app/widgets.js";
 import { createPushRoutes } from "../routes/app/push.js";
@@ -206,6 +208,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     ...(tts ? { tts } : {}),
   }));
   routes.route("/memory", createMemoryRoutes(store, { embeddings }));
+  routes.route("/search", createSearchRoutes(store, widgetRepo));
+  routes.route("/digest", createDigestRoutes(store, now));
   routes.route("/connectors", createConnectorRoutes(connectors));
   routes.route("/invites", createInviteRoutes(store));
   routes.route("/members", createMemberRoutes(store));

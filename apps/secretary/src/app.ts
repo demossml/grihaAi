@@ -9,7 +9,7 @@ const API_BASE = (() => {
   return "/api/app";
 })();
 
-type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "members" | "assignments" | "more" | "settings";
+type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "members" | "assignments" | "search" | "digest" | "more" | "settings";
 
 interface AppUser {
   id: string;
@@ -53,6 +53,8 @@ interface Conversation {
   passiveContext?: boolean;
   proactiveReminders?: boolean;
   tokenBudgetDaily?: number;
+  pinned?: boolean;
+  archived?: boolean;
   updatedAt: string;
 }
 interface MemberSummary { id: string; displayName?: string; telegramId?: string; role: string; dailyTokenBudget?: number; usageToday?: { totalTokens: number; costUsd: number; calls: number }; usageMonth?: { totalTokens: number; costUsd: number; calls: number }; }
@@ -127,6 +129,17 @@ interface UsageSummary {
   month: { inputTokens: number; outputTokens: number; totalTokens: number; costUsd: number; calls: number };
   breakdown: { contextTokens: number; summaryTokens: number; memoryTokens: number; toolSchemaTokens: number; cacheHitTokens: number };
   breakdownMonth?: { contextTokens: number; summaryTokens: number; memoryTokens: number; toolSchemaTokens: number; cacheHitTokens: number };
+}
+interface SearchMessage { id: string; conversationId: string; conversationTitle?: string; role: string; content: string; createdAt: string; }
+interface SearchGroups { conversations: Conversation[]; messages: SearchMessage[]; tasks: TaskItem[]; memory: MemoryItem[]; widgets: WidgetSummary[]; }
+interface SearchResults { query: string; total: number; groups: SearchGroups; }
+interface DigestData {
+  generatedAt: string;
+  tasks: { overdue: TaskItem[]; dueSoon: TaskItem[]; openCount: number };
+  reminders: ReminderItem[];
+  notifications: AppNotification[];
+  conversations: Conversation[];
+  usage: { today: UsageSummary["today"]; month: UsageSummary["month"]; breakdown: UsageSummary["breakdown"] };
 }
 interface AppNotification {
   id: string;
@@ -216,6 +229,11 @@ interface AppState {
   voiceTranscribing: boolean;
   continuousVoice: boolean;
   voiceActive: boolean;
+  searchQuery: string;
+  searchResults: SearchResults | null;
+  digest: DigestData | null;
+  chatMenuOpen: boolean;
+  slashHelp: boolean;
 }
 
 const state: AppState = {
@@ -282,6 +300,11 @@ const state: AppState = {
   voiceTranscribing: false,
   continuousVoice: localStorage.getItem("griha_continuous_voice") === "1",
   voiceActive: false,
+  searchQuery: "",
+  searchResults: null,
+  digest: null,
+  chatMenuOpen: false,
+  slashHelp: false,
 };
 
 function esc(value: unknown): string {
@@ -466,6 +489,8 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "settings") await Promise.all([loadUsage(), loadPushState()]);
     else if (state.screen === "members") await loadMembers();
     else if (state.screen === "assignments") await loadAssignments();
+    else if (state.screen === "search") await loadSearch();
+    else if (state.screen === "digest") await loadDigest();
   } catch (error) {
     handleError(error);
   }
@@ -544,6 +569,81 @@ function makeIdempotencyKey(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+function parseQuickReminder(input: string): { text: string; at: string } {
+  let work = input.trim();
+  let date = new Date();
+  const inMatch = work.match(/через\s+(\d+)\s*(мин|минут[а-я]*|ч|час[а-я]*)/i);
+  if (inMatch) {
+    const amount = Number(inMatch[1]);
+    const isHours = /^ч/i.test(inMatch[2] ?? "");
+    date = new Date(date.getTime() + amount * 60_000 * (isHours ? 60 : 1));
+    work = work.replace(inMatch[0], "").trim();
+  } else {
+    const tomorrow = work.match(/завтра(?:\s+в\s+(\d{1,2})(?::(\d{2}))?)?/i);
+    if (tomorrow) {
+      date = new Date();
+      date.setDate(date.getDate() + 1);
+      date.setHours(Number(tomorrow[1] ?? 9), Number(tomorrow[2] ?? 0), 0, 0);
+      work = work.replace(tomorrow[0], "").trim();
+    } else {
+      date = new Date(date.getTime() + 60 * 60_000);
+    }
+  }
+  return { text: work || input.trim(), at: date.toISOString() };
+}
+
+async function handleSlashCommand(input: string): Promise<boolean> {
+  const commandMatch = input.trim().match(/^(\/[a-zA-Zа-яА-Я]+)(?:\s+([\s\S]*))?$/);
+  if (!commandMatch) return false;
+  const command = (commandMatch[1] ?? "").toLowerCase();
+  const arg = (commandMatch[2] ?? "").trim();
+  if (command === "/help") {
+    state.slashHelp = true;
+    return true;
+  }
+  if (command === "/brief") {
+    await openScreen("digest");
+    return true;
+  }
+  if (command === "/search") {
+    state.searchQuery = arg;
+    await openScreen("search");
+    return true;
+  }
+  if (command === "/new") {
+    newChat();
+    return true;
+  }
+  if (command === "/task") {
+    if (!arg) {
+      toast("Укажите задачу: /task название", "error");
+      return true;
+    }
+    await apiFetch("/tasks", { method: "POST", body: JSON.stringify({ title: arg.slice(0, 300), ...(state.conversationId ? { conversationId: state.conversationId } : {}) }) });
+    toast("Задача создана");
+    return true;
+  }
+  if (command === "/remind") {
+    if (!arg) {
+      toast("Укажите текст: /remind позвонить через 10 минут", "error");
+      return true;
+    }
+    const parsed = parseQuickReminder(arg);
+    await apiFetch("/reminders", {
+      method: "POST",
+      body: JSON.stringify({
+        text: parsed.text.slice(0, 500),
+        schedule: { kind: "once", at: parsed.at },
+        timezone: state.me?.user.timezone ?? "Europe/Moscow",
+        channel: "both",
+      }),
+    });
+    toast("Напоминание создано");
+    return true;
+  }
+  return false;
+}
+
 async function sendMessage(): Promise<void> {
   const text = state.composerText.trim();
   const pendingAttachments = [...state.pendingAttachments];
@@ -561,6 +661,13 @@ async function sendMessage(): Promise<void> {
     return;
   }
   if ((!text && pendingAttachments.length === 0) || state.sending || state.recording || state.voiceTranscribing) return;
+  if (pendingAttachments.length === 0 && text.startsWith("/") && (await handleSlashCommand(text))) {
+    state.composerText = "";
+    state.slashHelp = false;
+    render();
+    focusComposer();
+    return;
+  }
   const wantsVoice = state.speakNextReply || state.voiceActive || state.continuousVoice;
   stopSpeech();
   state.sending = true;
@@ -1313,6 +1420,20 @@ function speak(text: string): void {
 }
 
 // ---------- tasks/memory/providers/widgets ----------
+async function loadSearch(): Promise<void> {
+  const query = state.searchQuery.trim();
+  if (!query) {
+    state.searchResults = null;
+    return;
+  }
+  const res = await apiFetch<{ query: string; total: number; groups: SearchGroups }>(`/search?q=${encodeURIComponent(query)}`);
+  state.searchResults = { query: res.query, total: res.total, groups: res.groups };
+}
+
+async function loadDigest(): Promise<void> {
+  state.digest = await apiFetch<DigestData>("/digest");
+}
+
 async function loadTasks(): Promise<void> {
   const [tasksRes, remRes] = await Promise.all([
     apiFetch<{ tasks: TaskItem[] }>("/tasks"),
@@ -1440,6 +1561,7 @@ async function openWidget(id: string): Promise<void> {
 function icon(name: string): string {
   const paths: Record<string, string> = {
     chat: '<path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
     tasks: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
     memory: '<path d="M12 3a6 6 0 0 0-6 6c0 2 1 3 2 4v4h8v-4c1-1 2-2 2-4a6 6 0 0 0-6-6z"/><path d="M9 21h6"/>',
     more: '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
@@ -1487,6 +1609,8 @@ function screenTitle(): string {
     skills: "Скиллы",
     members: "Участники и права",
     assignments: "Поручения сотрудникам",
+    search: "Поиск",
+    digest: "Сводка дня",
     more: "Ещё",
     settings: "Настройки",
   };
@@ -1546,8 +1670,15 @@ function threadAppBarHtml(): string {
     </div>
     ${group ? `<button class="icon-btn" type="button" data-action="cycle-chat-ai-mode" aria-label="Режим Гриши" title="${esc(modeLabel)}">${icon("more")}</button>` : ""}
     ${state.conversationId ? `<button class="icon-btn" type="button" data-action="share-chat" aria-label="Поделиться" title="Поделиться чатом">${icon("copy")}</button>` : ""}
+    ${state.conversationId ? `<button class="icon-btn" type="button" data-action="chat-menu" aria-label="Меню чата">${icon("more")}</button>` : ""}
+    <button class="icon-btn" type="button" data-action="open-search" aria-label="Поиск">${icon("search")}</button>
     <button class="icon-btn" type="button" data-action="new-chat" aria-label="Новый чат">${icon("plus")}</button>
     <button class="icon-btn" type="button" data-action="toggle-theme" aria-label="Тема">${state.theme === "dark" ? icon("sun") : icon("moon")}</button>
+    ${state.chatMenuOpen && state.conversationId ? `<div class="chat-menu" style="position:absolute;right:12px;top:54px;z-index:40;min-width:190px;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:8px;box-shadow:0 8px 24px rgba(0,0,0,.15)">
+      <button class="btn sec" style="width:100%;margin-bottom:6px" type="button" data-action="rename-chat">Переименовать</button>
+      <button class="btn sec" style="width:100%;margin-bottom:6px" type="button" data-action="toggle-pin-chat">${conv?.pinned ? "Открепить" : "Закрепить"}</button>
+      <button class="btn sec" style="width:100%" type="button" data-action="archive-chat">Архивировать</button>
+    </div>` : ""}
   </header>`;
 }
 
@@ -1577,11 +1708,19 @@ function threadComposerHtml(): string {
     <form id="composer-form" class="composer-card" autocomplete="off" data-form="composer">
       ${state.replyTo ? `<div class="reply-banner"><span>Ответ: «${esc(state.replyTo.preview)}»</span><button type="button" class="icon-btn" data-action="cancel-reply" aria-label="Отменить ответ">×</button></div>` : ""}
       ${state.pendingAttachments.length ? `<div class="attachment-chips">${state.pendingAttachments.map((a) => `<span class="attachment-chip">${esc(a.name)}<button type="button" data-action="remove-attachment" data-id="${esc(a.id)}" aria-label="Удалить вложение">×</button></span>`).join("")}</div>` : ""}
+      ${state.slashHelp ? `<div class="slash-panel" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+        <button class="btn small sec" type="button" data-action="slash-insert" data-text="/task ">/task &lt;задача&gt;</button>
+        <button class="btn small sec" type="button" data-action="slash-insert" data-text="/remind ">/remind &lt;текст&gt; [через 10 минут | завтра в 10:00]</button>
+        <button class="btn small sec" type="button" data-action="slash-insert" data-text="/brief">/brief</button>
+        <button class="btn small sec" type="button" data-action="slash-insert" data-text="/search ">/search &lt;запрос&gt;</button>
+        <button class="btn small sec" type="button" data-action="slash-insert" data-text="/help">/help</button>
+      </div>` : ""}
       <textarea id="composer-input" rows="1" placeholder="${isGroup ? "Сообщение... (Гриша, ...)" : "Сообщение..."}" data-input="composer" aria-label="Сообщение">${esc(state.composerText)}</textarea>
       ${voiceStatus}
       <div class="composer-toolbar">
         <div class="composer-left">
           <label class="tool-btn attach-btn" role="button" aria-label="Вложение" title="Прикрепить файл"><input id="attachment-input" type="file" multiple aria-label="Прикрепить файл" />${icon("attach")}</label>
+          <button class="tool-btn" type="button" data-action="slash-help" title="Быстрые команды" aria-label="Быстрые команды">/</button>
           ${isGroup ? `<button class="mode-chip" type="button" data-action="call-grisha" title="Обратиться к Грише">Гриша</button>` : ""}
           <button class="mode-chip ${state.dialogueMode}" type="button" data-action="cycle-dialogue-mode" title="Режим диалога" aria-label="Режим диалога">${state.dialogueMode === "chat" ? "Диалог" : state.dialogueMode === "agent" ? "Секретарь" : "Авто"}</button>
           <button class="mode-chip continuous ${state.continuousVoice ? "active" : ""}" type="button" data-action="toggle-continuous" title="Автоголос: слушать и отвечать без нажатия микрофона" aria-label="Автоголос">${state.continuousVoice ? "Автоголос ✓" : "Автоголос"}</button>
@@ -1608,7 +1747,7 @@ function threadTimelineHtml(): string {
         ? `<div class="reply-quote">↪ ${esc(quoted ? quoted.content.slice(0, 120) : "сообщение")}</div>`
         : "";
       return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}"><div class="msg-content">${authorLabel}${quote}${m.content ? esc(m.content) : ""}${attachments ? `<div class="msg-attachments">${attachments}</div>` : ""}</div>
-        <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${role === "user" ? `<button type="button" data-action="reply" data-index="${idx}" aria-label="Ответить">↪</button>` : ""}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>` : ""}</span></div></div>`;
+        <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${role === "user" ? `<button type="button" data-action="reply" data-index="${idx}" aria-label="Ответить">↪</button>` : ""}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === state.messages.length - 1 && !state.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">↻</button>` : ""}` : ""}</span></div></div>`;
     })
     .join("");
   const streaming = state.sending || state.streamingText
@@ -2063,6 +2202,68 @@ function jobsHtml(): string {
   `;
 }
 
+function searchHtml(): string {
+  const q = state.searchQuery.trim();
+  const res = state.searchResults;
+  const item = (label: string, sub: string, action: string, attrs: string): string =>
+    `<button class="btn sec" style="width:100%;text-align:left;margin-bottom:6px" data-action="${action}" ${attrs}><b>${esc(label)}</b>${sub ? `<div class="tiny">${esc(sub)}</div>` : ""}</button>`;
+  let results = "";
+  if (res) {
+    const g = res.groups;
+    const convs = g.conversations.length
+      ? `<div class="section-title">Чаты</div>${g.conversations.map((c) => item(c.title || `Чат от ${fmtDate(c.updatedAt)}`, c.kind === "group" ? "общий чат" : "личный чат", "search-open", `data-kind="conversation" data-id="${esc(c.id)}"`)).join("")}`
+      : "";
+    const msgs = g.messages.length
+      ? `<div class="section-title">Сообщения</div>${g.messages.map((m) => item(m.content.slice(0, 140), `${m.conversationTitle || "чат"} · ${fmtDate(m.createdAt)}`, "search-open", `data-kind="message" data-id="${esc(m.conversationId)}"`)).join("")}`
+      : "";
+    const tasks = g.tasks.length
+      ? `<div class="section-title">Задачи</div>${g.tasks.map((t) => item(t.title, t.details || t.status, "search-open", `data-kind="task" data-id="${esc(t.id)}"`)).join("")}`
+      : "";
+    const memory = g.memory.length
+      ? `<div class="section-title">Память</div>${g.memory.map((m) => item(m.text.slice(0, 160), m.kind, "search-open", `data-kind="memory" data-id="${esc(m.id)}"`)).join("")}`
+      : "";
+    const widgets = g.widgets.length
+      ? `<div class="section-title">Виджеты</div>${g.widgets.map((w) => item(w.title, w.description || w.kind, "search-open", `data-kind="widget" data-id="${esc(w.id)}"`)).join("")}`
+      : "";
+    results = res.total === 0
+      ? `<div class="card flat"><div class="muted">Ничего не найдено по запросу «${esc(res.query)}».</div></div>`
+      : `<div class="card">${convs}${msgs}${tasks}${memory}${widgets}</div>`;
+  } else if (q) {
+    results = `<div class="card flat"><div class="muted">Поиск…</div></div>`;
+  }
+  return `<div class="card">
+    <div class="card-title">Поиск по всему</div>
+    <div class="row" style="gap:6px">
+      <input id="search-input" type="text" placeholder="Чаты, задачи, память, виджеты" value="${esc(q)}" data-input="search-query" />
+      <button class="btn small" type="button" data-action="search-run">Найти</button>
+    </div>
+  </div>${results}`;
+}
+
+function digestHtml(): string {
+  const d = state.digest;
+  if (!d) {
+    return `<div class="card"><div class="card-title">Сводка дня</div><div class="muted">Загрузка…</div><div class="btn-row" style="margin-top:8px"><button class="btn small sec" type="button" data-action="digest-refresh">Обновить</button></div></div>`;
+  }
+  const taskRow = (t: TaskItem): string => `<div class="provider-item"><div class="row between"><b>${esc(t.title)}</b><span class="chip warn">${esc(t.status)}</span></div>${t.dueAt ? `<div class="tiny">${esc(fmtDate(t.dueAt))}</div>` : ""}</div>`;
+  const overdue = d.tasks.overdue.length ? d.tasks.overdue.map(taskRow).join("") : `<div class="empty"><div class="tiny">Просроченных задач нет</div></div>`;
+  const dueSoon = d.tasks.dueSoon.length ? d.tasks.dueSoon.map(taskRow).join("") : `<div class="empty"><div class="tiny">Задач на 24 часа нет</div></div>`;
+  const reminders = d.reminders.length
+    ? d.reminders.map((r) => `<div class="provider-item"><b>${esc(r.text)}</b><div class="tiny">${r.nextRunAt ? esc(fmtDate(r.nextRunAt)) : ""}</div></div>`).join("")
+    : `<div class="empty"><div class="tiny">Напоминаний на 24 часа нет</div></div>`;
+  const conversations = d.conversations.length
+    ? d.conversations.map((c) => `<button class="btn sec" style="width:100%;text-align:left;margin-bottom:6px" type="button" data-action="search-open" data-kind="conversation" data-id="${esc(c.id)}"><b>${esc(c.title || `Чат от ${fmtDate(c.updatedAt)}`)}</b><div class="tiny">${esc(fmtDate(c.updatedAt))}</div></button>`).join("")
+    : `<div class="empty"><div class="tiny">Чатов нет</div></div>`;
+  return `<div class="card">
+    <div class="row between"><div class="card-title">Сводка дня</div><button class="btn small sec" type="button" data-action="digest-refresh">Обновить</button></div>
+    <div class="tiny">${esc(fmtDate(d.generatedAt))} · открытых задач: ${d.tasks.openCount} · токенов сегодня: ${d.usage.today.totalTokens}</div>
+  </div>
+  <div class="section-title">Просрочено</div><div class="card">${overdue}</div>
+  <div class="section-title">На 24 часа</div><div class="card">${dueSoon}</div>
+  <div class="section-title">Напоминания</div><div class="card">${reminders}</div>
+  <div class="section-title">Последние чаты</div><div class="card">${conversations}</div>`;
+}
+
 function moreHtml(): string {
   // R-33: hide sections the role cannot use.
   const button = (capability: string | undefined, attrs: string, label: string): string =>
@@ -2071,6 +2272,8 @@ function moreHtml(): string {
     <div class="card">
       ${button("providers.read", 'data-action="go-screen" data-screen="providers"', "Провайдеры и API-ключи")}
       ${button("approvals.read", 'data-action="go-screen" data-screen="approvals"', "Подтверждения")}
+      ${button("chat", 'data-action="open-search"', "Поиск по всему (Ctrl+K)")}
+      ${button("tasks", 'data-action="go-screen" data-screen="digest"', "Сводка дня")}
       ${button("widgets.read", 'data-action="go-screen" data-screen="widgets"', "Виджеты")}
       ${button("jobs.read", 'data-action="go-screen" data-screen="jobs"', "Фоновые задачи")}
       ${button("integrations", 'data-action="go-screen" data-screen="connectors"', "Коннекторы (календарь/почта)")}
@@ -2411,6 +2614,8 @@ function screenBodyHtml(): string {
     case "skills": return skillsHtml();
     case "members": return membersHtml();
     case "assignments": return assignmentsHtml();
+    case "search": return searchHtml();
+    case "digest": return digestHtml();
     case "settings": return settingsHtml();
     case "more": return moreHtml();
   }
@@ -2428,7 +2633,7 @@ function render(): void {
     return;
   }
   const nav = NAV.filter((item) => canUse(item.capability)).map((item) => {
-    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals" || state.screen === "jobs" || state.screen === "connectors" || state.screen === "environments" || state.screen === "skills" || state.screen === "members" || state.screen === "assignments"));
+    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals" || state.screen === "jobs" || state.screen === "connectors" || state.screen === "environments" || state.screen === "skills" || state.screen === "members" || state.screen === "assignments" || state.screen === "search" || state.screen === "digest"));
     return `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
   }).join("");
   app.innerHTML = `<div class="mini-shell">
@@ -2616,6 +2821,106 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       }
       case "cancel-turn": {
         await cancelTurn();
+        return;
+      }
+      case "open-search": {
+        await openScreen("search");
+        return;
+      }
+      case "search-run": {
+        state.searchQuery = readValue("search-input");
+        await loadSearch();
+        render();
+        return;
+      }
+      case "search-open": {
+        const kind = el.dataset.kind ?? "";
+        const id = el.dataset.id ?? "";
+        if (kind === "conversation" || kind === "message") {
+          state.conversationId = id;
+          await openScreen("chat");
+        } else if (kind === "task") {
+          await openScreen("tasks");
+        } else if (kind === "memory") {
+          await openScreen("memory");
+        } else if (kind === "widget") {
+          await openScreen("widgets");
+        }
+        return;
+      }
+      case "digest-refresh": {
+        await loadDigest();
+        render();
+        return;
+      }
+      case "chat-menu": {
+        state.chatMenuOpen = !state.chatMenuOpen;
+        render();
+        return;
+      }
+      case "rename-chat": {
+        if (!state.conversationId) return;
+        const title = window.prompt("Название чата", activeConversation()?.title ?? "");
+        if (!title || !title.trim()) return;
+        const res = await apiFetch<{ conversation: Conversation }>(`/chat/${encodeURIComponent(state.conversationId)}/settings`, { method: "PATCH", body: JSON.stringify({ title: title.trim().slice(0, 120) }) });
+        const idx = state.conversations.findIndex((item) => item.id === res.conversation.id);
+        if (idx >= 0) state.conversations[idx] = res.conversation;
+        state.chatMenuOpen = false;
+        render();
+        toast("Чат переименован");
+        return;
+      }
+      case "toggle-pin-chat": {
+        if (!state.conversationId) return;
+        const current = activeConversation();
+        const res = await apiFetch<{ conversation: Conversation }>(`/chat/${encodeURIComponent(state.conversationId)}/settings`, { method: "PATCH", body: JSON.stringify({ pinned: !current?.pinned }) });
+        const idx = state.conversations.findIndex((item) => item.id === res.conversation.id);
+        if (idx >= 0) state.conversations[idx] = res.conversation;
+        state.conversations.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+        state.chatMenuOpen = false;
+        render();
+        toast(res.conversation.pinned ? "Чат закреплён" : "Чат откреплён");
+        return;
+      }
+      case "archive-chat": {
+        if (!state.conversationId) return;
+        if (!window.confirm("Архивировать этот чат?")) return;
+        const id = state.conversationId;
+        await apiFetch(`/chat/${encodeURIComponent(id)}`, { method: "DELETE" });
+        state.conversations = state.conversations.filter((item) => item.id !== id);
+        state.conversationId = state.conversations[0]?.id ?? null;
+        state.messages = [];
+        state.chatMenuOpen = false;
+        render();
+        toast("Чат архивирован");
+        return;
+      }
+      case "slash-help": {
+        state.slashHelp = !state.slashHelp;
+        render();
+        return;
+      }
+      case "slash-insert": {
+        setComposerText(el.dataset.text ?? "/");
+        state.slashHelp = false;
+        render();
+        focusComposer();
+        return;
+      }
+      case "regenerate": {
+        const messageId = el.dataset.id ?? "";
+        if (!state.conversationId || !messageId) return;
+        const res = await apiFetch<{ turnId: string }>(`/chat/${encodeURIComponent(state.conversationId)}/messages/${encodeURIComponent(messageId)}/regenerate`, { method: "POST", body: JSON.stringify({ dialogueMode: state.dialogueMode }) });
+        state.messages = state.messages.filter((item) => item.id !== messageId);
+        state.sending = true;
+        state.turnId = res.turnId;
+        state.streamingText = "";
+        state.activity = null;
+        state.chatPinnedToBottom = true;
+        render();
+        scrollThreadToBottom(false);
+        if (state.meta?.devLogin) kickDevWorker();
+        subscribeTurn(res.turnId);
         return;
       }
       case "chat-back": {
@@ -2957,6 +3262,8 @@ function handleInput(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElem
     updateComposerControlsDOM();
   } else if (kind === "memory-query") {
     state.memoryQuery = el.value;
+  } else if (kind === "search-query") {
+    state.searchQuery = el.value;
   }
 }
 
@@ -2970,6 +3277,23 @@ function handleKeydown(event: KeyboardEvent): void {
     event.preventDefault();
     state.memoryQuery = (target as HTMLTextAreaElement).value;
     void loadMemory().then(render).catch(handleError);
+  }
+  if (target?.id === "search-input" && event.key === "Enter") {
+    event.preventDefault();
+    state.searchQuery = (target as HTMLInputElement).value;
+    void loadSearch().then(render).catch(handleError);
+  }
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    void openScreen("search").then(() => {
+      const input = document.getElementById("search-input") as HTMLInputElement | null;
+      input?.focus();
+    });
+  }
+  if (event.key === "Escape" && (state.chatMenuOpen || state.slashHelp)) {
+    state.chatMenuOpen = false;
+    state.slashHelp = false;
+    render();
   }
 }
 
