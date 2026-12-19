@@ -16,6 +16,21 @@ const MessageSchema = z.object({
 });
 const SteerSchema = z.object({ text: z.string().trim().min(1).max(8_000) });
 
+function waitForTurnEvent(store: SecretaryStore, turnId: string, timeoutMs: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      unsubscribe();
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    const unsubscribe = store.onTurnEvent(turnId, finish);
+  });
+}
+
 /**
  * R-11: reconnect position. The browser's Last-Event-ID header takes priority over
  * `?afterSeq=0` (which the PWA used to send on every subscribe and which replayed
@@ -377,7 +392,10 @@ export function createChatRoutes(store: SecretaryStore): Hono {
                 controller.enqueue(encoder.encode(": ping\n\n"));
                 lastPing = Date.now();
               }
-              await new Promise((resolve) => setTimeout(resolve, 100));
+              // R-26: push — wake as soon as the worker appends an event; adaptive polling
+              // fallback (100 ms while the turn is active, 500 ms otherwise).
+              const active = current && (current.status === "queued" || current.status === "running" || current.status === "waiting_approval");
+              await waitForTurnEvent(store, turn.id, active ? 100 : 500);
             }
             controller.close();
           } catch (err) {
@@ -483,6 +501,21 @@ export function createChatRoutes(store: SecretaryStore): Hono {
       const user = appUser(c);
       const conv = store.getConversation(c.req.param("id"));
       if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      // R-26: the conversation event stream has the same per-user connection limit as the turn stream.
+      const streamKey = `${user.id}:events`;
+      const activeCount = activeStreams.get(streamKey) ?? 0;
+      if (activeCount >= maxStreamsPerUser) {
+        return c.json({ ok: false, error: "too_many_streams" }, 429);
+      }
+      activeStreams.set(streamKey, activeCount + 1);
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        const left = (activeStreams.get(streamKey) ?? 1) - 1;
+        if (left <= 0) activeStreams.delete(streamKey);
+        else activeStreams.set(streamKey, left);
+      };
       const initialSeq = resolveInitialEventSeq(c.req.query("afterSeq"), c.req.header("Last-Event-ID"));
       const encoder = new TextEncoder();
       let closed = false;
@@ -502,15 +535,30 @@ export function createChatRoutes(store: SecretaryStore): Hono {
                 controller.enqueue(encoder.encode(": ping\n\n"));
                 lastPing = Date.now();
               }
-              await new Promise((resolve) => setTimeout(resolve, 300));
+              // R-26: push for conversation events too (wake on append, 500 ms fallback).
+              await new Promise<void>((resolve) => {
+                let settled = false;
+                const finish = () => {
+                  if (settled) return;
+                  settled = true;
+                  clearTimeout(timer);
+                  unsubscribe();
+                  resolve();
+                };
+                const timer = setTimeout(finish, 500);
+                const unsubscribe = store.onConversationEvent(conv.id, finish);
+              });
             }
             controller.close();
           } catch (err) {
             controller.error(err);
+          } finally {
+            release();
           }
         },
         cancel() {
           closed = true;
+          release();
         },
       });
       return new Response(stream, {

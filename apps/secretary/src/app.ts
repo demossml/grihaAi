@@ -1546,7 +1546,22 @@ function updateComposerControlsDOM(): void {
   }
 }
 
+let streamingRaf: number | null = null;
+
+/** R-26: coalesce streaming DOM updates to one per animation frame. */
 function updateStreamingDOM(): void {
+  if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
+    updateStreamingDOMNow();
+    return;
+  }
+  if (streamingRaf !== null) return;
+  streamingRaf = window.requestAnimationFrame(() => {
+    streamingRaf = null;
+    updateStreamingDOMNow();
+  });
+}
+
+function updateStreamingDOMNow(): void {
   const bubble = document.getElementById("streaming-bubble");
   if (!bubble) return;
   const textEl = document.getElementById("streaming-text");

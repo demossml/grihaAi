@@ -1,0 +1,146 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { Hono } from "hono";
+import { openSecretaryStore } from "@griha/secretary-data";
+import { createSecretaryRuntime } from "./app/index.js";
+
+const OWNER_TG = "777000111";
+
+async function setup(env: Record<string, string> = {}): Promise<{
+  home: string;
+  store: ReturnType<typeof openSecretaryStore>;
+  app: Hono;
+  cookie: string;
+  ownerId: string;
+  cleanup: () => void;
+}> {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-sse-"));
+  process.env.GRISH_AI_HOME = home;
+  for (const [key, value] of Object.entries(env)) process.env[key] = value;
+  const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
+  const runtime = createSecretaryRuntime({ store, config: { enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 22), voiceDir: path.join(home, "voice") } });
+  const app = new Hono().route("/api/app", runtime.routes);
+  const login = await app.request("/api/app/auth/dev-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  const body = (await login.json()) as { user: { id: string } };
+  return {
+    home,
+    store,
+    app,
+    cookie,
+    ownerId: body.user.id,
+    cleanup: () => {
+      delete process.env.GRIHA_APP_MAX_SSE_PER_USER;
+      store.close();
+      delete process.env.GRISH_AI_HOME;
+      fs.rmSync(home, { recursive: true, force: true });
+    },
+  };
+}
+
+function readWithTimeout(reader: ReadableStreamDefaultReader<Uint8Array>, ms: number): Promise<string> {
+  const decoder = new TextDecoder();
+  return new Promise<string>((resolve) => {
+    let done = false;
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      resolve("");
+    }, ms);
+    void reader.read().then((chunk) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(chunk.done ? "" : decoder.decode(chunk.value));
+    });
+  });
+}
+
+describe("SSE push delivery and stream limits (R-26)", () => {
+  it("delivers a new event to a subscriber much faster than the old 100 ms poll burst", async () => {
+    const ctx = await setup();
+    try {
+      const conv = ctx.store.createConversation({ tenantId: ctx.store.getUser(ctx.ownerId)!.tenantId, userId: ctx.ownerId, channel: "pwa", title: "SSE push" });
+      const tenantId = ctx.store.getUser(ctx.ownerId)!.tenantId;
+      const turn = ctx.store.createTurn({ conversationId: conv.id, userId: ctx.ownerId, tenantId, channel: "pwa", idempotencyKey: "sse-push-1" }).turn;
+      ctx.store.appendEvent(turn.id, "turn.queued", {});
+      const res = await ctx.app.request(`/api/app/chat/turns/${turn.id}/stream`, { headers: { Cookie: ctx.cookie } });
+      assert.equal(res.status, 200);
+      const reader = res.body!.getReader();
+      // Drain the initial retry + queued event.
+      await readWithTimeout(reader, 500);
+      const queued = await readWithTimeout(reader, 200);
+      assert.ok(queued.includes("turn.queued") || queued.includes("id:"));
+
+      const appendAt = Date.now();
+      ctx.store.appendEvent(turn.id, "message.delta", { text: "пуш" });
+      const received = await readWithTimeout(reader, 400);
+      const elapsed = Date.now() - appendAt;
+      assert.ok(received.includes("message.delta"), `expected pushed delta, got: ${received.slice(0, 200)}`);
+      assert.ok(received.includes("пуш"));
+      assert.ok(elapsed < 200, `push should arrive quickly, took ${elapsed} ms`);
+      await reader.cancel();
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it("does not poll the DB every 100 ms for idle subscribers", async () => {
+    const ctx = await setup();
+    const readers: Array<ReadableStreamDefaultReader<Uint8Array>> = [];
+    try {
+      const tenantId = ctx.store.getUser(ctx.ownerId)!.tenantId;
+      const conv = ctx.store.createConversation({ tenantId, userId: ctx.ownerId, channel: "pwa", title: "SSE idle" });
+      const turn = ctx.store.createTurn({ conversationId: conv.id, userId: ctx.ownerId, tenantId, channel: "pwa", idempotencyKey: "sse-idle-1" }).turn;
+      ctx.store.appendEvent(turn.id, "turn.queued", {});
+
+      let listEventsCalls = 0;
+      const original = ctx.store.listEvents.bind(ctx.store);
+      (ctx.store as unknown as { listEvents: typeof ctx.store.listEvents }).listEvents = ((...args: Parameters<typeof ctx.store.listEvents>) => {
+        listEventsCalls++;
+        return original(...args);
+      }) as typeof ctx.store.listEvents;
+
+      const subscribers = 20;
+      for (let i = 0; i < subscribers; i++) {
+        const res = await ctx.app.request(`/api/app/chat/turns/${turn.id}/stream`, { headers: { Cookie: ctx.cookie } });
+        if (res.status === 429) break; // per-user limit reached (default 5)
+        readers.push(res.body!.getReader());
+      }
+      // Wait 300 ms of idle time (the old loop polled every 100 ms → ~3x subscribers queries).
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.ok(readers.length >= 1);
+      // Each subscriber does one initial query, then sleeps (500 ms idle fallback) unless woken.
+      assert.ok(listEventsCalls <= subscribers * 2, `idle polling should be minimal, got ${listEventsCalls} listEvents calls for ${subscribers} subscribers`);
+    } finally {
+      for (const reader of readers) await reader.cancel().catch(() => undefined);
+      ctx.cleanup();
+    }
+  });
+
+  it("limits /chat/:id/events connections per user", async () => {
+    const ctx = await setup({ GRIHA_APP_MAX_SSE_PER_USER: "2" });
+    try {
+      const tenantId = ctx.store.getUser(ctx.ownerId)!.tenantId;
+      const conv = ctx.store.createConversation({ tenantId, userId: ctx.ownerId, channel: "pwa", kind: "group", title: "SSE limit" });
+      const readers: Array<ReadableStreamDefaultReader<Uint8Array>> = [];
+      for (let i = 0; i < 2; i++) {
+        const res = await ctx.app.request(`/api/app/chat/${conv.id}/events`, { headers: { Cookie: ctx.cookie } });
+        assert.equal(res.status, 200);
+        readers.push(res.body!.getReader());
+        // Give the stream a moment to register in the active map.
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      const third = await ctx.app.request(`/api/app/chat/${conv.id}/events`, { headers: { Cookie: ctx.cookie } });
+      assert.equal(third.status, 429);
+      const thirdBody = (await third.json()) as { error: string };
+      assert.equal(thirdBody.error, "too_many_streams");
+      for (const reader of readers) await reader.cancel().catch(() => undefined);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+});

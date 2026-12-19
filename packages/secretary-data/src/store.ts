@@ -799,6 +799,9 @@ export class SecretaryStore {
   private readonly now: () => Date;
   private readonly embeddingDim: number;
   private vecEnabled = false;
+  // R-26: in-process event listeners for SSE push (one process; SSE falls back to polling).
+  private readonly turnEventListeners = new Map<string, Set<() => void>>();
+  private readonly conversationEventListeners = new Map<string, Set<() => void>>();
 
   constructor(dbPath?: string, now?: () => Date) {
     this.now = now ?? (() => new Date());
@@ -1336,7 +1339,9 @@ export class SecretaryStore {
         .run(conversationId, seq, type, JSON.stringify(payload), ts);
       return { id: Number(info.lastInsertRowid), conversationId, seq, type, payload, createdAt: ts };
     });
-    return tx();
+    const event = tx();
+    this.notify(this.conversationEventListeners, conversationId);
+    return event;
   }
 
   listConversationEvents(conversationId: string, afterSeq = 0, limit = 100): Array<{ id: number; conversationId: string; seq: number; type: string; payload: Record<string, unknown>; createdAt: string }> {
@@ -1625,6 +1630,49 @@ export class SecretaryStore {
     return tx();
   }
 
+  /** R-26: subscribe to new turn events (returns an unsubscribe function). */
+  onTurnEvent(turnId: string, listener: () => void): () => void {
+    let set = this.turnEventListeners.get(turnId);
+    if (!set) {
+      set = new Set();
+      this.turnEventListeners.set(turnId, set);
+    }
+    set.add(listener);
+    return () => {
+      const current = this.turnEventListeners.get(turnId);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) this.turnEventListeners.delete(turnId);
+    };
+  }
+
+  onConversationEvent(conversationId: string, listener: () => void): () => void {
+    let set = this.conversationEventListeners.get(conversationId);
+    if (!set) {
+      set = new Set();
+      this.conversationEventListeners.set(conversationId, set);
+    }
+    set.add(listener);
+    return () => {
+      const current = this.conversationEventListeners.get(conversationId);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) this.conversationEventListeners.delete(conversationId);
+    };
+  }
+
+  private notify(listeners: Map<string, Set<() => void>>, key: string): void {
+    const set = listeners.get(key);
+    if (!set) return;
+    for (const listener of [...set]) {
+      try {
+        listener();
+      } catch {
+        /* a broken subscriber must not break writes */
+      }
+    }
+  }
+
   appendEvent(turnId: string, type: TurnEventType, payload: Record<string, unknown>): TurnEvent {
     const ts = this.nowIso;
     // Single statement: seq is computed inside the INSERT and returned (R-15),
@@ -1636,6 +1684,7 @@ export class SecretaryStore {
          RETURNING id, seq`,
       )
       .get(turnId, turnId, type, JSON.stringify(payload), ts) as { id?: number; seq?: number } | undefined;
+    this.notify(this.turnEventListeners, turnId);
     return {
       id: Number(row?.id ?? 0),
       turnId,
