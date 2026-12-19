@@ -18,7 +18,8 @@ const PatchSchema = z.object({
   status: z.enum(["active", "candidate", "archived", "superseded"]).optional(),
   importance: z.number().min(0).max(1).optional(),
 });
-const SECRET_RE = /sk-[a-z0-9_-]{8,}|password|пароль/i;
+// R-31: broader secret filter (provider keys, API-key/TODO tokens, private keys, bearer tokens).
+const SECRET_RE = /sk-[a-z0-9_-]{8,}|api[_ -]?key|password|пароль|bearer\s+[a-z0-9._-]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:token|secret)\s*[:=]\s*\S{8,}/i;
 
 export interface MemoryRoutesOptions {
   embeddings?: EmbeddingProvider;

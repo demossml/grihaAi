@@ -226,7 +226,14 @@ export function createChatRoutes(store: SecretaryStore): Hono {
       const user = appUser(c);
       const conv = store.getConversation(c.req.param("id"));
       if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
-      return c.json({ ok: true, members: store.listConversationMembers(conv.id), role: store.getConversationRole(conv.id, user.id) });
+      // R-31: only owner/admin see other members' Telegram IDs.
+      const canSeeTelegramIds = user.role === "owner" || user.role === "admin";
+      const members = store.listConversationMembers(conv.id).map((member) => {
+        if (canSeeTelegramIds || member.userId === user.id) return member;
+        const { telegramId: _telegramId, ...rest } = member;
+        return rest;
+      });
+      return c.json({ ok: true, members, role: store.getConversationRole(conv.id, user.id) });
     } catch (error) {
       return appErrorResponse(error);
     }

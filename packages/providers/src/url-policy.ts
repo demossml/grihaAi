@@ -1,3 +1,4 @@
+import { promises as dns } from "node:dns";
 import type { ProviderKind } from "@griha/secretary-core";
 
 export interface ProviderUrlPolicy {
@@ -103,4 +104,37 @@ export function providerUrlPolicyForKind(kind: ProviderKind, env: NodeJS.Process
     allowHttp: base.allowHttp || allowLocal,
     allowPrivate: base.allowPrivate || allowLocal,
   };
+}
+
+function isBlockedAddress(address: string): boolean {
+  return isBlockedHost(address);
+}
+
+/**
+ * R-31: DNS-level SSRF check. A public hostname may resolve to a private/loopback/
+ * link-local/metadata address. Unresolvable hosts are allowed here (the fetch itself
+ * will fail); GRIHA_SSRF_DNS=0 disables the check.
+ */
+export async function assertPublicHostResolution(
+  hostname: string,
+  lookup: (host: string, options: { all: true }) => Promise<Array<{ address: string }>> = (host, options) => dns.lookup(host, options),
+): Promise<void> {
+  if (process.env.GRIHA_SSRF_DNS === "0") return;
+  const host = hostname.replace(/^\[|\]$/g, "").trim();
+  if (!host) return;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(":")) {
+    // Literal IP: already checked by validateProviderBaseUrl.
+    return;
+  }
+  let addresses: Array<{ address: string }>;
+  try {
+    addresses = await lookup(host, { all: true });
+  } catch {
+    return;
+  }
+  for (const entry of addresses) {
+    if (isBlockedAddress(entry.address)) {
+      throw new ProviderUrlError("base_url_private_forbidden", "host resolves to a private/loopback address");
+    }
+  }
 }

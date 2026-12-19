@@ -576,7 +576,7 @@ export class TurnWorker {
     if (name === "memory_save") {
       const text = typeof args.text === "string" ? args.text.trim() : "";
       if (!text) return { ok: false, error: "text_required" };
-      if (/sk-[a-z0-9_-]{8,}|пароль|password|api[_ -]?key/i.test(text)) return { ok: false, error: "secret_not_allowed" };
+      if (/sk-[a-z0-9_-]{8,}|пароль|password|api[_ -]?key|bearer\s+[a-z0-9._-]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:token|secret)\s*[:=]\s*\S{8,}/i.test(text)) return { ok: false, error: "secret_not_allowed" };
       const kind = args.kind === "preference" || args.kind === "decision" || args.kind === "task_context" || args.kind === "contact" || args.kind === "lesson" || args.kind === "fact" ? args.kind : "fact";
       const item = this.store.addMemory({ tenantId: turn.tenantId, userId: turn.userId, kind, text, sourceChannel: turn.channel, sourceConversationId: turn.conversationId });
       if (this.embeddings) {

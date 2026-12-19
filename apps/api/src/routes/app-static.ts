@@ -28,6 +28,21 @@ function contentDir(): string {
   return candidates[0]!;
 }
 
+/** R-31: CSP for the PWA shell. Inline styles are used by the app's templates; no inline scripts. */
+export const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob:",
+  "connect-src 'self'",
+  "manifest-src 'self'",
+  "worker-src 'self' blob:",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join("; ");
+
 /** Static PWA assets mounted at /app. */
 export function appStaticRoutes(): Hono {
   const app = new Hono();
@@ -58,6 +73,12 @@ export function appStaticRoutes(): Hono {
       headers: {
         "Content-Type": contentType,
         "Cache-Control": requested === "index.html" || requested === "sw.js" ? "no-cache" : "public, max-age=300",
+        // R-31: strict CSP for the PWA shell (scripts come from external app.js only) + hardening headers.
+        "Content-Security-Policy": CONTENT_SECURITY_POLICY,
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "same-origin",
+        "X-Frame-Options": "DENY",
+        ...(requested === "index.html" ? { "Permissions-Policy": "microphone=(self), camera=(), geolocation=()" } : {}),
       },
     });
   }

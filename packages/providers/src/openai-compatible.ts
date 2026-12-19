@@ -1,7 +1,7 @@
 import type { ProviderConfig } from "@griha/secretary-core";
 import { resolveModel } from "./model-roles.js";
 import { ProviderError, type ChatChunk, type ChatMessage, type ChatRequest, type ProviderAdapter } from "./types.js";
-import { ProviderUrlError, validateProviderBaseUrl, providerUrlPolicyForKind } from "./url-policy.js";
+import { ProviderUrlError, assertPublicHostResolution, validateProviderBaseUrl, providerUrlPolicyForKind } from "./url-policy.js";
 
 export const DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com";
 
@@ -104,8 +104,11 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
     const fetchImpl = req.fetchImpl ?? fetch;
     const model = resolveModel(config, req.role ?? "main", req.model);
     const base = normalizeBaseUrl(config);
+    const urlPolicy = providerUrlPolicyForKind(config.kind);
     try {
-      validateProviderBaseUrl(base, providerUrlPolicyForKind(config.kind));
+      validateProviderBaseUrl(base, urlPolicy);
+      // R-31: resolve the hostname and refuse private/loopback targets (DNS-based SSRF).
+      if (!urlPolicy.allowPrivate) await assertPublicHostResolution(new URL(base).hostname);
     } catch (error) {
       if (error instanceof ProviderUrlError) throw new ProviderError(error.code, "unknown", { cause: error });
       throw error;

@@ -4,6 +4,30 @@ import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 
+/** R-31: only well-known Web Push endpoints are accepted (no arbitrary URLs → no SSRF via push). */
+const DEFAULT_PUSH_HOSTS = [
+  "fcm.googleapis.com",
+  "updates.push.services.mozilla.com",
+  "push.services.mozilla.com",
+  "web.push.apple.com",
+  "push.apple.com",
+  ".notify.windows.com",
+];
+
+export function isAllowedPushEndpoint(endpoint: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:") return false;
+  const host = url.hostname.toLowerCase();
+  if (DEFAULT_PUSH_HOSTS.some((allowed) => (allowed.startsWith(".") ? host.endsWith(allowed) : host === allowed || host.endsWith(`.${allowed}`)))) return true;
+  const extra = (env.GRIHA_PUSH_ALLOWED_HOSTS ?? "").split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean);
+  return extra.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
+}
+
 export function createPushRoutes(store: SecretaryStore): Hono {
   const app = new Hono();
 
@@ -22,6 +46,7 @@ export function createPushRoutes(store: SecretaryStore): Hono {
         userAgent: z.string().max(300).optional(),
       }).safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
+      if (!isAllowedPushEndpoint(parsed.data.endpoint)) throw new AppError(400, "push_endpoint_forbidden");
       const sub = store.addPushSubscription({
         tenantId: user.tenantId,
         userId: user.id,

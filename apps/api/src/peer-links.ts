@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { getConfigDir } from "@griha/config";
+import { defaultProviderUrlPolicy, validateProviderBaseUrl } from "@griha/providers";
 import type { GrihaRuntimeMode, GrihaSessionScope, GrihaStreamEventContract } from "@griha/shared-types";
 
 export interface PeerLinkRecord {
@@ -92,6 +93,9 @@ export class PeerLinkStore {
     if (url.protocol !== "http:" && url.protocol !== "https:") {
       throw new Error("peer baseUrl must be http(s)");
     }
+    // R-31: peers go through the same SSRF policy as provider base URLs
+    // (private/loopback hosts are rejected unless explicitly allowed).
+    validateProviderBaseUrl(input.baseUrl, { ...defaultProviderUrlPolicy(), allowHttp: url.protocol === "http:" });
     const id = `peer_${randomUUID()}`;
     const record: PeerLinkRecord = {
       id,
