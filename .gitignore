@@ -13,3 +13,6 @@ playwright-report/
 # Python
 __pycache__/
 *.pyc
+
+# generated eval report (npx tsx scripts/eval.ts)
+evals/eval-report.json
