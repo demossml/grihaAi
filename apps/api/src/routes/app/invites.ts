@@ -5,7 +5,7 @@ import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 
 const CreateInviteSchema = z.object({
-  role: z.enum(["admin", "member", "viewer"]).optional(),
+  role: z.enum(["admin", "employee", "member", "viewer"]).optional(),
   conversationId: z.string().min(1).optional(),
   conversationRole: z.enum(["editor", "viewer"]).optional(),
   ttlHours: z.number().int().positive().max(24 * 30).optional(),

@@ -3,7 +3,7 @@
  * Pure types/constants - no DB, HTTP or UI dependencies.
  */
 export type Channel = "telegram" | "pwa" | "voice" | "system";
-export type Role = "owner" | "admin" | "member" | "viewer";
+export type Role = "owner" | "admin" | "employee" | "member" | "viewer";
 export type ConversationChannel = "pwa" | "telegram" | "voice";
 export type DialogueMode = "chat" | "agent" | "auto";
 
@@ -24,6 +24,39 @@ export interface User {
   timezone?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export type AssignmentStatus = "active" | "paused" | "done";
+
+export interface AssignmentRecord {
+  id: string;
+  tenantId: string;
+  createdBy: string;
+  assigneeUserId: string;
+  title: string;
+  instructions: string;
+  status: AssignmentStatus;
+  allowedTools: string[];
+  scope: Record<string, unknown>;
+  dueAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AssignmentEventRecord {
+  id: number;
+  assignmentId: string;
+  actorUserId: string;
+  type: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface UserCapabilityOverride {
+  userId: string;
+  capability: string;
+  effect: "allow" | "deny";
+  createdAt: string;
 }
 
 export type ConversationVisibility = "private" | "shared";
@@ -380,7 +413,10 @@ export const ROLE_CAPABILITIES: Record<Role, string[]> = {
     "remote.control",
     "audit.read",
     "usage.read",
+    "assignments.manage",
+    "assignments.read",
   ],
+  employee: ["chat", "voice", "voice.read", "tasks", "memory.read", "memory.write", "notifications.read", "assignments.read"],
   member: ["chat", "voice", "voice.read", "tasks", "memory.write", "memory.read", "widgets.read", "notifications.read",
     "jobs.read", "jobs.write", "usage.read"],
   viewer: ["chat", "memory.read", "voice.read", "notifications.read"],

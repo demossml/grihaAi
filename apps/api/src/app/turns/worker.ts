@@ -394,6 +394,16 @@ export class TurnWorker {
     }
   }
 
+  private recordAssignmentProgress(turnId: string, status: string): void {
+    const turn = this.store.getTurn(turnId);
+    if (!turn) return;
+    const user = this.store.getUser(turn.userId);
+    if (user?.role !== "employee") return;
+    for (const assignment of this.store.listAssignmentsForUser(turn.tenantId, turn.userId, "active")) {
+      this.store.appendAssignmentEvent(assignment.id, turn.userId, "turn.completed", { turnId, status });
+    }
+  }
+
   private async executeTool(turn: Turn, name: string, args: Record<string, unknown>): Promise<unknown> {
     if (name === "task_create") {
       const title = typeof args.title === "string" ? args.title.trim() : "";
@@ -508,6 +518,9 @@ export class TurnWorker {
     pendingApprovalId?: string,
   ): Promise<"continue" | "waiting"> {
     const mode = this.store.getPermissionMode(turn.userId);
+    const user = this.store.getUser(turn.userId);
+    const employeeAssignments = user?.role === "employee" ? this.store.listAssignmentsForUser(turn.tenantId, turn.userId, "active") : [];
+    const employeeAllowedTools = new Set(employeeAssignments.flatMap((assignment) => assignment.allowedTools));
     let approvalId = pendingApprovalId;
     for (let i = 0; i < toolCalls.length; i++) {
       const tc = toolCalls[i]!;
@@ -612,6 +625,7 @@ export class TurnWorker {
       this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content: message });
       this.store.appendEvent(turn.id, "done", { status: "completed" });
       this.store.finishTurn(turn.id, "completed");
+      this.recordAssignmentProgress(turn.id, "completed");
       return;
     }
     const providerLimit = this.providers.checkLimits(user, runtime.config);
@@ -666,6 +680,7 @@ export class TurnWorker {
         this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content: message });
         this.store.appendEvent(turn.id, "done", { status: "completed", budgetExceeded: true });
         this.store.finishTurn(turn.id, "completed");
+      this.recordAssignmentProgress(turn.id, "completed");
         clearInterval(cancelWatch);
         clearInterval(leaseWatch);
         return;
@@ -743,6 +758,7 @@ export class TurnWorker {
       this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content });
       this.store.appendEvent(turn.id, "done", { status: "completed" });
       this.store.finishTurn(turn.id, "completed");
+      this.recordAssignmentProgress(turn.id, "completed");
     } catch (error) {
       if (this.store.getTurn(turn.id)?.status === "cancelled") return;
       const message = error instanceof ProviderError ? error.message : error instanceof Error ? error.message : "turn_failed";

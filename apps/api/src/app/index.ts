@@ -31,6 +31,7 @@ import { createInviteRoutes } from "../routes/app/invites.js";
 import { createAttachmentRoutes } from "../routes/app/attachments.js";
 import { createSkillRoutes } from "../routes/app/skills.js";
 import { createMemberRoutes } from "../routes/app/members.js";
+import { createAssignmentRoutes } from "../routes/app/assignments.js";
 import { NotificationDispatcher, type NotificationDispatcherOptions } from "./notifications/dispatcher.js";
 
 export interface SecretaryRuntimeOptions {
@@ -178,6 +179,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/connectors", createConnectorRoutes(connectors));
   routes.route("/invites", createInviteRoutes(store));
   routes.route("/members", createMemberRoutes(store));
+  routes.route("/assignments", createAssignmentRoutes(store));
   routes.route("/attachments", createAttachmentRoutes(store, config));
   routes.route("/skills", createSkillRoutes());
   routes.route("/environments", createEnvironmentRoutes(peerStore, store));

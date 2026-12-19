@@ -23,6 +23,7 @@ export interface DialogueContextBreakdown {
   userMessageTokens: number;
   toolSchemaTokens: number;
   totalEstimatedTokens: number;
+  assignmentTokens?: number;
 }
 
 export interface DialogueContext {
@@ -163,9 +164,14 @@ export function buildDialogueContext(input: {
     memoryChars += clipped.length;
   }
   const memoryText = memoryItems.length ? `Память о пользователе (только релевантные факты):\n${memoryItems.map((m) => `- ${m}`).join("\n")}` : "";
+  const activeAssignments = store.listAssignmentsForUser(turn.tenantId, turn.userId, "active");
+  const assignmentText = activeAssignments.length
+    ? `Активные поручения сотрудника (работай строго в их рамках):\n${activeAssignments.map((a) => `- ${a.title}: ${clampText(a.instructions, 500)} (разрешённые инструменты: ${a.allowedTools.join(", ") || "нет"})`).join("\n")}`
+    : "";
   const dynamicParts: string[] = [];
   if (summary) dynamicParts.push(`Краткая сводка предыдущего диалога:\n${summary}`);
   if (memoryText) dynamicParts.push(memoryText);
+  if (assignmentText) dynamicParts.push(assignmentText);
   const dynamic = dynamicParts.join("\n\n");
   const userText = clampText(userMessage, budget.userMessage * 4);
   const selectedToolNames = selectToolNames(mode, userMessage, budget.maxToolSchemas);
@@ -185,7 +191,8 @@ export function buildDialogueContext(input: {
     memoryTokens,
     userMessageTokens,
     toolSchemaTokens,
-    totalEstimatedTokens: staticPrefixTokens + history.tokens + summaryTokens + memoryTokens + userMessageTokens + toolSchemaTokens,
+    totalEstimatedTokens: staticPrefixTokens + history.tokens + summaryTokens + memoryTokens + userMessageTokens + toolSchemaTokens + (assignmentText ? estimateTokens(assignmentText) : 0),
+    ...(assignmentText ? { assignmentTokens: estimateTokens(assignmentText) } : {}),
   };
   return {
     mode,

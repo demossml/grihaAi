@@ -4,7 +4,7 @@
  * adapted to Griha's Hono /api/app routes and role capabilities.
  */
 import type { MiddlewareHandler } from "hono";
-import { hasCapability, type User } from "@griha/secretary-core";
+import type { User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { appUser } from "./middleware.js";
 
@@ -20,6 +20,10 @@ const RULES: CapabilityRule[] = [
   { method: "*", pattern: /^\/dev(?:\/|$)/, capability: "system.dev" },
   { method: "GET", pattern: /^\/audit$/, capability: "audit.read" },
   { method: "GET", pattern: /^\/usage$/, capability: "usage.read" },
+  { method: "GET", pattern: /^\/assignments(?:\/|$)/, capability: "assignments.read" },
+  { method: "POST", pattern: /^\/assignments\/[^/]+\/events$/, capability: "assignments.read" },
+  { method: "POST", pattern: /^\/assignments$/, capability: "assignments.manage" },
+  { method: "PATCH", pattern: /^\/assignments\/[^/]+$/, capability: "assignments.manage" },
   { method: "GET", pattern: /^\/members(?:\/|$)/, capability: "remote.control" },
   { method: "PATCH", pattern: /^\/members\/[^/]+$/, capability: "remote.control" },
   { method: "GET", pattern: /^\/invites(?:\/|$)/, capability: "remote.control" },
@@ -100,7 +104,7 @@ export function requireAppCapability(store: SecretaryStore): MiddlewareHandler {
       return c.json({ ok: false, error: "app_auth_required" }, 401);
     }
     const capability = requiredCapabilityForRequest(c.req.method, c.req.path);
-    if (capability && !hasCapability(user.role, capability)) {
+    if (capability && !store.hasUserCapability(user, capability)) {
       capabilityDenied(store, user, capability, normalizeAppPath(c.req.path));
       return c.json({ ok: false, error: "capability_denied", details: { capability } }, 403);
     }

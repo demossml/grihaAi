@@ -9,7 +9,7 @@ const API_BASE = (() => {
   return "/api/app";
 })();
 
-type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "members" | "more" | "settings";
+type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "members" | "assignments" | "more" | "settings";
 
 interface AppUser {
   id: string;
@@ -45,6 +45,8 @@ interface MetaInfo {
 }
 interface Conversation { id: string; title?: string; channel: string; visibility?: "private" | "shared"; updatedAt: string; }
 interface MemberSummary { id: string; displayName?: string; telegramId?: string; role: string; }
+interface AssignmentSummary { id: string; title: string; instructions: string; status: string; allowedTools: string[]; assigneeUserId: string; assigneeName?: string; eventsCount?: number; createdAt: string; updatedAt: string; }
+interface AssignmentEvent { id: number; type: string; actorUserId: string; payload: Record<string, unknown>; createdAt: string; }
 interface AttachmentMeta { id: string; name: string; mime?: string; kind?: string; sizeBytes?: number; url?: string; }
 interface ChatMessage { id: string; role: string; content: string; createdAt: string; turnId?: string; authorId?: string; authorName?: string; attachments?: AttachmentMeta[]; }
 interface SkillSummary { name: string; description: string; version?: string; tags?: string[]; commands?: string[]; autoCreated?: boolean; }
@@ -162,6 +164,9 @@ interface AppState {
   pushSubscribed: boolean;
   notifications: AppNotification[];
   members: MemberSummary[];
+  assignments: AssignmentSummary[];
+  assignmentEvents: AssignmentEvent[] | null;
+  assignmentEventsTitle: string;
   shareInviteUrl: string | null;
   shareTelegramUrl: string | null;
   inviteCode: string;
@@ -225,6 +230,9 @@ const state: AppState = {
   pushSubscribed: false,
   notifications: [],
   members: [],
+  assignments: [],
+  assignmentEvents: null,
+  assignmentEventsTitle: "",
   shareInviteUrl: null,
   shareTelegramUrl: null,
   inviteCode: new URLSearchParams(location.search).get("invite") ?? "",
@@ -393,6 +401,7 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "skills") await loadSkills();
     else if (state.screen === "settings") await Promise.all([loadUsage(), loadPushState()]);
     else if (state.screen === "members") await loadMembers();
+    else if (state.screen === "assignments") await loadAssignments();
   } catch (error) {
     handleError(error);
   }
@@ -1279,6 +1288,7 @@ function screenTitle(): string {
     environments: "Окружения и MCP",
     skills: "Скиллы",
     members: "Участники и права",
+    assignments: "Поручения сотрудникам",
     more: "Ещё",
     settings: "Настройки",
   };
@@ -1782,6 +1792,7 @@ function moreHtml(): string {
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="environments">Окружения и MCP</button>
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="skills">Скиллы</button>
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="members">Участники и права</button>
+      <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="go-screen" data-screen="assignments">Поручения сотрудникам</button>
       <button class="btn sec" style="width:100%;margin-bottom:8px" data-action="new-shared-chat">Создать общий чат</button>
       <button class="btn sec" style="width:100%" data-action="go-screen" data-screen="settings">Настройки</button>
     </div>
@@ -1987,12 +1998,52 @@ function membersHtml(): string {
     <div class="tiny">${m.telegramId ? `Telegram: ${esc(m.telegramId)}` : "вход по приглашению"}</div>
     ${m.role !== "owner" ? `<div class="row" style="margin-top:8px;gap:8px">
       <select id="member-role-${esc(m.id)}" class="search" style="margin:0;flex:1">
-        ${["admin", "member", "viewer"].map((role) => `<option value="${role}" ${m.role === role ? "selected" : ""}>${role}</option>`).join("")}
+        ${["admin", "employee", "member", "viewer"].map((role) => `<option value="${role}" ${m.role === role ? "selected" : ""}>${role}</option>`).join("")}
       </select>
       <button class="btn small" data-action="member-save" data-id="${esc(m.id)}">Сохранить</button>
     </div>` : ""}
   </div>`).join("");
   return `<div class="card"><div class="card-title">Участники</div><div class="tiny">Роль определяет доступ к функциям: owner - всё, admin - управление, member - чат/задачи/память/голос, viewer - только чтение.</div></div>${rows || `<div class="empty">Участников пока нет</div>`}`;
+}
+
+async function loadAssignments(): Promise<void> {
+  const role = state.me?.user.role;
+  const [res] = await Promise.all([
+    apiFetch<{ assignments: AssignmentSummary[] }>("/assignments"),
+    role === "owner" || role === "admin" ? loadMembers() : Promise.resolve(),
+  ]);
+  state.assignments = res.assignments;
+}
+
+function assignmentsHtml(): string {
+  const canManage = state.me?.user.role === "owner" || state.me?.user.role === "admin";
+  const membersOptions = state.members.filter((m) => m.role === "employee" || m.role === "member" || m.role === "viewer").map((m) => `<option value="${esc(m.id)}">${esc(m.displayName ?? m.id)} (${esc(m.role)})</option>`).join("");
+  const createForm = canManage ? `<div class="card">
+    <div class="card-title">Новое поручение</div>
+    <label class="field-label">Сотрудник</label>
+    <select id="assignment-assignee" class="search">${membersOptions || `<option value="">Нет сотрудников - сначала пригласите</option>`}</select>
+    <label class="field-label" style="margin-top:8px">Название</label>
+    <input id="assignment-title" type="text" placeholder="Например: подготовить табель" />
+    <label class="field-label" style="margin-top:8px">Инструкция</label>
+    <textarea id="assignment-instructions" rows="3" placeholder="Что должен сделать сотрудник и в каких рамках"></textarea>
+    <label class="field-label" style="margin-top:8px">Разрешённые инструменты (через запятую)</label>
+    <input id="assignment-tools" type="text" placeholder="task_list, memory_search, calendar_list" />
+    <button class="btn" style="margin-top:8px" data-action="assignment-create">Создать поручение</button>
+  </div>` : "";
+  const inviteButton = `<div class="card flat" style="margin-bottom:8px"><div class="row between"><div><b>Сотрудники</b><div class="tiny">Пригласите сотрудника отдельно от общих чатов - он получит личный чат с Гришей и только назначенные поручения.</div></div><button class="btn small" data-action="invite-employee">Пригласить</button></div>${state.shareInviteUrl ? `<div class="share-banner" style="margin:8px 0 0"><code>${esc(state.shareInviteUrl)}</code>${state.shareTelegramUrl ? `<a class="btn small sec" href="${esc(state.shareTelegramUrl)}" target="_blank" rel="noopener">Telegram</a>` : ""}<button class="btn small" data-action="copy-share">Копировать</button></div>` : ""}</div>`;
+  const cards = state.assignments.map((a) => `<div class="card flat" style="margin-bottom:8px">
+    <div class="row between"><b>${esc(a.title)}</b><span class="chip ${a.status === "done" ? "ok" : a.status === "paused" ? "warn" : ""}">${esc(a.status)}</span></div>
+    <div class="tiny">Кому: ${esc(a.assigneeName ?? a.assigneeUserId)}</div>
+    <div class="tiny" style="margin-top:6px">${esc(a.instructions)}</div>
+    ${a.allowedTools.length ? `<div class="chips" style="margin-top:6px">${a.allowedTools.map((t) => `<span class="chip">${esc(t)}</span>`).join("")}</div>` : `<div class="tiny" style="margin-top:6px">Инструменты не выданы</div>`}
+    <div class="row-actions" style="margin-top:8px">
+      <button class="btn small sec" data-action="assignment-events" data-id="${esc(a.id)}" data-title="${esc(a.title)}">Прогресс</button>
+      ${canManage ? `<button class="btn small sec" data-action="assignment-status" data-id="${esc(a.id)}" data-status="${a.status === "active" ? "paused" : "active"}">${a.status === "active" ? "Пауза" : "Возобновить"}</button>
+      <button class="btn small sec" data-action="assignment-status" data-id="${esc(a.id)}" data-status="done">Завершить</button>` : ""}
+    </div>
+  </div>`).join("");
+  const events = state.assignmentEvents ? `<div class="card"><div class="card-title">Прогресс: ${esc(state.assignmentEventsTitle)}</div>${state.assignmentEvents.length ? state.assignmentEvents.map((e) => `<div class="kv-line"><span>${esc(e.type)}</span><span>${esc(fmtDate(e.createdAt))}</span></div>`).join("") : `<div class="tiny">Событий пока нет</div>`}</div>` : "";
+  return `${canManage ? inviteButton + createForm : `<div class="card"><div class="card-title">Мои поручения</div><div class="tiny">Выполняйте назначенные задачи в личном чате с Гришей.</div></div>`}${events}${cards || `<div class="empty">Поручений пока нет</div>`}`;
 }
 
 function settingsHtml(): string {
@@ -2070,6 +2121,7 @@ function screenBodyHtml(): string {
     case "environments": return environmentsHtml();
     case "skills": return skillsHtml();
     case "members": return membersHtml();
+    case "assignments": return assignmentsHtml();
     case "settings": return settingsHtml();
     case "more": return moreHtml();
   }
@@ -2087,7 +2139,7 @@ function render(): void {
     return;
   }
   const nav = NAV.map((item) => {
-    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals" || state.screen === "jobs" || state.screen === "connectors" || state.screen === "environments" || state.screen === "skills" || state.screen === "members"));
+    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals" || state.screen === "jobs" || state.screen === "connectors" || state.screen === "environments" || state.screen === "skills" || state.screen === "members" || state.screen === "assignments"));
     return `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
   }).join("");
   app.innerHTML = `<div class="mini-shell">
@@ -2353,6 +2405,44 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         await loadMembers();
         render();
         toast("Права обновлены");
+        return;
+      }
+      case "invite-employee": {
+        const res = await apiFetch<{ invite: { code: string } }>("/invites", { method: "POST", body: JSON.stringify({ role: "employee", ttlHours: 168 }) });
+        state.shareInviteUrl = `${location.origin}/app/?invite=${res.invite.code}`;
+        state.shareTelegramUrl = state.meta?.botUsername ? `https://t.me/${state.meta.botUsername}?start=inv_${res.invite.code}` : null;
+        try { await navigator.clipboard.writeText(state.shareInviteUrl); toast("Приглашение сотруднику скопировано"); } catch { toast("Приглашение готово"); }
+        render();
+        return;
+      }
+      case "assignment-create": {
+        const assignee = (document.getElementById("assignment-assignee") as HTMLSelectElement | null)?.value ?? "";
+        const title = (document.getElementById("assignment-title") as HTMLInputElement | null)?.value.trim() ?? "";
+        const instructions = (document.getElementById("assignment-instructions") as HTMLTextAreaElement | null)?.value.trim() ?? "";
+        const toolsRaw = (document.getElementById("assignment-tools") as HTMLInputElement | null)?.value ?? "";
+        if (!assignee || !title || !instructions) { toast("Заполните сотрудника, название и инструкцию", "error"); return; }
+        const allowedTools = toolsRaw.split(",").map((s) => s.trim()).filter(Boolean);
+        await apiFetch("/assignments", { method: "POST", body: JSON.stringify({ assigneeUserId: assignee, title, instructions, allowedTools }) });
+        await loadAssignments();
+        render();
+        toast("Поручение создано");
+        return;
+      }
+      case "assignment-status": {
+        const id = el.dataset.id ?? "";
+        const status = el.dataset.status ?? "active";
+        await apiFetch(`/assignments/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ status }) });
+        await loadAssignments();
+        render();
+        toast("Статус обновлён");
+        return;
+      }
+      case "assignment-events": {
+        const id = el.dataset.id ?? "";
+        const res = await apiFetch<{ events: AssignmentEvent[] }>(`/assignments/${encodeURIComponent(id)}/events`);
+        state.assignmentEvents = res.events;
+        state.assignmentEventsTitle = el.dataset.title ?? "";
+        render();
         return;
       }
       case "claim-invite": {

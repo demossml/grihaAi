@@ -2,10 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import Database from "better-sqlite3";
+import { hasCapability } from "@griha/secretary-core";
 import * as sqliteVec from "sqlite-vec";
 import { getConfigDir } from "@griha/config";
 import type {
   AppApproval,
+  AssignmentEventRecord,
+  AssignmentRecord,
   AttachmentRecord,
   AuditEvent,
   BackgroundJob,
@@ -34,6 +37,7 @@ import type {
   TurnStatus,
   TurnSteeringRecord,
   User,
+  UserCapabilityOverride,
   VoiceAsset,
 } from "@griha/secretary-core";
 
@@ -75,6 +79,38 @@ CREATE TABLE IF NOT EXISTS invites (
  created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_invites_tenant ON invites(tenant_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS user_capabilities (
+  user_id TEXT NOT NULL,
+  capability TEXT NOT NULL,
+  effect TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, capability)
+);
+CREATE TABLE IF NOT EXISTS assignments (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  assignee_user_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  instructions TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+  scope_json TEXT NOT NULL DEFAULT '{}',
+  due_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assignments_tenant ON assignments(tenant_id, assignee_user_id, status, created_at DESC);
+CREATE TABLE IF NOT EXISTS assignment_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  assignment_id TEXT NOT NULL,
+  actor_user_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assignment_events ON assignment_events(assignment_id, id);
+
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
   token_hash TEXT NOT NULL UNIQUE,
@@ -646,6 +682,34 @@ function rowToAttachment(row: Record<string, unknown>): AttachmentRecord {
  ...(row.text_content ? { textContent: String(row.text_content) } : {}),
  createdAt: String(row.created_at),
  ...(row.expires_at ? { expiresAt: String(row.expires_at) } : {}),
+ };
+}
+
+function rowToAssignment(row: Record<string, unknown>): AssignmentRecord {
+ return {
+  id: String(row.id),
+  tenantId: String(row.tenant_id),
+  createdBy: String(row.created_by),
+  assigneeUserId: String(row.assignee_user_id),
+  title: String(row.title),
+  instructions: String(row.instructions),
+  status: row.status === "paused" || row.status === "done" ? row.status : "active",
+  allowedTools: parseJson(row.allowed_tools_json as string, []),
+  scope: parseJson(row.scope_json as string, {}),
+  ...(row.due_at ? { dueAt: String(row.due_at) } : {}),
+  createdAt: String(row.created_at),
+  updatedAt: String(row.updated_at),
+ };
+}
+
+function rowToAssignmentEvent(row: Record<string, unknown>): AssignmentEventRecord {
+ return {
+  id: Number(row.id),
+  assignmentId: String(row.assignment_id),
+  actorUserId: String(row.actor_user_id),
+  type: String(row.type),
+  payload: parseJson(row.payload_json as string, {}),
+  createdAt: String(row.created_at),
  };
 }
 
@@ -1983,7 +2047,104 @@ export class SecretaryStore {
       .run(tenantId, userId, provider).changes > 0;
   }
 
-  // ---------- attachments ----------
+  // ---------- capabilities overrides ----------
+ listCapabilityOverrides(userId: string): UserCapabilityOverride[] {
+  const rows = this.db.prepare(`SELECT * FROM user_capabilities WHERE user_id = ? ORDER BY capability`).all(userId) as Array<Record<string, unknown>>;
+  return rows.map((row) => ({
+   userId: String(row.user_id),
+   capability: String(row.capability),
+   effect: row.effect === "allow" ? "allow" : "deny",
+   createdAt: String(row.created_at),
+  }));
+ }
+
+ replaceCapabilityOverrides(userId: string, overrides: Array<{ capability: string; effect: "allow" | "deny" }>): void {
+  const tx = this.db.transaction(() => {
+   this.db.prepare(`DELETE FROM user_capabilities WHERE user_id = ?`).run(userId);
+   const stmt = this.db.prepare(`INSERT INTO user_capabilities (user_id, capability, effect, created_at) VALUES (?, ?, ?, ?)`);
+   for (const override of overrides) stmt.run(userId, override.capability, override.effect, this.nowIso);
+  });
+  tx();
+ }
+
+ hasUserCapability(user: User, capability: string): boolean {
+  const override = this.db.prepare(`SELECT effect FROM user_capabilities WHERE user_id = ? AND capability = ?`).get(user.id, capability) as { effect?: string } | undefined;
+  if (override?.effect === "deny") return false;
+  if (override?.effect === "allow") return true;
+  return hasCapability(user.role, capability);
+ }
+
+ // ---------- assignments ----------
+ createAssignment(input: {
+  tenantId: string;
+  createdBy: string;
+  assigneeUserId: string;
+  title: string;
+  instructions: string;
+  allowedTools?: string[];
+  scope?: Record<string, unknown>;
+  dueAt?: string;
+ }): AssignmentRecord {
+  const id = shortId("asg");
+  const ts = this.nowIso;
+  this.db.prepare(
+   `INSERT INTO assignments (id, tenant_id, created_by, assignee_user_id, title, instructions, status, allowed_tools_json, scope_json, due_at, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`,
+  ).run(id, input.tenantId, input.createdBy, input.assigneeUserId, input.title, input.instructions, JSON.stringify(input.allowedTools ?? []), JSON.stringify(input.scope ?? {}), input.dueAt ?? null, ts, ts);
+  return this.getAssignment(id)!;
+ }
+
+ getAssignment(id: string): AssignmentRecord | null {
+  const row = this.db.prepare(`SELECT * FROM assignments WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+  return row ? rowToAssignment(row) : null;
+ }
+
+ listAssignments(tenantId: string, assigneeUserId?: string): AssignmentRecord[] {
+  const rows = (assigneeUserId
+   ? this.db.prepare(`SELECT * FROM assignments WHERE tenant_id = ? AND assignee_user_id = ? ORDER BY created_at DESC`).all(tenantId, assigneeUserId)
+   : this.db.prepare(`SELECT * FROM assignments WHERE tenant_id = ? ORDER BY created_at DESC`).all(tenantId)) as Array<Record<string, unknown>>;
+  return rows.map(rowToAssignment);
+ }
+
+ listAssignmentsForUser(tenantId: string, userId: string, status?: AssignmentRecord["status"]): AssignmentRecord[] {
+  const rows = (status
+   ? this.db.prepare(`SELECT * FROM assignments WHERE tenant_id = ? AND assignee_user_id = ? AND status = ? ORDER BY created_at DESC`).all(tenantId, userId, status)
+   : this.db.prepare(`SELECT * FROM assignments WHERE tenant_id = ? AND assignee_user_id = ? ORDER BY created_at DESC`).all(tenantId, userId)) as Array<Record<string, unknown>>;
+  return rows.map(rowToAssignment);
+ }
+
+ updateAssignment(id: string, tenantId: string, patch: Partial<Pick<AssignmentRecord, "title" | "instructions" | "status" | "allowedTools" | "scope" | "dueAt" | "assigneeUserId">>): AssignmentRecord | null {
+  const cur = this.getAssignment(id);
+  if (!cur || cur.tenantId !== tenantId) return null;
+  const ts = this.nowIso;
+  this.db.prepare(
+   `UPDATE assignments SET title = ?, instructions = ?, status = ?, allowed_tools_json = ?, scope_json = ?, due_at = ?, assignee_user_id = ?, updated_at = ? WHERE id = ?`,
+  ).run(
+   patch.title ?? cur.title,
+   patch.instructions ?? cur.instructions,
+   patch.status ?? cur.status,
+   JSON.stringify(patch.allowedTools ?? cur.allowedTools),
+   JSON.stringify(patch.scope ?? cur.scope),
+   patch.dueAt ?? cur.dueAt ?? null,
+   patch.assigneeUserId ?? cur.assigneeUserId,
+   ts,
+   id,
+  );
+  return this.getAssignment(id);
+ }
+
+ appendAssignmentEvent(assignmentId: string, actorUserId: string, type: string, payload: Record<string, unknown> = {}): AssignmentEventRecord {
+  const ts = this.nowIso;
+  const result = this.db.prepare(`INSERT INTO assignment_events (assignment_id, actor_user_id, type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)`).run(assignmentId, actorUserId, type, JSON.stringify(payload), ts);
+  return { id: Number(result.lastInsertRowid), assignmentId, actorUserId, type, payload, createdAt: ts };
+ }
+
+ listAssignmentEvents(assignmentId: string, limit = 100): AssignmentEventRecord[] {
+  const rows = this.db.prepare(`SELECT * FROM assignment_events WHERE assignment_id = ? ORDER BY id DESC LIMIT ?`).all(assignmentId, limit) as Array<Record<string, unknown>>;
+  return rows.map(rowToAssignmentEvent).reverse();
+ }
+
+ // ---------- attachments ----------
  createAttachment(input: Omit<AttachmentRecord, "id" | "createdAt"> & { id?: string }): AttachmentRecord {
  const id = input.id ?? shortId("att");
  this.db
