@@ -37,6 +37,7 @@ test("tools/call list_templates → content text JSON-массив", async () =>
     "revenue-report",
     "sales-report",
     "sellers-report",
+    "timesheet-report",
   ]);
 });
 

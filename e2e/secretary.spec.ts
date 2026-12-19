@@ -74,7 +74,7 @@ test("economy chat: mode, streaming response, usage and daily budget", async ({ 
   await expect(page.locator(".bottomnav")).toBeVisible();
   await page.locator('[data-action="go-screen"][data-screen="settings"]').click();
   await expect(page.getByText("Расход токенов", { exact: false })).toBeVisible();
-  await expect(page.locator(".kv-line").filter({ hasText: "Сегодня" })).toBeVisible();
+  await expect(page.locator(".kv-line").filter({ hasText: "Сегодня" }).first()).toBeVisible();
 
   await page.locator("#daily-budget").fill("12345");
   await page.locator('[data-action="save-budget"]').click();

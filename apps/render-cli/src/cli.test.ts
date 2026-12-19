@@ -66,5 +66,6 @@ test("list-templates → code 0 и JSON-массив", async () => {
     "revenue-report",
     "sales-report",
     "sellers-report",
+    "timesheet-report",
   ]);
 });

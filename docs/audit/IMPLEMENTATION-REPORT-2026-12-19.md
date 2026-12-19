@@ -250,3 +250,30 @@ typecheck **37/37**, lint **PASS**, build **22/22**; secretary-core 6/6, secreta
 **Проверки после последней правки (`0eab18d`):** typecheck 37/37, lint PASS, build 22/22; secretary-core 7/7, secretary-data 12/12, providers 16/16, tts 5/5, stt 12/12, **api 183/183**; eval 13/13; restore drill OK; load report генерируется; doc-check PASS; update-safe PASS; e2e — `BLOCKED` (libglib); audit — 0 high/critical.
 
 **Остаток после доработок:** R-42 — tasks/memory/worker по-прежнему напрямую через store (репозитории покрывают conversations/messages/turns/usage/approvals/notifications/attachments); R-33/R-40 — e2e-прогон (Playwright) и iPhone-чек-лист; R-40 — вкладки виджетов как отдельные табы (сейчас последовательные секции); внешние блокеры R-43/R-44/R-45(RLS)/R-46(staging) без изменений.
+
+---
+
+# Локальная приёмка и перенос в main (2026-12-19)
+
+Bundle `griha-ai-all-waves.bundle` проверен (`git bundle verify`: requires/contains OK), все 37 коммитов применены в локальный `main`.
+
+Дополнительно исправлено после переноса:
+- `POST /transcribe`: allowlist корней теперь включает `/tmp` и его реальный путь (macOS), чтобы штатный `voice.ogg` из `/tmp` не отклонялся с 400.
+- `e2e/mobile.spec.ts`: навигация после thread-экрана через `chat-back` (нижняя навигация в чате скрыта по дизайну), а не через невидимый bottomnav.
+- `e2e/secretary.spec.ts`: неоднозначный локатор usage-строки «Сегодня» (появилась строка breakdown) — берётся первая.
+- `apps/render-cli`: актуализированы ожидания `list-templates` (добавлен существующий шаблон `timesheet-report`).
+- `package-lock.json`: синхронизирован `engines.node >=22`.
+
+Проверки после последних правок:
+- `npm run typecheck` — 37/37 PASS
+- `npm run lint` — PASS
+- `npm run build` — 22/22 PASS
+- `npm test` — 32/32 задач PASS; `@griha/agent` 2037/2037, `@griha/api` 183/183
+- `npm run test:e2e` — 10/10 PASS
+- `npx tsx scripts/eval.ts` — 13/13 PASS
+- `npx tsx scripts/restore-drill.ts` — OK
+- `npx tsx scripts/load-test.ts` — OK (SSE fan-out 50/50)
+- `npx tsx scripts/pg-migration.ts export|verify` — OK
+- `bash deploy/test-update-safe.sh` — PASS
+- `bash scripts/doc-check.sh` — PASS
+- `npm audit --omit=dev --audit-level=high` — 0 high/critical

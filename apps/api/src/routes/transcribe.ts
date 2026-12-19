@@ -14,11 +14,22 @@ import type { CreateAppOptions } from "../types.js";
 /** Directories from which /transcribe may read audio (GRIHA_TRANSCRIBE_ROOTS, colon-separated). */
 export function allowedTranscribeRoots(env: NodeJS.ProcessEnv = process.env): string[] {
   const configured = (env.GRIHA_TRANSCRIBE_ROOTS ?? "").split(path.delimiter).map((entry) => entry.trim()).filter(Boolean);
-  if (configured.length) return configured.map((entry) => path.resolve(entry));
-  const roots = [os.tmpdir(), path.join(getConfigDir(), "voice")];
-  const voiceDir = env.GRIHA_VOICE_DIR?.trim();
-  if (voiceDir) roots.push(voiceDir);
-  return roots.map((entry) => path.resolve(entry));
+  const roots = configured.length ? configured : [os.tmpdir(), "/tmp", path.join(getConfigDir(), "voice")];
+  if (!configured.length) {
+    const voiceDir = env.GRIHA_VOICE_DIR?.trim();
+    if (voiceDir) roots.push(voiceDir);
+  }
+  const resolved = new Set<string>();
+  for (const entry of roots) {
+    const lexical = path.resolve(entry);
+    resolved.add(lexical);
+    try {
+      resolved.add(fs.realpathSync(lexical));
+    } catch {
+      /* root may not exist yet */
+    }
+  }
+  return [...resolved];
 }
 
 export function isAllowedTranscribePath(filePath: string, env: NodeJS.ProcessEnv = process.env): boolean {

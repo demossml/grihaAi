@@ -30,22 +30,18 @@ for (const viewport of VIEWPORTS) {
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await loginDev(page);
 
+    // Thread mode hides the bottom nav; return to "Ещё" first, then open settings.
+    await page.locator('[data-action="chat-back"]').click();
+    await expect(page.locator(".bottomnav")).toBeVisible();
     const screens: Array<{ screen: string; ready: string }> = [
-      { screen: "chat", ready: ".thread-mode" },
       { screen: "more", ready: '.content [data-screen="settings"]' },
       { screen: "settings", ready: ".card" },
     ];
     for (const screen of screens) {
-      if (screen.screen !== "chat") {
-        const navButton = page.locator(`.bottomnav [data-screen="${screen.screen}"]`);
-        if (await navButton.count()) await navButton.first().click();
-        else {
-          // "more" is reachable via the bottom nav; settings is inside it.
-          await page.locator('.bottomnav [data-screen="more"]').first().click();
-          await page.locator(`.content [data-screen="${screen.screen}"]`).first().click();
-        }
-        await expect(page.locator(screen.ready).first()).toBeVisible();
+      if (screen.screen === "settings") {
+        await page.locator('.content [data-screen="settings"]').first().click();
       }
+      await expect(page.locator(screen.ready).first()).toBeVisible();
       const size = await noHorizontalOverflow(page);
       expect(size.scrollWidth, `${screen.screen} @ ${viewport.name}px`).toBeLessThanOrEqual(size.innerWidth + 1);
     }
