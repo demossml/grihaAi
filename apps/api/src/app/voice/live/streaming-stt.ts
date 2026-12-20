@@ -273,6 +273,7 @@ export class LocalStreamingSttProvider implements StreamingSttProvider {
     let currentUtteranceId = "";
     let pendingFinal: PendingFinal | null = null;
     let closed = false;
+    let failureReported = false;
     let stdoutBuffer = "";
     let stderrTail = "";
     const ready = Promise.withResolvers<void>();
@@ -288,6 +289,27 @@ export class LocalStreamingSttProvider implements StreamingSttProvider {
       if (error) pending.reject(error);
       else pending.resolve(result);
     };
+
+    const failChild = (error: Error): void => {
+      if (closed) return;
+      closed = true;
+      ready.reject(error);
+      if (!failureReported) {
+        failureReported = true;
+        callbacks.onError(error);
+      }
+      settlePending(null, error);
+    };
+
+    child.stdin.on("error", (error: Error) => {
+      failChild(new Error(`stt_stream_stdin_error: ${error.message}`));
+    });
+    child.stdout.on("error", (error: Error) => {
+      failChild(new Error(`stt_stream_stdout_error: ${error.message}`));
+    });
+    child.stderr.on("error", (error: Error) => {
+      failChild(new Error(`stt_stream_stderr_error: ${error.message}`));
+    });
 
     child.stdout.on("data", (chunk: Buffer | string) => {
       stdoutBuffer += String(chunk);
@@ -346,17 +368,26 @@ export class LocalStreamingSttProvider implements StreamingSttProvider {
       settlePending(null, wrapped);
     });
     child.on("close", (code) => {
+      if (closed) return;
       closed = true;
       const error = new Error(stderrTail.trim() || `stt_stream_exited_${code ?? 0}`);
       ready.reject(error);
-      if (!pendingFinal) return;
-      callbacks.onError(error);
+      if (!failureReported) {
+        failureReported = true;
+        callbacks.onError(error);
+      }
       settlePending(null, error);
     });
 
     const send = (payload: Record<string, unknown>): void => {
-      if (closed || !child.stdin.writable) return;
-      child.stdin.write(`${JSON.stringify(payload)}\n`);
+      if (closed || child.stdin.destroyed || child.stdin.writableEnded || !child.stdin.writable) return;
+      try {
+        child.stdin.write(`${JSON.stringify(payload)}\n`, (error) => {
+          if (error) failChild(new Error(`stt_stream_stdin_error: ${error.message}`));
+        });
+      } catch (error) {
+        failChild(new Error(`stt_stream_stdin_error: ${error instanceof Error ? error.message : "write_failed"}`));
+      }
     };
 
     return {

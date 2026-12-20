@@ -104,6 +104,31 @@ describe("live voice pipeline", () => {
     await session.close();
   });
 
+  it("survives a child streaming STT process closing stdin (EPIPE) without crashing the API", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "griha-stt-epipe-"));
+    const script = path.join(dir, "exit.mjs");
+    fs.writeFileSync(script, "process.exit(0);\n");
+    const provider = new LocalStreamingSttProvider({ scriptPath: script, pythonPath: process.execPath, timeoutMs: 300 });
+    const { promise: errorPromise, resolve: resolveError } = Promise.withResolvers<string>();
+    const session = provider.createSession({
+      onPartial: () => {},
+      onFinal: () => {},
+      onEndpoint: () => {},
+      onError: (error) => {
+        resolveError(error.message);
+      },
+    });
+    try {
+      session.startUtterance("u_epipe");
+      for (let i = 0; i < 20; i++) session.pushAudio(makeFrame(1200));
+      const message = await errorPromise;
+      await session.close();
+      assert.match(message, /stt_stream/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("resolves relative STT script paths from the repo root and reports unhealthy local STT honestly", async () => {
     const resolved = resolveSttScriptPath("apps/agent/scripts/stt_stream.py");
     assert.equal(path.isAbsolute(resolved), true);
