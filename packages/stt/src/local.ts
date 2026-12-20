@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { SttOptions, TranscribeResult } from "@griha/shared-types";
 
 /** R-23: cap concurrent local STT processes (default 2, GRIHA_LOCAL_STT_CONCURRENCY). */
@@ -41,7 +42,25 @@ async function transcribeVoiceNow(
   filePath: string,
   options: SttOptions = {},
 ): Promise<TranscribeResult> {
-  const script = options.scriptPath ?? path.join(process.cwd(), "scripts", "stt_local.py");
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = path.resolve(moduleDir, "../../..");
+  const explicit = options.scriptPath?.trim() || process.env.GRIHA_STT_SCRIPT?.trim();
+  const explicitResolved = explicit
+    ? path.isAbsolute(explicit)
+      ? explicit
+      : existsSync(path.resolve(repoRoot, explicit))
+        ? path.resolve(repoRoot, explicit)
+        : path.resolve(process.cwd(), explicit)
+    : undefined;
+  const script =
+    explicitResolved ??
+    [
+      path.join(repoRoot, "apps", "agent", "scripts", "stt_local.py"),
+      path.join(process.cwd(), "scripts", "stt_local.py"),
+      path.join(process.cwd(), "apps", "agent", "scripts", "stt_local.py"),
+      path.resolve(process.cwd(), "..", "agent", "scripts", "stt_local.py"),
+    ].find((candidate) => existsSync(candidate)) ??
+    path.join(repoRoot, "apps", "agent", "scripts", "stt_local.py");
   const python =
     options.pythonPath?.trim() || process.env.GRIHA_STT_PYTHON?.trim() || "python3";
 
