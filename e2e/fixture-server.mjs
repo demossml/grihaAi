@@ -7,6 +7,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-e2e-"));
 process.env.GRISH_AI_HOME = home;
 process.env.GRIHA_SECRETARY_PWA = "1";
 process.env.GRIHA_SECRETARY_DEV = "1";
+process.env.GRIHA_SECRETARY_WORKER = "1";
 process.env.GRIHA_MINI_OWNER_IDS = "777000111";
 process.env.GRIHA_MASTER_KEY = Buffer.alloc(32, 9).toString("base64");
 process.env.GRIHA_STT_PROVIDER = "mock";

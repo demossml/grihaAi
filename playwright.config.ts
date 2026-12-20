@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { defineConfig } from "@playwright/test";
 
 function chromeExecutable(): string | undefined {
@@ -11,6 +13,35 @@ function chromeExecutable(): string | undefined {
   return candidates.find((candidate) => fs.existsSync(candidate));
 }
 
+function ensureFakeAudio(): string {
+  const file = path.join(os.tmpdir(), "griha-e2e-tone.wav");
+  const sampleRate = 48_000;
+  const seconds = 4;
+  const data = Buffer.alloc(sampleRate * seconds * 2);
+  for (let i = 0; i < sampleRate * seconds; i++) {
+    const t = i / sampleRate;
+    const amp = t >= 0.6 && t < 2.2 ? Math.round(Math.sin(2 * Math.PI * 440 * t) * 12_000) : 0;
+    data.writeInt16LE(amp, i * 2);
+  }
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + data.length, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(data.length, 40);
+  fs.writeFileSync(file, Buffer.concat([header, data]));
+  return file;
+}
+
+const fakeAudio = ensureFakeAudio();
 const executablePath = chromeExecutable();
 
 export default defineConfig({
@@ -24,7 +55,7 @@ export default defineConfig({
     headless: true,
     viewport: { width: 390, height: 844 },
     launchOptions: {
-      args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
+      args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${fakeAudio}`],
       ...(executablePath ? { executablePath } : {}),
     },
   },

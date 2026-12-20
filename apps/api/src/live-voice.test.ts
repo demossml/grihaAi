@@ -238,6 +238,10 @@ describe("live voice pipeline", () => {
       assert.ok(messages.some((message) => message.type === "endpoint"));
       assert.ok(messages.some((message) => message.type === "assistant.filler"));
       assert.ok(messages.some((message) => message.type === "tts.chunk"));
+      const stopPromise = waitForMessage(ws, (message) => message.type === "tts.stop");
+      ws.send(JSON.stringify({ type: "barge_in" }));
+      const stopped = await stopPromise;
+      assert.equal(stopped.reason, "barge_in");
       await new Promise<void>((resolve) => {
         ws.once("close", () => resolve());
         ws.close();

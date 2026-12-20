@@ -152,3 +152,11 @@
 - P1 E2E: browser live voice test now verifies `session.ready` and `audio.normalized` frames, not only UI visibility.
 - P2 capability: WebSocket requires `voice` capability (viewer is rejected with 403).
 - P2 start timer: cleared only by `session.start`; P2 partial: `session.ready.features.partial` uses provider `supportsPartial`.
+
+
+## Wave 3 status (2026-12-20)
+
+- Browser E2E now uses a deterministic fake-audio WAV (tone + silence) so the real PWA path is exercised end-to-end: `session.ready` -> `audio.normalized` -> `transcript.final` -> `assistant.completed` -> `tts.chunk`.
+- Fixture server starts the real `TurnWorker` (`GRIHA_SECRETARY_WORKER=1`), so live Voice E2E also proves queued turns are answered, not just UI open.
+- API regression test now covers `barge_in` -> `tts.stop` with reason `barge_in`.
+- Remaining external validation: real iPhone/Safari/Telegram WebView, real faster-whisper/Piper quality and production latency smoke.

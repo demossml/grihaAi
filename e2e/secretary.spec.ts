@@ -215,6 +215,9 @@ test("live voice button opens authenticated websocket session", async ({ page })
   await expect(page.locator(".recording-strip.live")).toBeVisible({ timeout: 8_000 });
   await expect.poll(() => frames.some((frame) => frame.includes('"type":"session.ready"')), { timeout: 8_000 }).toBe(true);
   await expect.poll(() => frames.some((frame) => frame.includes('"type":"audio.normalized"')), { timeout: 8_000 }).toBe(true);
+  await expect.poll(() => frames.some((frame) => frame.includes('"type":"transcript.final"')), { timeout: 15_000 }).toBe(true);
+  await expect.poll(() => frames.some((frame) => frame.includes('"type":"assistant.completed"')), { timeout: 15_000 }).toBe(true);
+  await expect.poll(() => frames.some((frame) => frame.includes('"type":"tts.chunk"')), { timeout: 15_000 }).toBe(true);
   await page.locator('[data-action="toggle-live"]').click();
   await expect(page.locator(".recording-strip.live")).toBeHidden({ timeout: 5_000 });
   expect(pageErrors).toEqual([]);
