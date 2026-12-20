@@ -25,6 +25,16 @@ DEFAULT_PROMPT = os.getenv(
     "Гриша, задачи, напоминания, календарь, встречи, сообщения, кофейня.",
 )
 
+_MODELS: dict[str, object] = {}
+
+
+def get_model(model_size: str):
+    if model_size not in _MODELS:
+        from faster_whisper import WhisperModel
+
+        _MODELS[model_size] = WhisperModel(model_size, device="cpu", compute_type="int8")
+    return _MODELS[model_size]
+
 
 def transcribe(file_path: str, model_size: str, language: str | None):
     try:
@@ -45,7 +55,7 @@ def transcribe(file_path: str, model_size: str, language: str | None):
         language = language.strip() if language else None
         if language and language.lower() in ("auto", "none"):
             language = None
-        model = WhisperModel(model_size, device="cpu", compute_type="int8")
+        model = get_model(model_size)
         started = time.time()
         prompt = DEFAULT_PROMPT if language == "ru" and DEFAULT_PROMPT else None
         segments, info = model.transcribe(
@@ -68,19 +78,46 @@ def transcribe(file_path: str, model_size: str, language: str | None):
         return {"ok": False, "text": "", "error": str(exc)}
 
 
+def serve() -> None:
+    """Long-lived JSON-lines worker: model stays warm between dictations."""
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        try:
+            request = json.loads(line)
+            file_path = request.get("file_path")
+            if not file_path:
+                result = {"ok": False, "text": "", "error": "no audio file provided"}
+            else:
+                result = transcribe(
+                    file_path,
+                    request.get("model") or DEFAULT_MODEL,
+                    request.get("language") or DEFAULT_LANGUAGE,
+                )
+            if "id" in request:
+                result["id"] = request["id"]
+        except Exception as exc:  # noqa: BLE001
+            result = {"ok": False, "text": "", "error": str(exc)}
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="faster-whisper STT bridge")
     parser.add_argument("file_path", nargs="?")
     parser.add_argument("--language", default=DEFAULT_LANGUAGE)
     parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--serve", action="store_true")
     args = parser.parse_args()
 
+    if args.serve:
+        serve()
+        return
     if not args.file_path:
         print(json.dumps({"ok": False, "text": "", "error": "no audio file provided"}))
         return
 
     result = transcribe(args.file_path, args.model, args.language)
-    print(json.dumps(result))
+    print(json.dumps(result, ensure_ascii=False))
 
 
 if __name__ == "__main__":

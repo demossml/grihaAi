@@ -1,7 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { ProviderUrlError } from "@griha/providers";
 import {
+  LocalSttProvider,
   MockSttProvider,
   OpenAiCompatibleSttProvider,
   SttProviderError,
@@ -56,6 +60,36 @@ describe("STT providers", () => {
         error.retryable === true &&
         error.status === 429,
     );
+  });
+
+  it("keeps local STT worker warm between dictation requests", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "stt-warm-test-"));
+    const script = path.join(dir, "fake_serve.py");
+    const marker = path.join(dir, "starts.txt");
+    writeFileSync(
+      script,
+      "import json, os, sys\n" +
+        "marker = os.environ.get('GRIHA_TEST_WARM_MARKER')\n" +
+        "if marker:\n    open(marker, 'a').write('start\\n')\n" +
+        "for line in sys.stdin:\n" +
+        "    req = json.loads(line)\n" +
+        "    print(json.dumps({'id': req.get('id'), 'ok': True, 'text': 'привет', 'language': 'ru', 'durationMs': 7}), flush=True)\n",
+      "utf8",
+    );
+    process.env.GRIHA_TEST_WARM_MARKER = marker;
+    const provider = new LocalSttProvider({ scriptPath: script });
+    try {
+      const input = { audio: Buffer.from("fake"), mime: "audio/wav", language: "ru" };
+      const first = await provider.transcribe(input);
+      const second = await provider.transcribe(input);
+      assert.equal(first.text, "привет");
+      assert.equal(second.text, "привет");
+      assert.equal(readFileSync(marker, "utf8").trim().split("\n").length, 1);
+    } finally {
+      provider.close();
+      delete process.env.GRIHA_TEST_WARM_MARKER;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("creates providers from env with SSRF policy", () => {

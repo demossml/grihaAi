@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
@@ -155,11 +155,26 @@ export class OpenAiCompatibleSttProvider implements SttProvider {
 }
 
 /** Local faster-whisper bridge via `transcribeVoice`. */
+interface WarmSttPending {
+  resolve: (value: SttResult) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout;
+}
+
+interface WarmSttProcess {
+  child: ChildProcessWithoutNullStreams;
+  buffer: string;
+  nextId: number;
+  pending: Map<number, WarmSttPending>;
+}
+
 export class LocalSttProvider implements SttProvider {
   readonly id = "local";
   private readonly scriptPath: string;
   private readonly pythonPath: string;
   private healthCache: { at: number; result: SttHealth } | null = null;
+  private warm: WarmSttProcess | null = null;
+  private warmDisabled = false;
 
   constructor(
     private readonly opts: {
@@ -192,11 +207,128 @@ export class LocalSttProvider implements SttProvider {
     return result;
   }
 
+  private startWarm(): WarmSttProcess {
+    const child = spawn(this.pythonPath, [this.scriptPath, "--serve"], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const state: WarmSttProcess = { child, buffer: "", nextId: 1, pending: new Map() };
+    this.warm = state;
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      state.buffer += chunk;
+      let newline = state.buffer.indexOf("\n");
+      while (newline >= 0) {
+        const line = state.buffer.slice(0, newline).trim();
+        state.buffer = state.buffer.slice(newline + 1);
+        if (line) this.handleWarmLine(state, line);
+        newline = state.buffer.indexOf("\n");
+      }
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", () => {
+      // faster-whisper may log diagnostics to stderr; keep stdout for JSON only.
+    });
+    const failAll = (error: Error) => {
+      for (const pending of state.pending.values()) {
+        clearTimeout(pending.timer);
+        pending.reject(error);
+      }
+      state.pending.clear();
+      if (this.warm === state) this.warm = null;
+    };
+    child.on("error", (error) => failAll(error instanceof Error ? error : new Error("stt_worker_error")));
+    child.on("exit", (code) => {
+      failAll(new SttProviderError(code === 0 ? "stt_local_exited" : "stt_local_failed", { retryable: false }));
+    });
+    return state;
+  }
+
+  private handleWarmLine(state: WarmSttProcess, line: string): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== "object" || !("id" in parsed)) return;
+    const id = Number(parsed.id);
+    const pending = state.pending.get(id);
+    if (!pending) return;
+    state.pending.delete(id);
+    clearTimeout(pending.timer);
+    const record = parsed as Record<string, unknown>;
+    if (record.ok === true) {
+      const text = typeof record.text === "string" ? record.text.trim() : "";
+      pending.resolve({
+        text,
+        ...(typeof record.language === "string" ? { language: record.language } : {}),
+        ...(typeof record.durationMs === "number" ? { durationMs: record.durationMs } : {}),
+      });
+      return;
+    }
+    pending.reject(new SttProviderError("stt_local_failed", { retryable: false }));
+  }
+
+  private requestWarm(filePath: string, language: string | undefined): Promise<SttResult> {
+    const state = this.warm ?? this.startWarm();
+    const id = state.nextId++;
+    const timeoutMs = this.opts.timeoutMs ?? 120_000;
+    return new Promise<SttResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        state.pending.delete(id);
+        reject(new SttProviderError("stt_local_timeout", { retryable: true }));
+        try {
+          state.child.kill();
+        } catch {
+          /* ignore */
+        }
+        if (this.warm === state) this.warm = null;
+      }, timeoutMs);
+      state.pending.set(id, { resolve, reject, timer });
+      const payload = JSON.stringify({ id, file_path: filePath, ...(language ? { language } : {}) }) + "\n";
+      try {
+        state.child.stdin.write(payload, (error) => {
+          if (!error) return;
+          const pending = state.pending.get(id);
+          if (!pending) return;
+          state.pending.delete(id);
+          clearTimeout(pending.timer);
+          pending.reject(error instanceof Error ? error : new Error("stt_stdin_error"));
+        });
+      } catch (error) {
+        const pending = state.pending.get(id);
+        if (pending) {
+          state.pending.delete(id);
+          clearTimeout(pending.timer);
+          pending.reject(error instanceof Error ? error : new Error("stt_stdin_error"));
+        }
+      }
+    });
+  }
+
+  close(): void {
+    if (!this.warm) return;
+    const child = this.warm.child;
+    this.warm = null;
+    try {
+      child.kill();
+    } catch {
+      /* ignore */
+    }
+  }
+
   async transcribe(input: SttInput): Promise<SttResult> {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "griha-stt-"));
     const file = path.join(dir, `${randomUUID()}.${extensionForMime(input.mime)}`);
     try {
       fs.writeFileSync(file, input.audio, { mode: 0o600 });
+      if (!this.warmDisabled) {
+        try {
+          return await this.requestWarm(file, input.language);
+        } catch {
+          this.warmDisabled = true;
+        }
+      }
       const result = await transcribeVoice(file, {
         scriptPath: this.scriptPath,
         pythonPath: this.pythonPath,
