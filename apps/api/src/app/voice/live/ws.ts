@@ -86,7 +86,7 @@ export function attachLiveVoiceWebSocket(
       rejectUpgrade(socket, 404, "Not Found");
       return;
     }
-    if (!runtime.streamingStt) {
+    if (!runtime.streamingStt || !(runtime.streamingStt.healthCheck?.().ok ?? true)) {
       rejectUpgrade(socket, 503, "Service Unavailable");
       return;
     }
@@ -153,7 +153,7 @@ export function attachLiveVoiceWebSocket(
             return;
           }
           const message = parseLiveClientMessage(text);
-          clearTimeout(startTimer);
+          if (message.type === "session.start") clearTimeout(startTimer);
           await session.handleMessage(message);
         } catch (error) {
           send({

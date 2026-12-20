@@ -20,6 +20,8 @@ Environment=NODE_ENV=production
 Environment=PORT=8787
 Environment=GRIHA_SECRETARY_PWA=1
 Environment=GRIHA_SECRETARY_WORKER=1
+Environment=GRIHA_SECRETARY_REALTIME=1
+Environment=GRIHA_LIVE_ALLOWED_ORIGINS=https://mini.67coffee.ru
 EnvironmentFile=-/home/admingimolost/grihaAi/.env
 ExecStart=/home/admingimolost/grihaAi/node_modules/.bin/tsx /home/admingimolost/grihaAi/apps/api/src/index.ts
 Restart=on-failure

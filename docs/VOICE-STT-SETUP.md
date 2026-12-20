@@ -108,15 +108,19 @@ npm run build -w @griha/stt
 1. На сервере: `python3 -m venv .venv-stt && .venv-stt/bin/pip install -r apps/agent/scripts/requirements.txt`, поставить `ffmpeg`, бинарник `piper` и русскую `.onnx`-модель (например `ru_RU-irina-medium.onnx`).
 2. В окружение API (`deploy/griha-api.service` / `/etc/griha/<client>.env`, см. `deploy/griha-ai.env.example`):
    ```
+   GRIHA_SECRETARY_REALTIME=1
    GRIHA_STT_PROVIDER=local
-   GRIHA_STT_PYTHON=/path/to/.venv-stt/bin/python3
+   GRIHA_STT_STREAM_SCRIPT=/path/to/repo/apps/agent/scripts/stt_stream.py
    GRIHA_STT_SCRIPT=/path/to/repo/apps/agent/scripts/stt_local.py
+   GRIHA_STT_PYTHON=/path/to/repo/.venv-stt/bin/python3
    GRIHA_TTS_PROVIDER=local
    GRIHA_PIPER_BIN=/usr/local/bin/piper
    GRIHA_PIPER_MODEL=/opt/piper/ru_RU-irina-medium.onnx
+   GRIHA_LIVE_ALLOWED_ORIGINS=https://<host>
    ```
+   Все пути должны быть **абсолютными**: API запускается с `WorkingDirectory=apps/api`, относительные пути `apps/...` или `.venv-stt/...` оттуда не найдутся.
    Перезапустить `griha-api.service`.
-3. Проверить `GET /api/app/meta` → `features.serverStt: true`, `features.serverTts: true`.
+3. Проверить `GET /api/app/meta` → `features.realtimeVoice: true`, `features.liveStt: true`, `features.serverStt: true`, `features.serverTts: true`, `GET /ready` → `checks.liveVoice.ok: true`.
 4. Smoke (нужны 3 короткие русские записи в `scripts/voice-smoke-audio/`, формат `.ogg/.wav/.mp3`):
    ```bash
    GRIHA_APP_URL=https://<host> GRIHA_COOKIE="griha_app_session=..." bash scripts/voice-smoke.sh

@@ -2,7 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import {
   defaultProviderUrlPolicy,
   validateProviderBaseUrl,
@@ -21,9 +22,21 @@ export interface TtsResult {
   mime: string;
 }
 
+export interface TtsHealth {
+  ok: boolean;
+  detail?: string;
+}
+
 export interface TtsProvider {
   readonly id: string;
+  healthCheck?(): TtsHealth;
   synthesize(req: TtsRequest): Promise<TtsResult>;
+}
+
+function repoRoot(): string {
+  const override = process.env.GRIHA_REPO_ROOT?.trim();
+  if (override) return path.resolve(override);
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 }
 
 export class TtsProviderError extends Error {
@@ -43,6 +56,10 @@ export class TtsProviderError extends Error {
 /** Deterministic silent WAV (8 kHz mono 0.1s) for local dev/tests. */
 export class MockTtsProvider implements TtsProvider {
   readonly id = "mock";
+
+  healthCheck(): TtsHealth {
+    return { ok: true, detail: "mock" };
+  }
 
   async synthesize(_req: TtsRequest): Promise<TtsResult> {
     const sampleRate = 8000;
@@ -95,6 +112,9 @@ export async function withTtsSlot<T>(fn: () => Promise<T>): Promise<T> {
 export class LocalTtsProvider implements TtsProvider {
   readonly id = "local";
   private readonly timeoutMs: number;
+  private readonly piperBin: string;
+  private readonly modelPath: string;
+  private healthCache: { at: number; result: TtsHealth } | null = null;
 
   constructor(
     private readonly opts: {
@@ -105,6 +125,26 @@ export class LocalTtsProvider implements TtsProvider {
   ) {
     if (!opts.modelPath) throw new TtsProviderError("tts_piper_model_required", { retryable: false });
     this.timeoutMs = opts.timeoutMs ?? 60_000;
+    const bin = opts.piperBin?.trim() || "piper";
+    this.piperBin = path.isAbsolute(bin) || !/[\\/]/.test(bin) ? bin : path.resolve(repoRoot(), bin);
+    this.modelPath = path.isAbsolute(opts.modelPath) ? opts.modelPath : path.resolve(repoRoot(), opts.modelPath);
+  }
+
+  healthCheck(): TtsHealth {
+    const now = Date.now();
+    if (this.healthCache && now - this.healthCache.at < 30_000) return this.healthCache.result;
+    let result: TtsHealth;
+    if (!fs.existsSync(this.modelPath)) {
+      result = { ok: false, detail: `tts_piper_model_missing:${this.modelPath}` };
+    } else if (path.isAbsolute(this.piperBin) && !fs.existsSync(this.piperBin)) {
+      result = { ok: false, detail: `tts_piper_bin_missing:${this.piperBin}` };
+    } else {
+      const check = spawnSync(this.piperBin, ["--help"], { timeout: 3000, stdio: "ignore" });
+      if (check.error) result = { ok: false, detail: `tts_piper_unavailable:${check.error.message}` };
+      else result = { ok: true, detail: "local_tts_ready" };
+    }
+    this.healthCache = { at: now, result };
+    return result;
   }
 
   async synthesize(req: TtsRequest): Promise<TtsResult> {
@@ -116,7 +156,7 @@ export class LocalTtsProvider implements TtsProvider {
     const outPath = path.join(dir, `${randomUUID()}.wav`);
     try {
       const { promise, resolve, reject } = Promise.withResolvers<void>();
-      const child = spawn(this.opts.piperBin ?? "piper", ["--model", this.opts.modelPath, "--output_file", outPath], {
+      const child = spawn(this.piperBin, ["--model", this.modelPath, "--output_file", outPath], {
         stdio: ["pipe", "ignore", "pipe"],
       });
       let settled = false;

@@ -68,6 +68,7 @@ export interface SecretaryRuntime {
   embeddings: EmbeddingProvider;
   connectors: ConnectorService;
   streamingStt?: StreamingSttProvider;
+  stt?: SttProvider;
   tts?: TtsProvider;
   repositories: Repositories;
 }
@@ -82,6 +83,9 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   const tts = options.tts ?? createTtsProviderFromEnv(process.env, options.fetchImpl);
   const embeddings = options.embeddings ?? createEmbeddingProviderFromEnv(process.env, options.fetchImpl);
   const streamingStt = options.streamingStt ?? createStreamingSttProviderFromEnv(process.env, stt);
+  const streamingHealth = streamingStt?.healthCheck?.() ?? { ok: Boolean(streamingStt) };
+  const sttHealth = stt?.healthCheck?.() ?? { ok: Boolean(stt) };
+  const ttsHealth = tts?.healthCheck?.() ?? { ok: Boolean(tts) };
   const connectors = options.connectors ?? new ConnectorService(store, config, { fetchImpl: options.fetchImpl, now });
   const peerStore = options.peerStore ?? new PeerLinkStore();
   const notifications = new NotificationDispatcher(store, options.notifications ?? {}, now);
@@ -103,11 +107,14 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         widgets: true,
         dialogueMode: true,
         tokenUsage: true,
-        serverStt: Boolean(options.transcribe || stt),
-        serverTts: Boolean(tts),
+        serverStt: Boolean(options.transcribe || (stt && sttHealth.ok)),
+        serverTts: Boolean(tts && ttsHealth.ok),
         continuousVoice: config.continuousVoice,
-        realtimeVoice: Boolean(config.realtimeVoice && streamingStt),
-        liveStt: Boolean(streamingStt),
+        realtimeVoice: Boolean(config.realtimeVoice && streamingStt && streamingHealth.ok),
+        liveStt: Boolean(streamingStt && streamingHealth.ok),
+        ...(streamingHealth.ok ? {} : { liveSttError: streamingHealth.detail }),
+        ...(stt && !sttHealth.ok ? { serverSttError: sttHealth.detail } : {}),
+        ...(tts && !ttsHealth.ok ? { serverTtsError: ttsHealth.detail } : {}),
         embeddings: Boolean(embeddings),
         connectors: true,
         environments: true,
@@ -362,7 +369,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
 
   if (config.autoStartWorker) worker.start();
 
-  return { routes, worker, store, config, providers, embeddings, connectors, repositories, ...(streamingStt ? { streamingStt } : {}), ...(tts ? { tts } : {}) };
+  return { routes, worker, store, config, providers, embeddings, connectors, repositories, ...(streamingStt ? { streamingStt } : {}), ...(stt ? { stt } : {}), ...(tts ? { tts } : {}) };
 }
 
 export type { User };

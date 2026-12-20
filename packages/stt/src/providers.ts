@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import {
   defaultProviderUrlPolicy,
   validateProviderBaseUrl,
@@ -23,9 +25,21 @@ export interface SttResult {
   durationMs?: number;
 }
 
+export interface SttHealth {
+  ok: boolean;
+  detail?: string;
+}
+
 export interface SttProvider {
   readonly id: string;
+  healthCheck?(): SttHealth;
   transcribe(input: SttInput): Promise<SttResult>;
+}
+
+function repoRoot(): string {
+  const override = process.env.GRIHA_REPO_ROOT?.trim();
+  if (override) return path.resolve(override);
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 }
 
 export class SttProviderError extends Error {
@@ -143,6 +157,9 @@ export class OpenAiCompatibleSttProvider implements SttProvider {
 /** Local faster-whisper bridge via `transcribeVoice`. */
 export class LocalSttProvider implements SttProvider {
   readonly id = "local";
+  private readonly scriptPath: string;
+  private readonly pythonPath: string;
+  private healthCache: { at: number; result: SttHealth } | null = null;
 
   constructor(
     private readonly opts: {
@@ -150,7 +167,30 @@ export class LocalSttProvider implements SttProvider {
       pythonPath?: string;
       timeoutMs?: number;
     } = {},
-  ) {}
+  ) {
+    const script = opts.scriptPath?.trim() || "apps/agent/scripts/stt_local.py";
+    this.scriptPath = path.isAbsolute(script) ? script : path.resolve(repoRoot(), script);
+    const python = opts.pythonPath?.trim() || process.env.GRIHA_STT_PYTHON?.trim() || "python3";
+    this.pythonPath = path.isAbsolute(python) || !/[\\/]/.test(python) ? python : path.resolve(repoRoot(), python);
+  }
+
+  healthCheck(): SttHealth {
+    const now = Date.now();
+    if (this.healthCache && now - this.healthCache.at < 30_000) return this.healthCache.result;
+    let result: SttHealth;
+    if (!fs.existsSync(this.scriptPath)) {
+      result = { ok: false, detail: `stt_script_missing:${this.scriptPath}` };
+    } else {
+      const check = spawnSync(this.pythonPath, ["-c", "import faster_whisper"], { timeout: 5000, encoding: "utf8" });
+      if (check.error) result = { ok: false, detail: `stt_python_unavailable:${check.error.message}` };
+      else if (check.status !== 0) {
+        const tail = `${check.stderr ?? ""}${check.stdout ?? ""}`.trim().split(/\r?\n/).filter(Boolean).at(-1);
+        result = { ok: false, detail: `stt_dependency_missing:${(tail ?? `exit_${check.status}`).slice(0, 240)}` };
+      } else result = { ok: true, detail: "local_stt_ready" };
+    }
+    this.healthCache = { at: now, result };
+    return result;
+  }
 
   async transcribe(input: SttInput): Promise<SttResult> {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "griha-stt-"));
@@ -158,8 +198,8 @@ export class LocalSttProvider implements SttProvider {
     try {
       fs.writeFileSync(file, input.audio, { mode: 0o600 });
       const result = await transcribeVoice(file, {
-        ...(this.opts.scriptPath ? { scriptPath: this.opts.scriptPath } : {}),
-        ...(this.opts.pythonPath ? { pythonPath: this.opts.pythonPath } : {}),
+        scriptPath: this.scriptPath,
+        pythonPath: this.pythonPath,
         ...(input.language ? { language: input.language } : {}),
         ...(this.opts.timeoutMs ? { timeoutMs: this.opts.timeoutMs } : {}),
       });
@@ -180,6 +220,10 @@ export class MockSttProvider implements SttProvider {
   readonly id = "mock";
 
   constructor(private readonly text = "тестовое голосовое сообщение") {}
+
+  healthCheck(): SttHealth {
+    return { ok: true, detail: "mock" };
+  }
 
   async transcribe(): Promise<SttResult> {
     return { text: this.text };

@@ -237,7 +237,7 @@ export class LiveVoiceSession {
       sessionId: this.sessionId,
       protocolVersion: 1,
       audio: this.audioConfig,
-      features: { partial: true, tts: Boolean(this.tts), vad: true },
+      features: { partial: this.stt.supportsPartial !== false, tts: Boolean(this.tts), vad: true },
     });
   }
 

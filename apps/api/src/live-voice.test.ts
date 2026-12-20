@@ -12,7 +12,7 @@ import { openSecretaryStore, type SecretaryStore } from "@griha/secretary-data";
 import { MockTtsProvider } from "@griha/tts";
 import { createSecretaryRuntime, type SecretaryRuntime } from "./app/index.js";
 import { PcmNormalizer, VadSegmenter } from "./app/voice/live/audio.js";
-import { MockStreamingSttProvider } from "./app/voice/live/streaming-stt.js";
+import { LocalStreamingSttProvider, MockStreamingSttProvider, resolveSttScriptPath } from "./app/voice/live/streaming-stt.js";
 import { LIVE_FRAME_BYTES, LIVE_FRAME_SAMPLES, LIVE_SAMPLE_RATE } from "./app/voice/live/protocol.js";
 import { attachLiveVoiceWebSocket } from "./app/voice/live/ws.js";
 
@@ -102,6 +102,37 @@ describe("live voice pipeline", () => {
     assert.ok(events.includes("final:Проверка живого голоса"));
     assert.ok(events.some((event) => event.startsWith("endpoint:")));
     await session.close();
+  });
+
+  it("resolves relative STT script paths from the repo root and reports unhealthy local STT honestly", async () => {
+    const resolved = resolveSttScriptPath("apps/agent/scripts/stt_stream.py");
+    assert.equal(path.isAbsolute(resolved), true);
+    assert.equal(fs.existsSync(resolved), true);
+    const missing = new LocalStreamingSttProvider({ scriptPath: "apps/agent/scripts/missing-stt.py" });
+    const health = missing.healthCheck();
+    assert.equal(health.ok, false);
+    assert.match(health.detail ?? "", /stt_stream_script_missing/);
+
+    const home2 = fs.mkdtempSync(path.join(os.tmpdir(), "griha-live-meta-"));
+    const store2 = openSecretaryStore(path.join(home2, "secretary.sqlite"));
+    const owner2 = store2.ensureOwner("777000998", "Owner");
+    const runtime2 = createSecretaryRuntime({
+      store: store2,
+      config: { enabled: true, devMode: true, ownerTelegramId: owner2.telegramId, masterKey: Buffer.alloc(32, 5), realtimeVoice: true },
+      streamingStt: missing,
+      tts: new MockTtsProvider(),
+    });
+    try {
+      const res = await runtime2.routes.request("/meta");
+      assert.equal(res.status, 200);
+      const text = await res.text();
+      assert.match(text, /"realtimeVoice":false/);
+      assert.match(text, /"liveStt":false/);
+      assert.match(text, /"liveSttError":"stt_stream_script_missing/);
+    } finally {
+      store2.close();
+      fs.rmSync(home2, { recursive: true, force: true });
+    }
   });
 
   describe("websocket ingress", () => {

@@ -1,8 +1,32 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { SttProvider } from "@griha/stt";
 import { LIVE_SAMPLE_RATE } from "./protocol.js";
+
+export interface StreamingSttHealth {
+  ok: boolean;
+  detail?: string;
+}
+
+function repoRoot(): string {
+  const override = process.env.GRIHA_REPO_ROOT?.trim();
+  if (override) return path.resolve(override);
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../../..");
+}
+
+/** Resolve relative config paths from the repository root, never from the API process cwd. */
+export function resolveSttScriptPath(configured?: string): string {
+  const raw = configured?.trim() || "apps/agent/scripts/stt_stream.py";
+  return path.isAbsolute(raw) ? raw : path.resolve(repoRoot(), raw);
+}
+
+function resolveSttPython(raw?: string): string {
+  const value = raw?.trim() || process.env.GRIHA_STT_PYTHON?.trim() || "python3";
+  if (path.isAbsolute(value) || !/[\\/]/.test(value)) return value;
+  return path.resolve(repoRoot(), value);
+}
 
 export interface FinalTranscript {
   utteranceId: string;
@@ -30,6 +54,8 @@ export interface StreamingSttSession {
 
 export interface StreamingSttProvider {
   readonly id: string;
+  readonly supportsPartial?: boolean;
+  healthCheck?(): StreamingSttHealth;
   createSession(callbacks: StreamingSttCallbacks, options?: { language?: string }): StreamingSttSession;
 }
 
@@ -54,6 +80,10 @@ export function pcm16ToWav(pcm: Buffer, sampleRate = LIVE_SAMPLE_RATE): Buffer {
 /** Deterministic streaming provider for tests and local development. */
 export class MockStreamingSttProvider implements StreamingSttProvider {
   readonly id = "mock-streaming";
+  readonly supportsPartial = true;
+  healthCheck(): StreamingSttHealth {
+    return { ok: true, detail: "mock_streaming" };
+  }
 
   constructor(
     private readonly finalText = "тестовое голосовое сообщение",
@@ -103,6 +133,10 @@ export class MockStreamingSttProvider implements StreamingSttProvider {
 /** Wraps an existing non-streaming SttProvider: one call per completed utterance, never per audio packet. */
 export class BufferedStreamingSttProvider implements StreamingSttProvider {
   readonly id: string;
+  readonly supportsPartial = false;
+  healthCheck(): StreamingSttHealth {
+    return { ok: true, detail: "buffered_fallback" };
+  }
 
   constructor(private readonly provider: SttProvider) {
     this.id = `buffered-${provider.id}`;
@@ -173,6 +207,10 @@ interface PendingFinal {
  */
 export class LocalStreamingSttProvider implements StreamingSttProvider {
   readonly id = "local-streaming";
+  readonly supportsPartial = true;
+  private readonly scriptPath: string;
+  private readonly pythonPath: string;
+  private healthCache: { at: number; result: StreamingSttHealth } | null = null;
 
   constructor(
     private readonly opts: {
@@ -182,11 +220,38 @@ export class LocalStreamingSttProvider implements StreamingSttProvider {
       language?: string;
       timeoutMs?: number;
     } = {},
-  ) {}
+  ) {
+    this.scriptPath = resolveSttScriptPath(opts.scriptPath);
+    this.pythonPath = resolveSttPython(opts.pythonPath);
+  }
+
+  healthCheck(): StreamingSttHealth {
+    const now = Date.now();
+    if (this.healthCache && now - this.healthCache.at < 30_000) return this.healthCache.result;
+    let result: StreamingSttHealth;
+    if (!fs.existsSync(this.scriptPath)) {
+      result = { ok: false, detail: `stt_stream_script_missing:${this.scriptPath}` };
+    } else {
+      const check = spawnSync(this.pythonPath, ["-c", "import faster_whisper"], {
+        timeout: 5000,
+        encoding: "utf8",
+      });
+      if (check.error) {
+        result = { ok: false, detail: `stt_python_unavailable:${check.error.message}` };
+      } else if (check.status !== 0) {
+        const tail = `${check.stderr ?? ""}${check.stdout ?? ""}`.trim().split(/\r?\n/).filter(Boolean).at(-1);
+        result = { ok: false, detail: `stt_dependency_missing:${(tail ?? `exit_${check.status}`).slice(0, 240)}` };
+      } else {
+        result = { ok: true, detail: "local_streaming_ready" };
+      }
+    }
+    this.healthCache = { at: now, result };
+    return result;
+  }
 
   createSession(callbacks: StreamingSttCallbacks, options: { language?: string } = {}): StreamingSttSession {
-    const script = this.opts.scriptPath ?? path.join(process.cwd(), "apps", "agent", "scripts", "stt_stream.py");
-    const python = this.opts.pythonPath ?? process.env.GRIHA_STT_PYTHON ?? "python3";
+    const script = this.scriptPath;
+    const python = this.pythonPath;
     const model = this.opts.model ?? process.env.GRIHA_STT_MODEL ?? "small";
     const language = options.language ?? this.opts.language ?? process.env.GRIHA_STT_LANGUAGE;
     const timeoutMs = this.opts.timeoutMs ?? 60_000;
@@ -362,12 +427,21 @@ export function createStreamingSttProviderFromEnv(
   if (provider === "local") {
     const configuredScript = env.GRIHA_STT_STREAM_SCRIPT?.trim();
     const legacyScript = env.GRIHA_STT_SCRIPT?.trim();
-    const scriptPath = configuredScript || (legacyScript ? path.join(path.dirname(legacyScript), "stt_stream.py") : undefined);
-    if (scriptPath && !fs.existsSync(scriptPath) && existing) {
+    let scriptPath: string;
+    if (configuredScript) {
+      scriptPath = resolveSttScriptPath(configuredScript);
+    } else if (legacyScript) {
+      const legacyResolved = resolveSttScriptPath(legacyScript);
+      const sibling = path.join(path.dirname(legacyResolved), "stt_stream.py");
+      scriptPath = path.basename(legacyResolved) === "stt_stream.py" || !fs.existsSync(sibling) ? legacyResolved : sibling;
+    } else {
+      scriptPath = resolveSttScriptPath();
+    }
+    if (!fs.existsSync(scriptPath) && existing) {
       return new BufferedStreamingSttProvider(existing);
     }
     return new LocalStreamingSttProvider({
-      ...(scriptPath ? { scriptPath } : {}),
+      scriptPath,
       ...(env.GRIHA_STT_PYTHON?.trim() ? { pythonPath: env.GRIHA_STT_PYTHON.trim() } : {}),
       ...(env.GRIHA_STT_MODEL?.trim() ? { model: env.GRIHA_STT_MODEL.trim() } : {}),
       ...(env.GRIHA_STT_LANGUAGE?.trim() ? { language: env.GRIHA_STT_LANGUAGE.trim() } : {}),

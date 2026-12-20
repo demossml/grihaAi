@@ -164,6 +164,22 @@ export function createAppWithRuntime(options: CreateAppOptions = {}): { app: Hon
         }
         const workerOk = !secretaryRuntime.config.autoStartWorker || secretaryRuntime.worker.isStarted();
         checks.worker = { ok: workerOk, ...(workerOk ? {} : { detail: "worker_not_started" }) };
+        if (secretaryRuntime.config.realtimeVoice) {
+          const liveHealth = secretaryRuntime.streamingStt?.healthCheck?.();
+          const liveOk = Boolean(secretaryRuntime.streamingStt && liveHealth?.ok && workerOk);
+          checks.liveVoice = {
+            ok: liveOk,
+            detail: liveOk ? (liveHealth?.detail ?? "ready") : !secretaryRuntime.streamingStt ? "streaming_stt_not_configured" : !liveHealth?.ok ? (liveHealth?.detail ?? "streaming_stt_unhealthy") : "worker_not_started",
+          };
+        }
+        if (secretaryRuntime.stt?.healthCheck) {
+          const h = secretaryRuntime.stt.healthCheck();
+          checks.stt = { ok: h.ok, ...(h.ok ? {} : { detail: h.detail ?? "stt_unhealthy" }) };
+        }
+        if (secretaryRuntime.tts?.healthCheck) {
+          const h = secretaryRuntime.tts.healthCheck();
+          checks.tts = { ok: h.ok, ...(h.ok ? {} : { detail: h.detail ?? "tts_unhealthy" }) };
+        }
         const devOk = !(secretaryRuntime.config.devMode && process.env.NODE_ENV === "production");
         checks.devMode = { ok: devOk, ...(devOk ? {} : { detail: "dev_mode_in_production" }) };
         // R-34: free disk space (refuse to accept updates/turn writes when the volume is full).
