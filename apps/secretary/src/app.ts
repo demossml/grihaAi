@@ -34,6 +34,8 @@ interface MetaInfo {
     serverStt?: boolean;
     serverTts?: boolean;
     continuousVoice?: boolean;
+    realtimeVoice?: boolean;
+    liveStt?: boolean;
     embeddings?: boolean;
     connectors?: boolean;
     environments?: boolean;
@@ -231,6 +233,7 @@ interface AppState {
   microphoneError: string | null;
   continuousVoice: boolean;
   voiceActive: boolean;
+  liveVoice: boolean;
   searchQuery: string;
   searchResults: SearchResults | null;
   digest: DigestData | null;
@@ -303,6 +306,7 @@ const state: AppState = {
   microphoneError: null,
   continuousVoice: false,
   voiceActive: false,
+  liveVoice: false,
   searchQuery: "",
   searchResults: null,
   digest: null,
@@ -998,6 +1002,7 @@ function clearContinuousResume(): void {
 }
 
 function cleanupVoice(): void {
+  stopLiveVoice();
   const rec = state.recognition;
   state.recognition = null;
   try { rec?.stop(); } catch { /* ignore */ }
@@ -1015,6 +1020,246 @@ function cleanupVoice(): void {
   state.recording = false;
   state.voiceTranscribing = false;
   state.voiceActive = false;
+}
+
+let liveSocket: WebSocket | null = null;
+let liveAudioContext: AudioContext | null = null;
+let liveMediaStream: MediaStream | null = null;
+let liveWorkletNode: AudioWorkletNode | null = null;
+let liveSourceNode: MediaStreamAudioSourceNode | null = null;
+let liveMuteNode: GainNode | null = null;
+let liveAudioSources: AudioBufferSourceNode[] = [];
+let liveNextAudioTime = 0;
+let liveSeq = 0;
+let liveSessionStarted = false;
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i] ?? 0);
+  return btoa(binary);
+}
+
+function base64ToBytes(raw: string): Uint8Array {
+  const binary = atob(raw);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+function stopLivePlayback(): void {
+  for (const source of liveAudioSources) {
+    try { source.stop(); } catch { /* ignore */ }
+  }
+  liveAudioSources = [];
+  liveNextAudioTime = 0;
+}
+
+function stopLiveVoice(): void {
+  const wasActive = state.liveVoice;
+  state.liveVoice = false;
+  liveSessionStarted = false;
+  if (liveWorkletNode) {
+    liveWorkletNode.port.onmessage = null;
+    try { liveWorkletNode.disconnect(); } catch { /* ignore */ }
+    liveWorkletNode = null;
+  }
+  try { liveSourceNode?.disconnect(); } catch { /* ignore */ }
+  liveSourceNode = null;
+  try { liveMuteNode?.disconnect(); } catch { /* ignore */ }
+  liveMuteNode = null;
+  liveMediaStream?.getTracks().forEach((track) => track.stop());
+  liveMediaStream = null;
+  if (liveSocket) {
+    const ws = liveSocket;
+    liveSocket = null;
+    try {
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "session.stop" }));
+      ws.close();
+    } catch { /* ignore */ }
+  }
+  stopLivePlayback();
+  if (liveAudioContext) {
+    const ctx = liveAudioContext;
+    liveAudioContext = null;
+    try { void ctx.close(); } catch { /* ignore */ }
+  }
+  if (wasActive) {
+    state.activity = null;
+    render();
+  }
+}
+
+async function playLiveTts(audioBase64: string): Promise<void> {
+  if (!liveAudioContext) return;
+  try {
+    const bytes = base64ToBytes(audioBase64);
+    const copy = new Uint8Array(bytes).buffer;
+    const buffer = await liveAudioContext.decodeAudioData(copy);
+    if (!liveAudioContext) return;
+    const source = liveAudioContext.createBufferSource();
+    source.buffer = buffer;
+    source.connect(liveAudioContext.destination);
+    liveAudioSources.push(source);
+    source.onended = () => { liveAudioSources = liveAudioSources.filter((item) => item !== source); };
+    const startAt = Math.max(liveAudioContext.currentTime + 0.01, liveNextAudioTime);
+    source.start(startAt);
+    liveNextAudioTime = startAt + buffer.duration;
+  } catch {
+    /* ignore malformed audio chunk */
+  }
+}
+
+function handleLiveMessage(raw: string): void {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return; }
+  if (!parsed || typeof parsed !== "object" || !("type" in parsed)) return;
+  const record = parsed as Record<string, unknown>;
+  const type = typeof record.type === "string" ? record.type : "";
+  if (type === "session.ready") {
+    liveSessionStarted = true;
+    state.liveVoice = true;
+    state.activity = "Живой диалог: слушаю…";
+    render();
+    toast("Живой диалог включён");
+    return;
+  }
+  if (type === "transcript.partial" && typeof record.text === "string") {
+    state.activity = `Распознаю: ${record.text}`;
+    updateStreamingDOM();
+    return;
+  }
+  if (type === "transcript.final" && typeof record.text === "string") {
+    state.activity = `Вы: ${record.text}`;
+    updateStreamingDOM();
+    return;
+  }
+  if (type === "assistant.filler" && typeof record.text === "string") {
+    state.activity = record.text;
+    if (!state.meta?.features.serverTts) queueSpeech(record.text);
+    updateStreamingDOM();
+    return;
+  }
+  if (type === "turn.created" && typeof record.turnId === "string") {
+    state.turnId = record.turnId;
+    state.sending = true;
+    return;
+  }
+  if (type === "assistant.delta" && typeof record.text === "string") {
+    state.streamingText += record.text;
+    updateStreamingDOM();
+    return;
+  }
+  if (type === "assistant.completed") {
+    const text = typeof record.text === "string" ? record.text : "";
+    if (state.liveVoice && !state.meta?.features.serverTts && text) queueSpeech(text);
+    state.streamingText = "";
+    state.sending = false;
+    state.turnId = null;
+    state.activity = state.liveVoice ? "Живой диалог: слушаю…" : null;
+    void finishTurnRefresh();
+    return;
+  }
+  if (type === "tts.chunk" && typeof record.audio === "string") {
+    void playLiveTts(record.audio);
+    return;
+  }
+  if (type === "tts.stop") {
+    stopLivePlayback();
+    return;
+  }
+  if (type === "error") {
+    const message = typeof record.message === "string" ? record.message : typeof record.code === "string" ? record.code : "Ошибка живого диалога";
+    toast(message, "error");
+    return;
+  }
+  if (type === "session.closed") {
+    stopLiveVoice();
+  }
+}
+
+async function startLiveVoice(): Promise<void> {
+  if (!state.meta?.features.realtimeVoice) {
+    toast("Живой диалог выключен на сервере (GRIHA_SECRETARY_REALTIME=1)", "error");
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia || !("AudioWorkletNode" in window) || !("WebSocket" in window)) {
+    toast("Живой диалог не поддерживается этим браузером", "error");
+    return;
+  }
+  cleanupVoice();
+  try {
+    const w = window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext };
+    const AudioCtor = w.AudioContext ?? w.webkitAudioContext;
+    if (!AudioCtor) {
+      toast("AudioContext недоступен", "error");
+      return;
+    }
+    const ctx = new AudioCtor();
+    liveAudioContext = ctx;
+    void ctx.resume().catch(() => {});
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    liveMediaStream = stream;
+    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${protocol}//${location.host}${API_BASE}/voice/live`);
+    liveSocket = ws;
+    liveSeq = 0;
+    liveSessionStarted = false;
+    const open = Promise.withResolvers<void>();
+    const timeout = window.setTimeout(() => open.reject(new Error("Сервер живого голоса не ответил")), 5000);
+    ws.addEventListener("open", () => {
+      clearTimeout(timeout);
+      ws.send(JSON.stringify({
+        type: "session.start",
+        ...(state.conversationId ? { conversationId: state.conversationId } : {}),
+        dialogueMode: state.dialogueMode,
+        audio: { format: "pcm_s16le", sampleRate: 16000, channels: 1, frameMs: 20 },
+      }));
+      open.resolve();
+    }, { once: true });
+    ws.addEventListener("error", () => {
+      clearTimeout(timeout);
+      open.reject(new Error("Ошибка соединения живого голоса"));
+    }, { once: true });
+    ws.onmessage = (event) => { if (typeof event.data === "string") handleLiveMessage(event.data); };
+    ws.onclose = () => { if (state.liveVoice || liveSocket === ws) stopLiveVoice(); };
+    await open.promise;
+    const workletUrl = new URL("live-pcm-worklet.js", location.href).href;
+    await ctx.audioWorklet.addModule(workletUrl);
+    const source = ctx.createMediaStreamSource(stream);
+    const node = new AudioWorkletNode(ctx, "live-pcm-processor", { processorOptions: { targetRate: 16000 } });
+    const mute = ctx.createGain();
+    mute.gain.value = 0;
+    source.connect(node);
+    node.connect(mute);
+    mute.connect(ctx.destination);
+    liveSourceNode = source;
+    liveWorkletNode = node;
+    liveMuteNode = mute;
+    node.port.onmessage = (event) => {
+      const buffer = event.data as ArrayBuffer;
+      if (!(buffer instanceof ArrayBuffer)) return;
+      if (!liveSocket || liveSocket.readyState !== WebSocket.OPEN || !liveSessionStarted) return;
+      liveSeq++;
+      liveSocket.send(JSON.stringify({ type: "audio.chunk", seq: liveSeq, pcm: bytesToBase64(new Uint8Array(buffer)), sampleRate: 16000 }));
+    };
+    state.liveVoice = true;
+    state.activity = "Живой диалог: подключаюсь…";
+    render();
+  } catch (error) {
+    stopLiveVoice();
+    toast(error instanceof Error ? error.message : "Не удалось запустить живой диалог", "error");
+  }
+}
+
+function toggleLiveVoice(): void {
+  if (state.liveVoice) {
+    stopLiveVoice();
+    toast("Живой диалог выключен");
+    return;
+  }
+  void startLiveVoice();
 }
 
 function setComposerText(text: string): void {
@@ -1736,7 +1981,9 @@ function threadComposerHtml(): string {
   }
   const streaming = state.sending && Boolean(state.turnId);
   const disabled = composerSendDisabled();
-  const voiceStatus = state.recording
+  const voiceStatus = state.liveVoice
+    ? `<div class="recording-strip listening live"><span class="spinner-dot"></span>Живой диалог: ${state.sending ? "думаю…" : "слушаю…"}</div>`
+    : state.recording
     ? `<div class="recording-strip"><span class="recording-dot"></span>Запись <span id="voice-timer">${esc(state.voiceTimerLabel)}</span>…</div>`
     : state.voiceTranscribing
       ? `<div class="recording-strip"><span class="spinner-dot"></span>Распознаю…</div>`
@@ -1766,6 +2013,7 @@ function threadComposerHtml(): string {
           <button class="tool-btn" type="button" data-action="slash-help" title="Быстрые команды" aria-label="Быстрые команды">/</button>
           ${isGroup ? `<button class="mode-chip" type="button" data-action="call-grisha" title="Обратиться к Грише">Гриша</button>` : ""}
           <button class="mode-chip ${state.dialogueMode}" type="button" data-action="cycle-dialogue-mode" title="Режим диалога" aria-label="Режим диалога">${state.dialogueMode === "chat" ? "Диалог" : state.dialogueMode === "agent" ? "Секретарь" : "Авто"}</button>
+          ${state.meta?.features.realtimeVoice ? `<button class="mode-chip live ${state.liveVoice ? "active" : ""}" type="button" data-action="toggle-live" title="Живой диалог: говорить без нажатия микрофона" aria-label="Живой диалог">${state.liveVoice ? "Живой ✓" : "Живой"}</button>` : ""}
           ${state.meta?.features.continuousVoice ? `<button class="mode-chip continuous ${state.continuousVoice ? "active" : ""}" type="button" data-action="toggle-continuous" title="Автоголос: слушать и отвечать без нажатия микрофона" aria-label="Автоголос">${state.continuousVoice ? "Автоголос ✓" : "Автоголос"}</button>` : ""}
           ${streaming && state.composerText.trim() ? `<button class="mode-chip" type="button" data-action="send-message" title="Добавить уточнение к текущему ответу">Уточнить</button>` : ""}
           <span class="composer-model">${esc(activeModelLabel())}</span>
@@ -3152,6 +3400,10 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       }
       case "toggle-continuous": {
         toggleContinuousVoice();
+        return;
+      }
+      case "toggle-live": {
+        toggleLiveVoice();
         return;
       }
       case "clear-microphone-error": {

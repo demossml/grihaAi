@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import type { Server as HttpServer } from "node:http";
 import { Hono } from "hono";
 import fs from "node:fs";
 import { getConfigDir, loadConfig } from "@griha/config";
@@ -24,10 +25,11 @@ import { createWidgetRepository } from "@griha/widgets";
 import { createSecretaryRuntime, type SecretaryRuntime } from "./app/index.js";
 import { appStaticRoutes } from "./routes/app-static.js";
 import { AUTH_RATE_RULES, createRateLimiter } from "./app/rate-limit.js";
+import { attachLiveVoiceWebSocket } from "./app/voice/live/ws.js";
 
 export { type AgentStatusProvider, type CreateAppOptions } from "./types.js";
 
-export function createApp(options: CreateAppOptions = {}): Hono {
+export function createAppWithRuntime(options: CreateAppOptions = {}): { app: Hono; secretaryRuntime: SecretaryRuntime | null } {
   // Only consult the saved config when the caller did not pass `apiKey`
   // explicitly (an explicit `undefined` means "no key" for tests).
   const apiKey = "apiKey" in options ? options.apiKey : loadConfig()?.adminApiKey;
@@ -228,11 +230,17 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       scopes_supported: ["read", "learning:approve", "mcp:call", "supervised", "full"],
     });
   });
-  return app;
+  return { app, secretaryRuntime };
+}
+
+export function createApp(options: CreateAppOptions = {}): Hono {
+  return createAppWithRuntime(options).app;
 }
 
 // Optional local serve.
 if (import.meta.url === `file://${process.argv[1]}`) {
   const { serve } = await import("@hono/node-server");
-  serve({ fetch: createApp().fetch, port: Number(process.env.PORT) || 8787 });
+  const { app, secretaryRuntime } = createAppWithRuntime();
+  const server = serve({ fetch: app.fetch, port: Number(process.env.PORT) || 8787 });
+  if (secretaryRuntime) attachLiveVoiceWebSocket(server as unknown as HttpServer, secretaryRuntime);
 }

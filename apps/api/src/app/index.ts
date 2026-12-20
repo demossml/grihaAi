@@ -8,6 +8,7 @@ import { createWidgetRepository, type WidgetRepository } from "@griha/widgets";
 import { createSttProviderFromEnv, type SttProvider } from "@griha/stt";
 import { createTtsProviderFromEnv, type TtsProvider } from "@griha/tts";
 import { createEmbeddingProviderFromEnv, type EmbeddingProvider } from "@griha/embeddings";
+import { createStreamingSttProviderFromEnv, type StreamingSttProvider } from "./voice/live/streaming-stt.js";
 import { resolveSecretaryConfig, type SecretaryAppConfig, type SecretaryConfigOverrides } from "./config.js";
 import { AppError, appErrorResponse } from "./errors.js";
 import { requireAppSession, appUser } from "./auth/middleware.js";
@@ -47,6 +48,7 @@ export interface SecretaryRuntimeOptions {
   transcribe?: (audio: Buffer, mime: string, opts: { language?: string }) => Promise<string>;
   stt?: SttProvider;
   tts?: TtsProvider;
+  streamingStt?: StreamingSttProvider;
   embeddings?: EmbeddingProvider;
   connectors?: ConnectorService;
   peerStore?: PeerLinkStore;
@@ -65,6 +67,8 @@ export interface SecretaryRuntime {
   providers: ProviderService;
   embeddings: EmbeddingProvider;
   connectors: ConnectorService;
+  streamingStt?: StreamingSttProvider;
+  tts?: TtsProvider;
   repositories: Repositories;
 }
 
@@ -77,6 +81,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   const stt = options.stt ?? createSttProviderFromEnv(process.env, options.fetchImpl);
   const tts = options.tts ?? createTtsProviderFromEnv(process.env, options.fetchImpl);
   const embeddings = options.embeddings ?? createEmbeddingProviderFromEnv(process.env, options.fetchImpl);
+  const streamingStt = options.streamingStt ?? createStreamingSttProviderFromEnv(process.env, stt);
   const connectors = options.connectors ?? new ConnectorService(store, config, { fetchImpl: options.fetchImpl, now });
   const peerStore = options.peerStore ?? new PeerLinkStore();
   const notifications = new NotificationDispatcher(store, options.notifications ?? {}, now);
@@ -101,6 +106,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         serverStt: Boolean(options.transcribe || stt),
         serverTts: Boolean(tts),
         continuousVoice: config.continuousVoice,
+        realtimeVoice: Boolean(config.realtimeVoice && streamingStt),
+        liveStt: Boolean(streamingStt),
         embeddings: Boolean(embeddings),
         connectors: true,
         environments: true,
@@ -355,7 +362,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
 
   if (config.autoStartWorker) worker.start();
 
-  return { routes, worker, store, config, providers, embeddings, connectors, repositories };
+  return { routes, worker, store, config, providers, embeddings, connectors, repositories, ...(streamingStt ? { streamingStt } : {}), ...(tts ? { tts } : {}) };
 }
 
 export type { User };

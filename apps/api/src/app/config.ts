@@ -17,6 +17,7 @@ export interface SecretaryAppConfig {
  voiceDailyBytes: number;
   ttsDailyChars: number;
   continuousVoice: boolean;
+  realtimeVoice: boolean;
   devToken?: string;
 }
 
@@ -34,6 +35,7 @@ export interface SecretaryConfigOverrides {
  voiceDailyBytes?: number;
   ttsDailyChars?: number;
   continuousVoice?: boolean;
+  realtimeVoice?: boolean;
   devToken?: string;
 }
 
@@ -82,6 +84,7 @@ export function resolveSecretaryConfig(overrides: SecretaryConfigOverrides = {})
     voiceDailyBytes: overrides.voiceDailyBytes ?? Number(process.env.GRIHA_VOICE_DAILY_BYTES ?? 50 * 1024 * 1024),
     ttsDailyChars: overrides.ttsDailyChars ?? (Number(process.env.GRIHA_TTS_DAILY_CHARS ?? "") > 0 ? Math.floor(Number(process.env.GRIHA_TTS_DAILY_CHARS)) : 20_000),
     continuousVoice: overrides.continuousVoice ?? process.env.GRIHA_CONTINUOUS_VOICE === "1",
+    realtimeVoice: overrides.realtimeVoice ?? process.env.GRIHA_SECRETARY_REALTIME === "1",
     ...(overrides.devToken ?? process.env.GRIHA_SECRETARY_DEV_TOKEN ? { devToken: overrides.devToken ?? process.env.GRIHA_SECRETARY_DEV_TOKEN } : {}),
   };
 }

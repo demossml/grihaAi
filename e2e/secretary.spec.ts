@@ -201,3 +201,17 @@ test("search, daily digest, slash commands and chat menu work", async ({ page })
   await expect(page.locator(".toast")).toContainText("закреплён", { timeout: 5000 });
   expect(pageErrors).toEqual([]);
 });
+
+test("live voice button opens authenticated websocket session", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  const wsPromise = page.waitForEvent("websocket");
+  await page.locator('[data-action="toggle-live"]').click();
+  const ws = await wsPromise;
+  expect(ws.url()).toContain("/api/app/voice/live");
+  await expect(page.locator(".recording-strip.live")).toBeVisible({ timeout: 8_000 });
+  await page.locator('[data-action="toggle-live"]').click();
+  await expect(page.locator(".recording-strip.live")).toBeHidden({ timeout: 5_000 });
+  expect(pageErrors).toEqual([]);
+});
