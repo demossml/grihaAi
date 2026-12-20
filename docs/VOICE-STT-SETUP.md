@@ -117,6 +117,9 @@ npm run build -w @griha/stt
    GRIHA_PIPER_BIN=/usr/local/bin/piper
    GRIHA_PIPER_MODEL=/opt/piper/ru_RU-irina-medium.onnx
    GRIHA_LIVE_ALLOWED_ORIGINS=https://<host>
+   # факультативно:
+   # GRIHA_LIVE_MAX_SESSIONS=4
+   # GRIHA_LIVE_TRUST_PROXY=0
    ```
    Все пути должны быть **абсолютными**: API запускается с `WorkingDirectory=apps/api`, относительные пути `apps/...` или `.venv-stt/...` оттуда не найдутся.
    Перезапустить `griha-api.service`.

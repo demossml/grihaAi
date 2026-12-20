@@ -1056,8 +1056,13 @@ function stopLivePlayback(): void {
 
 function stopLiveVoice(): void {
   const wasActive = state.liveVoice;
+  const hadTurnState = state.sending || state.turnId !== null;
   state.liveVoice = false;
   liveSessionStarted = false;
+  state.sending = false;
+  state.turnId = null;
+  state.streamingText = "";
+  state.activity = null;
   if (liveWorkletNode) {
     liveWorkletNode.port.onmessage = null;
     try { liveWorkletNode.disconnect(); } catch { /* ignore */ }
@@ -1083,8 +1088,8 @@ function stopLiveVoice(): void {
     liveAudioContext = null;
     try { void ctx.close(); } catch { /* ignore */ }
   }
-  if (wasActive) {
-    state.activity = null;
+  if (wasActive || hadTurnState) {
+    updateStreamingDOM();
     render();
   }
 }

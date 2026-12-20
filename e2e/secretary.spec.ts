@@ -210,7 +210,11 @@ test("live voice button opens authenticated websocket session", async ({ page })
   await page.locator('[data-action="toggle-live"]').click();
   const ws = await wsPromise;
   expect(ws.url()).toContain("/api/app/voice/live");
+  const frames: string[] = [];
+  ws.on("framereceived", (frame) => frames.push(String(typeof frame === "string" ? frame : frame.payload)));
   await expect(page.locator(".recording-strip.live")).toBeVisible({ timeout: 8_000 });
+  await expect.poll(() => frames.some((frame) => frame.includes('"type":"session.ready"')), { timeout: 8_000 }).toBe(true);
+  await expect.poll(() => frames.some((frame) => frame.includes('"type":"audio.normalized"')), { timeout: 8_000 }).toBe(true);
   await page.locator('[data-action="toggle-live"]').click();
   await expect(page.locator(".recording-strip.live")).toBeHidden({ timeout: 5_000 });
   expect(pageErrors).toEqual([]);

@@ -141,3 +141,14 @@
 2. **P0:** добавить preflight локального STT (модель/интерпретатор/скрипт) и нормальную ошибку в UI.
 3. **P1:** worker guard, глобальный лимит STT-процессов, Origin/proxy, сброс PWA состояния, E2E на реальные события.
 4. **P2:** capability `voice`, startTimer, honest partial.
+
+
+## Wave 2 status (2026-12-20)
+
+- P1 worker guard: WebSocket upgrade is rejected with 503 when `autoStartWorker` is enabled but worker is not running.
+- P1 Origin/proxy: `GRIHA_LIVE_ALLOWED_ORIGINS` supports explicit allowlist; optional `GRIHA_LIVE_TRUST_PROXY=1` trusts `X-Forwarded-Host` for reverse proxies.
+- P1 global STT limit: `GRIHA_LIVE_MAX_SESSIONS` (default 4) limits concurrent live sessions across users.
+- P1 PWA stop: stopping Live Voice resets `sending`, `turnId`, `streamingText` and activity state.
+- P1 E2E: browser live voice test now verifies `session.ready` and `audio.normalized` frames, not only UI visibility.
+- P2 capability: WebSocket requires `voice` capability (viewer is rejected with 403).
+- P2 start timer: cleared only by `session.start`; P2 partial: `session.ready.features.partial` uses provider `supportsPartial`.

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
-import type { User } from "@griha/secretary-core";
+import { hasCapability, type User } from "@griha/secretary-core";
 import type { SecretaryRuntime } from "../../index.js";
 import { APP_SESSION_COOKIE } from "../../auth/middleware.js";
 import { LiveProtocolError, parseLiveClientMessage, type LiveServerMessage } from "./protocol.js";
@@ -11,6 +11,7 @@ import { LiveVoiceSession } from "./live-session.js";
 export interface LiveVoiceWebSocketOptions {
   paths?: string[];
   maxSessionsPerUser?: number;
+  maxSessions?: number;
 }
 
 const DEFAULT_PATHS = ["/api/app/voice/live", "/pult/api/app/voice/live"];
@@ -43,7 +44,13 @@ function originAllowed(req: IncomingMessage): boolean {
   try {
     const originUrl = new URL(origin);
     const host = req.headers.host ?? "";
-    return originUrl.host === host;
+    if (originUrl.host === host) return true;
+    if (process.env.GRIHA_LIVE_TRUST_PROXY === "1") {
+      const forwarded = req.headers["x-forwarded-host"];
+      const first = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+      if (first && first.split(",")[0]?.trim() === originUrl.host) return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -70,7 +77,9 @@ export function attachLiveVoiceWebSocket(
 ): WebSocketServer {
   const paths = new Set(options.paths ?? DEFAULT_PATHS);
   const maxSessionsPerUser = Math.max(1, options.maxSessionsPerUser ?? (Number(process.env.GRIHA_LIVE_MAX_SESSIONS_PER_USER ?? 2) || 2));
+  const maxSessions = Math.max(1, options.maxSessions ?? (Number(process.env.GRIHA_LIVE_MAX_SESSIONS ?? 4) || 4));
   const activeByUser = new Map<string, Set<string>>();
+  const activeSessions = new Set<string>();
   const wss = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024 });
 
   server.on("upgrade", (req, socket, head) => {
@@ -90,6 +99,10 @@ export function attachLiveVoiceWebSocket(
       rejectUpgrade(socket, 503, "Service Unavailable");
       return;
     }
+    if (runtime.config.autoStartWorker && !runtime.worker.isStarted()) {
+      rejectUpgrade(socket, 503, "Service Unavailable");
+      return;
+    }
     if (!originAllowed(req)) {
       rejectUpgrade(socket, 403, "Forbidden");
       return;
@@ -101,6 +114,14 @@ export function attachLiveVoiceWebSocket(
       rejectUpgrade(socket, 401, "Unauthorized");
       return;
     }
+    if (!hasCapability(found.user.role, "voice")) {
+      rejectUpgrade(socket, 403, "Forbidden");
+      return;
+    }
+    if (activeSessions.size >= maxSessions) {
+      rejectUpgrade(socket, 429, "Too Many Requests");
+      return;
+    }
     const sessions = activeByUser.get(found.user.id) ?? new Set<string>();
     if (sessions.size >= maxSessionsPerUser) {
       rejectUpgrade(socket, 429, "Too Many Requests");
@@ -108,11 +129,13 @@ export function attachLiveVoiceWebSocket(
     }
     const sessionId = `lv_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
     sessions.add(sessionId);
+    activeSessions.add(sessionId);
     activeByUser.set(found.user.id, sessions);
 
     wss.handleUpgrade(req, socket, head, (ws) => {
       wss.emit("connection", ws, req, sessionId, found.user);
       ws.on("close", () => {
+        activeSessions.delete(sessionId);
         const current = activeByUser.get(found.user.id);
         current?.delete(sessionId);
         if (current && current.size === 0) activeByUser.delete(found.user.id);

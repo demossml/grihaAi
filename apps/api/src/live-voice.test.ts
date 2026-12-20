@@ -161,6 +161,7 @@ describe("live voice pipeline", () => {
       app.route("/api/app", runtime.routes);
       const served = serve({ fetch: app.fetch, port: 0 });
       server = served as unknown as HttpServer;
+      process.env.GRIHA_LIVE_MAX_SESSIONS = "1";
       attachLiveVoiceWebSocket(server, runtime);
       await new Promise<void>((resolve) => server.once("listening", () => resolve()));
       const address = server.address() as AddressInfo;
@@ -171,6 +172,7 @@ describe("live voice pipeline", () => {
       if (originalKey === undefined) delete process.env.DEEPSEEK_API_KEY;
       else process.env.DEEPSEEK_API_KEY = originalKey;
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      delete process.env.GRIHA_LIVE_MAX_SESSIONS;
       store.close();
       fs.rmSync(home, { recursive: true, force: true });
     });
@@ -236,7 +238,41 @@ describe("live voice pipeline", () => {
       assert.ok(messages.some((message) => message.type === "endpoint"));
       assert.ok(messages.some((message) => message.type === "assistant.filler"));
       assert.ok(messages.some((message) => message.type === "tts.chunk"));
-      ws.close();
+      await new Promise<void>((resolve) => {
+        ws.once("close", () => resolve());
+        ws.close();
+      });
+    });
+
+    it("rejects untrusted Origin, viewer role and excess global live sessions", async () => {
+      const expectRejected = async (headers: Record<string, string>): Promise<void> => {
+        await new Promise<void>((resolve, reject) => {
+          const ws = new WebSocket(wsUrl, { headers });
+          ws.once("open", () => {
+            ws.close();
+            reject(new Error("unexpected_open"));
+          });
+          ws.once("error", () => resolve());
+        });
+      };
+      await expectRejected({ Cookie: cookie, Origin: "https://evil.example" });
+
+      const owner = store.getUserByTelegramId("777000999");
+      assert.ok(owner);
+      const viewer = store.createUser({ tenantId: owner.tenantId, telegramId: "777000997", role: "viewer" });
+      const viewerSession = store.createSession(viewer.id);
+      await expectRejected({ Cookie: `griha_app_session=${viewerSession.token}` });
+
+      const first = new WebSocket(wsUrl, { headers: { Cookie: cookie } });
+      await new Promise<void>((resolve, reject) => {
+        first.once("open", () => resolve());
+        first.once("error", reject);
+      });
+      await expectRejected({ Cookie: cookie });
+      await new Promise<void>((resolve) => {
+        first.once("close", () => resolve());
+        first.close();
+      });
     });
   });
 });
