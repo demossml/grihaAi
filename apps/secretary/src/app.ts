@@ -1278,7 +1278,7 @@ function setComposerText(text: string): void {
   updateComposerControlsDOM();
 }
 
-function startBrowserRecognition(): boolean {
+function startBrowserRecognition(onUnavailable?: () => void): boolean {
   const w = window as unknown as {
     SpeechRecognition?: new () => {
       lang: string;
@@ -1286,11 +1286,20 @@ function startBrowserRecognition(): boolean {
       interimResults: boolean;
       onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
       onend: (() => void) | null;
-      onerror: (() => void) | null;
+      onerror: ((ev?: { error?: string }) => void) | null;
       start: () => void;
       stop: () => void;
     };
-    webkitSpeechRecognition?: new () => never;
+    webkitSpeechRecognition?: new () => {
+      lang: string;
+      continuous: boolean;
+      interimResults: boolean;
+      onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+      onend: (() => void) | null;
+      onerror: ((ev?: { error?: string }) => void) | null;
+      start: () => void;
+      stop: () => void;
+    };
   };
   const Ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
   if (!Ctor) return false;
@@ -1301,36 +1310,48 @@ function startBrowserRecognition(): boolean {
   state.recognition = rec;
   state.recording = true;
   startVoiceTimer();
+  let settled = false;
+  const reset = (): void => {
+    stopVoiceTimer();
+    state.recording = false;
+    if (state.recognition === rec) state.recognition = null;
+  };
   rec.onresult = (ev) => {
+    if (settled) return;
+    settled = true;
     const text = Array.from({ length: ev.results.length }, (_, i) => ev.results[i]?.[0]?.transcript ?? "").join(" ").trim();
+    reset();
     if (text) {
       state.speakNextReply = true;
-      stopVoiceTimer();
-      state.recording = false;
-      state.recognition = null;
       setComposerText((state.composerText ? `${state.composerText} ` : "") + text);
       if (state.continuousVoice || state.dialogueMode === "chat") void sendMessage();
     }
-  };
-  rec.onend = () => {
-    stopVoiceTimer();
-    state.recording = false;
-    state.recognition = null;
     render();
   };
-  rec.onerror = () => {
-    stopVoiceTimer();
-    state.recording = false;
-    state.recognition = null;
-    toast("Не удалось распознать голос", "error");
+  rec.onend = () => {
+    if (settled) return;
+    settled = true;
+    reset();
+    render();
+  };
+  rec.onerror = (ev) => {
+    if (settled) return;
+    settled = true;
+    reset();
+    if (onUnavailable) {
+      onUnavailable();
+      return;
+    }
+    const code = ev?.error ?? "";
+    toast(code === "not-allowed" || code === "service-not-allowed" ? "Разрешите микрофон и распознавание речи в браузере" : "Не удалось распознать голос", "error");
+    render();
   };
   try {
     rec.start();
     return true;
   } catch {
-    stopVoiceTimer();
-    state.recording = false;
-    state.recognition = null;
+    settled = true;
+    reset();
     return false;
   }
 }
@@ -1548,20 +1569,26 @@ function toggleVoice(): void {
   stopSpeech();
   state.speakNextReply = false;
   if (state.sending) void cancelTurn();
-  if ((/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) && !state.meta?.features.serverStt) {
-    state.microphoneError = "На iPhone голосовой ввод требует серверный STT. Попросите инженера включить GRIHA_STT_PROVIDER=local.";
-    toast(state.microphoneError, "error");
+  if (
+    startBrowserRecognition(() => {
+      if (state.meta?.features.serverStt && typeof MediaRecorder !== "undefined") {
+        void startMediaRecorder(false);
+      } else {
+        state.microphoneError = "Голосовой ввод недоступен: браузер не поддерживает распознавание речи, серверный STT не настроен.";
+        toast(state.microphoneError, "error");
+        render();
+      }
+    })
+  ) {
+    render();
     return;
   }
   if (state.meta?.features.serverStt && typeof MediaRecorder !== "undefined") {
     void startMediaRecorder(false);
     return;
   }
-  if (startBrowserRecognition()) {
-    render();
-    return;
-  }
-  void startMediaRecorder(false);
+  state.microphoneError = "Голосовой ввод недоступен в этом браузере";
+  toast(state.microphoneError, "error");
 }
 
 let speechQueue: string[] = [];

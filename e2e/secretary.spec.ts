@@ -165,6 +165,38 @@ test("continuous voice is disabled by default", async ({ page }) => {
   expect(pageErrors).toEqual([]);
 });
 
+test("client-side speech recognition is preferred when available", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  let transcribeRequests = 0;
+  page.on("request", (request) => {
+    if (request.url().includes("/voice/transcribe")) transcribeRequests += 1;
+  });
+  await page.addInitScript(() => {
+    class FakeSpeechRecognition {
+      lang = "ru-RU";
+      continuous = false;
+      interimResults = false;
+      onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      start(): void {
+        window.setTimeout(() => {
+          this.onresult?.({ results: [[{ transcript: "привет с клиента" }]] });
+          this.onend?.();
+        }, 20);
+      }
+      stop(): void {}
+    }
+    Object.defineProperty(window, "SpeechRecognition", { value: FakeSpeechRecognition, configurable: true });
+  });
+  await loginDev(page);
+  await page.locator('[data-action="toggle-voice"]').click();
+  await expect(page.locator("#composer-input")).toHaveValue("привет с клиента");
+  expect(transcribeRequests).toBe(0);
+  expect(pageErrors).toEqual([]);
+});
+
 test("voice button toggles recording state without page errors", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
