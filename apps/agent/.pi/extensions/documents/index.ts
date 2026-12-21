@@ -743,63 +743,6 @@ export default function documents(
   });
 
   pi.registerTool({
-    name: "expense_policy_set",
-    label: "Set expense policy",
-    description:
-      "Задать правило workspace: диапазон суммы, категория, поставщик → require_receipt / require_approval. Только owner/admin.",
-    parameters: Type.Object({
-      chatId: Type.Optional(Type.String()),
-      groupQuery: Type.Optional(Type.String()),
-      minAmountCents: Type.Optional(Type.Number()),
-      maxAmountCents: Type.Optional(Type.Number()),
-      category: Type.Optional(Type.String()),
-      supplierPattern: Type.Optional(Type.String()),
-      requireReceipt: Type.Optional(Type.Boolean()),
-      requireApproval: Type.Optional(Type.Boolean()),
-      enabled: Type.Optional(Type.Boolean()),
-    }),
-    async execute(
-      _id: string,
-      params: {
-        chatId?: string;
-        groupQuery?: string;
-        minAmountCents?: number;
-        maxAmountCents?: number;
-        category?: string;
-        supplierPattern?: string;
-        requireReceipt?: boolean;
-        requireApproval?: boolean;
-        enabled?: boolean;
-      },
-      _signal: unknown,
-      _onUpdate: unknown,
-      ctx: ExtensionContext,
-    ): Promise<AgentToolResult<{ result: string }>> {
-      const tctx = toolContext(ctx);
-      if (!tctx.userId || !(await tctx.canManage(tctx.userId))) {
-        return { content: [{ type: "text", text: "Недостаточно прав. Нужна роль owner или admin." }], details: { result: "" } };
-      }
-      const resolved = await resolveReportDataChat(ctx, { chatId: params.chatId, groupQuery: params.groupQuery }, aclDeps, listSetupRecords);
-      if (!resolved.ok) {
-        const text = denyJson(resolved);
-        return { content: [{ type: "text", text }], details: { result: text } };
-      }
-      const id = getReceiptIntelligenceService().setPolicy({
-        workspaceId: resolved.chatId,
-        minAmountCents: params.minAmountCents,
-        maxAmountCents: params.maxAmountCents,
-        category: params.category,
-        supplierPattern: params.supplierPattern,
-        requireReceipt: params.requireReceipt,
-        requireApproval: params.requireApproval,
-        enabled: params.enabled,
-      });
-      const text = JSON.stringify({ id });
-      return { content: [{ type: "text", text }], details: { result: text } };
-    },
-  });
-
-  pi.registerTool({
     name: "expenses_missing_receipts",
     label: "Missing receipt tasks",
     description:

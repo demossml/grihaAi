@@ -4,6 +4,8 @@ import {
   DECISION_ROUTER_VERSION,
   FORBIDDEN_MODEL_TOOLS,
   buildDecisionPlan,
+  decisionRouterMode,
+  enforceDecisionRouter,
   explainDecision,
   isForbiddenModelTool,
   toolManifestFor,
@@ -103,6 +105,14 @@ describe("AgentDecisionCore", () => {
     const web = buildDecisionPlan(input("Собери сводку по кофейне"));
     assert.equal(web.intent.domain, "web");
     assert.deepEqual(web.allowedTools, ["http_request"]);
+  });
+
+  it("supports off/shadow/enforce rollout modes", () => {
+    assert.equal(decisionRouterMode({}), "enforce");
+    assert.equal(decisionRouterMode({ GRIHA_DECISION_ROUTER: "shadow" }), "shadow");
+    assert.equal(decisionRouterMode({ GRIHA_DECISION_ROUTER: "off" }), "off");
+    assert.equal(enforceDecisionRouter({ GRIHA_DECISION_ROUTER: "shadow" }), false);
+    assert.equal(enforceDecisionRouter({ GRIHA_DECISION_ROUTER: "enforce" }), true);
   });
 
   it("respects skill allow-list and produces an explainable plan", () => {

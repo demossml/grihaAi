@@ -6,7 +6,7 @@ import {
   getSessionScopes,
 } from "../../../src/runtime/security/capabilities.js";
 import { getSessionDecisionPlan } from "../../../src/runtime/decision/plan-registry.js";
-import { isForbiddenModelTool, toolManifestFor } from "@griha/decision-core";
+import { enforceDecisionRouter, isForbiddenModelTool, toolManifestFor } from "@griha/decision-core";
 
 /**
  * Gateway layer — the single chokepoint for side-effect tool calls.
@@ -23,7 +23,7 @@ export default function gateway(pi: ExtensionAPI): void {
       return { block: true, reason: `tool ${event.toolName} is not available to the model; approval/policy changes require an explicit user action` };
     }
     const plan = getSessionDecisionPlan(sessionId);
-    if (plan && process.env.GRIHA_DECISION_ROUTER_ENFORCE !== "0") {
+    if (plan && enforceDecisionRouter()) {
       const manifest = toolManifestFor(event.toolName);
       if (manifest) {
         const allowed = plan.allowedTools.some((name) => name === event.toolName || name === manifest.name || manifest.aliases?.includes(name));

@@ -16,6 +16,7 @@ import {
 import { createEmbeddingService } from "../../../src/utils/memory/embeddings.js";
 import { detectSecret, secretReason } from "../../../src/utils/security/secret-filter.js";
 import { getSessionContext } from "../user-rules/context.js";
+import { addSharedMemory, deleteSharedMemory, searchSharedMemory } from "../../../src/services/memory/SecretaryMemoryBridge.js";
 
 const DB_PATH = resolveConfigPath("memory.sqlite");
 
@@ -64,6 +65,12 @@ export default function sqliteRagMemory(pi: ExtensionAPI): void {
           details: { id: "" },
         };
       }
+      if (!chatScope) {
+        const sharedId = addSharedMemory(tctx.userId, { text: params.content, category: params.category, ...(tctx.chatId ? { conversationId: tctx.chatId } : {}) });
+        if (sharedId) {
+          return { content: [{ type: "text", text: `Stored memory ${sharedId}` }], details: { id: sharedId } };
+        }
+      }
       const service = await getService();
       const fact = await service.addFact({
         content: params.content,
@@ -95,6 +102,15 @@ export default function sqliteRagMemory(pi: ExtensionAPI): void {
       const tctx = getSessionContext(ctx.sessionManager.getSessionId());
       if (!tctx?.userId) return { content: [{ type: "text", text: "Session identity is required for memory tools." }], details: { results: [] } };
       const chatScope = tctx.chatId && Number(tctx.chatId) < 0 ? tctx.chatId : null;
+      if (chatScope === null) {
+        const sharedResults = searchSharedMemory(tctx.userId, params.query);
+        if (sharedResults.length > 0) {
+          return {
+            content: [{ type: "text", text: JSON.stringify(sharedResults) }],
+            details: { results: sharedResults.map((item) => ({ id: item.id, content: item.content, category: item.category, score: 1, source: "hybrid" as const, updatedAt: new Date().toISOString() })) },
+          };
+        }
+      }
       const service = await getService();
       const startedAt = Date.now();
       const { results, candidatesCount } = await service.searchWithStats(params.query, {
@@ -154,6 +170,9 @@ export default function sqliteRagMemory(pi: ExtensionAPI): void {
     ): Promise<AgentToolResult<{ deleted: boolean }>> {
       const tctx = getSessionContext(ctx.sessionManager.getSessionId());
       if (!tctx?.userId) return { content: [{ type: "text", text: "Session identity is required for memory tools." }], details: { deleted: false } };
+      if (deleteSharedMemory(tctx.userId, params.id)) {
+        return { content: [{ type: "text", text: `Deleted memory ${params.id}` }], details: { deleted: true } };
+      }
       const service = await getService();
       const deleted = await service.deleteFact(params.id, tctx.userId);
       return {

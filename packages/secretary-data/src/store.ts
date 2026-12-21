@@ -20,6 +20,8 @@ import type {
  ConversationMember,
  ConversationMemberRole,
   DialogueMode,
+  FinanceExpenseRecord,
+  FinanceInvoiceRecord,
   MemoryItem,
   MemoryKind,
   Message,
@@ -330,6 +332,41 @@ CREATE TABLE IF NOT EXISTS oauth_states (
   expires_at TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS finance_expenses (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  conversation_id TEXT,
+  scope TEXT NOT NULL DEFAULT 'personal',
+  date TEXT NOT NULL,
+  vendor TEXT NOT NULL,
+  amount_minor INTEGER NOT NULL,
+  currency TEXT NOT NULL,
+  category TEXT,
+  payment_method TEXT,
+  source TEXT NOT NULL DEFAULT 'chat',
+  confidence REAL NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_finance_expenses_user ON finance_expenses(tenant_id, user_id, date);
+CREATE TABLE IF NOT EXISTS finance_invoices (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  conversation_id TEXT,
+  scope TEXT NOT NULL DEFAULT 'personal',
+  number TEXT NOT NULL,
+  vendor TEXT,
+  amount_minor INTEGER NOT NULL,
+  currency TEXT NOT NULL,
+  due_date TEXT,
+  status TEXT NOT NULL DEFAULT 'draft',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_finance_invoices_user ON finance_invoices(tenant_id, user_id, status);
 CREATE TABLE IF NOT EXISTS memory_items (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -811,6 +848,77 @@ function rowToGrant(row: Record<string, unknown>): ResourceGrantRecord {
   };
 }
 
+
+function normalizeFinanceCurrency(raw: string): string {
+  const token = raw.trim().toUpperCase();
+  if (token === "₽") return "RUB";
+  if (token === "$") return "USD";
+  if (token === "€") return "EUR";
+  if (!/^[A-Z]{3}$/.test(token)) throw new Error("Finance currency must be a 3-letter ISO code.");
+  return token;
+}
+
+function financeDate(raw: string, field: string, required: boolean): string | undefined {
+  const value = raw.trim();
+  if (!value) {
+    if (required) throw new Error(`Finance ${field} is required.`);
+    return undefined;
+  }
+  if (!/^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(value) || Number.isNaN(new Date(value).getTime())) {
+    throw new Error(`Finance ${field} must be ISO date (YYYY-MM-DD or ISO timestamp).`);
+  }
+  return value;
+}
+
+function rowToFinanceExpense(row: Record<string, unknown>): FinanceExpenseRecord {
+  const amountMinor = Number(row.amount_minor);
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    userId: String(row.user_id),
+    ...(row.conversation_id ? { conversationId: String(row.conversation_id) } : {}),
+    scope: row.scope as FinanceExpenseRecord["scope"],
+    date: String(row.date),
+    vendor: String(row.vendor),
+    amount: amountMinor / 100,
+    amountMinor,
+    currency: String(row.currency),
+    ...(row.category ? { category: String(row.category) } : {}),
+    ...(row.payment_method ? { paymentMethod: String(row.payment_method) } : {}),
+    source: String(row.source),
+    confidence: Number(row.confidence ?? 1),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function rowToFinanceInvoice(row: Record<string, unknown>): FinanceInvoiceRecord {
+  const amountMinor = Number(row.amount_minor);
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    userId: String(row.user_id),
+    ...(row.conversation_id ? { conversationId: String(row.conversation_id) } : {}),
+    scope: row.scope as FinanceInvoiceRecord["scope"],
+    number: String(row.number),
+    ...(row.vendor ? { vendor: String(row.vendor) } : {}),
+    amount: amountMinor / 100,
+    amountMinor,
+    currency: String(row.currency),
+    ...(row.due_date ? { dueDate: String(row.due_date) } : {}),
+    status: row.status as FinanceInvoiceRecord["status"],
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function nextFinanceInvoiceStatus(current: FinanceInvoiceRecord["status"], dueDate: string | undefined, now: Date): FinanceInvoiceRecord["status"] {
+  if (current === "paid" || current === "cancelled" || current === "draft") return current;
+  if (!dueDate) return current;
+  const due = new Date(dueDate).getTime();
+  if (!Number.isFinite(due)) return current;
+  return due <= now.getTime() ? "overdue" : "sent";
+}
 function rowToMemory(row: Record<string, unknown>): MemoryItem {
   return {
     id: String(row.id),
@@ -2277,6 +2385,148 @@ export class SecretaryStore {
 
   deletePushSubscription(id: string, userId: string): boolean {
     return this.db.prepare(`DELETE FROM push_subscriptions WHERE id = ? AND user_id = ?`).run(id, userId).changes > 0;
+  }
+
+
+  // ---------- finance ----------
+  addFinanceExpense(input: {
+    tenantId: string;
+    userId: string;
+    conversationId?: string;
+    scope?: FinanceExpenseRecord["scope"];
+    date: string;
+    vendor: string;
+    amount: number;
+    currency: string;
+    category?: string;
+    paymentMethod?: string;
+    source?: string;
+    confidence?: number;
+  }): FinanceExpenseRecord {
+    if (!Number.isFinite(input.amount) || input.amount <= 0) throw new Error("Finance amount must be a positive finite number.");
+    const vendor = input.vendor.trim();
+    if (!vendor) throw new Error("Finance vendor is required.");
+    const amountMinor = Math.round(input.amount * 100);
+    const currency = normalizeFinanceCurrency(input.currency);
+    const date = financeDate(input.date, "date", true)!;
+    const id = shortId("fexp");
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO finance_expenses (id, tenant_id, user_id, conversation_id, scope, date, vendor, amount_minor, currency, category, payment_method, source, confidence, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, input.tenantId, input.userId, input.conversationId ?? null, input.scope ?? "personal", date, vendor, amountMinor, currency, input.category?.trim() || null, input.paymentMethod?.trim() || null, input.source ?? "pwa", input.confidence ?? 1, ts, ts);
+    const row = this.db.prepare(`SELECT * FROM finance_expenses WHERE id = ?`).get(id) as Record<string, unknown>;
+    return rowToFinanceExpense(row);
+  }
+
+  getFinanceExpense(id: string, tenantId: string, userId: string): FinanceExpenseRecord | null {
+    const row = this.db.prepare(`SELECT * FROM finance_expenses WHERE id = ? AND tenant_id = ? AND user_id = ?`).get(id, tenantId, userId) as Record<string, unknown> | undefined;
+    return row ? rowToFinanceExpense(row) : null;
+  }
+
+  listFinanceExpenses(tenantId: string, userId: string, options: { from?: string; to?: string; category?: string; conversationId?: string } = {}): FinanceExpenseRecord[] {
+    const where = ["tenant_id = ?", "user_id = ?"];
+    const params: unknown[] = [tenantId, userId];
+    if (options.from) { where.push("date >= ?"); params.push(options.from); }
+    if (options.to) { where.push("date <= ?"); params.push(options.to); }
+    if (options.category) { where.push("category = ?"); params.push(options.category); }
+    if (options.conversationId) { where.push("conversation_id = ?"); params.push(options.conversationId); }
+    const rows = this.db.prepare(`SELECT * FROM finance_expenses WHERE ${where.join(" AND ")} ORDER BY date ASC, created_at ASC`).all(...params) as Array<Record<string, unknown>>;
+    return rows.map(rowToFinanceExpense);
+  }
+
+  summarizeFinanceExpenses(tenantId: string, userId: string, options: { from?: string; to?: string; category?: string; conversationId?: string } = {}): Array<{ currency: string; total: number; totalMinor: number; count: number; byCategory: Record<string, number> }> {
+    const items = this.listFinanceExpenses(tenantId, userId, options);
+    const buckets = new Map<string, { totalMinor: number; count: number; byCategory: Record<string, number> }>();
+    for (const item of items) {
+      const bucket = buckets.get(item.currency) ?? { totalMinor: 0, count: 0, byCategory: {} };
+      bucket.totalMinor += item.amountMinor;
+      bucket.count += 1;
+      const category = item.category ?? "uncategorized";
+      bucket.byCategory[category] = (bucket.byCategory[category] ?? 0) + item.amountMinor;
+      buckets.set(item.currency, bucket);
+    }
+    return [...buckets.entries()].map(([currency, bucket]) => ({
+      currency,
+      total: bucket.totalMinor / 100,
+      totalMinor: bucket.totalMinor,
+      count: bucket.count,
+      byCategory: Object.fromEntries(Object.entries(bucket.byCategory).map(([key, value]) => [key, value / 100])),
+    }));
+  }
+
+  addFinanceInvoice(input: {
+    tenantId: string;
+    userId: string;
+    conversationId?: string;
+    scope?: FinanceInvoiceRecord["scope"];
+    number: string;
+    vendor?: string;
+    amount: number;
+    currency: string;
+    dueDate?: string;
+  }): FinanceInvoiceRecord {
+    if (!Number.isFinite(input.amount) || input.amount <= 0) throw new Error("Finance amount must be a positive finite number.");
+    const number = input.number.trim();
+    if (!number) throw new Error("Finance invoice number is required.");
+    const amountMinor = Math.round(input.amount * 100);
+    const currency = normalizeFinanceCurrency(input.currency);
+    const dueDate = financeDate(input.dueDate ?? "", "dueDate", false);
+    const now = this.now();
+    const ts = this.nowIso;
+    const status: FinanceInvoiceRecord["status"] = dueDate ? (new Date(dueDate).getTime() <= now.getTime() ? "overdue" : "sent") : "draft";
+    const id = shortId("finv");
+    this.db
+      .prepare(
+        `INSERT INTO finance_invoices (id, tenant_id, user_id, conversation_id, scope, number, vendor, amount_minor, currency, due_date, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, input.tenantId, input.userId, input.conversationId ?? null, input.scope ?? "personal", number, input.vendor?.trim() || null, amountMinor, currency, dueDate ?? null, status, ts, ts);
+    const row = this.db.prepare(`SELECT * FROM finance_invoices WHERE id = ?`).get(id) as Record<string, unknown>;
+    return rowToFinanceInvoice(row);
+  }
+
+  getFinanceInvoice(id: string, tenantId: string, userId: string): FinanceInvoiceRecord | null {
+    const row = this.db.prepare(`SELECT * FROM finance_invoices WHERE id = ? AND tenant_id = ? AND user_id = ?`).get(id, tenantId, userId) as Record<string, unknown> | undefined;
+    return row ? rowToFinanceInvoice(row) : null;
+  }
+
+  listFinanceInvoices(tenantId: string, userId: string, status?: FinanceInvoiceRecord["status"]): FinanceInvoiceRecord[] {
+    const rows = status
+      ? (this.db.prepare(`SELECT * FROM finance_invoices WHERE tenant_id = ? AND user_id = ? AND status = ? ORDER BY created_at ASC`).all(tenantId, userId, status) as Array<Record<string, unknown>>)
+      : (this.db.prepare(`SELECT * FROM finance_invoices WHERE tenant_id = ? AND user_id = ? ORDER BY created_at ASC`).all(tenantId, userId) as Array<Record<string, unknown>>);
+    return rows.map(rowToFinanceInvoice);
+  }
+
+  setFinanceInvoiceStatus(id: string, tenantId: string, userId: string, status: FinanceInvoiceRecord["status"]): FinanceInvoiceRecord | null {
+    const current = this.getFinanceInvoice(id, tenantId, userId);
+    if (!current) return null;
+    const transitions: Record<FinanceInvoiceRecord["status"], readonly FinanceInvoiceRecord["status"][]> = {
+      draft: ["sent", "cancelled"],
+      sent: ["due", "overdue", "paid", "cancelled"],
+      due: ["sent", "overdue", "paid", "cancelled"],
+      overdue: ["sent", "due", "paid", "cancelled"],
+      paid: [],
+      cancelled: [],
+    };
+    if (current.status !== status && !transitions[current.status].includes(status)) throw new Error(`Cannot change invoice from ${current.status} to ${status}.`);
+    this.db.prepare(`UPDATE finance_invoices SET status = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND user_id = ?`).run(status, this.nowIso, id, tenantId, userId);
+    return this.getFinanceInvoice(id, tenantId, userId);
+  }
+
+  refreshFinanceInvoiceStatuses(tenantId: string, userId: string, now = this.now()): number {
+    const rows = this.listFinanceInvoices(tenantId, userId);
+    let changed = 0;
+    for (const invoice of rows) {
+      const next = nextFinanceInvoiceStatus(invoice.status, invoice.dueDate, now);
+      if (next !== invoice.status) {
+        this.db.prepare(`UPDATE finance_invoices SET status = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND user_id = ?`).run(next, this.nowIso, invoice.id, tenantId, userId);
+        changed += 1;
+      }
+    }
+    return changed;
   }
 
   // ---------- memory ----------

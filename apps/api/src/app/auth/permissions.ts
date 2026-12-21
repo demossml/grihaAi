@@ -60,6 +60,8 @@ const RULES: CapabilityRule[] = [
   { method: "GET", pattern: /^\/memory(?:\/|$)/, capability: "memory.read" },
   { method: "*", pattern: /^\/memory(?:\/|$)/, capability: "memory.write" },
   { method: "*", pattern: /^\/(?:tasks|reminders)(?:\/|$)/, capability: "tasks" },
+  { method: "GET", pattern: /^\/finance(?:\/|$)/, capability: "finance.read" },
+  { method: "*", pattern: /^\/finance(?:\/|$)/, capability: "finance.write" },
   { method: "GET", pattern: /^\/widgets(?:\/|$)/, capability: "widgets.read" },
   { method: "POST", pattern: /^\/widgets(?:\/|$)/, capability: "widgets.write" },
   { method: "DELETE", pattern: /^\/widgets\/[^/]+$/, capability: "widgets.write" },

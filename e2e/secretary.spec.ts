@@ -254,3 +254,36 @@ test("live voice button opens authenticated websocket session", async ({ page })
   await expect(page.locator(".recording-strip.live")).toBeHidden({ timeout: 5_000 });
   expect(pageErrors).toEqual([]);
 });
+
+test("finance screen records expense in the canonical ledger", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await page.locator('[data-action="chat-back"]').click();
+  await expect(page.locator(".bottomnav")).toBeVisible();
+  const financeLoaded = page.waitForResponse((response) => response.url().includes("/api/app/finance/summary") && response.status() === 200);
+  await page.locator('[data-action="go-screen"][data-screen="finance"]').click();
+  await financeLoaded;
+  await expect(page.locator(".content")).toContainText("Финансы", { timeout: 5000 });
+  await expect(page.locator(".content")).toContainText("Расходов пока нет.", { timeout: 5000 });
+  await page.locator("#fin-vendor").fill("Кофейня E2E");
+  await page.locator("#fin-amount").fill("450");
+  await page.locator("#fin-currency").fill("RUB");
+  await page.locator("#fin-category").fill("food");
+  await page.locator('[data-action="finance-add-expense"]').click();
+  await expect(page.locator(".toast")).toContainText("Расход записан", { timeout: 5000 });
+  await expect(page.locator(".content")).toContainText("Кофейня E2E", { timeout: 5000 });
+  const summary = await page.evaluate(async () => {
+    const response = await fetch("/api/app/finance/summary", { credentials: "include" });
+    const data: unknown = await response.json();
+    if (!data || typeof data !== "object" || !("byCurrency" in data) || !Array.isArray(data.byCurrency)) return null;
+    for (const row of data.byCurrency) {
+      if (row && typeof row === "object" && "currency" in row && row.currency === "RUB" && "total" in row && typeof row.total === "number") return row.total;
+    }
+    return null;
+  });
+  expect(summary).toBe(450);
+  const hasHorizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+  expect(hasHorizontalOverflow).toBe(false);
+  expect(pageErrors).toEqual([]);
+});

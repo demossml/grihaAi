@@ -696,7 +696,7 @@ T-01...T-13 из аудита +:
 - [ ] TaskReminderService и scoped cron; дубликаты по sourceMessageId не создаются.
 - [ ] Tool manifest + gateway authorize; дубли/canonical tools; `decide/explain` тесты.
 - [ ] Все проверки PR зелёные; `main` clean; документация/контракты обновлены; monitoring/audit показывает выбранные memory/skill/tool.
-
+ 
 ---
 
 ## 11. Что не делаем в этом плане

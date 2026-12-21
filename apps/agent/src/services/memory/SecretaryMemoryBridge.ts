@@ -1,0 +1,65 @@
+import { openSecretaryStore } from "@griha/secretary-data";
+
+export type SharedMemoryKind = "preference" | "fact" | "decision" | "task_context" | "contact" | "lesson" | "summary";
+
+export function mapSharedMemoryKind(category: string): SharedMemoryKind {
+  if (category === "preference") return "preference";
+  if (category === "decision") return "decision";
+  if (category === "insight" || category === "procedure") return "lesson";
+  if (category === "user_profile") return "contact";
+  return "fact";
+}
+
+export function openSharedSecretaryUser(telegramId: string) {
+  const store = openSecretaryStore();
+  const user = store.getUserByTelegramId(telegramId);
+  if (!user) {
+    store.close();
+    return null;
+  }
+  return { store, user };
+}
+
+export function addSharedMemory(telegramId: string, input: { text: string; category: string; conversationId?: string }): string | null {
+  const shared = openSharedSecretaryUser(telegramId);
+  if (!shared) return null;
+  try {
+    const item = shared.store.addMemory({
+      tenantId: shared.user.tenantId,
+      userId: shared.user.id,
+      kind: mapSharedMemoryKind(input.category),
+      text: input.text,
+      sourceChannel: "telegram",
+      ...(input.conversationId ? { sourceConversationId: input.conversationId } : {}),
+    });
+    return item.id;
+  } finally {
+    shared.store.close();
+  }
+}
+
+export function searchSharedMemory(telegramId: string, query: string): Array<{ id: string; content: string; category: string }> {
+  const shared = openSharedSecretaryUser(telegramId);
+  if (!shared) return [];
+  try {
+    return shared.store.listMemory(shared.user.tenantId, shared.user.id, query).map((item) => ({
+      id: item.id,
+      content: item.text,
+      category: item.kind,
+    }));
+  } finally {
+    shared.store.close();
+  }
+}
+
+export function deleteSharedMemory(telegramId: string, id: string): boolean {
+  const shared = openSharedSecretaryUser(telegramId);
+  if (!shared) return false;
+  try {
+    const item = shared.store.getMemory(id);
+    if (!item || item.tenantId !== shared.user.tenantId || item.userId !== shared.user.id) return false;
+    return shared.store.deleteMemory(id, shared.user.tenantId, shared.user.id);
+  } finally {
+    shared.store.close();
+  }
+}

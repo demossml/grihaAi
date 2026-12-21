@@ -21,7 +21,8 @@ import {
   summarizeExpenses,
 } from "../../../src/utils/finance/finance.js";
 import { detectDuplicateInvoices } from "../../../src/utils/finance/anomaly-detect.js";
-import { FinanceService, FinanceValidationError } from "./FinanceService.js";
+import { FinanceValidationError } from "./FinanceService.js";
+import { HybridFinanceService } from "../../../src/services/finance/SharedFinanceService.js";
 import { consumeApprovedAction } from "../approval-gate/index.js";
 import { AnomalyService } from "../proactive-assistant/AnomalyService.js";
 import { getSessionContext } from "../user-rules/context.js";
@@ -29,12 +30,12 @@ import { getSessionContext } from "../user-rules/context.js";
 const FINANCE_DB = path.join(getConfigDir(), "finance.sqlite");
 const ANOMALIES_DB = path.join(getConfigDir(), "anomalies.sqlite");
 
-let finance: FinanceService | null = null;
+let finance: HybridFinanceService | null = null;
 let anomalies: AnomalyService | null = null;
 
-function getFinance(): FinanceService {
+function getFinance(): HybridFinanceService {
   if (!finance) {
-    finance = new FinanceService(FINANCE_DB);
+    finance = new HybridFinanceService(FINANCE_DB);
     finance.init();
   }
   return finance;

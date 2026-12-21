@@ -93,6 +93,20 @@ export function createChatRoutes(store: SecretaryStore, repositories: Repositori
     }
   });
 
+  app.get("/:id/decision", (c) => {
+    try {
+      const user = appUser(c);
+      const conv = conversations.get(c.req.param("id"));
+      if (!conv || conv.tenantId !== user.tenantId || !conversations.canAccess(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      const turn = store.listTurns(conv.id, 1)[0];
+      if (!turn) return c.json({ ok: true, turnId: null, decision: null });
+      const started = store.listEvents(turn.id, 0).find((event) => event.type === "turn.started");
+      return c.json({ ok: true, turnId: turn.id, decision: started?.payload ?? null });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
   app.get("/:id/messages", (c) => {
     try {
       const user = appUser(c);

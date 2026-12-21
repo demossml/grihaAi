@@ -11,6 +11,7 @@ import type { ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
 import type { EmbeddingProvider } from "@griha/embeddings";
 import type { ConnectorService } from "../connectors/service.js";
+import { enforceDecisionRouter, isForbiddenModelTool } from "@griha/decision-core";
 import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput } from "@griha/http-client";
 import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
 import { estimateInputTokens, runProviderCall, ProviderLimitError } from "./provider-call.js";
@@ -139,8 +140,90 @@ const TOOLS: ToolDefinition[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "expense_add",
+      description: "Записать расход пользователя. Сумма положительная, валюта ISO (RUB/USD/EUR), дата ISO.",
+      parameters: {
+        type: "object",
+        properties: {
+          date: { type: "string", description: "YYYY-MM-DD" },
+          vendor: { type: "string" },
+          amount: { type: "number" },
+          currency: { type: "string" },
+          category: { type: "string" },
+          paymentMethod: { type: "string" },
+        },
+        required: ["date", "vendor", "amount", "currency"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "expense_list",
+      description: "Показать расходы пользователя за период.",
+      parameters: { type: "object", properties: { from: { type: "string" }, to: { type: "string" }, category: { type: "string" } } },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "finance_summary",
+      description: "Сводка расходов по валютам и категориям.",
+      parameters: { type: "object", properties: { from: { type: "string" }, to: { type: "string" } } },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "invoice_add",
+      description: "Создать счёт (invoice).",
+      parameters: { type: "object", properties: { number: { type: "string" }, vendor: { type: "string" }, amount: { type: "number" }, currency: { type: "string" }, dueDate: { type: "string" } }, required: ["number", "amount", "currency"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "invoice_list",
+      description: "Показать счета пользователя.",
+      parameters: { type: "object", properties: { status: { type: "string" } } },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "invoice_set_status",
+      description: "Изменить статус счёта. paid/cancelled требуют approval.",
+      parameters: { type: "object", properties: { id: { type: "string" }, status: { type: "string", enum: ["draft", "sent", "due", "overdue", "paid", "cancelled"] } }, required: ["id", "status"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "cron_create",
+      description: "Создать регулярное напоминание по RRULE (например FREQ=DAILY).",
+      parameters: {
+        type: "object",
+        properties: {
+          text: { type: "string" },
+          rrule: { type: "string", description: "RRULE, например FREQ=DAILY" },
+          dtstart: { type: "string", description: "ISO 8601 start time" },
+        },
+        required: ["text", "rrule", "dtstart"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "cron_list",
+      description: "Показать регулярные напоминания пользователя.",
+      parameters: { type: "object", properties: {} },
+    },
+  },
 ];
-
 
 const TOOL_META: Record<string, { risk: "low" | "medium" | "high"; write: boolean }> = {
   task_create: { risk: "medium", write: true },
@@ -151,6 +234,14 @@ const TOOL_META: Record<string, { risk: "low" | "medium" | "high"; write: boolea
   calendar_list: { risk: "low", write: false },
   email_summary: { risk: "low", write: false },
   http_request: { risk: "low", write: false },
+  expense_add: { risk: "medium", write: true },
+  expense_list: { risk: "low", write: false },
+  finance_summary: { risk: "low", write: false },
+  invoice_add: { risk: "medium", write: true },
+  invoice_list: { risk: "low", write: false },
+  invoice_set_status: { risk: "high", write: true },
+  cron_create: { risk: "medium", write: true },
+  cron_list: { risk: "low", write: false },
 };
 
 function toolMetaFor(name: string, args: Record<string, unknown>): { risk: "low" | "medium" | "high"; write: boolean } | undefined {
@@ -600,6 +691,8 @@ export class TurnWorker {
   }
 
   private async executeTool(turn: Turn, name: string, args: Record<string, unknown>): Promise<unknown> {
+    const conversation = this.store.getConversation(turn.conversationId);
+    const user = this.store.getUser(turn.userId);
     if (name === "task_create") {
       const title = typeof args.title === "string" ? args.title.trim() : "";
       if (!title) return { ok: false, error: "title_required" };
@@ -718,6 +811,103 @@ export class TurnWorker {
         return { ok: false, error: error instanceof Error ? error.message : "connector_error" };
       }
     }
+    if (name === "cron_create") {
+      const text = typeof args.text === "string" ? args.text.trim() : "";
+      const rrule = typeof args.rrule === "string" ? args.rrule.trim().toUpperCase() : "";
+      const dtstart = typeof args.dtstart === "string" ? args.dtstart.trim() : "";
+      if (!text || !rrule || !Number.isFinite(Date.parse(dtstart))) return { ok: false, error: "text_rrule_dtstart_required" };
+      const reminder = this.store.createReminder({
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        text,
+        schedule: { kind: "rrule", rrule, dtstart },
+        nextRunAt: dtstart,
+        ...(user?.timezone ? { timezone: user.timezone } : {}),
+        ...(conversation?.kind === "group" ? { conversationId: turn.conversationId, scope: "chat" as const } : {}),
+      });
+      return { ok: true, reminder };
+    }
+    if (name === "cron_list") {
+      const reminders = this.store.listReminders(turn.tenantId, turn.userId).filter((reminder) => reminder.schedule.kind === "rrule");
+      return { ok: true, reminders };
+    }
+    if (name === "expense_add") {
+      if (typeof args.date !== "string" || typeof args.vendor !== "string" || typeof args.amount !== "number" || typeof args.currency !== "string") {
+        return { ok: false, error: "validation_error" };
+      }
+      try {
+        const expense = this.store.addFinanceExpense({
+          tenantId: turn.tenantId,
+          userId: turn.userId,
+          conversationId: turn.conversationId,
+          scope: conversation?.kind === "group" ? "chat" : "personal",
+          date: args.date,
+          vendor: args.vendor,
+          amount: args.amount,
+          currency: args.currency,
+          ...(typeof args.category === "string" ? { category: args.category } : {}),
+          ...(typeof args.paymentMethod === "string" ? { paymentMethod: args.paymentMethod } : {}),
+          source: turn.channel,
+        });
+        return { ok: true, expense };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : "finance_error" };
+      }
+    }
+    if (name === "expense_list") {
+      const items = this.store.listFinanceExpenses(turn.tenantId, turn.userId, {
+        ...(typeof args.from === "string" ? { from: args.from } : {}),
+        ...(typeof args.to === "string" ? { to: args.to } : {}),
+        ...(typeof args.category === "string" ? { category: args.category } : {}),
+      });
+      return { ok: true, items };
+    }
+    if (name === "finance_summary") {
+      const byCurrency = this.store.summarizeFinanceExpenses(turn.tenantId, turn.userId, {
+        ...(typeof args.from === "string" ? { from: args.from } : {}),
+        ...(typeof args.to === "string" ? { to: args.to } : {}),
+      });
+      return { ok: true, byCurrency, mixedCurrencies: byCurrency.length > 1 };
+    }
+    if (name === "invoice_add") {
+      if (typeof args.number !== "string" || typeof args.amount !== "number" || typeof args.currency !== "string") {
+        return { ok: false, error: "validation_error" };
+      }
+      try {
+        const invoice = this.store.addFinanceInvoice({
+          tenantId: turn.tenantId,
+          userId: turn.userId,
+          conversationId: turn.conversationId,
+          scope: conversation?.kind === "group" ? "chat" : "personal",
+          number: args.number,
+          amount: args.amount,
+          currency: args.currency,
+          ...(typeof args.vendor === "string" ? { vendor: args.vendor } : {}),
+          ...(typeof args.dueDate === "string" ? { dueDate: args.dueDate } : {}),
+        });
+        return { ok: true, invoice };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : "finance_error" };
+      }
+    }
+    if (name === "invoice_list") {
+      this.store.refreshFinanceInvoiceStatuses(turn.tenantId, turn.userId, this.now());
+      const status = typeof args.status === "string" ? args.status : undefined;
+      const allowed: Array<"draft" | "sent" | "due" | "overdue" | "paid" | "cancelled"> = ["draft", "sent", "due", "overdue", "paid", "cancelled"];
+      return { ok: true, invoices: this.store.listFinanceInvoices(turn.tenantId, turn.userId, allowed.includes(status as typeof allowed[number]) ? (status as typeof allowed[number]) : undefined) };
+    }
+    if (name === "invoice_set_status") {
+      if (typeof args.id !== "string" || typeof args.status !== "string") return { ok: false, error: "validation_error" };
+      const allowedStatuses = ["draft", "sent", "due", "overdue", "paid", "cancelled"];
+      if (!allowedStatuses.includes(args.status)) return { ok: false, error: "validation_error" };
+      try {
+        const invoice = this.store.setFinanceInvoiceStatus(args.id, turn.tenantId, turn.userId, args.status as "draft" | "sent" | "due" | "overdue" | "paid" | "cancelled");
+        if (!invoice) return { ok: false, error: "invoice_not_found" };
+        return { ok: true, invoice };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : "finance_error" };
+      }
+    }
     if (name === "http_request") {
       if (!this.store.getHttpSkillEnabled(turn.userId)) return { ok: false, error: "skill_disabled" };
       if (typeof args.url !== "string" || !args.url.trim()) return { ok: false, error: "url_required" };
@@ -786,6 +976,7 @@ export class TurnWorker {
     messages: ChatMessage[],
     toolCalls: Array<{ id: string; name: string; arguments: string }>,
     pendingApprovalId?: string,
+    allowedToolNames?: Set<string>,
   ): Promise<"continue" | "waiting"> {
     const mode = this.store.getPermissionMode(turn.userId);
     const user = this.store.getUser(turn.userId);
@@ -816,6 +1007,13 @@ export class TurnWorker {
           this.store.clearPendingTool(turn.id);
           approvalId = undefined;
         }
+        continue;
+      }
+      if (isForbiddenModelTool(tc.name) || (enforceDecisionRouter() && allowedToolNames && !allowedToolNames.has(tc.name))) {
+        const error = isForbiddenModelTool(tc.name) ? "forbidden_tool" : "tool_not_allowed_by_plan";
+        this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error });
+        this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "tool.blocked", targetType: "turn", targetId: turn.id, meta: { tool: tc.name, toolCallId: tc.id, reason: error } });
+        messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify({ ok: false, error }) });
         continue;
       }
       if (approvalId) {
@@ -998,7 +1196,7 @@ export class TurnWorker {
       messages = pending.messages as ChatMessage[];
       selectedToolNames = [...new Set([...selectedToolNames, ...pending.remaining.map((tc) => tc.name)])];
       this.store.appendEvent(turn.id, "turn.resumed", { approvalId: pending.approvalId });
-      const outcome = await this.processToolBatch(turn, messages, pending.remaining, pending.approvalId);
+      const outcome = await this.processToolBatch(turn, messages, pending.remaining, pending.approvalId, new Set(selectedToolNames));
       if (outcome === "waiting") {
         clearInterval(cancelWatch);
         clearInterval(leaseWatch);
@@ -1013,7 +1211,13 @@ export class TurnWorker {
         requestedMode: context.requestedMode,
         selectedTools: selectedToolNames,
         contextTokens: context.breakdown.totalEstimatedTokens,
-        ...(context.decisionPlan ? { decisionDomain: context.decisionPlan.intent.domain, decisionSkill: context.decisionPlan.skill?.id } : {}),
+        ...(context.decisionPlan ? {
+          decisionDomain: context.decisionPlan.intent.domain,
+          decisionAction: context.decisionPlan.intent.action,
+          decisionSkill: context.decisionPlan.skill?.id,
+          decisionMemoryScopes: context.decisionPlan.memoryPlan.read.map((item) => item.scope),
+          decisionApprovalRequired: context.decisionPlan.approval.required,
+        } : {}),
       });
     }
     const selectedTools = TOOLS.filter((tool) => selectedToolNames.includes(tool.function.name));
@@ -1130,7 +1334,7 @@ export class TurnWorker {
           content: text,
           tool_calls: toolCalls.map((tc) => ({ id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments } })),
         });
-        const outcome = await this.processToolBatch(turn, messages, toolCalls);
+        const outcome = await this.processToolBatch(turn, messages, toolCalls, undefined, new Set(selectedToolNames));
         if (outcome === "waiting") return;
       }
       if (this.store.getTurn(turn.id)?.status === "cancelled") return;

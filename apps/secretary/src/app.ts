@@ -9,7 +9,7 @@ const API_BASE = (() => {
   return "/api/app";
 })();
 
-type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "members" | "assignments" | "search" | "digest" | "more" | "settings";
+type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "more" | "settings";
 
 interface AppUser {
   id: string;
@@ -78,6 +78,9 @@ interface ChatMessage {
   attachments?: AttachmentMeta[];
 }
 interface SkillSummary { name: string; description: string; version?: string; tags?: string[]; commands?: string[]; autoCreated?: boolean; enabled?: boolean; }
+interface FinanceCurrencySummary { currency: string; total: number; totalMinor: number; count: number; byCategory: Record<string, number>; }
+interface FinanceExpenseItem { id: string; date: string; vendor: string; amount: number; currency: string; category?: string; }
+interface FinanceInvoiceItem { id: string; number: string; vendor?: string; amount: number; currency: string; dueDate?: string; status: string; }
 interface ProviderPublic { id: string; kind: string; label?: string; baseUrl?: string; models: { main: string; fast?: string; reasoning?: string; vision?: string }; enabled: boolean; hasApiKey: boolean; keyHint?: string; legacyModels?: string[]; }
 interface TaskItem { id: string; title: string; details?: string; status: string; dueAt?: string; priority?: string; timezone: string; }
 interface ReminderItem { id: string; text: string; nextRunAt?: string; status: string; timezone: string; channel: string; schedule: { kind: string; at?: string; dtstart?: string; rrule?: string }; }
@@ -218,6 +221,10 @@ interface AppState {
   environments: EnvironmentSummary[];
   mcpTools: McpToolSummary[];
   skills: SkillSummary[];
+  financeSummary: FinanceCurrencySummary[];
+  financeMixed: boolean;
+  financeExpenses: FinanceExpenseItem[];
+  financeInvoices: FinanceInvoiceItem[];
   // widgets
   widgets: WidgetSummary[];
   widgetDoc: WidgetDetail | null;
@@ -293,6 +300,10 @@ const state: AppState = {
   environments: [],
   mcpTools: [],
   skills: [],
+  financeSummary: [],
+  financeMixed: false,
+  financeExpenses: [],
+  financeInvoices: [],
   widgets: [],
   widgetDoc: null,
   recording: false,
@@ -501,6 +512,7 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "connectors") await loadConnectors();
     else if (state.screen === "environments") await loadEnvironments();
     else if (state.screen === "skills") await loadSkills();
+    else if (state.screen === "finance") await loadFinance();
     else if (state.screen === "settings") await Promise.all([loadUsage(), loadPushState()]);
     else if (state.screen === "members") await loadMembers();
     else if (state.screen === "assignments") await loadAssignments();
@@ -623,6 +635,29 @@ async function handleSlashCommand(input: string): Promise<boolean> {
   if (command === "/search") {
     state.searchQuery = arg;
     await openScreen("search");
+    return true;
+  }
+  if (command === "/why") {
+    if (!state.conversationId) {
+      toast("Нет активного диалога", "error");
+      return true;
+    }
+    const res = await apiFetch<{ turnId: string | null; decision: Record<string, unknown> | null }>(`/chat/${encodeURIComponent(state.conversationId)}/decision`);
+    if (!res.decision) {
+      toast("Решений пока нет", "error");
+      return true;
+    }
+    const decision = res.decision;
+    const tools = Array.isArray(decision.selectedTools) ? decision.selectedTools.join(", ") || "нет" : "нет";
+    const scopes = Array.isArray(decision.decisionMemoryScopes) ? decision.decisionMemoryScopes.join(", ") || "нет" : "нет";
+    const lines = [
+      `Решение: ${String(decision.decisionDomain ?? "chat")} / ${String(decision.decisionAction ?? "chat.reply")}`,
+      `Навык: ${String(decision.decisionSkill ?? "нет")}`,
+      `Инструменты: ${tools}`,
+      `Память: ${scopes}`,
+      `Подтверждение: ${decision.decisionApprovalRequired ? "требуется" : "не требуется"}`,
+    ];
+    state.messages.push({ id: `local-why-${Date.now()}`, role: "assistant", content: lines.join("\n"), createdAt: new Date().toISOString() });
     return true;
   }
   if (command === "/new") {
@@ -1926,6 +1961,7 @@ function screenTitle(): string {
     connectors: "Коннекторы",
     environments: "Окружения и MCP",
     skills: "Скиллы",
+    finance: "Финансы",
     members: "Участники и права",
     assignments: "Поручения сотрудникам",
     search: "Поиск",
@@ -2033,6 +2069,7 @@ function threadComposerHtml(): string {
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/task ">/task &lt;задача&gt;</button>
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/remind ">/remind &lt;текст&gt; [через 10 минут | завтра в 10:00]</button>
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/brief">/brief</button>
+        <button class="btn small sec" type="button" data-action="slash-insert" data-text="/why">/why</button>
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/search ">/search &lt;запрос&gt;</button>
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/help">/help</button>
       </div>` : ""}
@@ -2599,6 +2636,7 @@ function moreHtml(): string {
       ${button("tasks", 'data-action="go-screen" data-screen="digest"', "Сводка дня")}
       ${button("widgets.read", 'data-action="go-screen" data-screen="widgets"', "Виджеты")}
       ${button("jobs.read", 'data-action="go-screen" data-screen="jobs"', "Фоновые задачи")}
+      ${button("finance.read", 'data-action="go-screen" data-screen="finance"', "Финансы")}
       ${button("integrations", 'data-action="go-screen" data-screen="connectors"', "Коннекторы (календарь/почта)")}
       ${button("remote.control", 'data-action="go-screen" data-screen="environments"', "Окружения и MCP")}
       ${button("chat", 'data-action="go-screen" data-screen="skills"', "Скиллы")}
@@ -2633,6 +2671,48 @@ async function uploadAttachmentFiles(files: FileList | null): Promise<void> {
 async function loadSkills(): Promise<void> {
   const res = await apiFetch<{ skills: SkillSummary[] }>("/skills");
   state.skills = res.skills;
+}
+
+async function loadFinance(): Promise<void> {
+  const [summary, expenses, invoices] = await Promise.all([
+    apiFetch<{ byCurrency: FinanceCurrencySummary[]; mixedCurrencies: boolean }>("/finance/summary"),
+    apiFetch<{ items: FinanceExpenseItem[] }>("/finance/expenses"),
+    apiFetch<{ invoices: FinanceInvoiceItem[] }>("/finance/invoices"),
+  ]);
+  state.financeSummary = summary.byCurrency;
+  state.financeMixed = summary.mixedCurrencies;
+  state.financeExpenses = expenses.items;
+  state.financeInvoices = invoices.invoices;
+}
+
+function financeHtml(): string {
+  const summary = state.financeSummary.length
+    ? state.financeSummary.map((bucket) => `<div class="kv-line"><span>${esc(bucket.currency)} · ${bucket.count} операций</span><span><b>${esc(bucket.total)}</b></span></div>`).join("")
+    : `<div class="muted">Расходов пока нет.</div>`;
+  const expenses = state.financeExpenses.length
+    ? state.financeExpenses.slice(0, 20).map((item) => `<div class="provider-item"><div class="row between"><b>${esc(item.vendor)}</b><span>${esc(item.amount)} ${esc(item.currency)}</span></div><div class="tiny">${esc(item.date)}${item.category ? ` · ${esc(item.category)}` : ""}</div></div>`).join("")
+    : `<div class="empty"><div class="tiny">Записей нет</div></div>`;
+  const invoices = state.financeInvoices.length
+    ? state.financeInvoices.slice(0, 20).map((item) => `<div class="provider-item"><div class="row between"><b>${esc(item.number)}</b><span class="chip">${esc(item.status)}</span></div><div class="tiny">${esc(item.vendor ?? "")} ${esc(item.amount)} ${esc(item.currency)}${item.dueDate ? ` · до ${esc(item.dueDate.slice(0, 10))}` : ""}</div></div>`).join("")
+    : `<div class="empty"><div class="tiny">Счетов нет</div></div>`;
+  return `<div class="card">
+    <div class="row between"><div class="card-title">Финансы</div><button class="btn small sec" type="button" data-action="finance-refresh">Обновить</button></div>
+    ${state.financeMixed ? `<div class="tiny warn">Валюты показываются раздельно</div>` : ""}
+    ${summary}
+  </div>
+  <div class="card">
+    <div class="card-title">Новый расход</div>
+    <div class="row" style="gap:6px;flex-wrap:wrap">
+      <input id="fin-date" type="date" value="${new Date().toISOString().slice(0, 10)}" />
+      <input id="fin-vendor" type="text" placeholder="Поставщик" />
+      <input id="fin-amount" type="number" min="0.01" step="0.01" placeholder="Сумма" />
+      <input id="fin-currency" type="text" value="RUB" maxlength="3" style="width:70px" />
+      <input id="fin-category" type="text" placeholder="Категория" />
+      <button class="btn small" type="button" data-action="finance-add-expense">Записать</button>
+    </div>
+  </div>
+  <div class="section-title">Расходы</div><div class="card">${expenses}</div>
+  <div class="section-title">Счета</div><div class="card">${invoices}</div>`;
 }
 
 function skillsHtml(): string {
@@ -2935,6 +3015,7 @@ function screenBodyHtml(): string {
     case "connectors": return connectorsHtml();
     case "environments": return environmentsHtml();
     case "skills": return skillsHtml();
+    case "finance": return financeHtml();
     case "members": return membersHtml();
     case "assignments": return assignmentsHtml();
     case "search": return searchHtml();
@@ -2956,7 +3037,7 @@ function render(): void {
     return;
   }
   const nav = NAV.filter((item) => canUse(item.capability)).map((item) => {
-    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals" || state.screen === "jobs" || state.screen === "connectors" || state.screen === "environments" || state.screen === "skills" || state.screen === "members" || state.screen === "assignments" || state.screen === "search" || state.screen === "digest"));
+    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals" || state.screen === "jobs" || state.screen === "connectors" || state.screen === "environments" || state.screen === "skills" || state.screen === "finance" || state.screen === "members" || state.screen === "assignments" || state.screen === "search" || state.screen === "digest"));
     return `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
   }).join("");
   app.innerHTML = `<div class="mini-shell">
@@ -3230,6 +3311,27 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         state.chatMenuOpen = false;
         render();
         toast("Чат архивирован");
+        return;
+      }
+      case "finance-refresh": {
+        await loadFinance();
+        render();
+        return;
+      }
+      case "finance-add-expense": {
+        const date = (document.getElementById("fin-date") as HTMLInputElement | null)?.value ?? "";
+        const vendor = (document.getElementById("fin-vendor") as HTMLInputElement | null)?.value.trim() ?? "";
+        const amount = Number((document.getElementById("fin-amount") as HTMLInputElement | null)?.value ?? "");
+        const currency = (document.getElementById("fin-currency") as HTMLInputElement | null)?.value.trim() || "RUB";
+        const category = (document.getElementById("fin-category") as HTMLInputElement | null)?.value.trim();
+        if (!vendor || !Number.isFinite(amount) || amount <= 0) {
+          toast("Укажите поставщика и положительную сумму", "error");
+          return;
+        }
+        await apiFetch("/finance/expenses", { method: "POST", body: JSON.stringify({ date, vendor, amount, currency, ...(category ? { category } : {}) }) });
+        await loadFinance();
+        render();
+        toast("Расход записан");
         return;
       }
       case "slash-help": {

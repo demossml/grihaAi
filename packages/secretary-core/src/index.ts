@@ -317,6 +317,42 @@ export interface PushSubscriptionRecord {
 }
 
 export type MemoryKind = "preference" | "fact" | "decision" | "task_context" | "contact" | "summary" | "lesson";
+export interface FinanceExpenseRecord {
+  id: string;
+  tenantId: string;
+  userId: string;
+  conversationId?: string;
+  scope: "personal" | "chat" | "workspace";
+  date: string;
+  vendor: string;
+  amount: number;
+  amountMinor: number;
+  currency: string;
+  category?: string;
+  paymentMethod?: string;
+  source: string;
+  confidence: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FinanceInvoiceRecord {
+  id: string;
+  tenantId: string;
+  userId: string;
+  conversationId?: string;
+  scope: "personal" | "chat" | "workspace";
+  number: string;
+  vendor?: string;
+  amount: number;
+  amountMinor: number;
+  currency: string;
+  dueDate?: string;
+  status: "draft" | "sent" | "due" | "overdue" | "paid" | "cancelled";
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface MemoryItem {
   id: string;
   tenantId: string;
@@ -449,11 +485,13 @@ export const ROLE_CAPABILITIES: Record<Role, string[]> = {
     "usage.read",
     "assignments.manage",
     "assignments.read",
+    "finance.read",
+    "finance.write",
   ],
-  employee: ["chat", "voice", "voice.read", "tasks", "memory.read", "memory.write", "notifications.read", "assignments.read", "usage.read"],
+  employee: ["chat", "voice", "voice.read", "tasks", "memory.read", "memory.write", "notifications.read", "assignments.read", "usage.read", "finance.read", "finance.write"],
   member: ["chat", "voice", "voice.read", "tasks", "memory.write", "memory.read", "widgets.read", "notifications.read",
-    "jobs.read", "jobs.write", "usage.read"],
-  viewer: ["chat", "memory.read", "voice.read", "notifications.read"],
+    "jobs.read", "jobs.write", "usage.read", "finance.read", "finance.write"],
+  viewer: ["chat", "memory.read", "voice.read", "notifications.read", "finance.read"],
 };
 
 const ROLE_RANK: Record<Role, number> = { owner: 4, admin: 3, employee: 2, member: 2, viewer: 1 };

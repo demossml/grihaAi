@@ -12,6 +12,7 @@ import {
 } from "../../../src/types/index.js";
 import { CommitmentService } from "./CommitmentService.js";
 import { getSessionContext } from "../user-rules/context.js";
+import { addSharedCommitment, listSharedCommitments, updateSharedCommitment } from "../../../src/services/tasks/SecretaryTaskBridge.js";
 
 const DB_PATH = path.join(getConfigDir(), "commitments.sqlite");
 
@@ -61,8 +62,13 @@ export default function commitmentTracking(pi: ExtensionAPI): void {
       _onUpdate: unknown,
       ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ id: string; status?: string }>> {
+      const userId = resolveUserId(ctx);
+      const shared = addSharedCommitment(userId, { text: params.text, ...(params.dueDate ? { dueDate: params.dueDate } : {}) });
+      if (shared) {
+        return { content: [{ type: "text", text: `Commitment ${shared.id} created (${shared.status}).` }], details: { id: shared.id, status: shared.status } };
+      }
       const commitment = getService().add({
-        userId: resolveUserId(ctx),
+        userId,
         text: params.text,
         who: params.who,
         toWhom: params.toWhom,
@@ -92,9 +98,11 @@ export default function commitmentTracking(pi: ExtensionAPI): void {
       _onUpdate: unknown,
       ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ commitments: Commitment[] }>> {
+      const userId = resolveUserId(ctx);
+      const shared = listSharedCommitments(userId, params.status);
       const service = getService();
       service.refreshStatuses();
-      const commitments = service.list(resolveUserId(ctx), {
+      const commitments = shared ?? service.list(userId, {
         status: params.status,
         limit: params.limit,
       });
@@ -121,7 +129,8 @@ export default function commitmentTracking(pi: ExtensionAPI): void {
       _onUpdate: unknown,
       ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ updated: boolean }>> {
-      const updated = getService().update(params.id, resolveUserId(ctx), {
+      const userId = resolveUserId(ctx);
+      const updated = updateSharedCommitment(userId, params.id, { text: params.text, status: params.status, dueDate: params.dueDate }) ?? getService().update(params.id, userId, {
         text: params.text,
         status: params.status,
         dueDate: params.dueDate,
@@ -145,7 +154,8 @@ export default function commitmentTracking(pi: ExtensionAPI): void {
       _onUpdate: unknown,
       ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ updated: boolean }>> {
-      const updated = getService().update(params.id, resolveUserId(ctx), { status: "completed" });
+      const userId = resolveUserId(ctx);
+      const updated = updateSharedCommitment(userId, params.id, { status: "completed" }) ?? getService().update(params.id, userId, { status: "completed" });
       return {
         content: [{ type: "text", text: updated ? "Commitment completed." : "Commitment not found." }],
         details: { updated: Boolean(updated) },
@@ -165,7 +175,8 @@ export default function commitmentTracking(pi: ExtensionAPI): void {
       _onUpdate: unknown,
       ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ updated: boolean }>> {
-      const updated = getService().update(params.id, resolveUserId(ctx), { status: "cancelled" });
+      const userId = resolveUserId(ctx);
+      const updated = updateSharedCommitment(userId, params.id, { status: "cancelled" }) ?? getService().update(params.id, userId, { status: "cancelled" });
       return {
         content: [{ type: "text", text: updated ? "Commitment cancelled." : "Commitment not found." }],
         details: { updated: Boolean(updated) },

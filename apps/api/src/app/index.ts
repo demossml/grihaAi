@@ -23,6 +23,7 @@ import { createMemoryRoutes } from "../routes/app/memory.js";
 import { createSearchRoutes } from "../routes/app/search.js";
 import { createDigestRoutes } from "../routes/app/digest.js";
 import { createTaskRoutes } from "../routes/app/tasks.js";
+import { createFinanceRoutes } from "../routes/app/finance.js";
 import { createAppWidgetRoutes } from "../routes/app/widgets.js";
 import { createPushRoutes } from "../routes/app/push.js";
 import { createApprovalRoutes } from "../routes/app/approvals.js";
@@ -118,6 +119,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         embeddings: Boolean(embeddings),
         connectors: true,
         environments: true,
+        finance: true,
         mcp: true,
       },
       devLogin: config.devMode,
@@ -223,6 +225,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     ...(tts ? { tts } : {}),
   }));
   routes.route("/memory", createMemoryRoutes(store, { embeddings }));
+  routes.route("/finance", createFinanceRoutes(store));
   routes.route("/search", createSearchRoutes(store, widgetRepo));
   routes.route("/digest", createDigestRoutes(store, now));
   routes.route("/connectors", createConnectorRoutes(connectors));

@@ -3,12 +3,16 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { buildDecisionPlan } from "@griha/decision-core";
+import { fileURLToPath } from "node:url";
+import { buildDecisionPlan, FORBIDDEN_MODEL_TOOLS, toolManifestFor } from "@griha/decision-core";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import approvalGate from "../../.pi/extensions/approval-gate/index.js";
 import gateway from "../../.pi/extensions/gateway/index.js";
 import { SqliteRagMemoryService } from "../../.pi/extensions/sqlite-rag-memory/MemoryService.js";
 import { CronService } from "../../.pi/extensions/cron/CronService.js";
+import { openSecretaryStore } from "@griha/secretary-data";
+import { addSharedMemory, deleteSharedMemory, searchSharedMemory } from "../../src/services/memory/SecretaryMemoryBridge.js";
+import { addSharedCommitment, listSharedCommitments, updateSharedCommitment } from "../../src/services/tasks/SecretaryTaskBridge.js";
 import { setSessionDecisionPlan, clearSessionDecisionPlan } from "../../src/runtime/decision/plan-registry.js";
 
 const tmpDirs: string[] = [];
@@ -123,5 +127,73 @@ describe("Telegram audit fixes", () => {
     assert.equal(await svc.setEnabled(a.id, false, "u2"), null);
     assert.equal((await svc.getJob(a.id, "u1"))?.enabled, true);
     await svc.close();
+  });
+});
+
+
+describe("parity contracts", () => {
+  it("covers every registered Telegram extension tool in the shared manifest", () => {
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.pi/extensions");
+    const names = new Set<string>();
+    const visit = (dir: string): void => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) visit(full);
+        else if (entry.name.endsWith(".ts")) {
+          const text = fs.readFileSync(full, "utf8");
+          for (const match of text.matchAll(/pi\.registerTool\(\{[\s\S]{0,500}?name:\s*"([^"]+)"/g)) names.add(match[1]!);
+        }
+      }
+    };
+    visit(root);
+    const missing = [...names].filter((name) => !toolManifestFor(name));
+    assert.deepEqual(missing, []);
+    assert.equal(FORBIDDEN_MODEL_TOOLS.has("expense_policy_set"), true);
+    assert.equal(FORBIDDEN_MODEL_TOOLS.has("budget_set"), true);
+  });
+
+  it("bridges Telegram personal memory to the shared secretary store", () => {
+    const home = tempDir("memory-bridge-");
+    const previousHome = process.env.GRISH_AI_HOME;
+    process.env.GRISH_AI_HOME = home;
+    try {
+      const store = openSecretaryStore();
+      store.ensureOwner("777001", "Owner");
+      store.close();
+      const id = addSharedMemory("777001", { text: "Пользователь любит кофе", category: "fact" });
+      assert.ok(id);
+      const found = searchSharedMemory("777001", "кофе");
+      assert.equal(found.length, 1);
+      assert.equal(found[0]?.content, "Пользователь любит кофе");
+      assert.equal(deleteSharedMemory("777001", id!), true);
+      assert.equal(searchSharedMemory("777001", "кофе").length, 0);
+    } finally {
+      if (previousHome === undefined) delete process.env.GRISH_AI_HOME;
+      else process.env.GRISH_AI_HOME = previousHome;
+    }
+  });
+});
+
+
+describe("shared task bridge", () => {
+  it("stores Telegram commitments as secretary tasks", () => {
+    const home = tempDir("task-bridge-");
+    const previousHome = process.env.GRISH_AI_HOME;
+    process.env.GRISH_AI_HOME = home;
+    try {
+      const store = openSecretaryStore();
+      store.ensureOwner("777002", "Owner");
+      store.close();
+      const added = addSharedCommitment("777002", { text: "Позвонить клиенту", dueDate: "2026-12-30T09:00:00.000Z" });
+      assert.ok(added);
+      const listed = listSharedCommitments("777002");
+      assert.equal(listed?.length, 1);
+      assert.equal(listed?.[0]?.text, "Позвонить клиенту");
+      const updated = updateSharedCommitment("777002", added!.id, { status: "completed" });
+      assert.equal(updated?.status, "completed");
+    } finally {
+      if (previousHome === undefined) delete process.env.GRISH_AI_HOME;
+      else process.env.GRISH_AI_HOME = previousHome;
+    }
   });
 });

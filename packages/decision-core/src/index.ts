@@ -40,6 +40,7 @@ export interface ToolManifestEntry {
   scopes: string[];
   requiresApproval: boolean;
   ownerScope: "personal" | "chat" | "workspace" | "system";
+  channels: Array<"telegram" | "pwa">;
   aliases?: string[];
   deprecated?: string;
   featureFlag?: string;
@@ -140,6 +141,7 @@ export const FORBIDDEN_MODEL_TOOLS: ReadonlySet<string> = new Set([
   "approval_cancel",
   "policy_set",
   "expense_policy_set",
+  "budget_set",
   "tool_authorize",
   "tool_registry_list",
 ]);
@@ -208,34 +210,154 @@ export const DEFAULT_SKILLS: SkillDescriptor[] = [
 ];
 
 export const DEFAULT_TOOL_MANIFEST: ToolManifestEntry[] = [
-  { name: "expense_add", domain: "finance", toolset: "finance", risk: "medium", scopes: ["finance:write"], requiresApproval: false, ownerScope: "personal", aliases: ["secretary_record_expense"] },
-  { name: "expense_list", domain: "finance", toolset: "finance", risk: "low", scopes: ["finance:read"], requiresApproval: false, ownerScope: "personal", aliases: ["expenses_list"] },
-  { name: "finance_summary", domain: "finance", toolset: "finance", risk: "low", scopes: ["finance:read"], requiresApproval: false, ownerScope: "personal", aliases: ["expenses_sum"] },
-  { name: "invoice_add", domain: "finance", toolset: "finance", risk: "medium", scopes: ["finance:write"], requiresApproval: false, ownerScope: "personal" },
-  { name: "invoice_list", domain: "finance", toolset: "finance", risk: "low", scopes: ["finance:read"], requiresApproval: false, ownerScope: "personal" },
-  { name: "invoice_set_status", domain: "finance", toolset: "finance", risk: "high", scopes: ["finance:write"], requiresApproval: true, ownerScope: "personal" },
-  { name: "generate_expense_report", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat", aliases: ["report_data_expenses"] },
-  { name: "report_data_problems", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
-  { name: "document_fill", domain: "documents", toolset: "documents", risk: "medium", scopes: ["documents:write"], requiresApproval: false, ownerScope: "chat" },
-  { name: "memory_save", domain: "memory", toolset: "memory", risk: "low", scopes: ["memory:write"], requiresApproval: false, ownerScope: "personal", aliases: ["memory_add"] },
-  { name: "memory_search", domain: "memory", toolset: "memory", risk: "low", scopes: ["memory:read"], requiresApproval: false, ownerScope: "personal" },
-  { name: "memory_delete", domain: "memory", toolset: "memory", risk: "medium", scopes: ["memory:write"], requiresApproval: false, ownerScope: "personal" },
-  { name: "reminder_create", domain: "reminder", toolset: "reminder", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal", aliases: ["group_reminder_add", "commitment_add"] },
-  { name: "cron_create", domain: "reminder", toolset: "reminder", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
-  { name: "cron_list", domain: "reminder", toolset: "reminder", risk: "low", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal" },
-  { name: "reminder_list", domain: "reminder", toolset: "reminder", risk: "low", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal", aliases: ["group_reminder_list", "commitment_list"] },
-  { name: "task_create", domain: "task", toolset: "tasks", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
-  { name: "task_list", domain: "task", toolset: "tasks", risk: "low", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal" },
-  { name: "calendar_list", domain: "calendar", toolset: "calendar", risk: "low", scopes: ["calendar:read"], requiresApproval: false, ownerScope: "personal", aliases: ["event_list"] },
-  { name: "event_add", domain: "calendar", toolset: "calendar", risk: "medium", scopes: ["calendar:write"], requiresApproval: false, ownerScope: "personal" },
-  { name: "email_summary", domain: "crm", toolset: "crm", risk: "low", scopes: ["crm:read"], requiresApproval: false, ownerScope: "personal" },
-  { name: "contact_upsert", domain: "crm", toolset: "crm", risk: "medium", scopes: ["crm:write"], requiresApproval: false, ownerScope: "personal" },
-  { name: "contact_list", domain: "crm", toolset: "crm", risk: "low", scopes: ["crm:read"], requiresApproval: false, ownerScope: "personal" },
-  { name: "travel_item_add", domain: "travel", toolset: "travel", risk: "medium", scopes: ["travel:write"], requiresApproval: false, ownerScope: "personal" },
-  { name: "travel_list", domain: "travel", toolset: "travel", risk: "low", scopes: ["travel:read"], requiresApproval: false, ownerScope: "personal" },
-  { name: "http_request", domain: "web", toolset: "web", risk: "low", scopes: ["web:http"], requiresApproval: false, ownerScope: "personal", featureFlag: "http-client" },
-  { name: "group_catchup", domain: "group", toolset: "group", risk: "low", scopes: ["group:read"], requiresApproval: false, ownerScope: "chat" },
-  { name: "policy_get", domain: "admin", toolset: "admin", risk: "low", scopes: ["policy:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "expense_add", domain: "finance", toolset: "finance", risk: "medium", scopes: ["finance:write"], requiresApproval: false, ownerScope: "personal", aliases: ["secretary_record_expense"] },
+  { channels: ["telegram", "pwa"], name: "expense_list", domain: "finance", toolset: "finance", risk: "low", scopes: ["finance:read"], requiresApproval: false, ownerScope: "personal", aliases: ["expenses_list"] },
+  { channels: ["telegram", "pwa"], name: "finance_summary", domain: "finance", toolset: "finance", risk: "low", scopes: ["finance:read"], requiresApproval: false, ownerScope: "personal", aliases: ["expenses_sum"] },
+  { channels: ["telegram", "pwa"], name: "invoice_add", domain: "finance", toolset: "finance", risk: "medium", scopes: ["finance:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "invoice_list", domain: "finance", toolset: "finance", risk: "low", scopes: ["finance:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "invoice_set_status", domain: "finance", toolset: "finance", risk: "high", scopes: ["finance:write"], requiresApproval: true, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "generate_expense_report", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat", aliases: ["report_data_expenses"] },
+  { channels: ["telegram", "pwa"], name: "report_data_problems", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram", "pwa"], name: "document_fill", domain: "documents", toolset: "documents", risk: "medium", scopes: ["documents:write"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram", "pwa"], name: "memory_save", domain: "memory", toolset: "memory", risk: "low", scopes: ["memory:write"], requiresApproval: false, ownerScope: "personal", aliases: ["memory_add"] },
+  { channels: ["telegram", "pwa"], name: "memory_search", domain: "memory", toolset: "memory", risk: "low", scopes: ["memory:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "memory_delete", domain: "memory", toolset: "memory", risk: "medium", scopes: ["memory:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "reminder_create", domain: "reminder", toolset: "reminder", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal", aliases: ["group_reminder_add", "commitment_add"] },
+  { channels: ["telegram", "pwa"], name: "cron_create", domain: "reminder", toolset: "reminder", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "cron_list", domain: "reminder", toolset: "reminder", risk: "low", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "reminder_list", domain: "reminder", toolset: "reminder", risk: "low", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal", aliases: ["group_reminder_list", "commitment_list"] },
+  { channels: ["telegram", "pwa"], name: "task_create", domain: "task", toolset: "tasks", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "task_list", domain: "task", toolset: "tasks", risk: "low", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "calendar_list", domain: "calendar", toolset: "calendar", risk: "low", scopes: ["calendar:read"], requiresApproval: false, ownerScope: "personal", aliases: ["event_list"] },
+  { channels: ["telegram", "pwa"], name: "event_add", domain: "calendar", toolset: "calendar", risk: "medium", scopes: ["calendar:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "email_summary", domain: "crm", toolset: "crm", risk: "low", scopes: ["crm:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "contact_upsert", domain: "crm", toolset: "crm", risk: "medium", scopes: ["crm:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "contact_list", domain: "crm", toolset: "crm", risk: "low", scopes: ["crm:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "travel_item_add", domain: "travel", toolset: "travel", risk: "medium", scopes: ["travel:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "travel_list", domain: "travel", toolset: "travel", risk: "low", scopes: ["travel:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "http_request", domain: "web", toolset: "web", risk: "low", scopes: ["web:http"], requiresApproval: false, ownerScope: "personal", featureFlag: "http-client" },
+  { channels: ["telegram", "pwa"], name: "group_catchup", domain: "group", toolset: "group", risk: "low", scopes: ["group:read"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram", "pwa"], name: "policy_get", domain: "admin", toolset: "admin", risk: "low", scopes: ["policy:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "add_client_note", domain: "crm", toolset: "crm", risk: "medium", scopes: ["crm:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "analyze_image", domain: "web", toolset: "web", risk: "low", scopes: ["web:http"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "anomaly_ack", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "anomaly_list", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "approval_required", domain: "admin", toolset: "admin", risk: "high", scopes: ["admin:read"], requiresApproval: true, ownerScope: "system" },
+  { channels: ["telegram"], name: "approval_status", domain: "admin", toolset: "admin", risk: "low", scopes: ["admin:read"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "briefing_generate", domain: "crm", toolset: "crm", risk: "low", scopes: ["crm:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "budget_set", domain: "finance", toolset: "finance", risk: "medium", scopes: ["finance:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "capabilities_list", domain: "admin", toolset: "admin", risk: "low", scopes: ["admin:read"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "check_subagents", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "cleaning_check", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "cleaning_retention", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "cleaning_summary", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "coffee_timesheet_export", domain: "documents", toolset: "documents", risk: "medium", scopes: ["documents:write"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "coffee_timesheet_get", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "coffee_timesheet_pdf", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "coffee_timesheet_periods", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "coffee_timesheet_proposal_get", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "coffee_timesheet_proposals_list", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "coffee_timesheet_propose_change", domain: "documents", toolset: "documents", risk: "medium", scopes: ["documents:write"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "coffee_timesheet_rates", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "coffee_timesheet_status", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "coffee_timesheet_withdraw_proposal", domain: "documents", toolset: "documents", risk: "medium", scopes: ["documents:write"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "commitment_cancel", domain: "reminder", toolset: "tasks", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "commitment_complete", domain: "reminder", toolset: "tasks", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "commitment_update", domain: "reminder", toolset: "tasks", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "connector_connect", domain: "web", toolset: "web", risk: "low", scopes: ["web:http"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "connector_disconnect", domain: "web", toolset: "web", risk: "high", scopes: ["web:http"], requiresApproval: true, ownerScope: "personal" },
+  { channels: ["telegram"], name: "connector_status", domain: "web", toolset: "web", risk: "low", scopes: ["web:http"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "contact_briefing", domain: "crm", toolset: "crm", risk: "low", scopes: ["crm:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "contact_touch", domain: "crm", toolset: "crm", risk: "medium", scopes: ["crm:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "cost_status", domain: "finance", toolset: "finance", risk: "low", scopes: ["finance:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "cron_disable", domain: "reminder", toolset: "tasks", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "cron_enable", domain: "reminder", toolset: "tasks", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "cron_run_now", domain: "reminder", toolset: "tasks", risk: "medium", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "cron_update_notepad", domain: "reminder", toolset: "tasks", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "delegate_tasks", domain: "task", toolset: "tasks", risk: "low", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "delete_client_note", domain: "crm", toolset: "crm", risk: "high", scopes: ["crm:read"], requiresApproval: true, ownerScope: "personal" },
+  { channels: ["telegram"], name: "event_cancel", domain: "calendar", toolset: "tasks", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "execute_code", domain: "chat", toolset: "legacy", risk: "high", scopes: ["tools:legacy"], requiresApproval: true, ownerScope: "personal" },
+  { channels: ["telegram"], name: "expense_policy_set", domain: "finance", toolset: "finance", risk: "high", scopes: ["finance:write"], requiresApproval: true, ownerScope: "personal" },
+  { channels: ["telegram"], name: "expense_reconcile_import", domain: "finance", toolset: "finance", risk: "medium", scopes: ["finance:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "expenses_match", domain: "finance", toolset: "finance", risk: "medium", scopes: ["finance:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "expenses_missing_receipts", domain: "finance", toolset: "finance", risk: "low", scopes: ["finance:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "expenses_review", domain: "finance", toolset: "finance", risk: "medium", scopes: ["finance:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "export_excel", domain: "documents", toolset: "documents", risk: "medium", scopes: ["documents:write"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "export_expenses_excel", domain: "finance", toolset: "finance", risk: "medium", scopes: ["finance:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "extract_learning", domain: "admin", toolset: "admin", risk: "low", scopes: ["admin:read"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "generate_presentation", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "generate_report", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "get_shared_insights", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "get_user_profile", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "group_decisions", domain: "group", toolset: "memory", risk: "low", scopes: ["memory:write"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "group_followups", domain: "group", toolset: "memory", risk: "low", scopes: ["memory:write"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "group_history", domain: "group", toolset: "memory", risk: "low", scopes: ["memory:write"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "group_insights", domain: "group", toolset: "memory", risk: "low", scopes: ["memory:write"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "group_memory_delete", domain: "group", toolset: "memory", risk: "high", scopes: ["memory:write"], requiresApproval: true, ownerScope: "chat" },
+  { channels: ["telegram"], name: "group_memory_search", domain: "group", toolset: "memory", risk: "low", scopes: ["memory:write"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "group_memory_set_mode", domain: "group", toolset: "memory", risk: "medium", scopes: ["memory:write"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "group_questions", domain: "group", toolset: "memory", risk: "low", scopes: ["memory:write"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "group_recent", domain: "group", toolset: "memory", risk: "low", scopes: ["memory:write"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "group_reminder_confirm", domain: "group", toolset: "memory", risk: "medium", scopes: ["memory:write"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "group_report", domain: "group", toolset: "memory", risk: "low", scopes: ["memory:write"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram"], name: "groups_compare", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "handoff_create", domain: "crm", toolset: "crm", risk: "medium", scopes: ["crm:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "handoff_list", domain: "crm", toolset: "crm", risk: "low", scopes: ["crm:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "handoff_update", domain: "crm", toolset: "crm", risk: "medium", scopes: ["crm:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "list_client_notes", domain: "crm", toolset: "crm", risk: "low", scopes: ["crm:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "list_skill_proposals", domain: "admin", toolset: "admin", risk: "low", scopes: ["admin:read"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "list_subagents", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "mcp_call_tool", domain: "web", toolset: "web", risk: "low", scopes: ["web:http"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "mcp_list_tools", domain: "web", toolset: "web", risk: "low", scopes: ["web:http"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "meeting_prep", domain: "crm", toolset: "crm", risk: "low", scopes: ["crm:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "mini_widget_create", domain: "chat", toolset: "legacy", risk: "medium", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "mini_widget_delete", domain: "chat", toolset: "legacy", risk: "high", scopes: ["tools:legacy"], requiresApproval: true, ownerScope: "personal" },
+  { channels: ["telegram"], name: "mini_widget_list", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "mini_widget_revoke", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "mini_widget_send", domain: "chat", toolset: "legacy", risk: "medium", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "mini_widget_update", domain: "chat", toolset: "legacy", risk: "medium", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "moderation_decide", domain: "admin", toolset: "admin", risk: "low", scopes: ["admin:write"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "moderation_execute", domain: "admin", toolset: "admin", risk: "high", scopes: ["admin:write"], requiresApproval: true, ownerScope: "system" },
+  { channels: ["telegram"], name: "moderation_review", domain: "admin", toolset: "admin", risk: "medium", scopes: ["admin:read"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "moderation_rules_add", domain: "admin", toolset: "admin", risk: "medium", scopes: ["admin:write"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "moderation_rules_list", domain: "admin", toolset: "admin", risk: "low", scopes: ["admin:read"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "moderation_rules_remove", domain: "admin", toolset: "admin", risk: "medium", scopes: ["admin:write"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "moderation_stats", domain: "admin", toolset: "admin", risk: "low", scopes: ["admin:read"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "obs_query", domain: "admin", toolset: "admin", risk: "low", scopes: ["admin:read"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "obs_summary", domain: "admin", toolset: "admin", risk: "low", scopes: ["admin:read"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "owner_digest", domain: "admin", toolset: "admin", risk: "low", scopes: ["admin:read"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "propose_skill_improvement", domain: "admin", toolset: "admin", risk: "medium", scopes: ["admin:read"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "rules_add", domain: "admin", toolset: "admin", risk: "medium", scopes: ["admin:write"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "rules_delete", domain: "admin", toolset: "admin", risk: "high", scopes: ["admin:write"], requiresApproval: true, ownerScope: "system" },
+  { channels: ["telegram"], name: "rules_edit", domain: "admin", toolset: "admin", risk: "medium", scopes: ["admin:write"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "rules_get", domain: "admin", toolset: "admin", risk: "low", scopes: ["admin:read"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "rules_list", domain: "admin", toolset: "admin", risk: "low", scopes: ["admin:read"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "send_file", domain: "chat", toolset: "legacy", risk: "medium", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "send_mini_app", domain: "chat", toolset: "legacy", risk: "medium", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "send_widget", domain: "chat", toolset: "legacy", risk: "medium", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "steer_subagent", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "system_update", domain: "admin", toolset: "admin", risk: "high", scopes: ["admin:write"], requiresApproval: true, ownerScope: "system" },
+  { channels: ["telegram"], name: "tool_authorize", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "tool_registry_list", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "transaction_categorize", domain: "finance", toolset: "finance", risk: "low", scopes: ["finance:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "transcribe_voice", domain: "web", toolset: "web", risk: "low", scopes: ["web:http"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "travel_itinerary", domain: "travel", toolset: "travel", risk: "low", scopes: ["travel:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "update_user_profile", domain: "chat", toolset: "legacy", risk: "medium", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram"], name: "users_add", domain: "admin", toolset: "admin", risk: "high", scopes: ["admin:write"], requiresApproval: true, ownerScope: "system" },
+  { channels: ["telegram"], name: "users_list", domain: "admin", toolset: "admin", risk: "low", scopes: ["admin:read"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "users_remove", domain: "admin", toolset: "admin", risk: "high", scopes: ["admin:write"], requiresApproval: true, ownerScope: "system" },
+  { channels: ["telegram"], name: "users_set_role", domain: "admin", toolset: "admin", risk: "high", scopes: ["admin:write"], requiresApproval: true, ownerScope: "system" },
+  { channels: ["telegram"], name: "workspace_bind_chat", domain: "admin", toolset: "admin", risk: "medium", scopes: ["admin:write"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "workspace_create", domain: "admin", toolset: "admin", risk: "medium", scopes: ["admin:write"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "workspace_list", domain: "admin", toolset: "admin", risk: "low", scopes: ["admin:read"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "workspace_show", domain: "admin", toolset: "admin", risk: "low", scopes: ["admin:read"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "workspace_skill_disable", domain: "admin", toolset: "admin", risk: "medium", scopes: ["admin:write"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "workspace_skill_enable", domain: "admin", toolset: "admin", risk: "medium", scopes: ["admin:write"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "workspace_skill_list", domain: "admin", toolset: "admin", risk: "low", scopes: ["admin:read"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "workspace_topic_policy_delete", domain: "admin", toolset: "admin", risk: "high", scopes: ["admin:write"], requiresApproval: true, ownerScope: "system" },
+  { channels: ["telegram"], name: "workspace_topic_policy_get", domain: "admin", toolset: "admin", risk: "low", scopes: ["admin:read"], requiresApproval: false, ownerScope: "system" },
+  { channels: ["telegram"], name: "workspace_topic_policy_set", domain: "admin", toolset: "admin", risk: "high", scopes: ["admin:write"], requiresApproval: true, ownerScope: "system" },
 ];
 
 const APPROVAL_ACTIONS: ReadonlySet<string> = new Set([
@@ -253,7 +375,7 @@ const DOMAIN_RULES: Array<{ domain: Domain; pattern: RegExp; weight: number }> =
   { domain: "finance", pattern: /(расход|потрат|бюджет|счет|счёт|invoice|оплат|заплат|финанс|выручк|продаж|баланс|чек|квитанц|касс)/i, weight: 6 },
   { domain: "memory", pattern: /(запомн|запомнить|remember|что\s+ты\s+(?:обо\s+мне\s+)?помн|что\s+помн|забудь|из\s+памяти|предпочтени|заметк)/i, weight: 6 },
   { domain: "reminder", pattern: /(напомн|напомин|напоминани|remind)/i, weight: 6 },
-  { domain: "task", pattern: /(задач|поручен|сделать|план|todo|надо\s+сделать)/i, weight: 5 },
+  { domain: "task", pattern: /(задач|поручен|сделать|план|todo|надо\s+сделать)/i, weight: 7 },
   { domain: "calendar", pattern: /(календар|встреч|событ|мероприят|запланир)/i, weight: 5 },
   { domain: "documents", pattern: /(документ|pdf|excel|xlsx|word|docx|табел|отч[её]т|файл|скан|фото|прикреп)/i, weight: 5 },
   { domain: "crm", pattern: /(контакт|клиент|перезвон|сделк|воронк|почт|письм|email|gmail)/i, weight: 5 },
@@ -441,6 +563,10 @@ function resolveAvailableTools(canonical: string[], input: DecisionInput): { all
       rejected.push(name);
       continue;
     }
+    if (input.channel !== "cli" && input.channel !== "cron" && !entry.channels.includes(input.channel)) {
+      rejected.push(name);
+      continue;
+    }
     if (manifest) {
       const resolved = manifest.has(entry.name) ? entry.name : entry.aliases?.find((alias) => manifest.has(alias));
       if (!resolved) {
@@ -473,11 +599,11 @@ function buildMemoryPlan(domain: Domain, action: string, input: DecisionInput): 
   }
   const write: MemoryWriteRequest[] = [];
   if (domain === "memory") {
-    if (action === "memory.write") write.push({ scope: input.isGroupChat ? "group" : "personal", kind: input.isGroupChat ? "decision" : "preference", requiresApproval: false, dedupeKey: `${input.channel}:${input.userId}:${input.sessionId}:${normalizeText(input.text).slice(0, 80)}` });
+    if (action === "memory.write") write.push({ scope: input.isGroupChat ? "group" : "personal", kind: input.isGroupChat ? "decision" : "preference", requiresApproval: false, dedupeKey: `${input.userId}:${input.sessionId}:${normalizeText(input.text).slice(0, 80)}` });
     if (action === "memory.delete") write.push({ scope: input.isGroupChat ? "group" : "personal", kind: "delete", requiresApproval: true });
   }
-  if (domain === "finance" && action === "expense.record") write.push({ scope: "domain", store: "finance", kind: "expense", requiresApproval: false, dedupeKey: `${input.channel}:${input.chatId ?? input.userId}:${input.sessionId}` });
-  if (domain === "reminder" && (action === "reminder.create" || action === "reminder.schedule")) write.push({ scope: input.isGroupChat ? "group" : "personal", kind: "reminder", requiresApproval: false, dedupeKey: `${input.channel}:${input.chatId ?? input.userId}:${input.sessionId}` });
+  if (domain === "finance" && action === "expense.record") write.push({ scope: "domain", store: "finance", kind: "expense", requiresApproval: false, dedupeKey: `${input.chatId ?? input.userId}:${input.sessionId}` });
+  if (domain === "reminder" && (action === "reminder.create" || action === "reminder.schedule")) write.push({ scope: input.isGroupChat ? "group" : "personal", kind: "reminder", requiresApproval: false, dedupeKey: `${input.chatId ?? input.userId}:${input.sessionId}` });
   if (domain === "task" && action === "task.create") write.push({ scope: input.isGroupChat ? "group" : "personal", kind: "task", requiresApproval: false });
   if (domain === "calendar" && action === "calendar.add") write.push({ scope: "domain", store: "calendar", kind: "event", requiresApproval: false });
   return {
@@ -544,6 +670,18 @@ export function buildDecisionPlan(input: DecisionInput): DecisionPlan {
 export function resolveToolAlias(inputName: string): string | undefined {
   const entry = DEFAULT_TOOL_MANIFEST.find((tool) => tool.name === inputName || tool.aliases?.includes(inputName));
   return entry?.name;
+}
+
+export type DecisionRouterMode = "off" | "shadow" | "enforce";
+
+export function decisionRouterMode(env: NodeJS.ProcessEnv = process.env): DecisionRouterMode {
+  const raw = (env.GRIHA_DECISION_ROUTER ?? "").trim().toLowerCase();
+  if (raw === "off" || raw === "shadow" || raw === "enforce") return raw;
+  return "enforce";
+}
+
+export function enforceDecisionRouter(env: NodeJS.ProcessEnv = process.env): boolean {
+  return decisionRouterMode(env) === "enforce";
 }
 
 export function isForbiddenModelTool(name: string): boolean {

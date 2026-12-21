@@ -177,7 +177,7 @@ export function buildDialogueContext(input: {
     sessionId: turn.conversationId,
     mode: requestedMode,
     text: userMessage,
-    availableTools: ["task_create", "task_list", "reminder_create", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request"],
+    availableTools: ["task_create", "task_list", "reminder_create", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status"],
     isGroupChat,
     timezone: user.timezone,
     historyCount: state?.summary ? 13 : 0,
