@@ -460,8 +460,32 @@ CREATE TABLE IF NOT EXISTS app_approvals (
   expires_at TEXT,
   created_at TEXT NOT NULL,
   decided_at TEXT,
-  decided_by TEXT
+  decided_by TEXT,
+  session_id TEXT,
+  action_class TEXT,
+  target TEXT,
+  args_json TEXT,
+  scope TEXT NOT NULL DEFAULT 'ONCE',
+  authorized_approver_ids TEXT,
+  allow_self_approve INTEGER NOT NULL DEFAULT 1,
+  chat_id TEXT,
+  message_id TEXT,
+  payload_json TEXT,
+  resume_state_json TEXT,
+  consumed_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS approval_policies (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'global',
+  chat_id TEXT,
+  financial_json TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_approval_policies_tenant_user ON approval_policies(tenant_id, user_id);
 CREATE INDEX IF NOT EXISTS idx_app_approvals_user ON app_approvals(tenant_id, user_id, status, created_at DESC);
 CREATE TABLE IF NOT EXISTS resource_grants (
   id TEXT PRIMARY KEY,
@@ -598,7 +622,7 @@ function rowToApproval(row: Record<string, unknown>): AppApproval {
     actionHash: String(row.action_hash),
     ...(row.args_redacted_json ? { argsRedacted: parseJson<Record<string, unknown>>(row.args_redacted_json as string, {}) } : {}),
     risk: row.risk === "medium" || row.risk === "high" ? row.risk : "low",
-    status: row.status === "approved" || row.status === "rejected" || row.status === "expired" || row.status === "consumed" ? row.status : "pending",
+    status: row.status === "approved" || row.status === "rejected" || row.status === "expired" || row.status === "cancelled" || row.status === "consumed" ? row.status : "pending",
     ...(row.reason ? { reason: String(row.reason) } : {}),
     ...(row.expires_at ? { expiresAt: String(row.expires_at) } : {}),
     createdAt: String(row.created_at),
@@ -1032,6 +1056,22 @@ export class SecretaryStore {
     this.ensureColumn("messages", "addressed_to_ai", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("messages", "reply_to_message_id", "TEXT");
     this.ensureColumn("messages", "idempotency_key", "TEXT");
+    for (const [column, ddl] of [
+  ["session_id", "TEXT"],
+  ["action_class", "TEXT"],
+  ["target", "TEXT"],
+  ["args_json", "TEXT"],
+  ["scope", "TEXT NOT NULL DEFAULT 'ONCE'"],
+  ["authorized_approver_ids", "TEXT"],
+  ["allow_self_approve", "INTEGER NOT NULL DEFAULT 1"],
+  ["chat_id", "TEXT"],
+  ["message_id", "TEXT"],
+  ["payload_json", "TEXT"],
+  ["resume_state_json", "TEXT"],
+  ["consumed_at", "TEXT"],
+] as const) {
+  this.ensureColumn("app_approvals", column, ddl);
+}
     this.ensureColumn("finance_expenses", "source_key", "TEXT");
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_finance_expenses_source_key ON finance_expenses(tenant_id, user_id, source_key) WHERE source_key IS NOT NULL");
     this.ensureColumn("notifications", "delivered_channels_json", "TEXT");

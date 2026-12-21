@@ -17,6 +17,7 @@
     "rotate-master-key": "node scripts/rotate-master-key.mjs",
     "smoke:deepseek": "node scripts/deepseek-smoke.mjs",
     "migrate:memory": "node scripts/migrate-memory.mjs",
+    "migrate:approvals": "node scripts/migrate-approvals.mjs",
     "render": "npm run build -w @griha/render-cli && node apps/render-cli/dist/bin.js",
     "obs": "npm run build -w @griha/obs-cli && node apps/obs-cli/dist/bin.js",
     "eval": "tsx scripts/eval.ts",

@@ -13,6 +13,7 @@ import {
   verifyApprovalForAction,
   type ApprovalVerification,
 } from "../../../src/runtime/security/approval-binding.js";
+import { CanonicalApprovalStore, canonicalApprovalMode } from "../../../src/services/approvals/CanonicalApprovalStore.js";
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS approval_policies (
@@ -181,6 +182,7 @@ export function isAuthorizedApprover(req: ApprovalRequestRecord, actorId: string
  */
 export class ApprovalService {
   private db: Database.Database | null = null;
+  private canonical: CanonicalApprovalStore | null = null;
 
   constructor(private readonly dbPath: string) {}
 
@@ -195,6 +197,7 @@ export class ApprovalService {
     this.db.pragma("journal_mode = WAL");
     this.db.exec(SCHEMA_SQL);
     this.migrate();
+    this.canonical = canonicalApprovalMode() === "enforce" ? new CanonicalApprovalStore() : null;
   }
 
   /** Add scope + actor-binding columns onto older approval DBs. */
@@ -229,6 +232,8 @@ export class ApprovalService {
   }
 
   close(): void {
+    this.canonical?.close();
+    this.canonical = null;
     if (this.db) {
       this.db.close();
       this.db = null;
@@ -237,6 +242,8 @@ export class ApprovalService {
 
   /** Chat-scoped policy takes precedence over the user's global policy. */
   getPolicy(userId: string, chatId?: string): FinancialApprovalPolicy | undefined {
+    const canonical = this.canonical?.getPolicy(userId, chatId);
+    if (canonical !== null) return canonical;
     const db = this.requireDb();
     const rows = db
       .prepare(`SELECT * FROM approval_policies WHERE user_id = ? ORDER BY created_at DESC`)
@@ -247,6 +254,8 @@ export class ApprovalService {
   }
 
   setPolicy(input: SetPolicyInput): ApprovalPolicyRecord {
+    const canonical = this.canonical?.setPolicy(input);
+    if (canonical) return canonical;
     const db = this.requireDb();
     const now = new Date().toISOString();
     const existing = db
@@ -275,6 +284,8 @@ export class ApprovalService {
   }
 
   createRequest(input: CreateRequestInput): ApprovalRequestRecord {
+    const canonical = this.canonical?.createRequest(input);
+    if (canonical) return canonical;
     const db = this.requireDb();
     const authorizedApproverIds = input.authorizedApproverIds ?? [input.userId];
     const allowSelfApprove = input.allowSelfApprove ?? true;
@@ -330,11 +341,15 @@ export class ApprovalService {
     return record;
   }
 
-  get(id: string): ApprovalRequestRecord | undefined {
+  private getLegacy(id: string): ApprovalRequestRecord | undefined {
     const row = this.requireDb().prepare(`SELECT * FROM approval_requests WHERE id = ?`).get(id) as
       | RequestRow
       | undefined;
     return row ? rowToRequest(row) : undefined;
+  }
+
+  get(id: string): ApprovalRequestRecord | undefined {
+    return this.canonical?.get(id) ?? this.getLegacy(id);
   }
 
   /**
@@ -346,7 +361,9 @@ export class ApprovalService {
     expected: { action: string; args?: Record<string, unknown>; target?: string },
     now: Date = new Date(),
   ): ApprovalVerification {
-    const req = this.get(id);
+    const canonical = this.canonical?.verifyAction(id, expected, now);
+    if (canonical) return canonical;
+    const req = this.getLegacy(id);
     const expectedHash = approvalActionHash(expected);
     const verification = verifyApprovalForAction(req, expectedHash, now);
     if (!verification.ok && verification.code === "ARGS_MISMATCH" && req) {
@@ -371,6 +388,8 @@ export class ApprovalService {
     expected: { action: string; args?: Record<string, unknown>; target?: string },
     now: Date = new Date(),
   ): ApprovalVerification {
+    const canonical = this.canonical?.consumeAction(id, expected, now);
+    if (canonical) return canonical;
     const verification = this.verifyAction(id, expected, now);
     if (!verification.ok) return verification;
     const result = this.requireDb()
@@ -390,7 +409,9 @@ export class ApprovalService {
     expected: { action: string; args?: Record<string, unknown>; target?: string },
     now: Date = new Date(),
   ): ApprovalVerification {
-    const req = this.get(id);
+    const canonical = this.canonical?.consumeActionForActor(id, actorId, expected, now);
+    if (canonical) return canonical;
+    const req = this.getLegacy(id);
     if (!req || req.userId !== actorId) return { ok: false, code: "NOT_FOUND" };
     return this.consumeAction(id, expected, now);
   }
@@ -399,6 +420,8 @@ export class ApprovalService {
     id: string,
     resumeState: Record<string, unknown>,
   ): ApprovalRequestRecord | undefined {
+    const canonical = this.canonical?.saveResumeState(id, resumeState);
+    if (canonical) return canonical;
     const info = this.requireDb()
       .prepare(`UPDATE approval_requests SET resume_state_json = ? WHERE id = ?`)
       .run(JSON.stringify(resumeState), id);
@@ -406,10 +429,14 @@ export class ApprovalService {
   }
 
   getResumeState(id: string): Record<string, unknown> | undefined {
-    return this.get(id)?.resumeState;
+    const canonical = this.canonical?.get(id);
+    if (canonical) return canonical.resumeState;
+    return this.getLegacy(id)?.resumeState;
   }
 
   listPending(userId: string): ApprovalRequestRecord[] {
+    const canonical = this.canonical?.listPending(userId);
+    if (canonical && canonical.length > 0) return canonical;
     const rows = this.requireDb()
       .prepare(`SELECT * FROM approval_requests WHERE user_id = ? AND status = 'pending' ORDER BY created_at ASC`)
       .all(userId) as RequestRow[];
@@ -418,14 +445,20 @@ export class ApprovalService {
 
   /** Returns false when the request is already resolved or expired. */
   grant(id: string): boolean {
+    const canonical = this.canonical?.grant(id);
+    if (canonical !== null && canonical !== undefined) return canonical;
     return this.resolve(id, "approved");
   }
 
   deny(id: string): boolean {
+    const canonical = this.canonical?.deny(id);
+    if (canonical !== null && canonical !== undefined) return canonical;
     return this.resolve(id, "rejected");
   }
 
   cancel(id: string): boolean {
+    const canonical = this.canonical?.cancel(id);
+    if (canonical !== null && canonical !== undefined) return canonical;
     return this.resolve(id, "cancelled");
   }
 
@@ -439,7 +472,9 @@ export class ApprovalService {
    * (или requester при allowSelfApprove). Чужой член группы — FORBIDDEN.
    */
   approve(id: string, actorId: string): ApprovalDecisionResult {
-    const req = this.get(id);
+    const canonical = this.canonical?.approve(id, actorId);
+    if (canonical) return canonical;
+    const req = this.getLegacy(id);
     if (!req || req.status !== "pending") return { ok: false, code: "NOT_FOUND" };
     if (this.isExpired(req)) return { ok: false, code: "EXPIRED" };
     if (!isAuthorizedApprover(req, actorId)) return { ok: false, code: "FORBIDDEN" };
@@ -449,7 +484,9 @@ export class ApprovalService {
 
   /** Actor-bound deny — те же правила, что и approve. */
   reject(id: string, actorId: string): ApprovalDecisionResult {
-    const req = this.get(id);
+    const canonical = this.canonical?.reject(id, actorId);
+    if (canonical) return canonical;
+    const req = this.getLegacy(id);
     if (!req || req.status !== "pending") return { ok: false, code: "NOT_FOUND" };
     if (this.isExpired(req)) return { ok: false, code: "EXPIRED" };
     if (!isAuthorizedApprover(req, actorId)) return { ok: false, code: "FORBIDDEN" };

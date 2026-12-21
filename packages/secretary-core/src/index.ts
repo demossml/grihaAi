@@ -395,7 +395,7 @@ export interface AuditEvent {
   createdAt: string;
 }
 
-export type AppApprovalStatus = "pending" | "approved" | "rejected" | "expired" | "consumed";
+export type AppApprovalStatus = "pending" | "approved" | "rejected" | "expired" | "cancelled" | "consumed";
 
 export type BackgroundJobStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
 export type BackgroundJobKind = "noop" | "reminder_dispatch" | "digest" | "subagent";
