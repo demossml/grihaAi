@@ -1,3 +1,5 @@
+import { packTools, resolveToolPacks } from "./tool-packs.js";
+
 export type Domain =
   | "chat"
   | "finance"
@@ -96,6 +98,7 @@ export interface DecisionTrace {
   skillReason?: string;
   allowedTools: string[];
   rejectedTools: string[];
+  toolPacks: string[];
   memoryRead: MemoryReadRequest[];
   memoryWrite: MemoryWriteRequest[];
   approvalRequired: boolean;
@@ -116,6 +119,7 @@ export interface DecisionPlan {
   skill: { id: string; reason: string } | null;
   allowedTools: string[];
   toolset: string[];
+  toolPacks: string[];
   memoryPlan: {
     read: MemoryReadRequest[];
     write: MemoryWriteRequest[];
@@ -495,60 +499,26 @@ function selectSkill(input: DecisionInput, domain: Domain, text: string): { skil
   return best ? { skill: { id: best.skill.id, reason: best.reason }, trace: `score:${best.score}` } : { skill: null, trace: "no_skill" };
 }
 
-function selectCanonicalTools(domain: Domain, action: string, input: DecisionInput): { canonical: string[]; reasons: string[] } {
-  const selected: string[] = [];
-  const reasons: string[] = [];
+function selectCanonicalTools(
+  domain: Domain,
+  action: string,
+  input: DecisionInput,
+): { canonical: string[]; reasons: string[]; packs: string[] } {
+  const selectedPacks = resolveToolPacks(domain, action);
+  const selected = packTools(selectedPacks);
+  const reasons = selectedPacks.map((pack) => `pack:${pack.id}`);
   const add = (name: string, reason: string) => {
     if (!selected.includes(name)) selected.push(name);
     reasons.push(reason);
   };
-  if (domain === "chat") return { canonical: [], reasons: ["chat_mode_no_tools"] };
-  if (domain === "finance") {
-    if (action === "invoice.pay") add("invoice_set_status", "invoice_pay");
-    if (action === "invoice.create") add("invoice_add", "invoice_create");
-    if (action === "invoice.pay") add("invoice_list", "invoice_pay_lookup");
-    if (action === "expense.record") add("expense_add", "explicit_expense_record");
-    if (action === "expense.summary") {
-      add("finance_summary", "expense_summary");
-      add("expense_list", "expense_list");
-    }
-  } else if (domain === "memory") {
-    if (action === "memory.write") add("memory_save", "memory_write");
-    if (action === "memory.read") add("memory_search", "memory_read");
-    if (action === "memory.delete") add("memory_delete", "memory_delete");
-  } else if (domain === "reminder") {
-    if (action === "reminder.schedule") add("cron_create", "reminder_schedule");
-    if (action === "reminder.create") add("reminder_create", "reminder_create");
-    if (action === "reminder.list") add("reminder_list", "reminder_list");
-    if (action === "reminder.cancel") add("reminder_cancel", "reminder_cancel");
-  } else if (domain === "task") {
-    if (action === "task.create") add("task_create", "task_create");
-    if (action === "task.list") add("task_list", "task_list");
-  } else if (domain === "calendar") {
-    if (action === "calendar.add") add("event_add", "calendar_add");
-    if (action === "calendar.list") add("calendar_list", "calendar_list");
-  } else if (domain === "documents") {
-    add("generate_expense_report", "documents_report");
-    if (action === "documents.fill") add("document_fill", "documents_fill");
-    if (action === "documents.problems") add("report_data_problems", "documents_problems");
-  } else if (domain === "crm") {
-    if (action === "crm.email") add("email_summary", "crm_email_summary");
-    if (action === "crm.upsert") add("contact_upsert", "crm_upsert");
-    if (action === "crm.list") add("contact_list", "crm_list");
-  } else if (domain === "travel") {
-    if (action === "travel.add") add("travel_item_add", "travel_add");
-    if (action === "travel.list") add("travel_list", "travel_list");
-  } else if (domain === "web") {
-    add("http_request", "http_intent");
-  } else if (domain === "group") {
-    add("group_catchup", "group_summary");
-  } else if (domain === "admin") {
-    if (action === "policy.read") add("policy_get", "policy_read");
-  }
+  if (domain === "chat") return { canonical: [], reasons: ["chat_mode_no_tools"], packs: [] };
   if (domain !== "web" && /https?:\/\/|app\.67coffee|67coffee|\bapi\b/i.test(input.text)) {
     add("http_request", "http_signal_in_other_domain");
+    reasons.push("pack:web.cross_domain");
   }
-  return { canonical: selected, reasons };
+  const packs = selectedPacks.map((pack) => pack.id);
+  if (selected.includes("http_request") && domain !== "web") packs.push("web.cross_domain");
+  return { canonical: selected, reasons, packs };
 }
 
 function resolveAvailableTools(canonical: string[], input: DecisionInput): { allowed: string[]; rejected: string[] } {
@@ -651,6 +621,7 @@ export function buildDecisionPlan(input: DecisionInput): DecisionPlan {
     ...(skillChoice.skill ? { skillId: skillChoice.skill.id, skillReason: skillChoice.skill.reason } : {}),
     allowedTools: available.allowed,
     rejectedTools: available.rejected,
+    toolPacks: canonical.packs,
     memoryRead: memoryPlan.read,
     memoryWrite: memoryPlan.write,
     approvalRequired,
@@ -665,6 +636,7 @@ export function buildDecisionPlan(input: DecisionInput): DecisionPlan {
     skill: skillChoice.skill,
     allowedTools: mode === "chat" ? [] : available.allowed,
     toolset: [...new Set(filteredCanonical.map((name) => DEFAULT_TOOL_MANIFEST.find((entry) => entry.name === name)?.toolset ?? "core"))],
+    toolPacks: canonical.packs,
     memoryPlan,
     approval: { required: approvalRequired, ...(approvalRequired ? { action } : {}), reason: approvalReason },
     output: {
@@ -702,6 +674,7 @@ export function explainDecision(plan: DecisionPlan): string {
   return [
     `domain=${plan.intent.domain} action=${plan.intent.action} mode=${plan.mode}`,
     `skill=${plan.skill?.id ?? "none"} (${plan.skill?.reason ?? "no_skill"})`,
+    `packs=${plan.toolPacks.join(",") || "none"}`,
     `tools=${plan.allowedTools.join(",") || "none"}`,
     `memoryRead=${read}`,
     `memoryWrite=${write}`,
@@ -712,3 +685,5 @@ export function explainDecision(plan: DecisionPlan): string {
 export function toolManifestFor(name: string): ToolManifestEntry | undefined {
   return DEFAULT_TOOL_MANIFEST.find((entry) => entry.name === name || entry.aliases?.includes(name));
 }
+
+export * from "./tool-packs.js";

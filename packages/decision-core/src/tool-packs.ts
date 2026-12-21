@@ -1,0 +1,61 @@
+import type { Domain } from "./index.js";
+
+export interface ToolPack {
+  id: string;
+  domains: Domain[];
+  /** Exact action names or "*" for every action in the domain. */
+  actions: string[];
+  tools: string[];
+  maxTools?: number;
+}
+
+/**
+ * Explicit tool packs for DecisionCore.
+ *
+ * Packs are channel-neutral: per-tool channel filtering still happens through
+ * DEFAULT_TOOL_MANIFEST (telegram/pwa) and the caller's availableTools list.
+ * This keeps the routing contract deterministic and prevents a pack from
+ * promising a tool that a channel does not actually implement.
+ */
+export const TOOL_PACKS: readonly ToolPack[] = [
+  { id: "finance.expense.record", domains: ["finance"], actions: ["expense.record"], tools: ["expense_add"] },
+  { id: "finance.expense.summary", domains: ["finance"], actions: ["expense.summary"], tools: ["finance_summary", "expense_list"] },
+  { id: "finance.invoice.create", domains: ["finance"], actions: ["invoice.create"], tools: ["invoice_add"] },
+  { id: "finance.invoice.pay", domains: ["finance"], actions: ["invoice.pay"], tools: ["invoice_set_status", "invoice_list"] },
+  { id: "memory.write", domains: ["memory"], actions: ["memory.write"], tools: ["memory_save"] },
+  { id: "memory.read", domains: ["memory"], actions: ["memory.read"], tools: ["memory_search"] },
+  { id: "memory.delete", domains: ["memory"], actions: ["memory.delete"], tools: ["memory_delete"] },
+  { id: "reminder.schedule", domains: ["reminder"], actions: ["reminder.schedule"], tools: ["cron_create"] },
+  { id: "reminder.create", domains: ["reminder"], actions: ["reminder.create"], tools: ["reminder_create"] },
+  { id: "reminder.list", domains: ["reminder"], actions: ["reminder.list"], tools: ["reminder_list"] },
+  { id: "reminder.cancel", domains: ["reminder"], actions: ["reminder.cancel"], tools: ["reminder_cancel"] },
+  { id: "task.create", domains: ["task"], actions: ["task.create"], tools: ["task_create"] },
+  { id: "task.list", domains: ["task"], actions: ["task.list"], tools: ["task_list"] },
+  { id: "calendar.add", domains: ["calendar"], actions: ["calendar.add"], tools: ["event_add"] },
+  { id: "calendar.list", domains: ["calendar"], actions: ["calendar.list"], tools: ["calendar_list"] },
+  { id: "documents.report", domains: ["documents"], actions: ["*"], tools: ["generate_expense_report"] },
+  { id: "documents.fill", domains: ["documents"], actions: ["documents.fill"], tools: ["document_fill"] },
+  { id: "documents.problems", domains: ["documents"], actions: ["documents.problems"], tools: ["report_data_problems"] },
+  { id: "crm.email", domains: ["crm"], actions: ["crm.email"], tools: ["email_summary"] },
+  { id: "crm.upsert", domains: ["crm"], actions: ["crm.upsert"], tools: ["contact_upsert"] },
+  { id: "crm.list", domains: ["crm"], actions: ["crm.list"], tools: ["contact_list"] },
+  { id: "travel.add", domains: ["travel"], actions: ["travel.add"], tools: ["travel_item_add"] },
+  { id: "travel.list", domains: ["travel"], actions: ["travel.list"], tools: ["travel_list"] },
+  { id: "web.http", domains: ["web"], actions: ["*"], tools: ["http_request"] },
+  { id: "group.summary", domains: ["group"], actions: ["*"], tools: ["group_catchup"] },
+  { id: "admin.policy.read", domains: ["admin"], actions: ["policy.read"], tools: ["policy_get"] },
+];
+
+export function resolveToolPacks(domain: Domain, action: string): ToolPack[] {
+  return TOOL_PACKS.filter((pack) => pack.domains.includes(domain) && (pack.actions.includes(action) || pack.actions.includes("*")));
+}
+
+export function packTools(packs: readonly ToolPack[]): string[] {
+  const tools: string[] = [];
+  for (const pack of packs) {
+    for (const tool of pack.tools) {
+      if (!tools.includes(tool)) tools.push(tool);
+    }
+  }
+  return tools;
+}
