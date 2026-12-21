@@ -1507,6 +1507,8 @@ export class TurnWorker {
     const MAX_ITER = context.mode === "chat" ? 1 : 4;
     let finalText = "";
     let emptyResponseRetries = 0;
+    let iterationsRun = 0;
+    let hadToolCalls = false;
     // R-15: batch message.delta events (default 60 ms) instead of one SQL write per chunk.
     const batchEnv = (process.env.GRIHA_STREAM_BATCH_MS ?? "").trim();
     const batchRaw = batchEnv === "" ? Number.NaN : Number(batchEnv);
@@ -1525,6 +1527,7 @@ export class TurnWorker {
     };
     try {
       for (let iteration = 0; iteration < MAX_ITER; iteration++) {
+        iterationsRun += 1;
         this.store.heartbeatTurn(turn.id, this.workerId);
         if (this.store.getTurn(turn.id)?.status === "cancelled") return;
         this.applyPendingSteering(turn, messages);
@@ -1643,6 +1646,7 @@ export class TurnWorker {
           if (text) messages.push({ role: "assistant", content: text });
           continue;
         }
+        hadToolCalls = true;
         messages.push({
           role: "assistant",
           content: text,
@@ -1653,13 +1657,27 @@ export class TurnWorker {
       }
       if (this.store.getTurn(turn.id)?.status === "cancelled") return;
       // R-33: the assistant's answer quotes the user message of this turn.
-      const content = finalText.trim() || (budgetStopped
-        ? (budgetSpec?.scope === "conversation"
+      const trimmedFinal = finalText.trim();
+      let content: string;
+      if (trimmedFinal) {
+        content = trimmedFinal;
+      } else if (budgetStopped) {
+        content = budgetSpec?.scope === "conversation"
           ? "Дневной лимит токенов общего чата исчерпан."
-          : "Дневной лимит токенов исчерпан.")
-        : context.mode === "agent"
-          ? "Не удалось получить ответ от модели. Повторите запрос."
-          : "Готово.");
+          : "Дневной лимит токенов исчерпан.";
+      } else {
+        const reason = hadToolCalls ? "tool_loop_exhausted" : "empty_model_response";
+        this.store.appendEvent(turn.id, "turn.empty_response", {
+          reason,
+          mode: context.mode,
+          provider: runtime.config.kind,
+          selectedTools: selectedToolNames,
+          iterations: iterationsRun,
+        });
+        content = hadToolCalls
+          ? "Гриша не отвечает: модель не вернула итоговый ответ после вызова инструментов. Попробуйте повторить запрос."
+          : "Гриша не отвечает: пришёл пустой ответ от модели. Попробуйте повторить запрос.";
+      }
       const saved = this.store.appendMessage({
         conversationId: turn.conversationId,
         turnId: turn.id,

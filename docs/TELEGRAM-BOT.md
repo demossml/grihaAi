@@ -184,7 +184,7 @@ await session.bindExtensions({ mode: "json" });
    - подписывается на событие `agent_end`;
    - `session.prompt(message, { source: "extension", streamingBehavior: "followUp" если занят })`;
    - по `agent_end` берёт ответ через `session.getLastAssistantText()` и файл через `takeSessionFile(sessionId)` (per-session registry, `src/utils/telegram/session-files.ts` — файл туда кладёт `generate_report`/`generate_presentation` через `setSessionFile`);
-   - при ошибке/пустом ответе — фолбэк «Не удалось получить ответ от Гриши» / «Гриша не ответил».
+   - при ошибке/пустом ответе — фолбэк «Не удалось получить ответ от Гриши» / «Гриша не отвечает: пришёл пустой ответ от модели».
 4. Возвращает `{ text, filePath? }` (её бридж отправляет в чат: текст всегда, документ — при наличии файла).
 
 `disposeAll()` — закрывает все субсессии (на `session_shutdown`).

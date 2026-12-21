@@ -236,6 +236,67 @@ describe("PWA coffee seller sales rating", () => {
     assert.notEqual(assistant.content.trim(), "Готово.");
   });
 
+  it("says the model returned an empty answer instead of replying Готово", async () => {
+    providerCalls = [];
+    providerHandler = () => sse([{ choices: [{ delta: { content: "" } }] }]);
+    const convId = await newConversation();
+    const sent = await authed(`/api/app/chat/${convId}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ text: "?" }),
+    });
+    assert.equal(sent.status, 202);
+    const sentBody = (await sent.json()) as { turnId: string };
+    assert.equal(await runtime.worker.tick(), true);
+    assert.equal(runtime.store.getTurn(sentBody.turnId)?.status, "completed");
+    const assistant = runtime.store.listMessages(convId, { limit: 10 }).find((message) => message.role === "assistant");
+    assert.ok(assistant);
+    assert.notEqual(assistant.content.trim(), "Готово.");
+    assert.match(assistant.content, /Гриша не отвечает/);
+    assert.match(assistant.content, /пустой ответ от модели/);
+    const emptyEvent = runtime.store.listEvents(sentBody.turnId, 0).find((event) => event.type === "turn.empty_response");
+    assert.ok(emptyEvent);
+    assert.equal(emptyEvent.payload.reason, "empty_model_response");
+  });
+
+  it("reports an empty tool-loop result instead of replying Готово", async () => {
+    providerCalls = [];
+    providerHandler = () =>
+      sse([
+        {
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_empty_loop",
+                    function: { name: "coffee_sales_sellers", arguments: "{}" },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ]);
+    const convId = await newConversation();
+    const sent = await authed(`/api/app/chat/${convId}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ text: SELLER_REQUEST }),
+    });
+    assert.equal(sent.status, 202);
+    const sentBody = (await sent.json()) as { turnId: string };
+    assert.equal(await runtime.worker.tick(), true);
+    assert.equal(runtime.store.getTurn(sentBody.turnId)?.status, "completed");
+    const assistant = runtime.store.listMessages(convId, { limit: 10 }).find((message) => message.role === "assistant");
+    assert.ok(assistant);
+    assert.notEqual(assistant.content.trim(), "Готово.");
+    assert.match(assistant.content, /Гриша не отвечает/);
+    assert.match(assistant.content, /после вызова инструментов/);
+    const emptyEvent = runtime.store.listEvents(sentBody.turnId, 0).find((event) => event.type === "turn.empty_response");
+    assert.ok(emptyEvent);
+    assert.equal(emptyEvent.payload.reason, "tool_loop_exhausted");
+  });
+
   it("retries an empty model answer instead of replying Готово", async () => {
     providerCalls = [];
     let step = 0;

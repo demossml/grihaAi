@@ -1045,7 +1045,7 @@ export class TelegramSessionPool {
         status: "ok",
         artifactId: deliverFile?.dedupeKey,
       });
-      const baseText = text && text.trim() ? text : "Гриша не ответил.";
+      const baseText = text && text.trim() ? text : "Гриша не отвечает: пришёл пустой ответ от модели.";
       finish({
         text: formatNote ? `${baseText}\n\n${formatNote}` : baseText,
         filePath: deliverFile?.filePath,

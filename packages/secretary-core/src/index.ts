@@ -158,6 +158,7 @@ export type TurnEventType =
   | "approval.resolved"
   | "approval.expired"
   | "turn.resumed"
+  | "turn.empty_response"
   | "turn.failed"
   | "done";
 
