@@ -53,6 +53,15 @@ describe("AgentDecisionCore", () => {
     assert.ok(plan.memoryPlan.read.some((item) => item.scope === "group"));
   });
 
+  it("routes receipt memorization with an image to expense recording", () => {
+    const plan = buildDecisionPlan(input("Запомни вот этот чек", {
+      attachments: [{ kind: "image", mime: "image/jpeg", name: "receipt.jpg" }],
+    }));
+    assert.equal(plan.intent.domain, "finance");
+    assert.equal(plan.intent.action, "expense.record");
+    assert.deepEqual(plan.allowedTools, ["expense_add"]);
+  });
+
   it("routes expense recording and summaries to finance", () => {
     const record = buildDecisionPlan(input("Запиши расход 450 рублей на кофе"));
     assert.equal(record.intent.domain, "finance");

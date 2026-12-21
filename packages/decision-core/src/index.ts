@@ -384,6 +384,7 @@ const DOMAIN_RULES: Array<{ domain: Domain; pattern: RegExp; weight: number }> =
 const DOMAIN_ACTIONS: Record<Domain, Array<{ pattern: RegExp; action: string; weight: number }>> = {
   chat: [],
   finance: [
+    { pattern: /(запомн|сохран).*(чек|квитанц)|(?:чек|квитанц).*(запомн|сохран)/i, action: "expense.record", weight: 12 },
     { pattern: /(оплат|заплат|paid|провед[её]н)/i, action: "invoice.pay", weight: 10 },
     { pattern: /(созда|выстав|добав|нов[а-я]*\s+сч[её]т)/i, action: "invoice.create", weight: 8 },
     { pattern: /(сколько|покаж|список|сводк|итог|отч[её]т|статистик|бюджет)/i, action: "expense.summary", weight: 9 },
