@@ -91,7 +91,12 @@ export default function financeExtension(pi: ExtensionAPI): void {
       _onUpdate: unknown,
       ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ id: string }>> {
-      const expense = getFinance().addExpense({ userId: resolveUserId(ctx), ...params, ...resolveFinanceScope(ctx) });
+      const chatId = getSessionContext(ctx.sessionManager.getSessionId())?.chatId;
+      const expense = getFinance().addExpenseForSession({
+        userId: resolveUserId(ctx),
+        ...params,
+        ...(chatId ? { chatId } : {}),
+      });
       return {
         content: [{ type: "text", text: `Expense ${expense.id} recorded.` }],
         details: { id: expense.id },

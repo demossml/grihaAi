@@ -163,6 +163,16 @@ export class HybridFinanceService {
     return this.withShared(input.userId, (legacy) => legacy.addExpense(input), (shared) => shared.addExpense(input));
   }
 
+  /** Canonical entry point for Telegram tools: chat/group scope is derived from the session chat. */
+  addExpenseForSession(input: ExpenseAddInput & { chatId?: string }): Expense {
+    const scope = input.scope ?? (input.chatId && Number(input.chatId) < 0 ? "chat" : "personal");
+    return this.addExpense({
+      ...input,
+      scope,
+      ...(scope === "chat" && input.chatId ? { conversationId: input.chatId } : {}),
+    });
+  }
+
   listExpenses(userId: string, options?: { from?: string; to?: string; category?: string; scope?: "personal" | "chat" | "workspace"; conversationId?: string }): Expense[] {
     return this.withShared(userId, (legacy) => legacy.listExpenses(userId, options), (shared) => shared.listExpenses(userId, options));
   }

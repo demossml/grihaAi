@@ -370,8 +370,9 @@ export default function documents(
           const hybrid = new HybridFinanceService(path.join(getConfigDir(), "finance.sqlite"));
           hybrid.init();
           try {
-            const expense = hybrid.addExpense({
+            const expense = hybrid.addExpenseForSession({
               userId,
+              chatId,
               date: doc.docDate,
               vendor: params.supplier?.trim() || "unknown",
               amount: params.amount,
@@ -380,8 +381,6 @@ export default function documents(
               source: "manual",
               confidence: 1,
               sourceKey: `secretary-expense:${chatId}:${doc.id}`,
-              scope: chatId.startsWith("-") ? "chat" : "personal",
-              conversationId: chatId,
             });
             canonicalId = expense.id;
           } finally {
