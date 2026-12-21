@@ -26,6 +26,7 @@ import { getReceiptIntelligenceService } from "../../../src/services/documents/R
 import { emit } from "@griha/observability";
 import { consumeApprovedAction } from "../approval-gate/index.js";
 import { HybridFinanceService } from "../../../src/services/finance/SharedFinanceService.js";
+import { isCanonicalStrict } from "../../../src/services/memory/SecretaryMemoryBridge.js";
 import path from "node:path";
 import { getConfigDir } from "@griha/config";
 
@@ -309,7 +310,7 @@ export default function documents(
       _signal: unknown,
       _onUpdate: unknown,
       ctx: ExtensionContext,
-    ): Promise<AgentToolResult<{ id: string; paymentPurpose: string; canonicalId?: string }>> {
+    ): Promise<AgentToolResult<{ id: string; paymentPurpose: string; canonicalId?: string; canonicalError?: string }>> {
       const tctx = getSessionContext(ctx.sessionManager.getSessionId());
       const userId = tctx?.userId;
       if (!userId) {
@@ -363,6 +364,7 @@ export default function documents(
       );
       // Canonical personal ledger dual-write (HybridFinance → secretary.sqlite when enforce+mapped).
       let canonicalId: string | undefined;
+      let canonicalError: string | undefined;
       try {
         if (typeof params.amount === "number" && Number.isFinite(params.amount)) {
           const hybrid = new HybridFinanceService(path.join(getConfigDir(), "finance.sqlite"));
@@ -370,21 +372,25 @@ export default function documents(
           try {
             const expense = hybrid.addExpense({
               userId,
-              date: new Date().toISOString().slice(0, 10),
+              date: doc.docDate,
               vendor: params.supplier?.trim() || "unknown",
               amount: params.amount,
               currency: (params.currency ?? "RUB").toUpperCase(),
               category: params.paymentPurpose,
               source: "manual",
               confidence: 1,
+              sourceKey: `secretary-expense:${chatId}:${doc.id}`,
+              scope: chatId.startsWith("-") ? "chat" : "personal",
+              conversationId: chatId,
             });
             canonicalId = expense.id;
           } finally {
             hybrid.close();
           }
         }
-      } catch {
-        // Document write already succeeded; canonical dual-write must not hide that result.
+      } catch (error) {
+        if (isCanonicalStrict()) throw error;
+        canonicalError = error instanceof Error ? error.name : "canonical_write_failed";
       }
       emit({
         component: "secretary",
@@ -395,7 +401,7 @@ export default function documents(
       });
       return {
         content: [{ type: "text", text: `Записал расход ${doc.id} (${doc.paymentPurpose ?? "other"})${canonicalId ? ` / ledger ${canonicalId}` : ""}.` }],
-        details: { id: doc.id, paymentPurpose: doc.paymentPurpose ?? "other", canonicalId },
+        details: { id: doc.id, paymentPurpose: doc.paymentPurpose ?? "other", canonicalId, ...(canonicalError ? { canonicalError } : {}) },
       };
     },
   });

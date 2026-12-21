@@ -60,6 +60,9 @@ export class SharedFinanceBackend {
       ...(input.category ? { category: input.category } : {}),
       ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
       source: input.source ?? "telegram",
+      ...(input.sourceKey ? { sourceKey: input.sourceKey } : {}),
+      ...(input.scope ? { scope: input.scope } : {}),
+      ...(input.conversationId ? { conversationId: input.conversationId } : {}),
       ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
     });
     return mapExpense(record, this.publicUserId);

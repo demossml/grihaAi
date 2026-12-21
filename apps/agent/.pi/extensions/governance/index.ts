@@ -36,33 +36,5 @@ export default function governance(pi: ExtensionAPI): void {
     },
   });
 
-  pi.registerTool({
-    name: "budget_set",
-    label: "Set workspace budget",
-    description: "Установить месячный лимит расходов workspace в центах. Только owner/admin.",
-    parameters: Type.Object({
-      workspaceId: Type.Optional(Type.String()),
-      monthlyLimitCents: Type.Number({ minimum: 0 }),
-    }),
-    async execute(
-      _toolCallId: string,
-      params: { workspaceId?: string; monthlyLimitCents: number },
-      _signal: unknown,
-      _onUpdate: unknown,
-      ctx: ExtensionContext,
-    ): Promise<AgentToolResult<{ ok: boolean }>> {
-      const { userId, workspaceId: ctxWorkspace } = resolveIdentity(ctx);
-      if (!userId || !(await getUsersService().canManage(userId))) {
-        return { content: [{ type: "text", text: "Недостаточно прав. Нужна роль owner или admin." }], details: { ok: false } };
-      }
-      const workspaceId = params.workspaceId?.trim() || ctxWorkspace;
-      if (!workspaceId) {
-        return { content: [{ type: "text", text: "Не определён workspace." }], details: { ok: false } };
-      }
-      getCostGuard().setBudget(workspaceId, params.monthlyLimitCents);
-      const status = getCostGuard().checkBudget(workspaceId);
-      return { content: [{ type: "text", text: JSON.stringify(status) }], details: { ok: true } };
-    },
-  });
 
 }

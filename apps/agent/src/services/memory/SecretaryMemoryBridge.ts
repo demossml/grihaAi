@@ -14,6 +14,14 @@ export function isCanonicalStrict(env: NodeJS.ProcessEnv = process.env): boolean
   return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
 }
 
+export class CanonicalMemoryMappingError extends Error {
+  readonly code = "canonical_memory_user_unmapped";
+  constructor(telegramId: string) {
+    super(`Canonical memory is enforced but telegram user "${telegramId}" is not mapped to secretary.sqlite`);
+    this.name = "CanonicalMemoryMappingError";
+  }
+}
+
 export type SharedMemoryKind = "preference" | "fact" | "decision" | "task_context" | "contact" | "lesson" | "summary";
 
 export function mapSharedMemoryKind(category: string): SharedMemoryKind {
@@ -37,7 +45,10 @@ export function openSharedSecretaryUser(telegramId: string) {
 export function addSharedMemory(telegramId: string, input: { text: string; category: string; conversationId?: string }): string | null {
   if (canonicalStoreMode() !== "enforce") return null;
   const shared = openSharedSecretaryUser(telegramId);
-  if (!shared) return null;
+  if (!shared) {
+    if (isCanonicalStrict()) throw new CanonicalMemoryMappingError(telegramId);
+    return null;
+  }
   try {
     const item = shared.store.addMemory({
       tenantId: shared.user.tenantId,
@@ -56,7 +67,10 @@ export function addSharedMemory(telegramId: string, input: { text: string; categ
 export function searchSharedMemory(telegramId: string, query: string): Array<{ id: string; content: string; category: string }> {
   if (canonicalStoreMode() !== "enforce") return [];
   const shared = openSharedSecretaryUser(telegramId);
-  if (!shared) return [];
+  if (!shared) {
+    if (isCanonicalStrict()) throw new CanonicalMemoryMappingError(telegramId);
+    return [];
+  }
   try {
     return shared.store.listMemory(shared.user.tenantId, shared.user.id, query).map((item) => ({
       id: item.id,
@@ -71,7 +85,10 @@ export function searchSharedMemory(telegramId: string, query: string): Array<{ i
 export function deleteSharedMemory(telegramId: string, id: string): boolean {
   if (canonicalStoreMode() !== "enforce") return false;
   const shared = openSharedSecretaryUser(telegramId);
-  if (!shared) return false;
+  if (!shared) {
+    if (isCanonicalStrict()) throw new CanonicalMemoryMappingError(telegramId);
+    return false;
+  }
   try {
     const item = shared.store.getMemory(id);
     if (!item || item.tenantId !== shared.user.tenantId || item.userId !== shared.user.id) return false;

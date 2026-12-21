@@ -77,6 +77,9 @@ export interface ExpenseAddInput {
   documentId?: string;
   confidence?: number;
   source?: Expense["source"];
+  sourceKey?: string;
+  scope?: "personal" | "chat" | "workspace";
+  conversationId?: string;
 }
 
 export interface InvoiceAddInput {

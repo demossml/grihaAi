@@ -133,12 +133,6 @@ export default function sqliteRagMemory(pi: ExtensionAPI): void {
         if (params.limit && results.length >= params.limit) break;
       }
       const candidatesCount = legacyCandidates + sharedResults.length;
-      if (sharedResults.length > 0 && legacyResults.length === 0) {
-        return {
-          content: [{ type: "text", text: JSON.stringify(sharedResults) }],
-          details: { results },
-        };
-      }
 
       // Prompt 04: retrieval step в активный trace (ID + counts + latency).
       try {

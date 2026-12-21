@@ -346,6 +346,7 @@ CREATE TABLE IF NOT EXISTS finance_expenses (
   category TEXT,
   payment_method TEXT,
   source TEXT NOT NULL DEFAULT 'chat',
+  source_key TEXT,
   confidence REAL NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -893,6 +894,7 @@ function rowToFinanceExpense(row: Record<string, unknown>): FinanceExpenseRecord
     ...(row.category ? { category: String(row.category) } : {}),
     ...(row.payment_method ? { paymentMethod: String(row.payment_method) } : {}),
     source: String(row.source),
+    ...(row.source_key ? { sourceKey: String(row.source_key) } : {}),
     confidence: Number(row.confidence ?? 1),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
@@ -1018,6 +1020,8 @@ export class SecretaryStore {
     this.ensureColumn("messages", "addressed_to_ai", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("messages", "reply_to_message_id", "TEXT");
     this.ensureColumn("messages", "idempotency_key", "TEXT");
+    this.ensureColumn("finance_expenses", "source_key", "TEXT");
+    this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_finance_expenses_source_key ON finance_expenses(tenant_id, user_id, source_key) WHERE source_key IS NOT NULL");
     this.ensureColumn("notifications", "delivered_channels_json", "TEXT");
     this.ensureColumn("provider_configs", "api_key_hint", "TEXT");
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_idempotency ON messages(conversation_id, idempotency_key) WHERE idempotency_key IS NOT NULL");
@@ -2408,6 +2412,7 @@ export class SecretaryStore {
     category?: string;
     paymentMethod?: string;
     source?: string;
+    sourceKey?: string;
     confidence?: number;
   }): FinanceExpenseRecord {
     if (!Number.isFinite(input.amount) || input.amount <= 0) throw new Error("Finance amount must be a positive finite number.");
@@ -2416,14 +2421,21 @@ export class SecretaryStore {
     const amountMinor = Math.round(input.amount * 100);
     const currency = normalizeFinanceCurrency(input.currency);
     const date = financeDate(input.date, "date", true)!;
+    const sourceKey = input.sourceKey?.trim() || null;
+    if (sourceKey) {
+      const existing = this.db
+        .prepare(`SELECT * FROM finance_expenses WHERE tenant_id = ? AND user_id = ? AND source_key = ?`)
+        .get(input.tenantId, input.userId, sourceKey) as Record<string, unknown> | undefined;
+      if (existing) return rowToFinanceExpense(existing);
+    }
     const id = shortId("fexp");
     const ts = this.nowIso;
     this.db
       .prepare(
-        `INSERT INTO finance_expenses (id, tenant_id, user_id, conversation_id, scope, date, vendor, amount_minor, currency, category, payment_method, source, confidence, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO finance_expenses (id, tenant_id, user_id, conversation_id, scope, date, vendor, amount_minor, currency, category, payment_method, source, source_key, confidence, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, input.tenantId, input.userId, input.conversationId ?? null, input.scope ?? "personal", date, vendor, amountMinor, currency, input.category?.trim() || null, input.paymentMethod?.trim() || null, input.source ?? "pwa", input.confidence ?? 1, ts, ts);
+      .run(id, input.tenantId, input.userId, input.conversationId ?? null, input.scope ?? "personal", date, vendor, amountMinor, currency, input.category?.trim() || null, input.paymentMethod?.trim() || null, input.source ?? "pwa", sourceKey, input.confidence ?? 1, ts, ts);
     const row = this.db.prepare(`SELECT * FROM finance_expenses WHERE id = ?`).get(id) as Record<string, unknown>;
     return rowToFinanceExpense(row);
   }

@@ -331,6 +331,7 @@ export interface FinanceExpenseRecord {
   category?: string;
   paymentMethod?: string;
   source: string;
+  sourceKey?: string;
   confidence: number;
   createdAt: string;
   updatedAt: string;
