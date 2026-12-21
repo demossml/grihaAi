@@ -436,6 +436,13 @@ CREATE TABLE IF NOT EXISTS user_settings (
   permission_mode TEXT NOT NULL DEFAULT 'default',
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS user_skill_settings (
+  user_id TEXT NOT NULL,
+  skill_name TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, skill_name)
+);
 CREATE TABLE IF NOT EXISTS app_approvals (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -3273,6 +3280,24 @@ export class SecretaryStore {
          ON CONFLICT(user_id) DO UPDATE SET http_skill_enabled = excluded.http_skill_enabled, updated_at = excluded.updated_at`,
       )
       .run(userId, enabled ? 1 : 0, this.nowIso);
+  }
+
+  listSkillSettings(userId: string): Record<string, boolean> {
+    const rows = this.db.prepare(`SELECT skill_name, enabled FROM user_skill_settings WHERE user_id = ?`).all(userId) as Array<{ skill_name: string; enabled: number }>;
+    const out: Record<string, boolean> = {};
+    for (const row of rows) out[row.skill_name] = Number(row.enabled) !== 0;
+    if (Object.keys(out).length === 0 || !("http-client" in out)) out["http-client"] = this.getHttpSkillEnabled(userId);
+    return out;
+  }
+
+  setSkillEnabled(userId: string, skillName: string, enabled: boolean): void {
+    this.db
+      .prepare(
+        `INSERT INTO user_skill_settings (user_id, skill_name, enabled, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id, skill_name) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at`,
+      )
+      .run(userId, skillName, enabled ? 1 : 0, this.nowIso);
+    if (skillName === "http-client") this.setHttpSkillEnabled(userId, enabled);
   }
 
   createApproval(input: {

@@ -2717,14 +2717,14 @@ function financeHtml(): string {
 
 function skillsHtml(): string {
   const cards = state.skills.map((skill) => `<div class="card flat" style="margin-bottom:8px">
-    <div class="row between"><b>${esc(skill.name)}</b><span class="row" style="gap:6px;align-items:center">${skill.name === "http-client" ? `<span class="chip ${skill.enabled === false ? "warn" : "ok"}">${skill.enabled === false ? "выключен" : "включён"}</span><button class="btn small ${skill.enabled === false ? "" : "sec"}" type="button" data-action="toggle-skill" data-name="http-client">${skill.enabled === false ? "Включить" : "Выключить"}</button>` : ""}${skill.version ? `<span class="chip">v${esc(skill.version)}</span>` : ""}</span></div>
+    <div class="row between"><b>${esc(skill.name)}</b><span class="row" style="gap:6px;align-items:center"><span class="chip ${skill.enabled === false ? "warn" : "ok"}">${skill.enabled === false ? "выключен" : "включён"}</span><button class="btn small ${skill.enabled === false ? "" : "sec"}" type="button" data-action="toggle-skill" data-name="${esc(skill.name)}">${skill.enabled === false ? "Включить" : "Выключить"}</button>${skill.version ? `<span class="chip">v${esc(skill.version)}</span>` : ""}</span></div>
     <div class="tiny">${esc(skill.description)}</div>
     ${skill.commands?.length ? `<div class="tiny" style="margin-top:6px">Команды: ${esc(skill.commands.join(", "))}</div>` : ""}
     ${skill.tags?.length ? `<div class="chips" style="margin-top:6px">${skill.tags.map((tag) => `<span class="chip">${esc(tag)}</span>`).join("")}</div>` : ""}
   </div>`).join("");
   return `<div class="card">
     <div class="card-title">Доступные скиллы</div>
-    <div class="tiny">http-client включён по умолчанию; его можно выключить для своего профиля.</div>
+    <div class="tiny">Скиллы включены по умолчанию; можно выключить для своего профиля.</div>
     <div style="margin-top:10px">${cards || `<div class="tiny">Скиллы не найдены</div>`}</div>
   </div>`;
 }

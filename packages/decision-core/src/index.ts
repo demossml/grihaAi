@@ -59,6 +59,7 @@ export interface DecisionInput {
   capabilities?: string[];
   workspaceId?: string;
   skillAllowList?: string[];
+  disabledSkills?: string[];
   skills?: SkillDescriptor[];
   availableTools?: string[];
   isGroupChat?: boolean;
@@ -470,7 +471,8 @@ function scoreDomain(text: string): { domain: Domain; score: number; action: str
 function selectSkill(input: DecisionInput, domain: Domain, text: string): { skill: { id: string; reason: string } | null; trace: string } {
   const catalog = input.skills ?? DEFAULT_SKILLS;
   const allowed = input.skillAllowList ? new Set(input.skillAllowList) : null;
-  const usable = catalog.filter((skill) => !allowed || allowed.has(skill.id));
+  const disabled = new Set(input.disabledSkills ?? []);
+  const usable = catalog.filter((skill) => (!allowed || allowed.has(skill.id)) && !disabled.has(skill.id));
   const explicit = /^\/skill\s+([\w-]+)/i.exec(text) ?? /Use the "([^"]+)" skill/i.exec(text);
   if (explicit) {
     const found = usable.find((skill) => skill.id === explicit[1]);
@@ -631,11 +633,16 @@ export function buildDecisionPlan(input: DecisionInput): DecisionPlan {
   const confidence = domain === "chat" ? 0.5 : Math.min(1, scored.score / 10);
   const skillChoice = selectSkill(input, domain, text);
   const canonical = selectCanonicalTools(domain, action, input);
-  const available = resolveAvailableTools(canonical.canonical, input);
+  const disabledTools = new Set(input.disabledSkills ?? []);
+  const filteredCanonical = canonical.canonical.filter((name) => {
+    const manifest = toolManifestFor(name);
+    return !(manifest?.featureFlag && disabledTools.has(manifest.featureFlag));
+  });
+  const available = resolveAvailableTools(filteredCanonical, input);
   const memoryPlan = buildMemoryPlan(domain, action, input);
   const requestedMode = input.mode ?? "auto";
   const mode: "chat" | "agent" = requestedMode === "chat" ? "chat" : requestedMode === "agent" ? "agent" : domain === "chat" ? "chat" : "agent";
-  const approvalRequired = APPROVAL_ACTIONS.has(action) || (canonical.canonical.includes("invoice_set_status") && action === "invoice.pay");
+  const approvalRequired = APPROVAL_ACTIONS.has(action) || (filteredCanonical.includes("invoice_set_status") && action === "invoice.pay");
   const approvalReason = approvalRequired ? `action_requires_approval:${action}` : "no_approval_required";
   const planId = `dp_${input.sessionId}_${input.now ?? new Date().toISOString()}`;
   const reasons = [...scored.reasons, `mode:${mode}`, `skill:${skillChoice.trace}`];
@@ -661,7 +668,7 @@ export function buildDecisionPlan(input: DecisionInput): DecisionPlan {
     mode,
     skill: skillChoice.skill,
     allowedTools: mode === "chat" ? [] : available.allowed,
-    toolset: [...new Set(canonical.canonical.map((name) => DEFAULT_TOOL_MANIFEST.find((entry) => entry.name === name)?.toolset ?? "core"))],
+    toolset: [...new Set(filteredCanonical.map((name) => DEFAULT_TOOL_MANIFEST.find((entry) => entry.name === name)?.toolset ?? "core"))],
     memoryPlan,
     approval: { required: approvalRequired, ...(approvalRequired ? { action } : {}), reason: approvalReason },
     output: {

@@ -169,6 +169,8 @@ export function buildDialogueContext(input: {
   const state = store.getDialogueState(turn.conversationId);
   const conversation = store.getConversation(turn.conversationId);
   const isGroupChat = conversation?.kind === "group";
+  const skillSettings = store.listSkillSettings(turn.userId);
+  const disabledSkills = Object.entries(skillSettings).filter(([, enabled]) => !enabled).map(([name]) => name);
   const decisionPlan = buildDecisionPlan({
     tenantId: turn.tenantId,
     userId: turn.userId,
@@ -179,6 +181,7 @@ export function buildDialogueContext(input: {
     text: userMessage,
     availableTools: ["task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status"],
     isGroupChat,
+    disabledSkills,
     timezone: user.timezone,
     historyCount: state?.summary ? 13 : 0,
     now: input.now,

@@ -107,6 +107,12 @@ describe("AgentDecisionCore", () => {
     assert.deepEqual(web.allowedTools, ["http_request"]);
   });
 
+  it("removes web tools when the http-client skill is disabled", () => {
+    const plan = buildDecisionPlan(input("Собери сводку по кофейне", { disabledSkills: ["http-client"] }));
+    assert.equal(plan.skill, null);
+    assert.deepEqual(plan.allowedTools, []);
+  });
+
   it("supports off/shadow/enforce rollout modes", () => {
     assert.equal(decisionRouterMode({}), "enforce");
     assert.equal(decisionRouterMode({ GRIHA_DECISION_ROUTER: "shadow" }), "shadow");
