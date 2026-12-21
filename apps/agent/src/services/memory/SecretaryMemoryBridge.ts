@@ -1,5 +1,13 @@
 import { openSecretaryStore } from "@griha/secretary-data";
 
+export type CanonicalStoreMode = "off" | "shadow" | "enforce";
+
+export function canonicalStoreMode(env: NodeJS.ProcessEnv = process.env, key = "GRIHA_CANONICAL_MEMORY"): CanonicalStoreMode {
+  const raw = (env[key] ?? "").trim().toLowerCase();
+  if (raw === "off" || raw === "shadow" || raw === "enforce") return raw;
+  return "enforce";
+}
+
 export type SharedMemoryKind = "preference" | "fact" | "decision" | "task_context" | "contact" | "lesson" | "summary";
 
 export function mapSharedMemoryKind(category: string): SharedMemoryKind {
@@ -21,6 +29,7 @@ export function openSharedSecretaryUser(telegramId: string) {
 }
 
 export function addSharedMemory(telegramId: string, input: { text: string; category: string; conversationId?: string }): string | null {
+  if (canonicalStoreMode() !== "enforce") return null;
   const shared = openSharedSecretaryUser(telegramId);
   if (!shared) return null;
   try {
@@ -39,6 +48,7 @@ export function addSharedMemory(telegramId: string, input: { text: string; categ
 }
 
 export function searchSharedMemory(telegramId: string, query: string): Array<{ id: string; content: string; category: string }> {
+  if (canonicalStoreMode() !== "enforce") return [];
   const shared = openSharedSecretaryUser(telegramId);
   if (!shared) return [];
   try {
@@ -53,6 +63,7 @@ export function searchSharedMemory(telegramId: string, query: string): Array<{ i
 }
 
 export function deleteSharedMemory(telegramId: string, id: string): boolean {
+  if (canonicalStoreMode() !== "enforce") return false;
   const shared = openSharedSecretaryUser(telegramId);
   if (!shared) return false;
   try {

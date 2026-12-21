@@ -223,6 +223,22 @@ const TOOLS: ToolDefinition[] = [
       parameters: { type: "object", properties: {} },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "reminder_list",
+      description: "Показать напоминания пользователя.",
+      parameters: { type: "object", properties: {} },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "reminder_cancel",
+      description: "Отменить напоминание по id.",
+      parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+    },
+  },
 ];
 
 const TOOL_META: Record<string, { risk: "low" | "medium" | "high"; write: boolean }> = {
@@ -242,6 +258,8 @@ const TOOL_META: Record<string, { risk: "low" | "medium" | "high"; write: boolea
   invoice_set_status: { risk: "high", write: true },
   cron_create: { risk: "medium", write: true },
   cron_list: { risk: "low", write: false },
+  reminder_list: { risk: "low", write: false },
+  reminder_cancel: { risk: "medium", write: true },
 };
 
 function toolMetaFor(name: string, args: Record<string, unknown>): { risk: "low" | "medium" | "high"; write: boolean } | undefined {
@@ -810,6 +828,15 @@ export class TurnWorker {
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : "connector_error" };
       }
+    }
+    if (name === "reminder_list") {
+      return { ok: true, reminders: this.store.listReminders(turn.tenantId, turn.userId) };
+    }
+    if (name === "reminder_cancel") {
+      const id = typeof args.id === "string" ? args.id : "";
+      if (!id) return { ok: false, error: "id_required" };
+      const reminder = this.store.updateReminder(id, turn.tenantId, turn.userId, { status: "cancelled" });
+      return reminder ? { ok: true, reminder } : { ok: false, error: "reminder_not_found" };
     }
     if (name === "cron_create") {
       const text = typeof args.text === "string" ? args.text.trim() : "";

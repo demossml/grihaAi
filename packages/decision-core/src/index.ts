@@ -223,6 +223,8 @@ export const DEFAULT_TOOL_MANIFEST: ToolManifestEntry[] = [
   { channels: ["telegram", "pwa"], name: "memory_search", domain: "memory", toolset: "memory", risk: "low", scopes: ["memory:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "memory_delete", domain: "memory", toolset: "memory", risk: "medium", scopes: ["memory:write"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "reminder_create", domain: "reminder", toolset: "reminder", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal", aliases: ["group_reminder_add", "commitment_add"] },
+  { channels: ["telegram", "pwa"], name: "reminder_list", domain: "reminder", toolset: "reminder", risk: "low", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal", aliases: ["group_reminder_list", "commitment_list"] },
+  { channels: ["telegram", "pwa"], name: "reminder_cancel", domain: "reminder", toolset: "reminder", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal", aliases: ["commitment_cancel", "commitment_update"] },
   { channels: ["telegram", "pwa"], name: "cron_create", domain: "reminder", toolset: "reminder", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "cron_list", domain: "reminder", toolset: "reminder", risk: "low", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "reminder_list", domain: "reminder", toolset: "reminder", risk: "low", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal", aliases: ["group_reminder_list", "commitment_list"] },
@@ -397,6 +399,8 @@ const DOMAIN_ACTIONS: Record<Domain, Array<{ pattern: RegExp; action: string; we
     { pattern: /(что\s+ты\s+(?:обо\s+мне\s+)?помн|что\s+помн|из\s+памяти|предпочтени)/i, action: "memory.read", weight: 9 },
   ],
   reminder: [
+    { pattern: /(отмен|удал|убери|сними).*(напомин|напоминани)|^(?:отмен|удал).*напомин/i, action: "reminder.cancel", weight: 12 },
+    { pattern: /(покаж|список|какие|мои|покажи).*(напомин|напоминани)|напоминания/i, action: "reminder.list", weight: 11 },
     { pattern: /(кажд|ежеднев|регулярн|по\s+расписанию|расписан|каждое\s+утро|каждую\s+неделю)/i, action: "reminder.schedule", weight: 10 },
     { pattern: /(напомн|напомин|напоминани|remind)/i, action: "reminder.create", weight: 9 },
     { pattern: /(список|покаж|какие)/i, action: "reminder.list", weight: 7 },
@@ -518,6 +522,7 @@ function selectCanonicalTools(domain: Domain, action: string, input: DecisionInp
     if (action === "reminder.schedule") add("cron_create", "reminder_schedule");
     if (action === "reminder.create") add("reminder_create", "reminder_create");
     if (action === "reminder.list") add("reminder_list", "reminder_list");
+    if (action === "reminder.cancel") add("reminder_cancel", "reminder_cancel");
   } else if (domain === "task") {
     if (action === "task.create") add("task_create", "task_create");
     if (action === "task.list") add("task_list", "task_list");

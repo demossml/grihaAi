@@ -1,4 +1,4 @@
-import { openSharedSecretaryUser } from "../memory/SecretaryMemoryBridge.js";
+import { canonicalStoreMode, openSharedSecretaryUser } from "../memory/SecretaryMemoryBridge.js";
 import { FinanceService, type ExpenseAddInput, type InvoiceAddInput } from "../../../.pi/extensions/finance/FinanceService.js";
 import type { Expense, Invoice, InvoiceStatus } from "../../../src/types/index.js";
 
@@ -130,6 +130,7 @@ export class HybridFinanceService {
   }
 
   private withShared<T>(userId: string, legacyCall: (legacy: FinanceService) => T, sharedCall: (backend: SharedFinanceBackend) => T): T {
+    if (canonicalStoreMode(process.env, "GRIHA_CANONICAL_FINANCE") !== "enforce") return legacyCall(this.legacy);
     const shared = openSharedSecretaryUser(userId);
     if (!shared) return legacyCall(this.legacy);
     try {

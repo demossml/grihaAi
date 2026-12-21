@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { discoverSkills, formatSkillsForPrompt } from "@griha/skills";
 import { buildDecisionPlan, explainDecision } from "@griha/decision-core";
@@ -377,8 +377,9 @@ export default function coreAgent(pi: ExtensionAPI): void {
 
   pi.registerCommand("/skills", {
     description: "List available skills",
-    async handler(_args: string) {
-      const skills = await discoverSkills();
+    async handler(_args: string, ctx: ExtensionContext) {
+      const tctx = getSessionContext(ctx?.sessionManager?.getSessionId() ?? "");
+      const skills = filterSkillsForWorkspace(await discoverSkills(), getEnabledSkillsForChat(tctx?.chatId));
       const text =
         skills.length === 0
           ? "No skills found."
