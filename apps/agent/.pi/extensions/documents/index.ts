@@ -32,6 +32,41 @@ import { getConfigDir } from "@griha/config";
 
 const PERIOD = Type.Optional(Type.Union([Type.Literal("7d"), Type.Literal("14d"), Type.Literal("30d"), Type.Literal("month")]));
 
+function requireExpensePolicyApproval(input: {
+  chatId: string;
+  amountCents: number;
+  supplier?: string;
+  action: "expense.fill" | "expense.match" | "expense.reconcile.import";
+  approvalId?: string;
+  approvalArgs: Record<string, unknown>;
+  userId?: string;
+  policy?: { requireReceipt: boolean; requireApproval: boolean; policyId?: string };
+}): { ok: true } | { ok: false; code: "APPROVAL_REQUIRED" | "APPROVAL_REJECTED" | "IDENTITY_REQUIRED"; text: string } {
+  const policy =
+    input.policy ??
+    getReceiptIntelligenceService().evaluatePolicy(input.chatId, {
+      amountCents: input.amountCents,
+      supplier: input.supplier,
+    });
+  if (!policy.requireApproval) return { ok: true };
+  if (!input.approvalId) {
+    return {
+      ok: false,
+      code: "APPROVAL_REQUIRED",
+      text: `Операция требует подтверждения по политике workspace. Создай approval_required (action="${input.action}") и повтори с approvalId.`,
+    };
+  }
+  if (!input.userId) return { ok: false, code: "IDENTITY_REQUIRED", text: "Не определён пользователь сессии." };
+  const approval = consumeApprovedAction(input.approvalId, input.userId, {
+    action: input.action,
+    args: input.approvalArgs,
+  });
+  if (!approval.ok) {
+    return { ok: false, code: "APPROVAL_REJECTED", text: `Подтверждение не принято (${approval.code ?? "NOT_APPROVED"}).` };
+  }
+  return { ok: true };
+}
+
 const ExpensesSchema = Type.Object({
   chatId: Type.Optional(Type.String({ description: "Default: current chat" })),
   scope: Type.Optional(
@@ -595,6 +630,7 @@ export default function documents(
     note: Type.Optional(Type.String({ description: "Дописать в raw_text с префиксом [manual]" })),
     chatId: Type.Optional(Type.String({ description: "В личке: chatId группы" })),
     groupQuery: Type.Optional(Type.String({ description: "В личке: название группы (из /groups)" })),
+    approvalId: Type.Optional(Type.String({ description: "ID одобрения, если policy требует approval." })),
   });
 
   pi.registerTool({
@@ -617,6 +653,7 @@ export default function documents(
         note?: string;
         chatId?: string;
         groupQuery?: string;
+        approvalId?: string;
       },
       _signal: unknown,
       _onUpdate: unknown,
@@ -628,6 +665,29 @@ export default function documents(
       }, aclDeps, listSetupRecords);
       if (!resolved.ok) {
         const text = denyJson(resolved);
+        return { content: [{ type: "text", text }], details: { result: text } };
+      }
+      const repo = deps?.documentsRepo ?? getDocumentsRepository();
+      const existing = repo.getExpenseById(params.expenseId.trim());
+      const effectiveTotal = params.total ?? existing?.total;
+      const gate = requireExpensePolicyApproval({
+        chatId: resolved.chatId,
+        amountCents: typeof effectiveTotal === "number" && Number.isFinite(effectiveTotal) ? Math.round(effectiveTotal * 100) : 0,
+        supplier: params.supplier ?? existing?.supplier,
+        action: "expense.fill",
+        approvalId: params.approvalId,
+        approvalArgs: {
+          chatId: resolved.chatId,
+          expenseId: params.expenseId,
+          total: effectiveTotal ?? null,
+          supplier: params.supplier ?? existing?.supplier ?? null,
+          currency: params.currency ?? existing?.currency ?? null,
+          docDate: params.docDate ?? null,
+        },
+        userId: getSessionContext(ctx.sessionManager.getSessionId())?.userId,
+      });
+      if (!gate.ok) {
+        const text = JSON.stringify({ ok: false, code: gate.code, message: gate.text });
         return { content: [{ type: "text", text }], details: { result: text } };
       }
       const result = await fillExpenseDocumentService(
@@ -660,6 +720,7 @@ export default function documents(
         occurredOn: Type.Optional(Type.String()),
       }),
     ),
+    approvalId: Type.Optional(Type.String({ description: "ID одобрения, если policy требует approval." })),
   });
 
   pi.registerTool({
@@ -675,6 +736,7 @@ export default function documents(
         groupQuery?: string;
         source: string;
         rows: Array<{ externalId?: string; amount: number; currency?: string; merchant?: string; occurredOn?: string }>;
+        approvalId?: string;
       },
       _signal: unknown,
       _onUpdate: unknown,
@@ -689,7 +751,30 @@ export default function documents(
         const text = denyJson(resolved);
         return { content: [{ type: "text", text }], details: { result: text } };
       }
-      const res = getReceiptIntelligenceService().importTransactions(resolved.chatId, params.source, params.rows);
+      const service = getReceiptIntelligenceService();
+      const policy = params.rows
+        .map((row) =>
+          service.evaluatePolicy(resolved.chatId, {
+            amountCents: Math.round((Number.isFinite(row.amount) ? row.amount : 0) * 100),
+            supplier: row.merchant,
+          }),
+        )
+        .find((candidate) => candidate.requireApproval);
+      if (policy) {
+        const gate = requireExpensePolicyApproval({
+          chatId: resolved.chatId,
+          amountCents: 0,
+          action: "expense.reconcile.import",
+          approvalId: params.approvalId,
+          approvalArgs: { chatId: resolved.chatId, source: params.source, rows: params.rows },
+          userId: tctx.userId,
+          policy,
+        });
+        if (!gate.ok) {
+          return { content: [{ type: "text", text: gate.text }], details: { result: gate.text } };
+        }
+      }
+      const res = service.importTransactions(resolved.chatId, params.source, params.rows);
       const text = JSON.stringify(res);
       return { content: [{ type: "text", text }], details: { result: text } };
     },
@@ -704,10 +789,11 @@ export default function documents(
       documentId: Type.String(),
       chatId: Type.Optional(Type.String()),
       groupQuery: Type.Optional(Type.String()),
+      approvalId: Type.Optional(Type.String({ description: "ID одобрения, если policy требует approval." })),
     }),
     async execute(
       _id: string,
-      params: { documentId: string; chatId?: string; groupQuery?: string },
+      params: { documentId: string; chatId?: string; groupQuery?: string; approvalId?: string },
       _signal: unknown,
       _onUpdate: unknown,
       ctx: ExtensionContext,
@@ -721,6 +807,19 @@ export default function documents(
       const doc = repo.getExpenseById(params.documentId);
       if (!doc || doc.chatId !== resolved.chatId) {
         return { content: [{ type: "text", text: "Документ не найден." }], details: { result: "" } };
+      }
+      const gate = requireExpensePolicyApproval({
+        chatId: resolved.chatId,
+        amountCents: typeof doc.total === "number" && Number.isFinite(doc.total) ? Math.round(doc.total * 100) : 0,
+        supplier: doc.supplier,
+        action: "expense.match",
+        approvalId: params.approvalId,
+        approvalArgs: { chatId: resolved.chatId, documentId: doc.id },
+        userId: getSessionContext(ctx.sessionManager.getSessionId())?.userId,
+      });
+      if (!gate.ok) {
+        const text = JSON.stringify({ ok: false, code: gate.code, message: gate.text });
+        return { content: [{ type: "text", text }], details: { result: text } };
       }
       const rec = getReceiptIntelligenceService().reconcileDocument({
         documentId: doc.id,
