@@ -1060,19 +1060,24 @@ export class TurnWorker {
     }
     if (name === "coffee_sales_sellers") {
       const baseUrl = (process.env.GRIHA_COFFEE_BASE_URL?.trim() || "https://app.67coffee.ru/api/agent/v1").replace(/\/+$/, "");
-      const saved = conversation?.kind === "group"
-        ? undefined
-        : this.store.listAppSecrets(turn.tenantId, turn.userId).find((secret) =>
-            (Boolean(secret.host) && /(^|\.)67coffee\.ru$/i.test(secret.host ?? "")) ||
-            /67coffee/i.test(`${secret.name} ${secret.hint ?? ""}`),
-          );
-      const secretRef = saved
-        ? `secret:${saved.name}`
-        : process.env.GRIHA_COFFEE_TOKEN?.trim()
-          ? "env:GRIHA_COFFEE_TOKEN"
-          : process.env.GRIHA_APP_API_TOKEN?.trim()
-            ? "env:GRIHA_APP_API_TOKEN"
-            : undefined;
+      // Select the agent (agt_) token explicitly. Never fall back to a broad
+      // "67coffee" host/name match, which could pick the external scx_ key.
+      // Priority: GRIHA_COFFEE_AGENT_SECRET_REF (secret:/env:/file:) → the
+      // canonical secret API_APP_67COFFEE_RU → legacy env tokens.
+      const AGENT_SECRET_NAME = "API_APP_67COFFEE_RU";
+      const explicitAgentRef = process.env.GRIHA_COFFEE_AGENT_SECRET_REF?.trim();
+      const hasAgentSecret =
+        conversation?.kind !== "group" &&
+        this.store.listAppSecrets(turn.tenantId, turn.userId).some((secret) => secret.name === AGENT_SECRET_NAME);
+      const secretRef = explicitAgentRef
+        ? explicitAgentRef
+        : hasAgentSecret
+          ? `secret:${AGENT_SECRET_NAME}`
+          : process.env.GRIHA_COFFEE_TOKEN?.trim()
+            ? "env:GRIHA_COFFEE_TOKEN"
+            : process.env.GRIHA_APP_API_TOKEN?.trim()
+              ? "env:GRIHA_APP_API_TOKEN"
+              : undefined;
       if (!secretRef) {
         return {
           ok: false,

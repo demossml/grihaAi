@@ -2,6 +2,9 @@ import { allowedToolsForUser, assignmentAppliesToConversation, detectGrishaAddre
 import { SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
 import type { ChatImage, ChatMessage } from "@griha/providers";
 import { buildDecisionPlan, type DecisionPlan } from "@griha/decision-core";
+import { formatSkillsForPrompt, getSkillsRoot, type SkillMeta } from "@griha/skills";
+import { readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
+import path from "node:path";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection, wrapExternalContent } from "../security/prompt-guard.js";
 
 export interface DialogueContextBudget {
@@ -158,6 +161,52 @@ function historyMessages(store: SecretaryStore, turn: Turn, userMessage: string,
   return { messages: picked, tokens };
 }
 
+/**
+ * Synchronous skill discovery mirroring @griha/skills `discoverSkills`, so the
+ * PWA context builder can list skills without becoming async. Reads SKILL.md
+ * frontmatter (name/description/tags) from the skills root.
+ */
+function discoverSkillsSync(): SkillMeta[] {
+  const root = getSkillsRoot();
+  const skills: SkillMeta[] = [];
+  const stack: string[] = [root];
+  const frontmatterRe = /^---\r?\n([\s\S]*?)\r?\n---/;
+  while (stack.length > 0) {
+    const dir = stack.pop()!;
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const skillMd = path.join(dir, "SKILL.md");
+    try {
+      if (statSync(skillMd).isFile()) {
+        const raw = readFileSync(skillMd, "utf8");
+        const fm = frontmatterRe.exec(raw)?.[1] ?? "";
+        const field = (key: string): string => {
+          const line = fm.split("\n").find((l) => l.trim().startsWith(`${key}:`));
+          return line ? line.slice(line.indexOf(":") + 1).trim().replace(/^['"]|['"]$/g, "") : "";
+        };
+        const name = field("name") || path.basename(dir);
+        const description = field("description");
+        const tagsRaw = field("tags");
+        const tags = tagsRaw
+          ? tagsRaw.replace(/^\[|\]$/g, "").split(",").map((t) => t.trim()).filter(Boolean)
+          : undefined;
+        skills.push({ name, description, path: skillMd, ...(tags && tags.length ? { tags } : {}) });
+        continue;
+      }
+    } catch {
+      // not a skill dir — fall through to recursion
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory()) stack.push(path.join(dir, entry.name));
+    }
+  }
+  return skills.sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export function buildDialogueContext(input: {
   store: SecretaryStore;
   turn: Turn;
@@ -255,6 +304,29 @@ export function buildDialogueContext(input: {
   }
   if (COFFEE_HINT_PATTERN.test(userMessage)) {
     dynamicParts.push("Справка по 6.7 Coffee API: публичный health — GET https://app.67coffee.ru/health (не /api/health). API агента: база https://app.67coffee.ru/api/agent/v1, примеры GET /me, /stores, /sales/sellers?storeUuid=...&month=YYYY-MM. Для рейтинга продавцов и продаж используй инструмент coffee_sales_sellers; он сам берёт сохранённый секрет secret:NAME для app.67coffee.ru (или env:GRIHA_COFFEE_TOKEN). Защищённые запросы требуют Bearer-токен; не вставляй токен в текст.");
+  }
+  // Surface available skills (markdown) to the PWA model, mirroring the Telegram
+  // core-agent. Metadata is always listed; the full body is injected for skills
+  // whose tags match the message so the model gets actionable instructions.
+  try {
+    const allSkills = discoverSkillsSync();
+    const enabledSkills = allSkills.filter((skill) => !disabledSkills.includes(skill.name));
+    if (enabledSkills.length > 0) {
+      dynamicParts.push("## Available skills", formatSkillsForPrompt(enabledSkills));
+    }
+    const messageLower = userMessage.toLowerCase();
+    for (const skill of enabledSkills) {
+      const tags = (skill.tags ?? []).map((tag) => tag.toLowerCase()).filter(Boolean);
+      if (!tags.some((tag) => messageLower.includes(tag))) continue;
+      try {
+        const body = readFileSync(skill.path, "utf8");
+        if (body.trim()) dynamicParts.push(`## Skill: ${skill.name}\n${body.trim()}`);
+      } catch {
+        // unreadable skill body — the metadata listed above still stands
+      }
+    }
+  } catch {
+    // skills are optional — never fail a turn over them
   }
   if (summary) dynamicParts.push(`Краткая сводка предыдущего диалога:\n${summary}`);
   if (memoryText) dynamicParts.push(memoryText);

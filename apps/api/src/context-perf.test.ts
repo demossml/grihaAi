@@ -123,4 +123,20 @@ describe("context-builder performance (R-25)", () => {
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
+
+  it("surfaces available skills in the PWA context (mirrors Telegram core-agent)", () => {
+    const store = openSecretaryStore(":memory:");
+    try {
+      const owner = store.ensureOwner(OWNER_TG, "Owner");
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "Skills" });
+      const turn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "ctx-skills" }).turn;
+      const ctx = buildDialogueContext({ store, turn, user: owner, userMessage: "Какие у тебя есть навыки?" });
+      const skillsMsg = ctx.messages.find((m) => m.role === "system" && m.content.includes("## Available skills"));
+      assert.ok(skillsMsg, "PWA context must include the available-skills block");
+      assert.match(skillsMsg.content, /- http-client:/, "must list the http-client skill");
+      assert.match(skillsMsg.content, /- core:/, "must list the core skill");
+    } finally {
+      store.close();
+    }
+  });
 });

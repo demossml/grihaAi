@@ -65,4 +65,12 @@ describe("app-secrets", () => {
     assert.equal(decryptAppSecret(encrypted, key, aad), "agt_secret_value_123456");
     assert.throws(() => decryptAppSecret(encrypted, key, appSecretAad("t1", "u2", "API_APP_67COFFEE_RU")));
   });
+
+  it("names external scx_ keys distinctly from the agt_ agent token", () => {
+    const agt = captureSecretsInText("Вот тебе токен для app.67coffee.ru: agt_abcdefghijklmnop1234");
+    const scx = captureSecretsInText("Вот тебе ключ внешнего API для app.67coffee.ru: scx_abcdefghijklmnop1234");
+    assert.equal(agt.secrets[0]?.name, "API_APP_67COFFEE_RU");
+    assert.equal(scx.secrets[0]?.name, "API_APP_67COFFEE_RU_EXTERNAL");
+    assert.equal(scx.secrets[0]?.host, "app.67coffee.ru");
+  });
 });

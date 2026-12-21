@@ -71,21 +71,33 @@ function savedCoffeeToken(ctx?: ExtensionContext): string | undefined {
   const sessionId = ctx?.sessionManager.getSessionId();
   const tctx = sessionId ? getSessionContext(sessionId) : undefined;
   if (!tctx?.userId || !tctx.chatId || Number(tctx.chatId) <= 0) return undefined;
+  // Explicit agent-secret ref via env wins; env:NAME is read directly.
+  const explicitRef = process.env.GRIHA_COFFEE_AGENT_SECRET_REF?.trim();
+  if (explicitRef?.startsWith("env:")) {
+    return process.env[explicitRef.slice("env:".length)]?.trim() || undefined;
+  }
   const store = openSecretaryStore();
   try {
     const user = store.getUserByTelegramId(tctx.userId);
     if (!user) return undefined;
     const vault = new AppSecretVault(store, resolveMasterKey());
     const secrets = vault.list(user.tenantId, user.id);
-    const candidate =
-      secrets.find((secret) => secret.host && /(^|\.)67coffee\.ru$/i.test(secret.host)) ??
-      secrets.find((secret) => /67coffee/i.test(`${secret.name} ${secret.hint ?? ""}`));
-    if (!candidate) return undefined;
+    // Select the agent (agt_) secret explicitly: an explicit secret:NAME ref or
+    // the canonical API_APP_67COFFEE_RU. Never a broad "67coffee" match, which
+    // could select the external scx_ key (API_APP_67COFFEE_RU_EXTERNAL).
+    const AGENT_SECRET_NAME = "API_APP_67COFFEE_RU";
+    const name =
+      explicitRef?.startsWith("secret:")
+        ? explicitRef.slice("secret:".length).trim()
+        : secrets.some((secret) => secret.name === AGENT_SECRET_NAME)
+          ? AGENT_SECRET_NAME
+          : undefined;
+    if (!name) return undefined;
     try {
       return vault.resolveRef({
         tenantId: user.tenantId,
         userId: user.id,
-        ref: `secret:${candidate.name}`,
+        ref: `secret:${name}`,
         targetHost: "app.67coffee.ru",
       });
     } catch {

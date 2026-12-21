@@ -160,6 +160,9 @@ function nameForToken(textWithoutTokens: string, token: string): { name: string;
   } else {
     base = `SECRET_${createHash("sha256").update(token).digest("hex").slice(0, 8).toUpperCase()}`;
   }
+  // External API keys (scx_...) get a distinct name so they never overwrite the
+  // agent token (agt_...) bound to the same host (e.g. API_APP_67COFFEE_RU).
+  if (/^scx_/i.test(token)) base = `${base}_EXTERNAL`.slice(0, 64).replace(/_+$/g, "");
   if (!base || !APP_SECRET_NAME_PATTERN.test(base)) {
     base = `SECRET_${createHash("sha256").update(token).digest("hex").slice(0, 12).toUpperCase()}`;
   }

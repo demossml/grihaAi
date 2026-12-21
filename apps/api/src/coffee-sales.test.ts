@@ -12,6 +12,7 @@ import { createSecretaryRuntime, type SecretaryRuntime } from "./app/index.js";
 const OWNER = "777000999";
 const MASTER = Buffer.alloc(32, 23);
 const COFFEE_TOKEN = "agt_test_coffee_sales_token_123456";
+const SCX_TOKEN = "scx_test_external_key_123456";
 const SELLER_REQUEST =
   "Так, мне надо построить рейтинг по продавцам параметры: это продажа десертов, продажа, общая продажа и продажа с картой. В целом сам можешь добавить всё, что там ещё надо, да, рейтинг.";
 
@@ -127,6 +128,16 @@ describe("PWA coffee seller sales rating", () => {
       host: "127.0.0.1",
       hint: "6.7 Coffee",
     });
+    // An external API key (scx_) saved alongside — must never be picked up by
+    // coffee_sales_sellers, which requires the agent (agt_) token.
+    vault.save({
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      name: "API_APP_67COFFEE_RU_EXTERNAL",
+      value: SCX_TOKEN,
+      host: "127.0.0.1",
+      hint: "6.7 Coffee external API",
+    });
   });
 
   after(() => {
@@ -213,6 +224,7 @@ describe("PWA coffee seller sales rating", () => {
     assert.equal(JSON.stringify(providerCalls).includes(COFFEE_TOKEN), false);
 
     assert.equal(reqAuth, `Bearer ${COFFEE_TOKEN}`);
+    assert.notEqual(reqAuth, `Bearer ${SCX_TOKEN}`);
     assert.match(reqUrl, /\/api\/agent\/v1\/sales\/sellers\?/);
     assert.match(reqUrl, /storeUuid=store-1/);
     assert.match(reqUrl, /month=2026-12/);
