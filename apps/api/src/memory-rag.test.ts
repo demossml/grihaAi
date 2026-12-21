@@ -161,6 +161,12 @@ describe("memory RAG API", () => {
       body: JSON.stringify({ text: "мой пароль 12345" }),
     });
     assert.equal(secret.status, 400);
+    const opaque = await authed("/api/app/memory", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "scx_HZ8abcdefgh12345678" }),
+    });
+    assert.equal(opaque.status, 400);
     const list: unknown = await (await authed("/api/app/memory")).json();
     assert.ok(isMemoryListBody(list));
     const first = list.items[0];

@@ -13,8 +13,10 @@ const SECRET_PATTERNS: Array<{ kind: string; re: RegExp }> = [
   { kind: "api key", re: /\b(?:api[_-]?key|apikey)\s*[:=]\s*['"]?[A-Za-z0-9_-]{12,}/i },
   { kind: "password", re: /\b(?:password|passwd|pwd)\s*[:=]\s*\S+/i },
   { kind: "token", re: /\b(?:access[_-]?token|auth[_-]?token|session[_-]?token|bearer)\s*[:=]?\s*[A-Za-z0-9_.-]{16,}/i },
+  { kind: "opaque token", re: /\b(?:scx|agt)_[A-Za-z0-9_-]{6,}\b/ },
   // Telegram bot token shape: <digits>:<alphanumerics with dash/underscore>
   { kind: "telegram bot token", re: /\b\d{8,10}:[A-Za-z0-9_-]{30,}\b/ },
+  { kind: "opaque token", re: /\b(?=[A-Za-z0-9_-]{24,}\b)(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+\b/ },
   // Payment card numbers (13-19 digits, optional grouping by spaces/dashes).
   { kind: "payment card", re: /\b(?:\d[ -]?){12,18}\d\b/ },
   // Long CVC-free numeric runs that look like bank account / credentials.

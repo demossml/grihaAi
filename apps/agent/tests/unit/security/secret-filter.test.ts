@@ -18,6 +18,12 @@ describe("secret filter", () => {
     );
   });
 
+  it("detects opaque prefixed and long tokens", () => {
+    assert.equal(detectSecret("scx_HZ8abcdefgh12345678")?.kind, "opaque token");
+    assert.equal(detectSecret("agt_1234567890abcdefghij")?.kind, "opaque token");
+    assert.equal(detectSecret("1234567890abcdefghijklmnop")?.kind, "opaque token");
+  });
+
   it("detects payment card numbers", () => {
     assert.equal(detectSecret("карта 4111 1111 1111 1111")?.kind, "payment card");
   });

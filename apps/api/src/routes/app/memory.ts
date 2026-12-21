@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import type { MemoryItem, MemoryKind } from "@griha/secretary-core";
+import { looksLikeSecretText, type MemoryItem, type MemoryKind } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import type { EmbeddingProvider } from "@griha/embeddings";
 import { AppError, appErrorResponse } from "../../app/errors.js";
@@ -18,8 +18,6 @@ const PatchSchema = z.object({
   status: z.enum(["active", "candidate", "archived", "superseded"]).optional(),
   importance: z.number().min(0).max(1).optional(),
 });
-// R-31: broader secret filter (provider keys, API-key/TODO tokens, private keys, bearer tokens).
-const SECRET_RE = /sk-[a-z0-9_-]{8,}|api[_ -]?key|password|пароль|bearer\s+[a-z0-9._-]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:token|secret)\s*[:=]\s*\S{8,}/i;
 
 export interface MemoryRoutesOptions {
   embeddings?: EmbeddingProvider;
@@ -155,7 +153,7 @@ export function createMemoryRoutes(store: SecretaryStore, options: MemoryRoutesO
       const user = appUser(c);
       const parsed = CreateSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
-      if (SECRET_RE.test(parsed.data.text)) throw new AppError(400, "secret_not_allowed");
+      if (looksLikeSecretText(parsed.data.text)) throw new AppError(400, "secret_not_allowed");
       const item = store.addMemory({
         tenantId: user.tenantId,
         userId: user.id,
@@ -177,7 +175,7 @@ export function createMemoryRoutes(store: SecretaryStore, options: MemoryRoutesO
       const user = appUser(c);
       const parsed = PatchSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
-      if (parsed.data.text && SECRET_RE.test(parsed.data.text)) throw new AppError(400, "secret_not_allowed");
+      if (parsed.data.text && looksLikeSecretText(parsed.data.text)) throw new AppError(400, "secret_not_allowed");
       const existing = store.getMemory(c.req.param("id"));
       if (!existing || existing.tenantId !== user.tenantId) throw new AppError(404, "memory_not_found");
       // R-38: another user's memory is writable only with a read_write grant (resourceId = owner id).

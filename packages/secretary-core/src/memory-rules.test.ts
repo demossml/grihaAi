@@ -23,6 +23,9 @@ describe("memory capture rules", () => {
 
   it("rejects secrets and financial receipt records", () => {
     assert.equal(extractMemoryCandidates({ userText: "Запомни API key sk-abcdefgh12345678" }).length, 0);
+    assert.equal(extractMemoryCandidates({ userText: "Запомни scx_HZ8abcdefgh12345678" }).length, 0);
+    assert.equal(extractMemoryCandidates({ userText: "Запомни agt_1234567890abcdefghij" }).length, 0);
+    assert.equal(extractMemoryCandidates({ userText: "Запомни token 1234567890abcdefghijklmnop" }).length, 0);
     assert.equal(extractMemoryCandidates({ userText: "Запомни вот этот чек" }).length, 0);
     assert.equal(extractMemoryCandidates({ userText: "Запиши расход 450 рублей на кофе" }).length, 0);
     assert.equal(extractMemoryCandidates({ userText: "Сегодня хорошая погода" }).length, 0);

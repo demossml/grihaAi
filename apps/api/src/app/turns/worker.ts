@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
+import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import { SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
 import {
   ProviderError,
@@ -814,7 +814,7 @@ export class TurnWorker {
     if (name === "memory_save") {
       const text = typeof args.text === "string" ? args.text.trim() : "";
       if (!text) return { ok: false, error: "text_required" };
-      if (/sk-[a-z0-9_-]{8,}|пароль|password|api[_ -]?key|bearer\s+[a-z0-9._-]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:token|secret)\s*[:=]\s*\S{8,}/i.test(text)) return { ok: false, error: "secret_not_allowed" };
+      if (looksLikeSecretText(text)) return { ok: false, error: "secret_not_allowed" };
       const kind = args.kind === "preference" || args.kind === "decision" || args.kind === "task_context" || args.kind === "contact" || args.kind === "lesson" || args.kind === "fact" ? args.kind : "fact";
       const sourceMessageId = this.currentUserMessage(turn)?.id;
       const item = this.store.addMemory({

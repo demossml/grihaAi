@@ -1,4 +1,5 @@
 import type { MemoryKind } from "./index.js";
+import { looksLikeSecretText } from "./secret-patterns.js";
 
 export interface MemoryCaptureCandidate {
   text: string;
@@ -14,8 +15,6 @@ export interface MemoryCaptureInput {
   isGroupChat?: boolean;
 }
 
-const SENSITIVE_PATTERN =
-  /(?:sk-[a-z0-9_-]{8,}|пароль|password|api[_ -]?key|bearer\s+[a-z0-9._-]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:token|secret|пин|pin)\s*[:=]\s*\S{4,})/i;
 const FINANCE_RECEIPT_PATTERN = /(?:чек|квитанц|расход|сч[её]т|invoice|receipt|оплат[а-я]*)/i;
 const PREFERENCE_PATTERN = /(?:^|\b)(?:я\s+(?:люблю|предпочитаю|обожаю|не\s+люблю|ненавижу)|мне\s+(?:нравится|не\s+нравится)|предпочитаю\b)/i;
 const DECISION_PATTERN = /(?:^|\b)(?:мы\s+)?(?:решили|договорились|выбрали|постановили)/iu;
@@ -37,7 +36,7 @@ function classify(text: string): MemoryKind {
 
 function validCandidate(text: string): boolean {
   if (text.length < 4 || text.length > 300) return false;
-  if (SENSITIVE_PATTERN.test(text)) return false;
+  if (looksLikeSecretText(text)) return false;
   if (FINANCE_RECEIPT_PATTERN.test(text)) return false;
   return true;
 }
@@ -53,7 +52,7 @@ export function extractMemoryCandidates(input: MemoryCaptureInput): MemoryCaptur
   void input.assistantText;
   const text = input.userText.replace(/\s+/g, " ").trim();
   if (!text || text.length > 2000) return [];
-  if (SENSITIVE_PATTERN.test(text)) return [];
+  if (looksLikeSecretText(text)) return [];
   const isGroup = input.isGroupChat === true;
   const explicit = EXPLICIT_PATTERN.exec(text);
   if (explicit) {
