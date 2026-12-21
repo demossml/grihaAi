@@ -11,7 +11,7 @@ import gateway from "../../.pi/extensions/gateway/index.js";
 import { SqliteRagMemoryService } from "../../.pi/extensions/sqlite-rag-memory/MemoryService.js";
 import { CronService } from "../../.pi/extensions/cron/CronService.js";
 import { openSecretaryStore } from "@griha/secretary-data";
-import { addSharedMemory, deleteSharedMemory, searchSharedMemory } from "../../src/services/memory/SecretaryMemoryBridge.js";
+import { addSharedMemory, deleteSharedMemory, recallSharedMemoryPort, searchSharedMemory } from "../../src/services/memory/SecretaryMemoryBridge.js";
 import { addSharedCommitment, listSharedCommitments, updateSharedCommitment } from "../../src/services/tasks/SecretaryTaskBridge.js";
 import { setSessionDecisionPlan, clearSessionDecisionPlan } from "../../src/runtime/decision/plan-registry.js";
 
@@ -167,6 +167,9 @@ describe("parity contracts", () => {
       const found = searchSharedMemory("777001", "кофе");
       assert.equal(found.length, 1);
       assert.equal(found[0]?.content, "Пользователь любит кофе");
+      const recalled = recallSharedMemoryPort("777001", { query: "кофе" });
+      assert.equal(recalled.length, 1);
+      assert.match(recalled[0]?.text ?? "", /кофе/);
       assert.equal(deleteSharedMemory("777001", id!), true);
       assert.equal(searchSharedMemory("777001", "кофе").length, 0);
     } finally {

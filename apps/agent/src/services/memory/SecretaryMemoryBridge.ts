@@ -1,4 +1,4 @@
-import { openSecretaryStore } from "@griha/secretary-data";
+import { openSecretaryStore, SqliteSecretaryMemoryPort, type MemoryRememberInput } from "@griha/secretary-data";
 
 export type CanonicalStoreMode = "off" | "shadow" | "enforce";
 
@@ -44,6 +44,84 @@ export function openSharedSecretaryUser(telegramId: string) {
 
 export interface MemoryEmbedder {
   embed(text: string): Promise<number[]>;
+}
+
+export function recallSharedMemoryPort(
+  telegramId: string,
+  input: { query: string; conversationId?: string; isGroup?: boolean; limit?: number },
+): Array<{ id: string; text: string; kind: MemoryRememberInput["kind"] }> {
+  if (canonicalStoreMode() !== "enforce") return [];
+  const shared = openSharedSecretaryUser(telegramId);
+  if (!shared) {
+    if (isCanonicalStrict()) throw new CanonicalMemoryMappingError(telegramId);
+    return [];
+  }
+  try {
+    const port = new SqliteSecretaryMemoryPort(shared.store);
+    const result = port.recallSync({
+      scope: {
+        tenantId: shared.user.tenantId,
+        userId: shared.user.id,
+        ...(input.conversationId ? { conversationId: input.conversationId } : {}),
+        scope: input.isGroup ? "group" : "personal",
+      },
+      query: input.query,
+      limit: input.limit ?? 6,
+      maxChars: 1000,
+    });
+    return result.records.map((record) => ({ id: record.id, text: record.text, kind: record.kind }));
+  } finally {
+    shared.store.close();
+  }
+}
+
+export async function addSharedMemoryCandidate(
+  telegramId: string,
+  input: {
+    text: string;
+    kind: MemoryRememberInput["kind"];
+    confidence: number;
+    scope: "personal" | "group";
+    conversationId?: string;
+  },
+  embeddings?: MemoryEmbedder,
+  model?: string,
+): Promise<string | null> {
+  if (canonicalStoreMode() !== "enforce") return null;
+  const shared = openSharedSecretaryUser(telegramId);
+  if (!shared) {
+    if (isCanonicalStrict()) throw new CanonicalMemoryMappingError(telegramId);
+    return null;
+  }
+  try {
+    const item = shared.store.addMemory({
+      tenantId: shared.user.tenantId,
+      userId: shared.user.id,
+      kind: input.kind,
+      text: input.text,
+      confidence: input.confidence,
+      importance: input.kind === "decision" || input.kind === "preference" ? 0.7 : 0.5,
+      sourceChannel: "telegram",
+      ...(input.scope === "group" && input.conversationId ? { sourceConversationId: input.conversationId } : {}),
+    });
+    if (embeddings && model) {
+      try {
+        const vector = await embeddings.embed(input.text);
+        shared.store.saveMemoryEmbedding({
+          memoryId: item.id,
+          tenantId: shared.user.tenantId,
+          userId: shared.user.id,
+          model,
+          vector,
+        });
+      } catch {
+        // Lexical recall remains available; reindex can add embeddings later.
+      }
+    }
+    return item.id;
+  } finally {
+    shared.store.close();
+  }
 }
 
 export function addSharedMemory(telegramId: string, input: { text: string; category: string; conversationId?: string }): string | null {

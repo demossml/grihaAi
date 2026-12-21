@@ -1,6 +1,6 @@
 import fs from "node:fs";
-import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, detectGrishaAddress, hasCapability, isToolAllowedForUser, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
-import type { SecretaryStore } from "@griha/secretary-data";
+import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
+import { SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
 import {
   ProviderError,
   type ChatImage,
@@ -556,6 +556,54 @@ export class TurnWorker {
       context.selectedToolNames = context.selectedToolNames.filter((name) => name !== "http_request");
     }
     return context;
+  }
+
+  private async captureMemoryFromTurn(turn: Turn, userText: string, assistantText: string): Promise<void> {
+    const mode = (process.env.GRIHA_MEMORY_AUTOCAPTURE ?? "off").trim().toLowerCase();
+    if (!userText.trim() || (mode !== "shadow" && mode !== "enforce")) return;
+    const conversation = this.store.getConversation(turn.conversationId);
+    const isGroup = conversation?.kind === "group";
+    const candidates = extractMemoryCandidates({ userText, assistantText, isGroupChat: isGroup });
+    if (candidates.length === 0) return;
+    if (mode === "shadow") {
+      this.store.appendAudit({
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        action: "memory.autocapture.shadow",
+        targetType: "turn",
+        targetId: turn.id,
+        meta: { count: candidates.length, kinds: candidates.map((item) => item.kind) },
+      });
+      return;
+    }
+    const port = new SqliteSecretaryMemoryPort(this.store);
+    for (const candidate of candidates) {
+      try {
+        const item = await port.remember({
+          scope: {
+            tenantId: turn.tenantId,
+            userId: turn.userId,
+            ...(candidate.scope === "group" || !isGroup ? { conversationId: turn.conversationId } : {}),
+            scope: candidate.scope,
+          },
+          kind: candidate.kind,
+          text: candidate.text,
+          confidence: candidate.confidence,
+          sourceChannel: turn.channel,
+          ...(candidate.scope === "group" || !isGroup ? { sourceConversationId: turn.conversationId } : {}),
+        });
+        this.store.appendAudit({
+          tenantId: turn.tenantId,
+          userId: turn.userId,
+          action: "memory.autocapture",
+          targetType: "memory",
+          targetId: item.id,
+          meta: { kind: candidate.kind, scope: candidate.scope, reason: candidate.reason },
+        });
+      } catch {
+        // Auto-capture is best-effort and must never fail a completed turn.
+      }
+    }
   }
 
   private async indexMissingMemories(turn: Turn): Promise<void> {
@@ -1387,6 +1435,7 @@ export class TurnWorker {
         ...(turnUserMessage ? { replyToMessageId: turnUserMessage.id } : {}),
       });
       maybeSummarizeDialogue(this.store, turn.conversationId);
+      await this.captureMemoryFromTurn(turn, turnUserMessage?.content ?? "", content);
       // R-25: hook the previously dead reindex so memories saved before embeddings existed get indexed.
       void this.indexMissingMemories(turn);
       this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content });
