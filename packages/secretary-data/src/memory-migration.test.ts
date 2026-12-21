@@ -43,6 +43,29 @@ describe("migrateLegacyMemory", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it("handles legacy facts tables without owner_id/chat_scope columns", () => {
+    const oldPath = path.join(dir, "memory-old.sqlite");
+    const legacy = new Database(oldPath);
+    legacy.exec(`
+      CREATE TABLE facts (
+        id TEXT PRIMARY KEY,
+        content TEXT NOT NULL,
+        category TEXT NOT NULL,
+        project_id TEXT,
+        agent_id TEXT,
+        bot_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    `);
+    legacy.prepare(`INSERT INTO facts VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run("old-1", "Старый факт", "fact", "p1", "a1", "b1", "2026-01-01", "2026-01-01");
+    legacy.close();
+    const report = migrateLegacyMemory(store, { legacyPath: oldPath, apply: true });
+    assert.equal(report.total, 1);
+    assert.equal(report.skippedNoUser, 1);
+    assert.equal(report.errors.length, 0);
+  });
+
   it("supports dry-run, applies idempotently and skips unmapped owners", () => {
     const dry = migrateLegacyMemory(store, { legacyPath, apply: false });
     assert.equal(dry.total, 3);

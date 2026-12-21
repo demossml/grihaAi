@@ -58,8 +58,13 @@ export function migrateLegacyMemory(
   try {
     const hasFacts = legacy.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'facts'`).get();
     if (!hasFacts) return report;
+    const columns = new Set(
+      (legacy.prepare(`PRAGMA table_info(facts)`).all() as Array<{ name?: string }>).map((column) => column.name ?? ""),
+    );
+    const ownerExpr = columns.has("owner_id") ? "owner_id" : "NULL";
+    const chatExpr = columns.has("chat_scope") ? "chat_scope" : "NULL";
     const rows = legacy
-      .prepare(`SELECT id, content, category, owner_id, chat_scope, created_at, updated_at FROM facts`)
+      .prepare(`SELECT id, content, category, ${ownerExpr} AS owner_id, ${chatExpr} AS chat_scope FROM facts`)
       .all() as Array<Record<string, unknown>>;
     store.db.exec(`
       CREATE TABLE IF NOT EXISTS memory_migration_map (
