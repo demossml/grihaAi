@@ -49,7 +49,7 @@ export interface MemoryEmbedder {
 export function recallSharedMemoryPort(
   telegramId: string,
   input: { query: string; conversationId?: string; isGroup?: boolean; limit?: number },
-): Array<{ id: string; text: string; kind: MemoryRememberInput["kind"] }> {
+): Array<{ id: string; text: string; kind: MemoryRememberInput["kind"]; sourceConversationId?: string; sourceMessageId?: string }> {
   if (canonicalStoreMode() !== "enforce") return [];
   const shared = openSharedSecretaryUser(telegramId);
   if (!shared) {
@@ -69,7 +69,13 @@ export function recallSharedMemoryPort(
       limit: input.limit ?? 6,
       maxChars: 1000,
     });
-    return result.records.map((record) => ({ id: record.id, text: record.text, kind: record.kind }));
+    return result.records.map((record) => ({
+      id: record.id,
+      text: record.text,
+      kind: record.kind,
+      ...(record.sourceConversationId ? { sourceConversationId: record.sourceConversationId } : {}),
+      ...(record.sourceMessageId ? { sourceMessageId: record.sourceMessageId } : {}),
+    }));
   } finally {
     shared.store.close();
   }
@@ -83,6 +89,7 @@ export async function addSharedMemoryCandidate(
     confidence: number;
     scope: "personal" | "group";
     conversationId?: string;
+    sourceMessageId?: string;
   },
   embeddings?: MemoryEmbedder,
   model?: string,
@@ -103,6 +110,7 @@ export async function addSharedMemoryCandidate(
       importance: input.kind === "decision" || input.kind === "preference" ? 0.7 : 0.5,
       sourceChannel: "telegram",
       ...(input.scope === "group" && input.conversationId ? { sourceConversationId: input.conversationId } : {}),
+      ...(input.sourceMessageId ? { sourceMessageId: input.sourceMessageId } : {}),
     });
     if (embeddings && model) {
       try {
@@ -124,7 +132,7 @@ export async function addSharedMemoryCandidate(
   }
 }
 
-export function addSharedMemory(telegramId: string, input: { text: string; category: string; conversationId?: string }): string | null {
+export function addSharedMemory(telegramId: string, input: { text: string; category: string; conversationId?: string; sourceMessageId?: string }): string | null {
   if (canonicalStoreMode() !== "enforce") return null;
   const shared = openSharedSecretaryUser(telegramId);
   if (!shared) {
@@ -139,6 +147,7 @@ export function addSharedMemory(telegramId: string, input: { text: string; categ
       text: input.text,
       sourceChannel: "telegram",
       ...(input.conversationId ? { sourceConversationId: input.conversationId } : {}),
+      ...(input.sourceMessageId ? { sourceMessageId: input.sourceMessageId } : {}),
     });
     return item.id;
   } finally {
@@ -148,7 +157,7 @@ export function addSharedMemory(telegramId: string, input: { text: string; categ
 
 export async function addSharedMemoryWithEmbedding(
   telegramId: string,
-  input: { text: string; category: string; conversationId?: string },
+  input: { text: string; category: string; conversationId?: string; sourceMessageId?: string },
   embeddings: MemoryEmbedder,
   model: string,
 ): Promise<string | null> {
@@ -166,6 +175,7 @@ export async function addSharedMemoryWithEmbedding(
       text: input.text,
       sourceChannel: "telegram",
       ...(input.conversationId ? { sourceConversationId: input.conversationId } : {}),
+      ...(input.sourceMessageId ? { sourceMessageId: input.sourceMessageId } : {}),
     });
     try {
       const vector = await embeddings.embed(input.text);

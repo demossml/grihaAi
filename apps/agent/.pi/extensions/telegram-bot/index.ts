@@ -555,6 +555,7 @@ function grishaAgent(): GrishaAgent {
       chatId: input.chatId,
       threadId: input.threadId,
       updateId: input.updateId,
+      messageId: input.messageId,
       rulesContext: input.rulesContext,
       hasImage: input.hasImage,
       hasVoice: input.hasVoice,

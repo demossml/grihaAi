@@ -27,6 +27,7 @@ export interface MemoryRecord {
   updatedAt: string;
   sourceChannel?: MemoryItem["sourceChannel"];
   sourceConversationId?: string;
+  sourceMessageId?: string;
 }
 
 export interface MemoryRecallResult {
@@ -43,6 +44,7 @@ export interface MemoryRememberInput {
   confidence?: number;
   sourceChannel?: MemoryItem["sourceChannel"];
   sourceConversationId?: string;
+  sourceMessageId?: string;
 }
 
 export interface MemoryEmbedder {
@@ -71,6 +73,7 @@ function toRecord(item: MemoryItem): MemoryRecord {
     updatedAt: item.updatedAt,
     ...(item.sourceChannel ? { sourceChannel: item.sourceChannel } : {}),
     ...(item.sourceConversationId ? { sourceConversationId: item.sourceConversationId } : {}),
+    ...(item.sourceMessageId ? { sourceMessageId: item.sourceMessageId } : {}),
   };
 }
 
@@ -154,6 +157,7 @@ export class SqliteSecretaryMemoryPort implements MemoryPort {
       ...(input.sourceConversationId ?? input.scope.conversationId
         ? { sourceConversationId: input.sourceConversationId ?? input.scope.conversationId }
         : {}),
+      ...(input.sourceMessageId ? { sourceMessageId: input.sourceMessageId } : {}),
     });
   }
 

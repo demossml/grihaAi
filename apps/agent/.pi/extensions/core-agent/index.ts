@@ -194,6 +194,7 @@ export default function coreAgent(pi: ExtensionAPI): void {
               confidence: candidate.confidence,
               scope: candidate.scope,
               ...(captureTctx.chatId ? { conversationId: captureTctx.chatId } : {}),
+              ...(captureTctx.messageId ? { sourceMessageId: captureTctx.messageId } : {}),
             },
             embeddings,
             model,

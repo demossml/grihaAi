@@ -143,6 +143,8 @@ export interface GrishaAgent {
     threadId?: string;
     /** P4: update_id входящего сообщения (для correlation id). */
     updateId?: number;
+    /** Telegram message_id входящего сообщения (для provenance памяти). */
+    messageId?: number;
     /** Контекст правил чата для агента (R-GR-3), передаётся каждый ход. */
     rulesContext?: string;
     /** Phase 2.1: маршрутизация (photo/document / voice / chatType). */
@@ -1388,6 +1390,7 @@ export class TelegramBridge {
           chatId: String(chatId),
           threadId: msg.threadId,
           updateId: update.updateId,
+          messageId: msg.messageId,
           rulesContext: gate2.rulesContext || undefined,
           hasVoice: true,
           chatType,
@@ -1427,6 +1430,7 @@ export class TelegramBridge {
           chatId: String(chatId),
           threadId: msg.threadId,
           updateId: update.updateId,
+          messageId: msg.messageId,
           rulesContext: gate.rulesContext || undefined,
           chatType,
         });
@@ -1456,6 +1460,7 @@ export class TelegramBridge {
           chatId: String(chatId),
           threadId: msg.threadId,
           updateId: update.updateId,
+          messageId: msg.messageId,
           rulesContext: gate.rulesContext || undefined,
           chatType,
         });
@@ -1539,6 +1544,7 @@ export class TelegramBridge {
         chatId: String(chatId),
         threadId: msg.threadId,
         updateId: update.updateId,
+        messageId: msg.messageId,
         rulesContext: gate.rulesContext || undefined,
         chatType,
       });
@@ -1655,6 +1661,7 @@ export class TelegramBridge {
         chatId: String(chatId),
         threadId: msg.threadId,
         updateId: batch.items[0]?.updateId,
+        messageId: msg.messageId,
         rulesContext: gate.rulesContext || undefined,
         hasImage: true,
         chatType,
@@ -1799,6 +1806,7 @@ export class TelegramBridge {
         chatId: String(chatId),
         threadId: msg.threadId,
         updateId,
+        messageId: msg.messageId,
         rulesContext: gate.rulesContext || undefined,
         hasImage: kind === "photo" || kind === "document",
         hasVoice: kind === "voice" || kind === "audio" || kind === "video_note",

@@ -379,6 +379,7 @@ CREATE TABLE IF NOT EXISTS memory_items (
   importance REAL NOT NULL DEFAULT 0.5,
   source_channel TEXT,
   source_conversation_id TEXT,
+  source_message_id TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -976,6 +977,7 @@ function rowToMemory(row: Record<string, unknown>): MemoryItem {
     importance: Number(row.importance ?? 0.5),
     ...(row.source_channel ? { sourceChannel: row.source_channel as Channel } : {}),
     ...(row.source_conversation_id ? { sourceConversationId: String(row.source_conversation_id) } : {}),
+    ...(row.source_message_id ? { sourceMessageId: String(row.source_message_id) } : {}),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -1034,6 +1036,7 @@ export class SecretaryStore {
       this.vecEnabled = false;
     }
     this.ensureColumn("turns", "mode", "TEXT");
+    this.ensureColumn("memory_items", "source_message_id", "TEXT");
     this.ensureColumn("provider_usage", "mode", "TEXT");
     this.ensureColumn("provider_usage", "cache_hit_tokens", "INTEGER");
     this.ensureColumn("provider_usage", "context_tokens", "INTEGER");
@@ -2674,13 +2677,14 @@ export class SecretaryStore {
     importance?: number;
     sourceChannel?: Channel;
     sourceConversationId?: string;
+    sourceMessageId?: string;
   }): MemoryItem {
     const id = shortId("mem");
     const ts = this.nowIso;
     this.db
       .prepare(
-        `INSERT INTO memory_items (id, tenant_id, user_id, kind, text, status, confidence, importance, source_channel, source_conversation_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO memory_items (id, tenant_id, user_id, kind, text, status, confidence, importance, source_channel, source_conversation_id, source_message_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -2693,6 +2697,7 @@ export class SecretaryStore {
         input.importance ?? 0.5,
         input.sourceChannel ?? null,
         input.sourceConversationId ?? null,
+        input.sourceMessageId ?? null,
         ts,
         ts,
       );

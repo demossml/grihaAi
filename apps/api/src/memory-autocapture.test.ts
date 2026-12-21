@@ -60,7 +60,7 @@ describe("PWA memory auto-capture", () => {
       channel: "pwa",
       idempotencyKey: "memory-capture-1",
     }).turn;
-    store.appendMessage({
+    const userMessage = store.appendMessage({
       conversationId: conv.id,
       turnId: turn.id,
       role: "user",
@@ -73,6 +73,7 @@ describe("PWA memory auto-capture", () => {
     assert.equal(memories.length, 1);
     assert.match(memories[0]?.text ?? "", /люблю кофе/);
     assert.equal(memories[0]?.sourceConversationId, conv.id);
+    assert.equal(memories[0]?.sourceMessageId, userMessage.id);
     const audit = store.listAudit({ tenantId: owner.tenantId, limit: 20 }).find((entry) => entry.action === "memory.autocapture");
     assert.ok(audit);
     assert.equal(audit.meta?.kind, "preference");

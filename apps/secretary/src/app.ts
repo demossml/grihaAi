@@ -84,7 +84,7 @@ interface FinanceInvoiceItem { id: string; number: string; vendor?: string; amou
 interface ProviderPublic { id: string; kind: string; label?: string; baseUrl?: string; models: { main: string; fast?: string; reasoning?: string; vision?: string }; enabled: boolean; hasApiKey: boolean; keyHint?: string; legacyModels?: string[]; }
 interface TaskItem { id: string; title: string; details?: string; status: string; dueAt?: string; priority?: string; timezone: string; }
 interface ReminderItem { id: string; text: string; nextRunAt?: string; status: string; timezone: string; channel: string; schedule: { kind: string; at?: string; dtstart?: string; rrule?: string }; }
-interface MemoryItem { id: string; kind: string; text: string; status: string; importance: number; updatedAt: string; }
+interface MemoryItem { id: string; kind: string; text: string; status: string; importance: number; updatedAt: string; sourceConversationId?: string; sourceMessageId?: string; }
 interface WidgetSummary { id: string; title: string; description?: string; kind: string; status: string; version: number; updatedAt: string; }
 interface ConnectorSummary { provider: string; title: string; description: string; configured: boolean; connected: boolean; status: string; scopes: string[]; accountLabel?: string; supportsCalendar: boolean; supportsEmail: boolean; }
 interface EnvironmentSummary { id: string; name: string; baseUrl: string; modeCeiling: string; scopes: string[]; hasToken: boolean; createdAt: string; }
@@ -2106,7 +2106,7 @@ function threadTimelineHtml(): string {
       const quote = m.replyToMessageId
         ? `<div class="reply-quote">↪ ${esc(quoted ? quoted.content.slice(0, 120) : "сообщение")}</div>`
         : "";
-      return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}"><div class="msg-content">${authorLabel}${quote}${m.content ? esc(m.content) : ""}${attachments ? `<div class="msg-attachments">${attachments}</div>` : ""}</div>
+      return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content">${authorLabel}${quote}${m.content ? esc(m.content) : ""}${attachments ? `<div class="msg-attachments">${attachments}</div>` : ""}</div>
         <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${role === "user" ? `<button type="button" data-action="reply" data-index="${idx}" aria-label="Ответить">↪</button>` : ""}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === state.messages.length - 1 && !state.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">↻</button>` : ""}` : ""}</span></div></div>`;
     })
     .join("");
@@ -2323,7 +2323,10 @@ function memoryHtml(): string {
           (m) => `<div class="provider-item">
             <div class="row between"><b>${esc(m.text)}</b><span class="chip">${esc(m.kind)}</span></div>
             <div class="tiny">${esc(m.status)} · ${esc(fmtDate(m.updatedAt))}</div>
-            <div class="row-actions"><button class="btn small sec" data-action="memory-delete" data-id="${esc(m.id)}">Удалить</button></div>
+            <div class="row-actions">
+              ${m.sourceMessageId || m.sourceConversationId ? `<button class="btn small sec" data-action="memory-source" data-id="${esc(m.id)}">Источник</button>` : ""}
+              <button class="btn small sec" data-action="memory-delete" data-id="${esc(m.id)}">Удалить</button>
+            </div>
           </div>`,
         )
         .join("")
@@ -3585,6 +3588,31 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       }
       case "memory-add": {
         await addMemory();
+        return;
+      }
+      case "memory-source": {
+        const id = el.dataset.id ?? "";
+        const res = await apiFetch<{
+          ok: boolean;
+          source: { conversationId: string; messageId?: string; title?: string; channel?: string } | null;
+        }>(`/memory/${encodeURIComponent(id)}/source`);
+        if (!res.source) {
+          toast("Исходное сообщение недоступно", "error");
+          return;
+        }
+        state.conversationId = res.source.conversationId;
+        state.chatPinnedToBottom = false;
+        await openScreen("chat");
+        if (res.source.messageId) {
+          const target = document.getElementById(`msg-${res.source.messageId}`);
+          if (target) {
+            target.scrollIntoView({ behavior: "smooth", block: "center" });
+            target.style.outline = "2px solid var(--primary)";
+            window.setTimeout(() => {
+              target.style.outline = "";
+            }, 2500);
+          }
+        }
         return;
       }
       case "memory-delete": {

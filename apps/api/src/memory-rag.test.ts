@@ -119,6 +119,41 @@ describe("memory RAG API", () => {
     assert.match(body.items[0]?.text ?? "", /кофе/);
   });
 
+  it("returns jump-to-source provenance for a memory with a source message", async () => {
+    const owner = runtime.store.getUserByTelegramId(OWNER);
+    assert.ok(owner);
+    const conv = runtime.store.createConversation({
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      channel: "pwa",
+      title: "Source thread",
+    });
+    const message = runtime.store.appendMessage({
+      conversationId: conv.id,
+      role: "user",
+      content: "Запомни, что я люблю кофе по утрам",
+    });
+    const item = runtime.store.addMemory({
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      kind: "preference",
+      text: "Пользователь любит кофе по утрам",
+      sourceChannel: "pwa",
+      sourceConversationId: conv.id,
+      sourceMessageId: message.id,
+    });
+    const source = await authed(`/api/app/memory/${encodeURIComponent(item.id)}/source`);
+    assert.equal(source.status, 200);
+    const body = (await source.json()) as {
+      ok: boolean;
+      source: { conversationId: string; messageId?: string; excerpt?: string } | null;
+    };
+    assert.equal(body.ok, true);
+    assert.equal(body.source?.conversationId, conv.id);
+    assert.equal(body.source?.messageId, message.id);
+    assert.match(body.source?.excerpt ?? "", /люблю кофе/);
+  });
+
   it("rejects secrets on create and patch, and supports reindex", async () => {
     const secret = await authed("/api/app/memory", {
       method: "POST",

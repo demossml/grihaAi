@@ -103,6 +103,53 @@ export function createMemoryRoutes(store: SecretaryStore, options: MemoryRoutesO
     }
   });
 
+  app.get("/:id/source", (c) => {
+    try {
+      const user = appUser(c);
+      const existing = store.getMemory(c.req.param("id"));
+      const accessible =
+        existing &&
+        existing.tenantId === user.tenantId &&
+        (existing.userId === user.id ||
+          store.grantPermission({
+            tenantId: user.tenantId,
+            resourceType: "memory",
+            resourceId: existing.userId,
+            subjectId: user.id,
+          }) !== null);
+      if (!existing || !accessible) throw new AppError(404, "memory_not_found");
+      const message = existing.sourceMessageId ? store.getMessage(existing.sourceMessageId) : null;
+      const conversationId = existing.sourceConversationId ?? message?.conversationId;
+      if (!conversationId) return c.json({ ok: true, source: null });
+      const conversation = store.getConversation(conversationId);
+      if (
+        !conversation ||
+        conversation.tenantId !== user.tenantId ||
+        !store.canAccessConversation(conversationId, user.tenantId, user.id)
+      ) {
+        return c.json({ ok: true, source: null });
+      }
+      return c.json({
+        ok: true,
+        source: {
+          conversationId,
+          ...(conversation.title ? { title: conversation.title } : {}),
+          channel: conversation.channel,
+          ...(message
+            ? {
+                messageId: message.id,
+                role: message.role,
+                excerpt: message.content.slice(0, 800),
+                createdAt: message.createdAt,
+              }
+            : {}),
+        },
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
   app.post("/", async (c) => {
     try {
       const user = appUser(c);

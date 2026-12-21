@@ -165,6 +165,8 @@ export interface TelegramSessionMeta {
   onProgress?: (text: string) => void;
   /** P4: update_id входящего сообщения (для correlation id). */
   updateId?: number;
+  /** Telegram message_id входящего сообщения (для provenance памяти). */
+  messageId?: number;
   /** R-GR-3: контекст правил чата, передаётся в prompt на КАЖДЫЙ ход. */
   rulesContext?: string;
   /** Phase 2.1: маршрутизация (hasImage/hasVoice/chatType для RoutingContext). */
@@ -496,6 +498,7 @@ export class TelegramSessionPool {
           message,
           meta.threadId,
           meta.updateId,
+          meta.messageId,
           meta.rulesContext,
           meta.hasImage,
           meta.hasVoice,
@@ -654,6 +657,7 @@ export class TelegramSessionPool {
     message: string,
     threadId?: string,
     updateId?: number,
+    messageId?: number,
     rulesContext?: string,
     hasImage?: boolean,
     hasVoice?: boolean,
@@ -858,7 +862,19 @@ export class TelegramSessionPool {
       resolveReply(value);
     };
 
-    setSessionContext(sessionId, chatId ? { chatId, userId, threadId, updateId, correlationId } : undefined);
+    setSessionContext(
+      sessionId,
+      chatId
+        ? {
+            chatId,
+            userId,
+            threadId,
+            updateId,
+            ...(messageId !== undefined ? { messageId: String(messageId) } : {}),
+            correlationId,
+          }
+        : undefined,
+    );
     // Capability-scoped session: standard Telegram capabilities only; tools
     // outside the grant are blocked in the gateway executor.
     setSessionScopes(sessionId, scopesForMode("standard"));

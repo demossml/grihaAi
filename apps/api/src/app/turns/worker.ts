@@ -558,11 +558,18 @@ export class TurnWorker {
     return context;
   }
 
+  private currentUserMessage(turn: Turn) {
+    return [...this.store.listMessages(turn.conversationId, { limit: 20 })]
+      .reverse()
+      .find((message) => message.role === "user" && message.turnId === turn.id);
+  }
+
   private async captureMemoryFromTurn(turn: Turn, userText: string, assistantText: string): Promise<void> {
     const mode = (process.env.GRIHA_MEMORY_AUTOCAPTURE ?? "off").trim().toLowerCase();
     if (!userText.trim() || (mode !== "shadow" && mode !== "enforce")) return;
     const conversation = this.store.getConversation(turn.conversationId);
     const isGroup = conversation?.kind === "group";
+    const sourceMessageId = this.currentUserMessage(turn)?.id;
     const candidates = extractMemoryCandidates({ userText, assistantText, isGroupChat: isGroup });
     if (candidates.length === 0) return;
     if (mode === "shadow") {
@@ -591,6 +598,7 @@ export class TurnWorker {
           confidence: candidate.confidence,
           sourceChannel: turn.channel,
           ...(candidate.scope === "group" || !isGroup ? { sourceConversationId: turn.conversationId } : {}),
+          ...(sourceMessageId ? { sourceMessageId } : {}),
         });
         this.store.appendAudit({
           tenantId: turn.tenantId,
@@ -808,7 +816,16 @@ export class TurnWorker {
       if (!text) return { ok: false, error: "text_required" };
       if (/sk-[a-z0-9_-]{8,}|пароль|password|api[_ -]?key|bearer\s+[a-z0-9._-]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:token|secret)\s*[:=]\s*\S{8,}/i.test(text)) return { ok: false, error: "secret_not_allowed" };
       const kind = args.kind === "preference" || args.kind === "decision" || args.kind === "task_context" || args.kind === "contact" || args.kind === "lesson" || args.kind === "fact" ? args.kind : "fact";
-      const item = this.store.addMemory({ tenantId: turn.tenantId, userId: turn.userId, kind, text, sourceChannel: turn.channel, sourceConversationId: turn.conversationId });
+      const sourceMessageId = this.currentUserMessage(turn)?.id;
+      const item = this.store.addMemory({
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        kind,
+        text,
+        sourceChannel: turn.channel,
+        sourceConversationId: turn.conversationId,
+        ...(sourceMessageId ? { sourceMessageId } : {}),
+      });
       if (this.embeddings) {
         try {
           const vector = await this.embeddings.embed(item.text);

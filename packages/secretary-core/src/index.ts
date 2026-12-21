@@ -365,6 +365,7 @@ export interface MemoryItem {
   importance: number;
   sourceChannel?: Channel;
   sourceConversationId?: string;
+  sourceMessageId?: string;
   createdAt: string;
   updatedAt: string;
 }

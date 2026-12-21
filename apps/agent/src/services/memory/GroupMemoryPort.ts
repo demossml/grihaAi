@@ -32,6 +32,7 @@ function toRecord(item: TelegramMemoryItem): MemoryRecord {
     updatedAt: item.updatedAt,
     sourceChannel: "telegram",
     sourceConversationId: item.chatId,
+    ...(item.sourceMessageIds[0] ? { sourceMessageId: item.sourceMessageIds[0] } : {}),
   };
 }
 
@@ -78,6 +79,7 @@ export class GroupMemoryPort implements MemoryPort {
       kind: toGroupKind(input.kind),
       text: input.text,
       ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
+      ...(input.sourceMessageId ? { sourceMessageIds: [input.sourceMessageId] } : {}),
     });
     return {
       id: item.id,
@@ -90,6 +92,7 @@ export class GroupMemoryPort implements MemoryPort {
       importance: 0.6,
       sourceChannel: "telegram",
       sourceConversationId: item.chatId,
+      ...(item.sourceMessageIds[0] ? { sourceMessageId: item.sourceMessageIds[0] } : {}),
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
     };

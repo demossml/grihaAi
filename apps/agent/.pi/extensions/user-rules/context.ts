@@ -14,6 +14,8 @@ export interface SessionChatContext {
   threadId?: string;
   /** P4: update_id входящего сообщения (для correlation id). */
   updateId?: number;
+  /** Telegram message_id входящего сообщения (для jump-to-source памяти). */
+  messageId?: string;
   /** P4: correlation id текущего хода (tg.{chatId}.{updateId}). */
   correlationId?: string;
   /** Skills actually invoked during this turn (for quality outcomes). */

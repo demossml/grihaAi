@@ -79,11 +79,12 @@ describe("SqliteSecretaryMemoryPort", () => {
   it("deduplicates remember, respects limit/maxChars and supports async recall/forget", async () => {
     const port = new SqliteSecretaryMemoryPort(store);
     const scope = { tenantId, userId: ownerId, conversationId: personalConversationId, scope: "personal" as const };
-    const first = await port.remember({ scope, kind: "fact", text: "Любит чай с бергамотом" });
+    const first = await port.remember({ scope, kind: "fact", text: "Любит чай с бергамотом", sourceMessageId: "msg-1" });
     const second = await port.remember({ scope, kind: "fact", text: "  любит чай с бергамотом " });
     assert.equal(first.id, second.id);
     const recalled = await port.recall({ scope, query: "бергамот", limit: 1, maxChars: 80 });
     assert.equal(recalled.records.length, 1);
+    assert.equal(recalled.records[0]?.sourceMessageId, "msg-1");
     assert.ok(recalled.totalChars <= 80);
     assert.equal(await port.forget(scope, first.id), true);
     assert.equal(await port.forget(scope, first.id), false);

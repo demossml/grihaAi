@@ -69,7 +69,12 @@ export default function sqliteRagMemory(pi: ExtensionAPI): void {
         const cfg = loadConfig();
         const sharedId = await addSharedMemoryWithEmbedding(
           tctx.userId,
-          { text: params.content, category: params.category, ...(tctx.chatId ? { conversationId: tctx.chatId } : {}) },
+          {
+            text: params.content,
+            category: params.category,
+            ...(tctx.chatId ? { conversationId: tctx.chatId } : {}),
+            ...(tctx.messageId ? { sourceMessageId: tctx.messageId } : {}),
+          },
           createEmbeddingService(cfg),
           cfg?.embedding?.model ?? "hashing-384",
         );
