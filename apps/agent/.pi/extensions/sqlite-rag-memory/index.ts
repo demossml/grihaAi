@@ -102,18 +102,12 @@ export default function sqliteRagMemory(pi: ExtensionAPI): void {
       const tctx = getSessionContext(ctx.sessionManager.getSessionId());
       if (!tctx?.userId) return { content: [{ type: "text", text: "Session identity is required for memory tools." }], details: { results: [] } };
       const chatScope = tctx.chatId && Number(tctx.chatId) < 0 ? tctx.chatId : null;
-      if (chatScope === null) {
-        const sharedResults = searchSharedMemory(tctx.userId, params.query);
-        if (sharedResults.length > 0) {
-          return {
-            content: [{ type: "text", text: JSON.stringify(sharedResults) }],
-            details: { results: sharedResults.map((item) => ({ id: item.id, content: item.content, category: item.category, score: 1, source: "hybrid" as const, updatedAt: new Date().toISOString() })) },
-          };
-        }
-      }
+      // Dual-read merge: secretary.sqlite (shared) + legacy memory.sqlite until migration completes.
+      const sharedResults =
+        chatScope === null ? searchSharedMemory(tctx.userId, params.query) : [];
       const service = await getService();
       const startedAt = Date.now();
-      const { results, candidatesCount } = await service.searchWithStats(params.query, {
+      const { results: legacyResults, candidatesCount: legacyCandidates } = await service.searchWithStats(params.query, {
         limit: params.limit,
         projectId: params.projectId,
         category: params.category,
@@ -121,6 +115,30 @@ export default function sqliteRagMemory(pi: ExtensionAPI): void {
         ownerId: tctx.userId,
         chatScope,
       });
+      const sharedMapped = sharedResults.map((item) => ({
+        id: item.id,
+        content: item.content,
+        category: item.category,
+        score: 1,
+        source: "hybrid" as const,
+        updatedAt: new Date().toISOString(),
+      }));
+      const seen = new Set<string>();
+      const results: typeof sharedMapped = [];
+      for (const item of [...sharedMapped, ...legacyResults]) {
+        const key = `${item.id}::${(item.content ?? "").trim().toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        results.push(item as (typeof sharedMapped)[number]);
+        if (params.limit && results.length >= params.limit) break;
+      }
+      const candidatesCount = legacyCandidates + sharedResults.length;
+      if (sharedResults.length > 0 && legacyResults.length === 0) {
+        return {
+          content: [{ type: "text", text: JSON.stringify(sharedResults) }],
+          details: { results },
+        };
+      }
 
       // Prompt 04: retrieval step в активный trace (ID + counts + latency).
       try {

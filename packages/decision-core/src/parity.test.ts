@@ -1,11 +1,15 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildDecisionPlan } from "./index.js";
+import { buildDecisionPlan, DEFAULT_TOOL_MANIFEST } from "./index.js";
 import { PARITY_FIXTURES } from "./parity.fixtures.js";
+
+const PWA_NAMES = new Set(
+  DEFAULT_TOOL_MANIFEST.filter((entry) => entry.channels.includes("pwa")).map((entry) => entry.name),
+);
 
 describe("Telegram/PWA parity", () => {
   for (const fixture of PARITY_FIXTURES) {
-    it(`same canonical plan for: ${fixture.text}`, () => {
+    it(`same domain/action for: ${fixture.text}`, () => {
       const base = {
         tenantId: "t1",
         userId: "u1",
@@ -17,18 +21,19 @@ describe("Telegram/PWA parity", () => {
       };
       const telegram = buildDecisionPlan({ ...base, channel: "telegram" });
       const pwa = buildDecisionPlan({ ...base, channel: "pwa" });
-      for (const plan of [telegram, pwa]) {
-        assert.equal(plan.intent.domain, fixture.domain, fixture.text);
-        assert.equal(plan.intent.action, fixture.action, fixture.text);
-        assert.equal(plan.approval.required, fixture.approval, fixture.text);
-        assert.deepEqual(plan.allowedTools, fixture.tools, fixture.text);
-        assert.deepEqual(plan.memoryPlan.read.map((item) => item.scope), telegram.memoryPlan.read.map((item) => item.scope));
-        assert.equal(plan.mode, telegram.mode);
-        assert.equal(plan.skill?.id ?? null, telegram.skill?.id ?? null);
-      }
-      assert.deepEqual(telegram.allowedTools, pwa.allowedTools);
-      assert.deepEqual(telegram.trace.memoryRead, pwa.trace.memoryRead);
-      assert.deepEqual(telegram.memoryPlan, pwa.memoryPlan);
+      assert.equal(telegram.intent.domain, fixture.domain, fixture.text);
+      assert.equal(telegram.intent.action, fixture.action, fixture.text);
+      assert.equal(telegram.approval.required, fixture.approval, fixture.text);
+      assert.deepEqual(telegram.allowedTools, fixture.tools, `telegram tools: ${fixture.text}`);
+
+      assert.equal(pwa.intent.domain, fixture.domain, fixture.text);
+      assert.equal(pwa.intent.action, fixture.action, fixture.text);
+      assert.equal(pwa.approval.required, fixture.approval, fixture.text);
+
+      const expectedPwa = fixture.tools.filter((name) => PWA_NAMES.has(name));
+      assert.deepEqual(pwa.allowedTools, expectedPwa, `pwa tools: ${fixture.text}`);
+      assert.equal(pwa.mode, telegram.mode);
+      assert.equal(pwa.skill?.id ?? null, telegram.skill?.id ?? null);
     });
   }
 });

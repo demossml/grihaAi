@@ -8,6 +8,12 @@ export function canonicalStoreMode(env: NodeJS.ProcessEnv = process.env, key = "
   return "enforce";
 }
 
+/** When true, enforce mode does not silently fall back to legacy stores if the user cannot be mapped. */
+export function isCanonicalStrict(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env.GRIHA_CANONICAL_STRICT ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+}
+
 export type SharedMemoryKind = "preference" | "fact" | "decision" | "task_context" | "contact" | "lesson" | "summary";
 
 export function mapSharedMemoryKind(category: string): SharedMemoryKind {

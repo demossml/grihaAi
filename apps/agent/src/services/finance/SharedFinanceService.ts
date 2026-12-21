@@ -1,4 +1,12 @@
-import { canonicalStoreMode, openSharedSecretaryUser } from "../memory/SecretaryMemoryBridge.js";
+import { canonicalStoreMode, isCanonicalStrict, openSharedSecretaryUser } from "../memory/SecretaryMemoryBridge.js";
+
+export class CanonicalFinanceMappingError extends Error {
+  readonly code = "canonical_user_unmapped";
+  constructor(userId: string) {
+    super(`Canonical finance is enforced but telegram user "${userId}" is not mapped to secretary.sqlite`);
+    this.name = "CanonicalFinanceMappingError";
+  }
+}
 import { FinanceService, type ExpenseAddInput, type InvoiceAddInput } from "../../../.pi/extensions/finance/FinanceService.js";
 import type { Expense, Invoice, InvoiceStatus } from "../../../src/types/index.js";
 
@@ -132,7 +140,10 @@ export class HybridFinanceService {
   private withShared<T>(userId: string, legacyCall: (legacy: FinanceService) => T, sharedCall: (backend: SharedFinanceBackend) => T): T {
     if (canonicalStoreMode(process.env, "GRIHA_CANONICAL_FINANCE") !== "enforce") return legacyCall(this.legacy);
     const shared = openSharedSecretaryUser(userId);
-    if (!shared) return legacyCall(this.legacy);
+    if (!shared) {
+      if (isCanonicalStrict()) throw new CanonicalFinanceMappingError(userId);
+      return legacyCall(this.legacy);
+    }
     try {
       return sharedCall(new SharedFinanceBackend(shared, userId));
     } finally {

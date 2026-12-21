@@ -31,11 +31,21 @@ function getService(): ApprovalService {
   return svc;
 }
 
-/** Resolve the identity of the current turn: Telegram chat context, else "owner". */
+/**
+ * Resolve identity for tool turns.
+ * - Telegram/PWA session present without userId → fail-closed (no silent "owner").
+ * - CLI/TUI with no session context → explicit bootstrap actor "owner".
+ */
 function resolveIdentity(ctx: ExtensionContext): { userId: string; chatId?: string } {
   const sessionId = ctx.sessionManager.getSessionId();
   const tctx = getSessionContext(sessionId);
-  return tctx ? { userId: tctx.userId, chatId: tctx.chatId } : { userId: "owner" };
+  if (tctx) {
+    if (!tctx.userId || tctx.userId === "owner") {
+      throw new Error("identity_required: Telegram/PWA tool path requires a real user id");
+    }
+    return { userId: tctx.userId, chatId: tctx.chatId };
+  }
+  return { userId: "owner" };
 }
 
 function formatRequest(r: ApprovalRequestRecord): string {
