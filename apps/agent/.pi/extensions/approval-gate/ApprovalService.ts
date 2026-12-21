@@ -383,6 +383,18 @@ export class ApprovalService {
     return { ok: true };
   }
 
+  /** Verify ownership and consume approval for the requesting actor. */
+  consumeActionForActor(
+    id: string,
+    actorId: string,
+    expected: { action: string; args?: Record<string, unknown>; target?: string },
+    now: Date = new Date(),
+  ): ApprovalVerification {
+    const req = this.get(id);
+    if (!req || req.userId !== actorId) return { ok: false, code: "NOT_FOUND" };
+    return this.consumeAction(id, expected, now);
+  }
+
   saveResumeState(
     id: string,
     resumeState: Record<string, unknown>,

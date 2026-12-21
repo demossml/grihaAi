@@ -61,25 +61,49 @@ export function categorizeTransaction(
   return { confidence: 0, needsConfirmation: true, reason: "unknown vendor — ask user" };
 }
 
-export interface ExpenseSummary {
+export interface CurrencyExpenseSummary {
   total: number;
   count: number;
   byCategory: Record<string, number>;
   byVendor: Record<string, number>;
 }
 
+export interface ExpenseSummary {
+  total: number;
+  count: number;
+  byCurrency: Record<string, CurrencyExpenseSummary>;
+  byCategory: Record<string, number>;
+  byVendor: Record<string, number>;
+  mixedCurrencies: boolean;
+}
+
 export function summarizeExpenses(expenses: Expense[]): ExpenseSummary {
-  const summary: ExpenseSummary = { total: 0, count: 0, byCategory: {}, byVendor: {} };
-  for (const e of expenses) {
-    if (!Number.isFinite(e.amount)) continue;
-    summary.total += e.amount;
-    summary.count += 1;
-    const category = e.category ?? "uncategorized";
-    summary.byCategory[category] = (summary.byCategory[category] ?? 0) + e.amount;
-    const vendor = e.vendor ?? "unknown";
-    summary.byVendor[vendor] = (summary.byVendor[vendor] ?? 0) + e.amount;
+  const byCurrency: Record<string, CurrencyExpenseSummary> = {};
+  let count = 0;
+  for (const expense of expenses) {
+    if (!Number.isFinite(expense.amount)) continue;
+    const currency = (expense.currency || "RUB").toUpperCase();
+    const bucket = byCurrency[currency] ?? { total: 0, count: 0, byCategory: {}, byVendor: {} };
+    bucket.total += expense.amount;
+    bucket.count += 1;
+    const category = expense.category ?? "uncategorized";
+    bucket.byCategory[category] = (bucket.byCategory[category] ?? 0) + expense.amount;
+    const vendor = expense.vendor ?? "unknown";
+    bucket.byVendor[vendor] = (bucket.byVendor[vendor] ?? 0) + expense.amount;
+    byCurrency[currency] = bucket;
+    count += 1;
   }
-  return summary;
+  const currencies = Object.keys(byCurrency);
+  const mixedCurrencies = currencies.length > 1;
+  const single = currencies.length === 1 ? byCurrency[currencies[0]!]! : undefined;
+  return {
+    total: single?.total ?? 0,
+    count,
+    byCurrency,
+    byCategory: single?.byCategory ?? {},
+    byVendor: single?.byVendor ?? {},
+    mixedCurrencies,
+  };
 }
 
 export interface PeriodComparison {

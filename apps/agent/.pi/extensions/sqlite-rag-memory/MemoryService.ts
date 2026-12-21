@@ -24,6 +24,8 @@ interface FactRow {
   project_id: string | null;
   agent_id: string | null;
   bot_id: string | null;
+  owner_id: string | null;
+  chat_scope: string | null;
   created_at: string;
   updated_at: string;
   metadata: string | null;
@@ -64,6 +66,8 @@ interface FactSearchRow {
   category: string;
   project_id: string | null;
   bot_id: string | null;
+  owner_id: string | null;
+  chat_scope: string | null;
   updated_at: string;
   score: number;
 }
@@ -86,6 +90,8 @@ CREATE TABLE IF NOT EXISTS facts (
   project_id TEXT,
   agent_id TEXT,
   bot_id TEXT,
+  owner_id TEXT,
+  chat_scope TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   metadata TEXT,
@@ -106,6 +112,7 @@ CREATE TRIGGER IF NOT EXISTS facts_au AFTER UPDATE ON facts BEGIN
 END;
 
 CREATE INDEX IF NOT EXISTS idx_facts_project ON facts(project_id);
+CREATE INDEX IF NOT EXISTS idx_facts_owner ON facts(owner_id, chat_scope);
 CREATE INDEX IF NOT EXISTS idx_facts_category ON facts(category);
 CREATE INDEX IF NOT EXISTS idx_facts_updated ON facts(updated_at);
 
@@ -282,6 +289,13 @@ export class SqliteRagMemoryService implements MemoryService {
     if (!columns.some((c) => c.name === "embedding")) {
       db.exec(`ALTER TABLE facts ADD COLUMN embedding BLOB`);
     }
+    if (!columns.some((c) => c.name === "owner_id")) {
+      db.exec(`ALTER TABLE facts ADD COLUMN owner_id TEXT`);
+    }
+    if (!columns.some((c) => c.name === "chat_scope")) {
+      db.exec(`ALTER TABLE facts ADD COLUMN chat_scope TEXT`);
+    }
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_facts_owner ON facts(owner_id, chat_scope)`);
   }
 
   /** W2: E4 scan + E6 approval gate на write-path (только при флаге). */
@@ -335,14 +349,16 @@ export class SqliteRagMemoryService implements MemoryService {
       project_id: fact.projectId ?? null,
       agent_id: fact.agentId ?? null,
       bot_id: fact.botId ?? null,
+      owner_id: fact.ownerId ?? null,
+      chat_scope: fact.chatScope ?? null,
       created_at: now,
       updated_at: now,
       metadata: fact.metadata != null ? JSON.stringify(fact.metadata) : null,
       embedding,
     };
     db.prepare(
-      `INSERT INTO facts (id, content, category, project_id, agent_id, bot_id, created_at, updated_at, metadata, embedding)
-       VALUES (@id, @content, @category, @project_id, @agent_id, @bot_id, @created_at, @updated_at, @metadata, @embedding)`,
+      `INSERT INTO facts (id, content, category, project_id, agent_id, bot_id, owner_id, chat_scope, created_at, updated_at, metadata, embedding)
+       VALUES (@id, @content, @category, @project_id, @agent_id, @bot_id, @owner_id, @chat_scope, @created_at, @updated_at, @metadata, @embedding)`,
     ).run(row);
     return this.rowToFact(row);
   }
@@ -373,21 +389,25 @@ export class SqliteRagMemoryService implements MemoryService {
       if (row.category !== fact.category) continue;
       if ((row.project_id ?? null) !== (fact.projectId ?? null)) continue;
       if ((row.bot_id ?? null) !== (fact.botId ?? null)) continue;
+      if ((row.owner_id ?? null) !== (fact.ownerId ?? null)) continue;
+      if ((row.chat_scope ?? null) !== (fact.chatScope ?? null)) continue;
       if (normalizeText(row.content) === needle) return row;
     }
     return undefined;
   }
 
   /** Удаляет факт по id (FTS-триггер чистит индекс; эмбеддинг живёт в самой строке). */
-  async deleteFact(id: string): Promise<boolean> {
+  async deleteFact(id: string, ownerId?: string): Promise<boolean> {
     const db = this.requireDb();
-    const result = db.prepare(`DELETE FROM facts WHERE id = ?`).run(id);
+    const result = ownerId
+      ? db.prepare(`DELETE FROM facts WHERE id = ? AND owner_id = ?`).run(id, ownerId)
+      : db.prepare(`DELETE FROM facts WHERE id = ?`).run(id);
     return result.changes > 0;
   }
 
   async search(
     query: string,
-    options: { limit?: number; projectId?: ProjectId; category?: string; botId?: BotId } = {},
+    options: { limit?: number; projectId?: ProjectId; category?: string; botId?: BotId; ownerId?: string; chatScope?: string | null } = {},
   ): Promise<SearchResult[]> {
     return (await this.searchWithStats(query, options)).results;
   }
@@ -399,7 +419,7 @@ export class SqliteRagMemoryService implements MemoryService {
    */
   async searchWithStats(
     query: string,
-    options: { limit?: number; projectId?: ProjectId; category?: string; botId?: BotId } = {},
+    options: { limit?: number; projectId?: ProjectId; category?: string; botId?: BotId; ownerId?: string; chatScope?: string | null } = {},
   ): Promise<{ results: SearchResult[]; candidatesCount: number }> {
     const limit = clampLimit(options.limit);
     const ftsHits = this.ftsSearch(query, options, limit * 2);
@@ -416,7 +436,7 @@ export class SqliteRagMemoryService implements MemoryService {
 
   private ftsSearch(
     query: string,
-    options: { projectId?: ProjectId; category?: string; botId?: BotId },
+    options: { projectId?: ProjectId; category?: string; botId?: BotId; ownerId?: string; chatScope?: string | null },
     limit: number,
   ): SearchResult[] {
     const db = this.requireDb();
@@ -434,6 +454,17 @@ export class SqliteRagMemoryService implements MemoryService {
     if (options.botId) {
       filters.push("f.bot_id = ?");
       params.push(options.botId);
+    }
+    if (options.ownerId) {
+      filters.push("f.owner_id = ?");
+      params.push(options.ownerId);
+    }
+    if (options.chatScope !== undefined) {
+      if (options.chatScope === null) filters.push("f.chat_scope IS NULL");
+      else {
+        filters.push("(f.chat_scope IS NULL OR f.chat_scope = ?)");
+        params.push(options.chatScope);
+      }
     }
 
     let rows: FactSearchRow[] = [];
@@ -481,7 +512,7 @@ export class SqliteRagMemoryService implements MemoryService {
 
   private vectorSearch(
     embedding: number[],
-    options: { projectId?: ProjectId; category?: string; botId?: BotId },
+    options: { projectId?: ProjectId; category?: string; botId?: BotId; ownerId?: string; chatScope?: string | null },
     limit: number,
   ): SearchResult[] {
     const db = this.requireDb();
@@ -500,6 +531,17 @@ export class SqliteRagMemoryService implements MemoryService {
     if (options.botId) {
       filters.push("bot_id = ?");
       params.push(options.botId);
+    }
+    if (options.ownerId) {
+      filters.push("owner_id = ?");
+      params.push(options.ownerId);
+    }
+    if (options.chatScope !== undefined) {
+      if (options.chatScope === null) filters.push("chat_scope IS NULL");
+      else {
+        filters.push("(chat_scope IS NULL OR chat_scope = ?)");
+        params.push(options.chatScope);
+      }
     }
 
     if (this.vecLoaded) {
@@ -818,6 +860,8 @@ export class SqliteRagMemoryService implements MemoryService {
       projectId: row.project_id ?? undefined,
       agentId: row.agent_id ?? undefined,
       botId: row.bot_id ?? undefined,
+      ownerId: row.owner_id ?? undefined,
+      chatScope: row.chat_scope ?? undefined,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       metadata: row.metadata != null ? (JSON.parse(row.metadata) as Record<string, unknown>) : undefined,

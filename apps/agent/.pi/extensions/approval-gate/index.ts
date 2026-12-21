@@ -4,10 +4,8 @@ import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-
 import { getConfigDir } from "@griha/config";
 import {
   ApprovalGrantSchema,
-  ApprovalPolicySetSchema,
   ApprovalRequestSchema,
   type ApprovalGrantParams,
-  type ApprovalPolicySetParams,
   type ApprovalRequestParams,
   type ApprovalRequestRecord,
   type FinancialApprovalPolicy,
@@ -52,6 +50,14 @@ function formatRequest(r: ApprovalRequestRecord): string {
  */
 export function listPendingApprovalRequests(userId: string): ApprovalRequestRecord[] {
   return getService().listPending(userId);
+}
+
+export function consumeApprovedAction(
+  id: string,
+  actorId: string,
+  expected: { action: string; args?: Record<string, unknown>; target?: string },
+): { ok: boolean; code?: string } {
+  return getService().consumeActionForActor(id, actorId, expected);
 }
 
 export function applyApprovalDecision(
@@ -193,9 +199,13 @@ export default function approvalGate(pi: ExtensionAPI): void {
     async execute(
       _toolCallId: string,
       params: ApprovalGrantParams,
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ status?: string; action?: string }>> {
+      const { userId } = resolveIdentity(ctx);
       const request = getService().get(params.id);
-      if (!request) {
+      if (!request || request.userId !== userId) {
         return {
           content: [{ type: "text", text: "Approval request not found." }],
           details: {},
@@ -204,94 +214,6 @@ export default function approvalGate(pi: ExtensionAPI): void {
       return {
         content: [{ type: "text", text: formatRequest(request) }],
         details: { status: request.status, action: request.action },
-      };
-    },
-  });
-
-  pi.registerTool({
-    name: "approval_grant",
-    label: "Grant approval",
-    description: "Одобрить запрос на подтверждение. Вызывается только после явного согласия пользователя.",
-    parameters: ApprovalGrantSchema,
-    async execute(
-      _toolCallId: string,
-      params: ApprovalGrantParams,
-    ): Promise<AgentToolResult<{ granted: boolean }>> {
-      const granted = getService().grant(params.id);
-      return {
-        content: [
-          { type: "text", text: granted ? "Approval granted." : "Approval request not pending or expired." },
-        ],
-        details: { granted },
-      };
-    },
-  });
-
-  pi.registerTool({
-    name: "approval_deny",
-    label: "Deny approval",
-    description: "Отклонить запрос на подтверждение.",
-    parameters: ApprovalGrantSchema,
-    async execute(
-      _toolCallId: string,
-      params: ApprovalGrantParams,
-    ): Promise<AgentToolResult<{ denied: boolean }>> {
-      const denied = getService().deny(params.id);
-      return {
-        content: [{ type: "text", text: denied ? "Approval denied." : "Approval request not pending." }],
-        details: { denied },
-      };
-    },
-  });
-
-  pi.registerTool({
-    name: "approval_consume",
-    label: "Consume approval",
-    description:
-      "Одноразово потребить одобрение непосредственно перед side-effect действием. " +
-      "Повторный вызов или изменённые args/target отклоняются.",
-    parameters: Type.Object({
-      id: Type.String(),
-      action: Type.String(),
-      arguments: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
-      target: Type.Optional(Type.String()),
-    }),
-    async execute(
-      _toolCallId: string,
-      params: { id: string; action: string; arguments?: Record<string, unknown>; target?: string },
-    ): Promise<AgentToolResult<{ ok: boolean; code?: string }>> {
-      const result = getService().consumeAction(params.id, {
-        action: params.action,
-        args: params.arguments,
-        target: params.target,
-      });
-      return {
-        content: [
-          {
-            type: "text",
-            text: result.ok
-              ? "Approval consumed; action may execute once."
-              : `Approval rejected (${result.code ?? "NOT_APPROVED"}).`,
-          },
-        ],
-        details: result,
-      };
-    },
-  });
-
-  pi.registerTool({
-    name: "approval_cancel",
-    label: "Cancel approval",
-    description: "Отменить запрос на подтверждение.",
-    parameters: ApprovalGrantSchema,
-    async execute(
-      _toolCallId: string,
-      params: ApprovalGrantParams,
-    ): Promise<AgentToolResult<{ cancelled: boolean }>> {
-      const cancelled = getService().cancel(params.id);
-      return {
-        content: [{ type: "text", text: cancelled ? "Approval cancelled." : "Approval request not pending." }],
-        details: { cancelled },
       };
     },
   });
@@ -318,33 +240,6 @@ export default function approvalGate(pi: ExtensionAPI): void {
           },
         ],
         details: { policy },
-      };
-    },
-  });
-
-  pi.registerTool({
-    name: "policy_set",
-    label: "Set approval policy",
-    description: "Задать финансовую политику подтверждений (пороги и категории). Требует явного согласия пользователя.",
-    parameters: ApprovalPolicySetSchema,
-    async execute(
-      _toolCallId: string,
-      params: ApprovalPolicySetParams,
-      _signal: unknown,
-      _onUpdate: unknown,
-      ctx: ExtensionContext,
-    ): Promise<AgentToolResult<{ id: string }>> {
-      const { userId, chatId } = resolveIdentity(ctx);
-      const scope = params.scope ?? (params.chatId || chatId ? "chat" : "global");
-      const record = getService().setPolicy({
-        userId,
-        scope,
-        chatId: params.chatId ?? chatId,
-        financial: params.financial,
-      });
-      return {
-        content: [{ type: "text", text: `Approval policy saved (${scope}).` }],
-        details: { id: record.id },
       };
     },
   });

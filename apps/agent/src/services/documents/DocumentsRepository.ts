@@ -474,6 +474,13 @@ export class DocumentsRepository {
     return (await this.getById(insertedId))!;
   }
 
+  async findByMessageId(chatId: string, messageId: string): Promise<ExpenseDocument | null> {
+    const row = this.db
+      .prepare(`SELECT * FROM expense_documents WHERE chat_id = ? AND message_id = ? ORDER BY created_at ASC LIMIT 1`)
+      .get(chatId, messageId) as DocRow | undefined;
+    return row ? rowToDoc(row) : null;
+  }
+
   async findByFileUniqueId(chatId: string, fileUniqueId: string): Promise<ExpenseDocument | null> {
     const row = this.db
       .prepare(`SELECT * FROM expense_documents WHERE chat_id = ? AND file_unique_id = ?`)

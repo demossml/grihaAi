@@ -27,7 +27,8 @@
     "@griha/embeddings": "*",
     "@griha/skills": "*",
     "pdfjs-dist": "^6.3.289",
-    "ws": "^8.23.4"
+    "ws": "^8.23.4",
+    "@griha/decision-core": "*"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",

@@ -227,11 +227,11 @@ export class CommitmentService {
       input.source ?? input.sourceType ?? null,
       sourceMessageId ?? null,
     );
-    return this.get(id)!;
+    return this.get(id, input.userId)!;
   }
 
-  get(id: string): Commitment | undefined {
-    const row = this.requireDb().prepare(`SELECT * FROM commitments WHERE id = ?`).get(id) as
+  get(id: string, userId: string): Commitment | undefined {
+    const row = this.requireDb().prepare(`SELECT * FROM commitments WHERE id = ? AND user_id = ?`).get(id, userId) as
       | CommitmentRow
       | undefined;
     return row ? rowToCommitment(row) : undefined;
@@ -262,9 +262,9 @@ export class CommitmentService {
     return this.list(userId, { limit: 100 }).filter((c) => c.status === "overdue");
   }
 
-  update(id: string, patch: CommitmentUpdatePatch): Commitment | undefined {
+  update(id: string, userId: string, patch: CommitmentUpdatePatch): Commitment | undefined {
     const db = this.requireDb();
-    const existing = this.get(id);
+    const existing = this.get(id, userId);
     if (!existing) return undefined;
 
     const dueDate = patch.dueDate !== undefined ? patch.dueDate : existing.dueDate;
@@ -276,9 +276,9 @@ export class CommitmentService {
         : existing.completedAt;
 
     db.prepare(
-      `UPDATE commitments SET text = ?, action = COALESCE(action, ?), status = ?, due_date = ?, deadline = COALESCE(deadline, ?), completed_at = ?, updated_at = ? WHERE id = ?`,
-    ).run(text, text, status, dueDate ?? null, dueDate ?? null, completedAt ?? null, new Date().toISOString(), id);
-    return this.get(id);
+      `UPDATE commitments SET text = ?, action = COALESCE(action, ?), status = ?, due_date = ?, deadline = COALESCE(deadline, ?), completed_at = ?, updated_at = ? WHERE id = ? AND user_id = ?`,
+    ).run(text, text, status, dueDate ?? null, dueDate ?? null, completedAt ?? null, new Date().toISOString(), id, userId);
+    return this.get(id, userId);
   }
 
   /** Re-derive due_soon/overdue for every non-terminal commitment. Returns count changed. */

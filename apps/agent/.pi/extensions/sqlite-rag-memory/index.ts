@@ -15,6 +15,7 @@ import {
 } from "../../../src/types/index.js";
 import { createEmbeddingService } from "../../../src/utils/memory/embeddings.js";
 import { detectSecret, secretReason } from "../../../src/utils/security/secret-filter.js";
+import { getSessionContext } from "../user-rules/context.js";
 
 const DB_PATH = resolveConfigPath("memory.sqlite");
 
@@ -48,7 +49,13 @@ export default function sqliteRagMemory(pi: ExtensionAPI): void {
     async execute(
       _toolCallId: string,
       params: MemoryAddParams,
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ id: string }>> {
+      const tctx = getSessionContext(ctx.sessionManager.getSessionId());
+      if (!tctx?.userId) return { content: [{ type: "text", text: "Session identity is required for memory tools." }], details: { id: "" } };
+      const chatScope = tctx.chatId && Number(tctx.chatId) < 0 ? tctx.chatId : undefined;
       // Privacy data hygiene: never persist secrets to long-term memory.
       const secret = detectSecret(params.content);
       if (secret) {
@@ -63,6 +70,8 @@ export default function sqliteRagMemory(pi: ExtensionAPI): void {
         category: params.category,
         projectId: params.projectId,
         botId: params.botId,
+        ownerId: tctx.userId,
+        ...(chatScope ? { chatScope } : {}),
       });
       return {
         content: [{ type: "text", text: `Stored memory ${fact.id}` }],
@@ -83,6 +92,9 @@ export default function sqliteRagMemory(pi: ExtensionAPI): void {
       _onUpdate: unknown,
       ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ results: SearchResult[] }>> {
+      const tctx = getSessionContext(ctx.sessionManager.getSessionId());
+      if (!tctx?.userId) return { content: [{ type: "text", text: "Session identity is required for memory tools." }], details: { results: [] } };
+      const chatScope = tctx.chatId && Number(tctx.chatId) < 0 ? tctx.chatId : null;
       const service = await getService();
       const startedAt = Date.now();
       const { results, candidatesCount } = await service.searchWithStats(params.query, {
@@ -90,6 +102,8 @@ export default function sqliteRagMemory(pi: ExtensionAPI): void {
         projectId: params.projectId,
         category: params.category,
         botId: params.botId,
+        ownerId: tctx.userId,
+        chatScope,
       });
 
       // Prompt 04: retrieval step в активный trace (ID + counts + latency).
@@ -134,9 +148,14 @@ export default function sqliteRagMemory(pi: ExtensionAPI): void {
     async execute(
       _toolCallId: string,
       params: MemoryDeleteParams,
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ deleted: boolean }>> {
+      const tctx = getSessionContext(ctx.sessionManager.getSessionId());
+      if (!tctx?.userId) return { content: [{ type: "text", text: "Session identity is required for memory tools." }], details: { deleted: false } };
       const service = await getService();
-      const deleted = await service.deleteFact(params.id);
+      const deleted = await service.deleteFact(params.id, tctx.userId);
       return {
         content: [
           {

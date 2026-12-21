@@ -95,7 +95,9 @@ async function getClientNotes(): Promise<ClientNotesService> {
 }
 
 function resolveUserId(ctx: ExtensionContext): string {
-  return getSessionContext(ctx.sessionManager.getSessionId())?.userId ?? "owner";
+  const userId = getSessionContext(ctx.sessionManager.getSessionId())?.userId;
+  if (!userId) throw new Error("Session identity is required for calendar tools.");
+  return userId;
 }
 
 /** Single ContextBuilder wired to the domain services (skills do not scan memory themselves). */
@@ -226,8 +228,11 @@ export default function proactiveAssistant(pi: ExtensionAPI): void {
     async execute(
       _toolCallId: string,
       params: EventCancelParams,
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ updated: boolean }>> {
-      const updated = Boolean(getCalendar().cancel(params.id));
+      const updated = Boolean(getCalendar().cancel(params.id, resolveUserId(ctx)));
       return {
         content: [{ type: "text", text: updated ? "Event cancelled." : "Event not found." }],
         details: { updated },

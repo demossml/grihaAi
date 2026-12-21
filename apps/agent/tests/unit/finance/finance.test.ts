@@ -40,6 +40,20 @@ describe("expense summary", () => {
     assert.equal(s.byCategory.Transport, 150);
     assert.equal(s.byVendor.A, 150);
     assert.equal(s.count, 3);
+    assert.equal(s.mixedCurrencies, false);
+    assert.equal(s.byCurrency.RUB?.total, 450);
+  });
+
+  it("keeps currencies separate in summaries", () => {
+    const s = summarizeExpenses([
+      { id: "1", userId: "u", date: "2026-09-01", vendor: "A", amount: 100, currency: "RUB", category: "Food", confidence: 1, source: "manual", createdAt: "x" },
+      { id: "2", userId: "u", date: "2026-09-02", vendor: "B", amount: 20, currency: "USD", category: "Food", confidence: 1, source: "manual", createdAt: "x" },
+    ]);
+    assert.equal(s.mixedCurrencies, true);
+    assert.equal(s.total, 0);
+    assert.equal(s.byCurrency.RUB?.total, 100);
+    assert.equal(s.byCurrency.USD?.total, 20);
+    assert.deepEqual(s.byCategory, {});
   });
 
   it("compares periods", () => {

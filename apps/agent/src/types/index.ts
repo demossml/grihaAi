@@ -13,6 +13,8 @@ export interface MemoryFact {
   projectId?: ProjectId;
   agentId?: AgentId;
   botId?: BotId;
+  ownerId?: string;
+  chatScope?: string;
   createdAt: string;
   updatedAt: string;
   metadata?: Record<string, unknown>;
@@ -185,6 +187,8 @@ export interface CronJob {
   /** J5 (P02): Telegram delivery target — chat + optional forum thread. */
   chatId?: string;
   threadId?: string;
+  /** Owner scope for multi-user isolation. */
+  ownerId?: string;
   /** W7 (J4): no-agent script-job — команда (исполнение за флагом). */
   script?: string;
   scriptArgs?: string[];
@@ -563,7 +567,7 @@ export interface Contact {
 export const ExpenseAddSchema = Type.Object({
   date: Type.String(),
   vendor: Type.String({ minLength: 1 }),
-  amount: Type.Number(),
+  amount: Type.Number({ minimum: 0.01 }),
   currency: Type.String({ minLength: 1 }),
   category: Type.Optional(Type.String()),
   paymentMethod: Type.Optional(Type.String()),
@@ -582,7 +586,7 @@ export type ExpenseListParams = Static<typeof ExpenseListSchema>;
 export const InvoiceAddSchema = Type.Object({
   number: Type.String({ minLength: 1 }),
   vendor: Type.Optional(Type.String()),
-  amount: Type.Number(),
+  amount: Type.Number({ minimum: 0.01 }),
   currency: Type.String({ minLength: 1 }),
   dueDate: Type.Optional(Type.String()),
   contactId: Type.Optional(Type.String()),
@@ -595,6 +599,7 @@ export const InvoiceSetStatusSchema = Type.Object({
     Type.Literal("draft"), Type.Literal("sent"), Type.Literal("due"),
     Type.Literal("overdue"), Type.Literal("paid"), Type.Literal("cancelled"),
   ]),
+  approvalId: Type.Optional(Type.String()),
 });
 export type InvoiceSetStatusParams = Static<typeof InvoiceSetStatusSchema>;
 

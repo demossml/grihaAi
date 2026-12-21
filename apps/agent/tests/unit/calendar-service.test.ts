@@ -30,8 +30,8 @@ describe("calendar service", () => {
     assert.equal(svc.list("u1").length, 1);
     assert.equal(svc.list("u2").length, 0);
 
-    svc.cancel(e.id);
-    assert.equal(svc.get(e.id)?.status, "cancelled");
+    svc.cancel(e.id, "u1");
+    assert.equal(svc.get(e.id, "u1")?.status, "cancelled");
   });
 
   it("filters by time range", () => {

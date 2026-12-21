@@ -1,0 +1,564 @@
+export type Domain =
+  | "chat"
+  | "finance"
+  | "memory"
+  | "reminder"
+  | "task"
+  | "calendar"
+  | "documents"
+  | "crm"
+  | "travel"
+  | "web"
+  | "admin"
+  | "group";
+
+export type MemoryScope =
+  | "session"
+  | "profile"
+  | "dialogue"
+  | "personal"
+  | "group"
+  | "workspace"
+  | "domain";
+
+export type MemoryStrategy = "structured" | "lexical" | "hybrid";
+export type DecisionChannel = "telegram" | "pwa" | "cli" | "cron";
+
+export interface SkillDescriptor {
+  id: string;
+  description?: string;
+  triggers?: string[];
+  domains?: Domain[];
+  risk?: "low" | "medium" | "high";
+}
+
+export interface ToolManifestEntry {
+  name: string;
+  domain: Domain;
+  toolset: string;
+  risk: "low" | "medium" | "high";
+  scopes: string[];
+  requiresApproval: boolean;
+  ownerScope: "personal" | "chat" | "workspace" | "system";
+  aliases?: string[];
+  deprecated?: string;
+  featureFlag?: string;
+}
+
+export interface DecisionInput {
+  tenantId: string;
+  userId: string;
+  chatId?: string;
+  threadId?: string;
+  channel: DecisionChannel;
+  sessionId: string;
+  mode: "chat" | "agent" | "auto";
+  text: string;
+  attachments?: Array<{ kind: "image" | "pdf" | "file" | "audio"; mime?: string; name?: string }>;
+  capabilities?: string[];
+  workspaceId?: string;
+  skillAllowList?: string[];
+  skills?: SkillDescriptor[];
+  availableTools?: string[];
+  isGroupChat?: boolean;
+  timezone?: string;
+  historyCount?: number;
+  historySummary?: string;
+  featureFlags?: Record<string, boolean>;
+  now?: string;
+}
+
+export interface MemoryReadRequest {
+  scope: MemoryScope;
+  query?: string;
+  limit: number;
+  strategy: MemoryStrategy;
+  required: boolean;
+}
+
+export interface MemoryWriteRequest {
+  scope: "personal" | "group" | "profile" | "domain";
+  kind?: string;
+  store?: string;
+  requiresApproval: boolean;
+  dedupeKey?: string;
+}
+
+export interface DecisionTrace {
+  planId: string;
+  routerVersion: string;
+  channel: DecisionChannel;
+  domain: Domain;
+  domainScores: Partial<Record<Domain, number>>;
+  skillId?: string;
+  skillReason?: string;
+  allowedTools: string[];
+  rejectedTools: string[];
+  memoryRead: MemoryReadRequest[];
+  memoryWrite: MemoryWriteRequest[];
+  approvalRequired: boolean;
+  approvalReason: string;
+  reasons: string[];
+}
+
+export interface DecisionPlan {
+  planId: string;
+  routerVersion: string;
+  intent: {
+    domain: Domain;
+    action: string;
+    confidence: number;
+    reasons: string[];
+  };
+  mode: "chat" | "agent";
+  skill: { id: string; reason: string } | null;
+  allowedTools: string[];
+  toolset: string[];
+  memoryPlan: {
+    read: MemoryReadRequest[];
+    write: MemoryWriteRequest[];
+    budget: { recent: number; summary: number; memory: number; structured: number };
+  };
+  approval: {
+    required: boolean;
+    action?: string;
+    reason: string;
+  };
+  output: {
+    format: "text" | "short_text" | "file";
+    maxOutputTokens: number;
+  };
+  trace: DecisionTrace;
+}
+
+export const DECISION_ROUTER_VERSION = "dc-1";
+
+export const FORBIDDEN_MODEL_TOOLS: ReadonlySet<string> = new Set([
+  "approval_grant",
+  "approval_deny",
+  "approval_consume",
+  "approval_cancel",
+  "policy_set",
+  "expense_policy_set",
+  "tool_authorize",
+  "tool_registry_list",
+]);
+
+export const DEFAULT_SKILLS: SkillDescriptor[] = [
+  {
+    id: "expenses",
+    description: "Запись и сводка расходов, бюджет и чеки",
+    triggers: ["расход", "потрат", "бюджет", "чек", "квитанц", "invoice", "счет", "счёт"],
+    domains: ["finance", "documents"],
+  },
+  {
+    id: "expense-invoice-tracking",
+    description: "Счета, оплата и сверка расходов",
+    triggers: ["счет", "счёт", "invoice", "оплат", "заплат", "сверк"],
+    domains: ["finance"],
+  },
+  {
+    id: "commitment-tracking",
+    description: "Задачи, обязательства и напоминания",
+    triggers: ["напомн", "задач", "обязательств", "срок", "дедлайн"],
+    domains: ["reminder", "task"],
+  },
+  {
+    id: "calendar-scheduling",
+    description: "Календарь и встречи",
+    triggers: ["календар", "встреч", "событ", "мероприят", "запланир"],
+    domains: ["calendar"],
+  },
+  {
+    id: "document-intake-ocr",
+    description: "Документы, чеки и вложения",
+    triggers: ["документ", "pdf", "excel", "xlsx", "word", "docx", "файл", "скан", "фото", "табел"],
+    domains: ["documents"],
+  },
+  {
+    id: "client-notes-crm",
+    description: "Контакты и клиенты",
+    triggers: ["контакт", "клиент", "перезвон", "сделк", "воронк"],
+    domains: ["crm"],
+  },
+  {
+    id: "travel-coordination",
+    description: "Поездки, рейсы, отели",
+    triggers: ["поезд", "рейс", "билет", "отел", "гостиниц", "маршрут"],
+    domains: ["travel"],
+  },
+  {
+    id: "http-client",
+    description: "Внешние HTTP-запросы и API",
+    triggers: ["http", "https://", "api", "сайт", "веб", "curl", "67coffee", "внешн"],
+    domains: ["web"],
+  },
+  {
+    id: "approval-thresholds",
+    description: "Политики и подтверждения",
+    triggers: ["политик", "подтвержд", "approval", "доступ", "роль", "приглас"],
+    domains: ["admin"],
+  },
+  {
+    id: "core",
+    description: "Общий секретарь и память",
+    triggers: ["запомн", "помн", "предпочт", "заметк", "что решили"],
+    domains: ["memory", "group", "chat"],
+  },
+];
+
+export const DEFAULT_TOOL_MANIFEST: ToolManifestEntry[] = [
+  { name: "expense_add", domain: "finance", toolset: "finance", risk: "medium", scopes: ["finance:write"], requiresApproval: false, ownerScope: "personal", aliases: ["secretary_record_expense"] },
+  { name: "expense_list", domain: "finance", toolset: "finance", risk: "low", scopes: ["finance:read"], requiresApproval: false, ownerScope: "personal", aliases: ["expenses_list"] },
+  { name: "finance_summary", domain: "finance", toolset: "finance", risk: "low", scopes: ["finance:read"], requiresApproval: false, ownerScope: "personal", aliases: ["expenses_sum"] },
+  { name: "invoice_add", domain: "finance", toolset: "finance", risk: "medium", scopes: ["finance:write"], requiresApproval: false, ownerScope: "personal" },
+  { name: "invoice_list", domain: "finance", toolset: "finance", risk: "low", scopes: ["finance:read"], requiresApproval: false, ownerScope: "personal" },
+  { name: "invoice_set_status", domain: "finance", toolset: "finance", risk: "high", scopes: ["finance:write"], requiresApproval: true, ownerScope: "personal" },
+  { name: "generate_expense_report", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat", aliases: ["report_data_expenses"] },
+  { name: "report_data_problems", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
+  { name: "document_fill", domain: "documents", toolset: "documents", risk: "medium", scopes: ["documents:write"], requiresApproval: false, ownerScope: "chat" },
+  { name: "memory_save", domain: "memory", toolset: "memory", risk: "low", scopes: ["memory:write"], requiresApproval: false, ownerScope: "personal", aliases: ["memory_add"] },
+  { name: "memory_search", domain: "memory", toolset: "memory", risk: "low", scopes: ["memory:read"], requiresApproval: false, ownerScope: "personal" },
+  { name: "memory_delete", domain: "memory", toolset: "memory", risk: "medium", scopes: ["memory:write"], requiresApproval: false, ownerScope: "personal" },
+  { name: "reminder_create", domain: "reminder", toolset: "reminder", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal", aliases: ["group_reminder_add", "commitment_add"] },
+  { name: "reminder_list", domain: "reminder", toolset: "reminder", risk: "low", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal", aliases: ["group_reminder_list", "commitment_list"] },
+  { name: "task_create", domain: "task", toolset: "tasks", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
+  { name: "task_list", domain: "task", toolset: "tasks", risk: "low", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal" },
+  { name: "calendar_list", domain: "calendar", toolset: "calendar", risk: "low", scopes: ["calendar:read"], requiresApproval: false, ownerScope: "personal", aliases: ["event_list"] },
+  { name: "event_add", domain: "calendar", toolset: "calendar", risk: "medium", scopes: ["calendar:write"], requiresApproval: false, ownerScope: "personal" },
+  { name: "email_summary", domain: "crm", toolset: "crm", risk: "low", scopes: ["crm:read"], requiresApproval: false, ownerScope: "personal" },
+  { name: "contact_upsert", domain: "crm", toolset: "crm", risk: "medium", scopes: ["crm:write"], requiresApproval: false, ownerScope: "personal" },
+  { name: "contact_list", domain: "crm", toolset: "crm", risk: "low", scopes: ["crm:read"], requiresApproval: false, ownerScope: "personal" },
+  { name: "travel_item_add", domain: "travel", toolset: "travel", risk: "medium", scopes: ["travel:write"], requiresApproval: false, ownerScope: "personal" },
+  { name: "travel_list", domain: "travel", toolset: "travel", risk: "low", scopes: ["travel:read"], requiresApproval: false, ownerScope: "personal" },
+  { name: "http_request", domain: "web", toolset: "web", risk: "low", scopes: ["web:http"], requiresApproval: false, ownerScope: "personal", featureFlag: "http-client" },
+  { name: "group_catchup", domain: "group", toolset: "group", risk: "low", scopes: ["group:read"], requiresApproval: false, ownerScope: "chat" },
+  { name: "policy_get", domain: "admin", toolset: "admin", risk: "low", scopes: ["policy:read"], requiresApproval: false, ownerScope: "personal" },
+];
+
+const APPROVAL_ACTIONS: ReadonlySet<string> = new Set([
+  "invoice.pay",
+  "finance.delete",
+  "expense.delete",
+  "policy.set",
+  "admin.approve",
+  "memory.delete",
+]);
+
+const DOMAIN_RULES: Array<{ domain: Domain; pattern: RegExp; weight: number }> = [
+  { domain: "admin", pattern: /(политик|approval|подтвержд|доступ|роль|приглас|бюджет).*?(настро|измен|установ|выдай|созда|открой)|(настро|измен|установ|выдай|созда|открой).*?(политик|approval|подтвержд|доступ|роль|приглас)|^(?:\/approve|\/policy)/i, weight: 8 },
+  { domain: "web", pattern: /(https?:\/\/|app\.67coffee|67coffee|\bapi\b|сайт|веб|curl|http[- ]?запрос|внешн[а-я]*\s+(?:api|сайт|ip)|сводк[а-я]*\s+по\s+кофейн|кофейн[а-я]*\s+сводк)/i, weight: 7 },
+  { domain: "finance", pattern: /(расход|потрат|бюджет|счет|счёт|invoice|оплат|заплат|финанс|выручк|продаж|баланс|чек|квитанц|касс)/i, weight: 6 },
+  { domain: "memory", pattern: /(запомн|запомнить|remember|что\s+ты\s+(?:обо\s+мне\s+)?помн|что\s+помн|забудь|из\s+памяти|предпочтени|заметк)/i, weight: 6 },
+  { domain: "reminder", pattern: /(напомн|напоминани|remind)/i, weight: 6 },
+  { domain: "task", pattern: /(задач|поручен|сделать|план|todo|надо\s+сделать)/i, weight: 5 },
+  { domain: "calendar", pattern: /(календар|встреч|событ|мероприят|запланир)/i, weight: 5 },
+  { domain: "documents", pattern: /(документ|pdf|excel|xlsx|word|docx|табел|отч[её]т|файл|скан|фото|прикреп)/i, weight: 5 },
+  { domain: "crm", pattern: /(контакт|клиент|перезвон|сделк|воронк|почт|письм|email|gmail)/i, weight: 5 },
+  { domain: "travel", pattern: /(поезд|рейс|билет|отел|гостиниц|маршрут)/i, weight: 5 },
+  { domain: "group", pattern: /(что\s+решили|решения\s+чата|follow[- ]?up|итоги\s+чата|саммари\s+чата|открытые\s+вопросы)/i, weight: 5 },
+];
+
+const DOMAIN_ACTIONS: Record<Domain, Array<{ pattern: RegExp; action: string; weight: number }>> = {
+  chat: [],
+  finance: [
+    { pattern: /(оплат|заплат|paid|провед[её]н)/i, action: "invoice.pay", weight: 10 },
+    { pattern: /(созда|выстав|добав|нов[а-я]*\s+сч[её]т)/i, action: "invoice.create", weight: 8 },
+    { pattern: /(сколько|покаж|список|сводк|итог|отч[её]т|статистик|бюджет)/i, action: "expense.summary", weight: 9 },
+    { pattern: /(запиш|добав|сохран|внес|потрат|расход)/i, action: "expense.record", weight: 8 },
+  ],
+  memory: [
+    { pattern: /(запомн|запомнить|remember)/i, action: "memory.write", weight: 10 },
+    { pattern: /(забудь|удал)/i, action: "memory.delete", weight: 10 },
+    { pattern: /(что\s+ты\s+(?:обо\s+мне\s+)?помн|что\s+помн|из\s+памяти|предпочтени)/i, action: "memory.read", weight: 9 },
+  ],
+  reminder: [
+    { pattern: /(напомн|напоминани|remind)/i, action: "reminder.create", weight: 9 },
+    { pattern: /(список|покаж|какие)/i, action: "reminder.list", weight: 7 },
+  ],
+  task: [
+    { pattern: /(созда|добав|постав|надо\s+сделать)/i, action: "task.create", weight: 8 },
+    { pattern: /(список|покаж|какие|что\s+у\s+меня)/i, action: "task.list", weight: 7 },
+  ],
+  calendar: [
+    { pattern: /(добав|созда|запланир|встреч)/i, action: "calendar.add", weight: 7 },
+    { pattern: /(покаж|список|какие|календар)/i, action: "calendar.list", weight: 7 },
+  ],
+  documents: [
+    { pattern: /(табел|pdf|отч[её]т|excel|xlsx|word|docx)/i, action: "documents.generate", weight: 8 },
+    { pattern: /(заполн|исправ|дозаполн)/i, action: "documents.fill", weight: 8 },
+    { pattern: /(проблем|ошибк|проверь)/i, action: "documents.problems", weight: 6 },
+  ],
+  crm: [
+    { pattern: /(почт|письм|email|gmail)/i, action: "crm.email", weight: 9 },
+    { pattern: /(добав|созда|сохран|запиш)/i, action: "crm.upsert", weight: 7 },
+    { pattern: /(покаж|список|найди)/i, action: "crm.list", weight: 6 },
+  ],
+  travel: [
+    { pattern: /(добав|созда|запиш)/i, action: "travel.add", weight: 7 },
+    { pattern: /(покаж|список|маршрут)/i, action: "travel.list", weight: 6 },
+  ],
+  web: [{ pattern: /./i, action: "http.request", weight: 1 }],
+  admin: [
+    { pattern: /(покаж|прочитай|get)/i, action: "policy.read", weight: 5 },
+    { pattern: /(настро|измен|установ|выдай)/i, action: "policy.set", weight: 8 },
+  ],
+  group: [{ pattern: /./i, action: "group.summary", weight: 1 }],
+};
+
+function normalizeText(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function clampLimit(limit: number, min: number, max: number): number {
+  if (!Number.isFinite(limit)) return max;
+  return Math.min(max, Math.max(min, Math.trunc(limit)));
+}
+
+function scoreDomain(text: string): { domain: Domain; score: number; action: string; reasons: string[] } {
+  const scores: Array<{ domain: Domain; score: number; reason: string }> = [];
+  for (const rule of DOMAIN_RULES) {
+    if (rule.pattern.test(text)) scores.push({ domain: rule.domain, score: rule.weight, reason: `matched:${rule.domain}` });
+  }
+  if (scores.length === 0) return { domain: "chat", score: 1, action: "chat.reply", reasons: ["no_domain_match"] };
+  scores.sort((a, b) => b.score - a.score);
+  const top = scores[0]!;
+  const actions = DOMAIN_ACTIONS[top.domain];
+  let action = `${top.domain}.default`;
+  let bestActionScore = 0;
+  const actionReasons: string[] = [];
+  for (const entry of actions) {
+    if (entry.pattern.test(text) && entry.weight > bestActionScore) {
+      bestActionScore = entry.weight;
+      action = entry.action;
+      actionReasons.push(`action:${entry.action}`);
+    }
+  }
+  if (bestActionScore === 0) actionReasons.push(`fallback_action:${action}`);
+  return { domain: top.domain, score: top.score, action, reasons: [top.reason, ...actionReasons] };
+}
+
+function selectSkill(input: DecisionInput, domain: Domain, text: string): { skill: { id: string; reason: string } | null; trace: string } {
+  const catalog = input.skills ?? DEFAULT_SKILLS;
+  const allowed = input.skillAllowList ? new Set(input.skillAllowList) : null;
+  const usable = catalog.filter((skill) => !allowed || allowed.has(skill.id));
+  const explicit = /^\/skill\s+([\w-]+)/i.exec(text) ?? /Use the "([^"]+)" skill/i.exec(text);
+  if (explicit) {
+    const found = usable.find((skill) => skill.id === explicit[1]);
+    if (found) return { skill: { id: found.id, reason: "explicit_skill_request" }, trace: "explicit" };
+  }
+  let best: { skill: SkillDescriptor; score: number; reason: string } | null = null;
+  for (const skill of usable) {
+    let score = 0;
+    const reasons: string[] = [];
+    for (const trigger of skill.triggers ?? []) {
+      const token = trigger.trim();
+      if (!token) continue;
+      if (text.toLowerCase().includes(token.toLowerCase())) {
+        score += 3;
+        reasons.push(`trigger:${token}`);
+      }
+    }
+    if (skill.domains?.includes(domain)) {
+      score += 2;
+      reasons.push(`domain:${domain}`);
+    }
+    if (score > 0 && (!best || score > best.score)) best = { skill, score, reason: reasons.join(",") };
+  }
+  return best ? { skill: { id: best.skill.id, reason: best.reason }, trace: `score:${best.score}` } : { skill: null, trace: "no_skill" };
+}
+
+function selectCanonicalTools(domain: Domain, action: string, input: DecisionInput): { canonical: string[]; reasons: string[] } {
+  const selected: string[] = [];
+  const reasons: string[] = [];
+  const add = (name: string, reason: string) => {
+    if (!selected.includes(name)) selected.push(name);
+    reasons.push(reason);
+  };
+  if (domain === "chat") return { canonical: [], reasons: ["chat_mode_no_tools"] };
+  if (domain === "finance") {
+    if (action === "invoice.pay" || action === "invoice.create") add("invoice_set_status", action === "invoice.pay" ? "invoice_pay" : "invoice_create");
+    if (action === "invoice.create") add("invoice_add", "invoice_create");
+    if (action === "invoice.pay") add("invoice_list", "invoice_pay_lookup");
+    if (action === "expense.record") add("expense_add", "explicit_expense_record");
+    if (action === "expense.summary") {
+      add("finance_summary", "expense_summary");
+      add("expense_list", "expense_list");
+    }
+  } else if (domain === "memory") {
+    if (action === "memory.write") add("memory_save", "memory_write");
+    if (action === "memory.read") add("memory_search", "memory_read");
+    if (action === "memory.delete") add("memory_delete", "memory_delete");
+  } else if (domain === "reminder") {
+    if (action === "reminder.create") add("reminder_create", "reminder_create");
+    if (action === "reminder.list") add("reminder_list", "reminder_list");
+  } else if (domain === "task") {
+    if (action === "task.create") add("task_create", "task_create");
+    if (action === "task.list") add("task_list", "task_list");
+  } else if (domain === "calendar") {
+    if (action === "calendar.add") add("event_add", "calendar_add");
+    if (action === "calendar.list") add("calendar_list", "calendar_list");
+  } else if (domain === "documents") {
+    add("generate_expense_report", "documents_report");
+    if (action === "documents.fill") add("document_fill", "documents_fill");
+    if (action === "documents.problems") add("report_data_problems", "documents_problems");
+  } else if (domain === "crm") {
+    if (action === "crm.email") add("email_summary", "crm_email_summary");
+    if (action === "crm.upsert") add("contact_upsert", "crm_upsert");
+    if (action === "crm.list") add("contact_list", "crm_list");
+  } else if (domain === "travel") {
+    if (action === "travel.add") add("travel_item_add", "travel_add");
+    if (action === "travel.list") add("travel_list", "travel_list");
+  } else if (domain === "web") {
+    add("http_request", "http_intent");
+  } else if (domain === "group") {
+    add("group_catchup", "group_summary");
+  } else if (domain === "admin") {
+    if (action === "policy.read") add("policy_get", "policy_read");
+  }
+  if (domain !== "web" && /https?:\/\/|app\.67coffee|67coffee|\bapi\b/i.test(input.text)) {
+    add("http_request", "http_signal_in_other_domain");
+  }
+  return { canonical: selected, reasons };
+}
+
+function resolveAvailableTools(canonical: string[], input: DecisionInput): { allowed: string[]; rejected: string[] } {
+  const allowed: string[] = [];
+  const rejected: string[] = [];
+  const manifest = input.availableTools ? new Set(input.availableTools) : null;
+  const max = clampLimit(Number(input.featureFlags?.maxTools ?? 8), 1, 12);
+  for (const name of canonical) {
+    if (FORBIDDEN_MODEL_TOOLS.has(name)) {
+      rejected.push(name);
+      continue;
+    }
+    const entry = DEFAULT_TOOL_MANIFEST.find((tool) => tool.name === name || tool.aliases?.includes(name));
+    if (!entry) {
+      rejected.push(name);
+      continue;
+    }
+    if (manifest) {
+      const resolved = manifest.has(entry.name) ? entry.name : entry.aliases?.find((alias) => manifest.has(alias));
+      if (!resolved) {
+        rejected.push(name);
+        continue;
+      }
+      if (!allowed.includes(resolved) && allowed.length < max) allowed.push(resolved);
+    } else if (!allowed.includes(name) && allowed.length < max) {
+      allowed.push(name);
+    }
+  }
+  return { allowed, rejected };
+}
+
+function buildMemoryPlan(domain: Domain, action: string, input: DecisionInput): DecisionPlan["memoryPlan"] {
+  const read: MemoryReadRequest[] = [
+    { scope: "session", limit: 8, strategy: "structured", required: true },
+    { scope: "profile", limit: 1, strategy: "structured", required: true },
+  ];
+  const shouldReadDialogue = (input.historyCount ?? 0) > 12;
+  if (shouldReadDialogue) read.push({ scope: "dialogue", limit: 1, strategy: "structured", required: false });
+  if (domain === "chat") read.push({ scope: "personal", query: input.text, limit: 3, strategy: "hybrid", required: false });
+  const needsPersonal = domain === "memory" || domain === "task" || domain === "reminder" || domain === "finance" || domain === "calendar" || domain === "crm" || domain === "travel" || domain === "documents";
+  if (needsPersonal) read.push({ scope: "personal", query: input.text, limit: 5, strategy: "hybrid", required: false });
+  if (input.isGroupChat && (domain === "group" || domain === "memory" || domain === "reminder" || domain === "task" || input.chatId)) {
+    read.push({ scope: "group", query: input.text, limit: 5, strategy: "hybrid", required: false });
+  }
+  if (domain !== "chat" && domain !== "memory") {
+    read.push({ scope: "domain", query: input.text, limit: 10, strategy: "structured", required: true });
+  }
+  const write: MemoryWriteRequest[] = [];
+  if (domain === "memory") {
+    if (action === "memory.write") write.push({ scope: input.isGroupChat ? "group" : "personal", kind: input.isGroupChat ? "decision" : "preference", requiresApproval: false, dedupeKey: `${input.channel}:${input.userId}:${input.sessionId}:${normalizeText(input.text).slice(0, 80)}` });
+    if (action === "memory.delete") write.push({ scope: input.isGroupChat ? "group" : "personal", kind: "delete", requiresApproval: true });
+  }
+  if (domain === "finance" && action === "expense.record") write.push({ scope: "domain", store: "finance", kind: "expense", requiresApproval: false, dedupeKey: `${input.channel}:${input.chatId ?? input.userId}:${input.sessionId}` });
+  if (domain === "reminder" && action === "reminder.create") write.push({ scope: input.isGroupChat ? "group" : "personal", kind: "reminder", requiresApproval: false, dedupeKey: `${input.channel}:${input.chatId ?? input.userId}:${input.sessionId}` });
+  if (domain === "task" && action === "task.create") write.push({ scope: input.isGroupChat ? "group" : "personal", kind: "task", requiresApproval: false });
+  if (domain === "calendar" && action === "calendar.add") write.push({ scope: "domain", store: "calendar", kind: "event", requiresApproval: false });
+  return {
+    read,
+    write,
+    budget: {
+      recent: 600,
+      summary: 180,
+      memory: 160,
+      structured: 200,
+    },
+  };
+}
+
+export function buildDecisionPlan(input: DecisionInput): DecisionPlan {
+  const text = normalizeText(input.text);
+  const scored = scoreDomain(text);
+  const domain = scored.domain;
+  const action = scored.action;
+  const confidence = domain === "chat" ? 0.5 : Math.min(1, scored.score / 10);
+  const skillChoice = selectSkill(input, domain, text);
+  const canonical = selectCanonicalTools(domain, action, input);
+  const available = resolveAvailableTools(canonical.canonical, input);
+  const memoryPlan = buildMemoryPlan(domain, action, input);
+  const requestedMode = input.mode ?? "auto";
+  const mode: "chat" | "agent" = requestedMode === "chat" ? "chat" : requestedMode === "agent" ? "agent" : domain === "chat" ? "chat" : "agent";
+  const approvalRequired = APPROVAL_ACTIONS.has(action) || (canonical.canonical.includes("invoice_set_status") && action === "invoice.pay");
+  const approvalReason = approvalRequired ? `action_requires_approval:${action}` : "no_approval_required";
+  const planId = `dp_${input.sessionId}_${input.now ?? new Date().toISOString()}`;
+  const reasons = [...scored.reasons, `mode:${mode}`, `skill:${skillChoice.trace}`];
+  const trace: DecisionTrace = {
+    planId,
+    routerVersion: DECISION_ROUTER_VERSION,
+    channel: input.channel,
+    domain,
+    domainScores: { [domain]: scored.score },
+    ...(skillChoice.skill ? { skillId: skillChoice.skill.id, skillReason: skillChoice.skill.reason } : {}),
+    allowedTools: available.allowed,
+    rejectedTools: available.rejected,
+    memoryRead: memoryPlan.read,
+    memoryWrite: memoryPlan.write,
+    approvalRequired,
+    approvalReason,
+    reasons,
+  };
+  return {
+    planId,
+    routerVersion: DECISION_ROUTER_VERSION,
+    intent: { domain, action, confidence, reasons: scored.reasons },
+    mode,
+    skill: skillChoice.skill,
+    allowedTools: mode === "chat" ? [] : available.allowed,
+    toolset: [...new Set(canonical.canonical.map((name) => DEFAULT_TOOL_MANIFEST.find((entry) => entry.name === name)?.toolset ?? "core"))],
+    memoryPlan,
+    approval: { required: approvalRequired, ...(approvalRequired ? { action } : {}), reason: approvalReason },
+    output: {
+      format: mode === "chat" ? "short_text" : domain === "documents" ? "file" : "text",
+      maxOutputTokens: mode === "chat" ? 300 : 600,
+    },
+    trace,
+  };
+}
+
+export function resolveToolAlias(inputName: string): string | undefined {
+  const entry = DEFAULT_TOOL_MANIFEST.find((tool) => tool.name === inputName || tool.aliases?.includes(inputName));
+  return entry?.name;
+}
+
+export function isForbiddenModelTool(name: string): boolean {
+  return FORBIDDEN_MODEL_TOOLS.has(name);
+}
+
+export function explainDecision(plan: DecisionPlan): string {
+  const read = plan.memoryPlan.read.map((item) => `${item.scope}(${item.limit})`).join(", ") || "none";
+  const write = plan.memoryPlan.write.map((item) => `${item.scope}:${item.kind ?? "unknown"}`).join(", ") || "none";
+  return [
+    `domain=${plan.intent.domain} action=${plan.intent.action} mode=${plan.mode}`,
+    `skill=${plan.skill?.id ?? "none"} (${plan.skill?.reason ?? "no_skill"})`,
+    `tools=${plan.allowedTools.join(",") || "none"}`,
+    `memoryRead=${read}`,
+    `memoryWrite=${write}`,
+    `approval=${plan.approval.required ? plan.approval.reason : "not_required"}`,
+  ].join("\n");
+}
+
+export function toolManifestFor(name: string): ToolManifestEntry | undefined {
+  return DEFAULT_TOOL_MANIFEST.find((entry) => entry.name === name || entry.aliases?.includes(name));
+}

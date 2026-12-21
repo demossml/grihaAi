@@ -89,7 +89,55 @@ export interface InvoiceAddInput {
   contactId?: string;
 }
 
+export class FinanceValidationError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "FinanceValidationError";
+    this.code = code;
+  }
+}
+
 const TERMINAL_INVOICE: Set<InvoiceStatus> = new Set(["paid", "cancelled"]);
+const INVOICE_TRANSITIONS: Record<InvoiceStatus, readonly InvoiceStatus[]> = {
+  draft: ["sent", "cancelled"],
+  sent: ["due", "overdue", "paid", "cancelled"],
+  due: ["sent", "overdue", "paid", "cancelled"],
+  overdue: ["sent", "due", "paid", "cancelled"],
+  paid: [],
+  cancelled: [],
+};
+
+export function normalizeCurrencyCode(raw: string): string {
+  const token = raw.trim().toUpperCase();
+  if (token === "₽") return "RUB";
+  if (token === "$") return "USD";
+  if (token === "€") return "EUR";
+  if (!/^[A-Z]{3}$/.test(token)) {
+    throw new FinanceValidationError("invalid_currency", "Currency must be a 3-letter ISO code (RUB, USD, EUR).");
+  }
+  return token;
+}
+
+export function validatePositiveAmount(amount: number): number {
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new FinanceValidationError("invalid_amount", "Amount must be a positive finite number.");
+  }
+  return Math.round(amount * 100) / 100;
+}
+
+export function validateFinanceDate(raw: string, field: string, required: boolean): string | undefined {
+  const value = raw.trim();
+  if (!value) {
+    if (required) throw new FinanceValidationError("invalid_date", `${field} is required.`);
+    return undefined;
+  }
+  if (!/^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(value) || Number.isNaN(new Date(value).getTime())) {
+    throw new FinanceValidationError("invalid_date", `${field} must be an ISO date (YYYY-MM-DD or ISO timestamp).`);
+  }
+  return value;
+}
 
 function rowToExpense(row: ExpenseRow): Expense {
   return {
@@ -160,6 +208,13 @@ export class FinanceService {
   }
 
   addExpense(input: ExpenseAddInput): Expense {
+    const userId = input.userId.trim();
+    const vendor = input.vendor.trim();
+    if (!userId) throw new FinanceValidationError("invalid_user", "User id is required.");
+    if (!vendor) throw new FinanceValidationError("invalid_vendor", "Vendor is required.");
+    const amount = validatePositiveAmount(input.amount);
+    const currency = normalizeCurrencyCode(input.currency);
+    const date = validateFinanceDate(input.date, "date", true)!;
     const db = this.requireDb();
     const id = randomUUID();
     db.prepare(
@@ -168,23 +223,23 @@ export class FinanceService {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
-      input.userId,
-      input.date,
-      input.vendor,
-      input.amount,
-      input.currency,
-      input.category ?? null,
-      input.paymentMethod ?? null,
+      userId,
+      date,
+      vendor,
+      amount,
+      currency,
+      input.category?.trim() || null,
+      input.paymentMethod?.trim() || null,
       input.documentId ?? null,
       input.confidence ?? 1,
       input.source ?? "manual",
       new Date().toISOString(),
     );
-    return this.getExpense(id)!;
+    return this.getExpense(id, userId)!;
   }
 
-  getExpense(id: string): Expense | undefined {
-    const row = this.requireDb().prepare(`SELECT * FROM expenses WHERE id = ?`).get(id) as
+  getExpense(id: string, userId: string): Expense | undefined {
+    const row = this.requireDb().prepare(`SELECT * FROM expenses WHERE id = ? AND user_id = ?`).get(id, userId) as
       | ExpenseRow
       | undefined;
     return row ? rowToExpense(row) : undefined;
@@ -219,31 +274,40 @@ export class FinanceService {
   }
 
   addInvoice(input: InvoiceAddInput): Invoice {
-    const db = this.requireDb();
-    const now = new Date().toISOString();
+    const userId = input.userId.trim();
+    const number = input.number.trim();
+    if (!userId) throw new FinanceValidationError("invalid_user", "User id is required.");
+    if (!number) throw new FinanceValidationError("invalid_number", "Invoice number is required.");
+    const amount = validatePositiveAmount(input.amount);
+    const currency = normalizeCurrencyCode(input.currency);
+    const dueDate = validateFinanceDate(input.dueDate ?? "", "dueDate", false);
+    const now = new Date();
     const id = randomUUID();
-    const status = deriveInvoiceStatus("draft", input.dueDate, new Date());
-    db.prepare(
-      `INSERT INTO invoices (id, user_id, number, vendor, amount, currency, due_date, status, contact_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      id,
-      input.userId,
-      input.number,
-      input.vendor ?? null,
-      input.amount,
-      input.currency,
-      input.dueDate ?? null,
-      status,
-      input.contactId ?? null,
-      now,
-      now,
-    );
-    return this.getInvoice(id)!;
+    const nowIso = now.toISOString();
+    const status = dueDate ? deriveInvoiceStatus("sent", dueDate, now) : "draft";
+    this.requireDb()
+      .prepare(
+        `INSERT INTO invoices (id, user_id, number, vendor, amount, currency, due_date, status, contact_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        userId,
+        number,
+        input.vendor?.trim() || null,
+        amount,
+        currency,
+        dueDate ?? null,
+        status,
+        input.contactId ?? null,
+        nowIso,
+        nowIso,
+      );
+    return this.getInvoice(id, userId)!;
   }
 
-  getInvoice(id: string): Invoice | undefined {
-    const row = this.requireDb().prepare(`SELECT * FROM invoices WHERE id = ?`).get(id) as
+  getInvoice(id: string, userId: string): Invoice | undefined {
+    const row = this.requireDb().prepare(`SELECT * FROM invoices WHERE id = ? AND user_id = ?`).get(id, userId) as
       | InvoiceRow
       | undefined;
     return row ? rowToInvoice(row) : undefined;
@@ -261,31 +325,34 @@ export class FinanceService {
     return rows.map(rowToInvoice);
   }
 
-  setInvoiceStatus(id: string, status: InvoiceStatus): Invoice | undefined {
-    const db = this.requireDb();
-    const existing = this.getInvoice(id);
+  setInvoiceStatus(id: string, userId: string, status: InvoiceStatus): Invoice | undefined {
+    const existing = this.getInvoice(id, userId);
     if (!existing) return undefined;
-    db.prepare(`UPDATE invoices SET status = ?, updated_at = ? WHERE id = ?`).run(
-      status,
-      new Date().toISOString(),
-      id,
-    );
-    return this.getInvoice(id);
+    if (existing.status !== status && !INVOICE_TRANSITIONS[existing.status].includes(status)) {
+      throw new FinanceValidationError("invalid_invoice_transition", `Cannot change invoice from ${existing.status} to ${status}.`);
+    }
+    this.requireDb()
+      .prepare(`UPDATE invoices SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?`)
+      .run(status, new Date().toISOString(), id, userId);
+    return this.getInvoice(id, userId);
   }
 
   /** Re-derive due/overdue for non-terminal invoices. Returns count changed. */
-  refreshInvoiceStatuses(now: Date = new Date()): number {
+  refreshInvoiceStatuses(now: Date = new Date(), userId?: string): number {
     const db = this.requireDb();
-    const rows = db.prepare(`SELECT * FROM invoices`).all() as InvoiceRow[];
+    const rows = (userId
+      ? db.prepare(`SELECT * FROM invoices WHERE user_id = ?`).all(userId)
+      : db.prepare(`SELECT * FROM invoices`).all()) as InvoiceRow[];
     let changed = 0;
     for (const row of rows) {
       const current = row.status as InvoiceStatus;
       const next = deriveInvoiceStatus(current, row.due_date ?? undefined, now);
       if (next !== current) {
-        db.prepare(`UPDATE invoices SET status = ?, updated_at = ? WHERE id = ?`).run(
+        db.prepare(`UPDATE invoices SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?`).run(
           next,
           now.toISOString(),
           row.id,
+          row.user_id,
         );
         changed++;
       }

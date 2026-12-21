@@ -24,6 +24,7 @@ export interface CronJobInput {
   continuity?: boolean;
   monitorMode?: boolean;
   projectId?: string;
+  ownerId?: string;
   /** W7 (J4): no-agent job — команда script-джобы (без LLM, за флагом). */
   script?: string;
   scriptArgs?: string[];
@@ -79,6 +80,7 @@ interface CronJobRow {
   project_id: string | null;
   chat_id: string | null;
   thread_id: string | null;
+  owner_id: string | null;
   script: string | null;
   script_args: string | null;
   created_at: string;
@@ -112,6 +114,7 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
   project_id TEXT,
   chat_id TEXT,
   thread_id TEXT,
+  owner_id TEXT,
   script TEXT,
   script_args TEXT,
   created_at TEXT NOT NULL,
@@ -187,6 +190,9 @@ export class CronService {
     if (!cols.some((c) => c.name === "script_args")) {
       this.db.exec(`ALTER TABLE cron_jobs ADD COLUMN script_args TEXT`);
     }
+    if (!cols.some((c) => c.name === "owner_id")) {
+      this.db.exec(`ALTER TABLE cron_jobs ADD COLUMN owner_id TEXT`);
+    }
     const runCols = this.db.prepare(`PRAGMA table_info(cron_runs)`).all() as Array<{ name: string }>;
     if (!runCols.some((c) => c.name === "delivery_status")) {
       this.db.exec(`ALTER TABLE cron_runs ADD COLUMN delivery_status TEXT`);
@@ -219,46 +225,53 @@ export class CronService {
       project_id: input.projectId ?? null,
       chat_id: null,
       thread_id: null,
+      owner_id: input.ownerId ?? null,
       script: input.script ?? null,
       script_args: input.scriptArgs && input.scriptArgs.length > 0 ? JSON.stringify(input.scriptArgs) : null,
       created_at: now,
       updated_at: now,
     };
     db.prepare(
-      `INSERT INTO cron_jobs (id, name, schedule, prompt, enabled, continuity, monitor_mode, last_run_at, last_result, notepad, state_snapshot, project_id, chat_id, thread_id, script, script_args, created_at, updated_at)
-       VALUES (@id, @name, @schedule, @prompt, @enabled, @continuity, @monitor_mode, @last_run_at, @last_result, @notepad, @state_snapshot, @project_id, @chat_id, @thread_id, @script, @script_args, @created_at, @updated_at)`,
+      `INSERT INTO cron_jobs (id, name, schedule, prompt, enabled, continuity, monitor_mode, last_run_at, last_result, notepad, state_snapshot, project_id, chat_id, thread_id, owner_id, script, script_args, created_at, updated_at)
+       VALUES (@id, @name, @schedule, @prompt, @enabled, @continuity, @monitor_mode, @last_run_at, @last_result, @notepad, @state_snapshot, @project_id, @chat_id, @thread_id, @owner_id, @script, @script_args, @created_at, @updated_at)`,
     ).run(row);
     return this.rowToJob(row);
   }
 
-  async listJobs(): Promise<CronJob[]> {
+  async listJobs(ownerId?: string): Promise<CronJob[]> {
     const db = this.requireDb();
-    const rows = db.prepare(`SELECT * FROM cron_jobs ORDER BY created_at ASC`).all() as CronJobRow[];
+    const rows = ownerId
+      ? (db.prepare(`SELECT * FROM cron_jobs WHERE owner_id = ? ORDER BY created_at ASC`).all(ownerId) as CronJobRow[])
+      : (db.prepare(`SELECT * FROM cron_jobs ORDER BY created_at ASC`).all() as CronJobRow[]);
     return rows.map((r) => this.rowToJob(r));
   }
 
-  async getJob(id: string): Promise<CronJob | null> {
+  async getJob(id: string, ownerId?: string): Promise<CronJob | null> {
     const db = this.requireDb();
-    const row = db.prepare(`SELECT * FROM cron_jobs WHERE id = ?`).get(id) as CronJobRow | undefined;
+    const row = ownerId
+      ? (db.prepare(`SELECT * FROM cron_jobs WHERE id = ? AND owner_id = ?`).get(id, ownerId) as CronJobRow | undefined)
+      : (db.prepare(`SELECT * FROM cron_jobs WHERE id = ?`).get(id) as CronJobRow | undefined);
     return row ? this.rowToJob(row) : null;
   }
 
-  async setEnabled(id: string, enabled: boolean): Promise<CronJob | null> {
+  async setEnabled(id: string, enabled: boolean, ownerId?: string): Promise<CronJob | null> {
     const db = this.requireDb();
     const now = new Date().toISOString();
-    db.prepare(`UPDATE cron_jobs SET enabled = ?, updated_at = ? WHERE id = ?`).run(enabled ? 1 : 0, now, id);
-    return this.getJob(id);
+    if (ownerId) db.prepare(`UPDATE cron_jobs SET enabled = ?, updated_at = ? WHERE id = ? AND owner_id = ?`).run(enabled ? 1 : 0, now, id, ownerId);
+    else db.prepare(`UPDATE cron_jobs SET enabled = ?, updated_at = ? WHERE id = ?`).run(enabled ? 1 : 0, now, id);
+    return this.getJob(id, ownerId);
   }
 
-  async updateNotepad(id: string, text: string): Promise<CronJob | null> {
+  async updateNotepad(id: string, text: string, ownerId?: string): Promise<CronJob | null> {
     const db = this.requireDb();
     const now = new Date().toISOString();
-    db.prepare(`UPDATE cron_jobs SET notepad = ?, updated_at = ? WHERE id = ?`).run(text, now, id);
-    return this.getJob(id);
+    if (ownerId) db.prepare(`UPDATE cron_jobs SET notepad = ?, updated_at = ? WHERE id = ? AND owner_id = ?`).run(text, now, id, ownerId);
+    else db.prepare(`UPDATE cron_jobs SET notepad = ?, updated_at = ? WHERE id = ?`).run(text, now, id);
+    return this.getJob(id, ownerId);
   }
 
   /** W7 (J2): обновление полей джобы (§21 update). null, если нет джобы. */
-  async updateJob(id: string, patch: CronJobPatch): Promise<CronJob | null> {
+  async updateJob(id: string, patch: CronJobPatch, ownerId?: string): Promise<CronJob | null> {
     const db = this.requireDb();
     const setters: string[] = [];
     const values: Array<string | number | null> = [];
@@ -284,34 +297,37 @@ export class CronService {
         values.push(convert(patch[key]));
       }
     }
-    if (setters.length === 0) return this.getJob(id);
+    if (setters.length === 0) return this.getJob(id, ownerId);
     values.push(new Date().toISOString(), id);
+    if (ownerId) values.push(ownerId);
     setters.push("updated_at = ?");
-    db.prepare(`UPDATE cron_jobs SET ${setters.join(", ")} WHERE id = ?`).run(...values);
-    return this.getJob(id);
+    db.prepare(`UPDATE cron_jobs SET ${setters.join(", ")} WHERE id = ?${ownerId ? " AND owner_id = ?" : ""}`).run(...values);
+    return this.getJob(id, ownerId);
   }
 
   /** W7 (J2): удаление джобы и её прогонов (§21 remove). */
-  async removeJob(id: string): Promise<boolean> {
+  async removeJob(id: string, ownerId?: string): Promise<boolean> {
     const db = this.requireDb();
-    const info = db.prepare(`DELETE FROM cron_jobs WHERE id = ?`).run(id);
+    const info = ownerId
+      ? db.prepare(`DELETE FROM cron_jobs WHERE id = ? AND owner_id = ?`).run(id, ownerId)
+      : db.prepare(`DELETE FROM cron_jobs WHERE id = ?`).run(id);
     if (info.changes === 0) return false;
     db.prepare(`DELETE FROM cron_runs WHERE job_id = ?`).run(id);
     return true;
   }
 
   /** W7 (J2): §21 pause — выключает джобу без удаления. */
-  async pauseJob(id: string): Promise<CronJob | null> {
-    return this.setEnabled(id, false);
+  async pauseJob(id: string, ownerId?: string): Promise<CronJob | null> {
+    return this.setEnabled(id, false, ownerId);
   }
 
   /** W7 (J2): §21 resume — включает джобу обратно. */
-  async resumeJob(id: string): Promise<CronJob | null> {
-    return this.setEnabled(id, true);
+  async resumeJob(id: string, ownerId?: string): Promise<CronJob | null> {
+    return this.setEnabled(id, true, ownerId);
   }
 
-  async runJobNow(jobId: string): Promise<CronRunRecord> {
-    const job = await this.getJob(jobId);
+  async runJobNow(jobId: string, ownerId?: string): Promise<CronRunRecord> {
+    const job = await this.getJob(jobId, ownerId);
     if (!job) throw new Error(`Unknown cron job: ${jobId}`);
     return this.run(job);
   }
@@ -545,6 +561,7 @@ export class CronService {
       projectId: row.project_id ?? undefined,
       chatId: row.chat_id ?? undefined,
       threadId: row.thread_id ?? undefined,
+      ownerId: row.owner_id ?? undefined,
       script: row.script ?? undefined,
       scriptArgs: row.script_args ? (JSON.parse(row.script_args) as string[]) : undefined,
       createdAt: row.created_at,

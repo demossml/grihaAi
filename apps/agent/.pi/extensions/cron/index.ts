@@ -1,7 +1,8 @@
 import path from "node:path";
 import { resolveConfigPath } from "@griha/config";
 import { Type } from "typebox";
-import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getSessionContext } from "../user-rules/context.js";
 import { CronService, type CronRunner } from "./CronService.js";
 import { createRealCronChangeDetector, createRealCronRunner } from "./real-cron.js";
 import { createRealSubAgentRunner } from "../multi-agent/RealSubAgentRunner.js";
@@ -24,6 +25,12 @@ let service: CronService | null = null;
 let ticker: ReturnType<typeof setInterval> | null = null;
 let cronWorker: EffectWorker | null = null;
 let orchestration: OrchestrationService | null = null;
+
+function resolveOwnerId(ctx: ExtensionContext): string {
+  const userId = getSessionContext(ctx.sessionManager.getSessionId())?.userId;
+  if (!userId) throw new Error("Session identity is required for cron tools.");
+  return userId;
+}
 
 /** Emulated runner kept for offline/time-free unit tests. */
 const emulatedRunner: CronRunner = async (job, prompt) => ({
@@ -134,8 +141,11 @@ export default function cron(pi: ExtensionAPI): void {
         monitorMode?: boolean;
         enabled?: boolean;
       },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ job: CronJob }>> {
-      const job = await (await getService()).createJob(params);
+      const job = await (await getService()).createJob({ ...params, ownerId: resolveOwnerId(ctx) });
       return {
         content: [{ type: "text", text: `Created cron job "${job.name}" (${job.id})` }],
         details: { job },
@@ -148,8 +158,8 @@ export default function cron(pi: ExtensionAPI): void {
     label: "List cron jobs",
     description: "Показать все запланированные задачи.",
     parameters: Type.Object({}),
-    async execute(): Promise<AgentToolResult<{ jobs: CronJob[] }>> {
-      const jobs = await (await getService()).listJobs();
+    async execute(_toolCallId: string, _params: unknown, _signal: unknown, _onUpdate: unknown, ctx: ExtensionContext): Promise<AgentToolResult<{ jobs: CronJob[] }>> {
+      const jobs = await (await getService()).listJobs(resolveOwnerId(ctx));
       const text =
         jobs.length === 0
           ? "No cron jobs."
@@ -165,8 +175,8 @@ export default function cron(pi: ExtensionAPI): void {
     label: "Enable cron job",
     description: "Включить запланированную задачу.",
     parameters: Type.Object({ id: Type.String() }),
-    async execute(_toolCallId: string, params: { id: string }): Promise<AgentToolResult<{ job: CronJob | null }>> {
-      const job = await (await getService()).setEnabled(params.id, true);
+    async execute(_toolCallId: string, params: { id: string }, _signal: unknown, _onUpdate: unknown, ctx: ExtensionContext): Promise<AgentToolResult<{ job: CronJob | null }>> {
+      const job = await (await getService()).setEnabled(params.id, true, resolveOwnerId(ctx));
       return { content: [{ type: "text", text: job ? `Enabled ${job.name}` : "Job not found." }], details: { job } };
     },
   });
@@ -176,8 +186,8 @@ export default function cron(pi: ExtensionAPI): void {
     label: "Disable cron job",
     description: "Отключить запланированную задачу.",
     parameters: Type.Object({ id: Type.String() }),
-    async execute(_toolCallId: string, params: { id: string }): Promise<AgentToolResult<{ job: CronJob | null }>> {
-      const job = await (await getService()).setEnabled(params.id, false);
+    async execute(_toolCallId: string, params: { id: string }, _signal: unknown, _onUpdate: unknown, ctx: ExtensionContext): Promise<AgentToolResult<{ job: CronJob | null }>> {
+      const job = await (await getService()).setEnabled(params.id, false, resolveOwnerId(ctx));
       return { content: [{ type: "text", text: job ? `Disabled ${job.name}` : "Job not found." }], details: { job } };
     },
   });
@@ -187,8 +197,8 @@ export default function cron(pi: ExtensionAPI): void {
     label: "Run cron job now",
     description: "Запустить запланированную задачу вручную.",
     parameters: Type.Object({ id: Type.String() }),
-    async execute(_toolCallId: string, params: { id: string }): Promise<AgentToolResult<{ run: CronRunRecord }>> {
-      const run = await (await getService()).runJobNow(params.id);
+    async execute(_toolCallId: string, params: { id: string }, _signal: unknown, _onUpdate: unknown, ctx: ExtensionContext): Promise<AgentToolResult<{ run: CronRunRecord }>> {
+      const run = await (await getService()).runJobNow(params.id, resolveOwnerId(ctx));
       return {
         content: [{ type: "text", text: `Run ${run.status}${run.result ? `: ${run.result}` : ""}` }],
         details: { run },
@@ -201,20 +211,21 @@ export default function cron(pi: ExtensionAPI): void {
     label: "Update cron notepad",
     description: "Обновить durable notepad задачи.",
     parameters: Type.Object({ id: Type.String(), text: Type.String() }),
-    async execute(_toolCallId: string, params: { id: string; text: string }): Promise<AgentToolResult<{ job: CronJob | null }>> {
-      const job = await (await getService()).updateNotepad(params.id, params.text);
+    async execute(_toolCallId: string, params: { id: string; text: string }, _signal: unknown, _onUpdate: unknown, ctx: ExtensionContext): Promise<AgentToolResult<{ job: CronJob | null }>> {
+      const job = await (await getService()).updateNotepad(params.id, params.text, resolveOwnerId(ctx));
       return { content: [{ type: "text", text: job ? `Notepad updated for ${job.name}` : "Job not found." }], details: { job } };
     },
   });
 
   pi.registerCommand("cron", {
     description: "Manage cron jobs: list / create / notepad / run",
-    async handler(args) {
+    async handler(args, ctx) {
       const [sub, ...rest] = args.trim().split(/\s+/);
       const svc = await getService();
+      const ownerId = resolveOwnerId(ctx);
 
       if (!sub || sub === "list") {
-        const jobs = await svc.listJobs();
+        const jobs = await svc.listJobs(ownerId);
         const text =
           jobs.length === 0
             ? "No cron jobs."
@@ -230,7 +241,7 @@ export default function cron(pi: ExtensionAPI): void {
           pi.sendMessage({ customType: "cron-error", content: [{ type: "text", text: "Usage: /cron create <name> <schedule> <prompt>" }], display: true });
           return;
         }
-        const job = await svc.createJob({ name, schedule, prompt });
+        const job = await svc.createJob({ name, schedule, prompt, ownerId });
         pi.sendMessage({ customType: "cron-create", content: [{ type: "text", text: `Created "${job.name}" (${job.id})` }], display: true, details: { job } });
         return;
       }
@@ -242,7 +253,7 @@ export default function cron(pi: ExtensionAPI): void {
           pi.sendMessage({ customType: "cron-error", content: [{ type: "text", text: "Usage: /cron notepad <id> <text>" }], display: true });
           return;
         }
-        const job = await svc.updateNotepad(id, text);
+        const job = await svc.updateNotepad(id, text, ownerId);
         pi.sendMessage({ customType: "cron-notepad", content: [{ type: "text", text: job ? `Notepad updated for ${job.name}` : "Job not found." }], display: true });
         return;
       }
@@ -253,7 +264,7 @@ export default function cron(pi: ExtensionAPI): void {
           pi.sendMessage({ customType: "cron-error", content: [{ type: "text", text: "Usage: /cron run <id>" }], display: true });
           return;
         }
-        const run = await svc.runJobNow(id);
+        const run = await svc.runJobNow(id, ownerId);
         pi.sendMessage({ customType: "cron-run", content: [{ type: "text", text: `Run ${run.status}${run.result ? `: ${run.result}` : ""}` }], display: true, details: { run } });
         return;
       }

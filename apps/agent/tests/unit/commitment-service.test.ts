@@ -65,19 +65,19 @@ describe("commitment service", () => {
       meetingId: "m1",
       provenance: "meeting notes 2026-09-08",
     });
-    assert.equal(svc.get(c.id)?.sourceType, "meeting");
-    assert.equal(svc.get(c.id)?.meetingId, "m1");
+    assert.equal(svc.get(c.id, "u1")?.sourceType, "meeting");
+    assert.equal(svc.get(c.id, "u1")?.meetingId, "m1");
   });
 
   it("completes and cancels commitments", () => {
     const svc = freshService();
     const c = svc.add({ userId: "u1", text: "Позвонить клиенту" });
-    svc.update(c.id, { status: "completed" });
-    assert.equal(svc.get(c.id)?.status, "completed");
+    svc.update(c.id, "u1", { status: "completed" });
+    assert.equal(svc.get(c.id, "u1")?.status, "completed");
 
     const c2 = svc.add({ userId: "u1", text: "Перенести встречу" });
-    svc.update(c2.id, { status: "cancelled" });
-    assert.equal(svc.get(c2.id)?.status, "cancelled");
+    svc.update(c2.id, "u1", { status: "cancelled" });
+    assert.equal(svc.get(c2.id, "u1")?.status, "cancelled");
   });
 
   it("refreshes due_soon/overdue from the due date", () => {
@@ -94,8 +94,8 @@ describe("commitment service", () => {
     });
 
     svc.refreshStatuses();
-    assert.equal(svc.get(overdue.id)?.status, "overdue");
-    assert.equal(svc.get(soon.id)?.status, "due_soon");
+    assert.equal(svc.get(overdue.id, "u1")?.status, "overdue");
+    assert.equal(svc.get(soon.id, "u1")?.status, "due_soon");
   });
 
   it("stores the domain contract aliases (actor/action/target/deadline)", () => {
@@ -109,7 +109,7 @@ describe("commitment service", () => {
       source: "message",
       sourceMessageId: "msg-123",
     });
-    const stored = svc.get(c.id)!;
+    const stored = svc.get(c.id, "u1")!;
     assert.equal(stored.actor, "Гриша");
     assert.equal(stored.target, "Иван");
     assert.equal(stored.deadline, "2026-09-20T00:00:00Z");
@@ -122,9 +122,9 @@ describe("commitment service", () => {
   it("records completedAt when completing", () => {
     const svc = freshService();
     const c = svc.add({ userId: "u1", text: "Позвонить" });
-    assert.equal(svc.get(c.id)?.completedAt, undefined);
-    svc.update(c.id, { status: "completed" });
-    assert.ok(svc.get(c.id)?.completedAt);
+    assert.equal(svc.get(c.id, "u1")?.completedAt, undefined);
+    svc.update(c.id, "u1", { status: "completed" });
+    assert.ok(svc.get(c.id, "u1")?.completedAt);
   });
 
   it("dueSoon() and overdue() return derived views", () => {
@@ -164,7 +164,7 @@ describe("commitment service", () => {
     const svc = new CommitmentService(getTestDbPath("commitment-legacy-test.sqlite"));
     svc.init();
     const c = svc.add({ userId: "u1", text: "x", actor: "A" });
-    assert.ok(svc.get(c.id)?.actor);
+    assert.ok(svc.get(c.id, "u1")?.actor);
     svc.close();
   });
 });

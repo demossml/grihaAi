@@ -1,6 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { discoverSkills, formatSkillsForPrompt } from "@griha/skills";
+import { buildDecisionPlan, explainDecision } from "@griha/decision-core";
+import { getSessionDecisionPlan, setSessionDecisionPlan } from "../../../src/runtime/decision/plan-registry.js";
 import { loadConfig } from "@griha/config";
 import { buildRouterHint } from "../../../src/utils/routing/adaptive-router.js";
 import { runtimeObservability } from "../../../src/utils/routing/runtime-observability.js";
@@ -244,9 +246,31 @@ export default function coreAgent(pi: ExtensionAPI): void {
     }
     const allSkills = await discoverSkills();
     const skills = filterSkillsForWorkspace(allSkills, getEnabledSkillsForChat(tctx?.chatId));
+    const decisionPlan = sessionId && promptText.trim()
+      ? buildDecisionPlan({
+          tenantId: tctx?.chatId ?? "default",
+          userId: tctx?.userId ?? "anonymous",
+          chatId: tctx?.chatId,
+          threadId: tctx?.threadId,
+          channel: "telegram",
+          sessionId,
+          mode: "auto",
+          text: promptText,
+          isGroupChat: Boolean(tctx?.chatId && Number(tctx.chatId) < 0),
+          skillAllowList: skills.map((skill) => skill.name),
+          now: new Date().toISOString(),
+        })
+      : null;
+    if (sessionId && decisionPlan) setSessionDecisionPlan(sessionId, decisionPlan);
+    const plannedSkills = decisionPlan?.skill
+      ? skills.filter((skill) => skill.name === decisionPlan.skill?.id)
+      : skills;
     const sections = [DELEGATION_POLICY, ORCHESTRATION_POLICY];
-    if (skills.length > 0) {
-      sections.unshift("## Available skills", formatSkillsForPrompt(skills), LEARNING_LOOP_POLICY);
+    if (plannedSkills.length > 0) {
+      sections.unshift("## Available skills", formatSkillsForPrompt(plannedSkills), LEARNING_LOOP_POLICY);
+    }
+    if (decisionPlan) {
+      sections.push(`## Decision plan\n${explainDecision(decisionPlan)}`);
     }
      sections.push(IDENTITY_POLICY);
      sections.push(OUTPUT_FORMAT_POLICY);
@@ -340,6 +364,16 @@ export default function coreAgent(pi: ExtensionAPI): void {
       // Команды скиллов — best-effort.
     }
   })();
+
+  pi.registerCommand("/why", {
+    description: "Explain selected domain, skill, tools and memory scopes for the current session",
+    async handler(_args, ctx) {
+      const sessionId = ctx?.sessionManager?.getSessionId();
+      const plan = sessionId ? getSessionDecisionPlan(sessionId) : undefined;
+      const text = plan ? explainDecision(plan) : "No decision plan recorded for this session yet.";
+      pi.sendMessage({ customType: "decision-explain", content: [{ type: "text", text }], display: true, details: plan ?? null });
+    },
+  });
 
   pi.registerCommand("/skills", {
     description: "List available skills",

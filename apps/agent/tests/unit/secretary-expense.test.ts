@@ -62,3 +62,20 @@ test("recordSecretaryExpense: unknown purpose → other", async () => {
   assert.equal(doc.paymentPurpose, "other");
   repo.close();
 });
+
+
+test("recordSecretaryExpense: sourceMessageId deduplicates retries", async () => {
+  const repo = makeRepo();
+  const first = await recordSecretaryExpense(repo, { chatId: "-100", amount: 250, paymentPurpose: "materials", sourceMessageId: "77" }, "7");
+  const second = await recordSecretaryExpense(repo, { chatId: "-100", amount: 250, paymentPurpose: "materials", sourceMessageId: "77" }, "7");
+  assert.equal(second.id, first.id);
+  assert.equal((await repo.query({ chatId: "-100" })).totalCount, 1);
+  repo.close();
+});
+
+test("recordSecretaryExpense: rejects invalid amount and currency", async () => {
+  const repo = makeRepo();
+  await assert.rejects(() => recordSecretaryExpense(repo, { chatId: "-100", amount: -1, paymentPurpose: "other" }), /positive/);
+  await assert.rejects(() => recordSecretaryExpense(repo, { chatId: "-100", amount: 10, currency: "руб", paymentPurpose: "other" }), /3-letter/);
+  repo.close();
+});

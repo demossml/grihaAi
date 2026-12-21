@@ -20,9 +20,9 @@ import {
   comparePeriods,
   summarizeExpenses,
 } from "../../../src/utils/finance/finance.js";
-import { requiresApproval } from "../../../src/utils/finance/approval-policy.js";
 import { detectDuplicateInvoices } from "../../../src/utils/finance/anomaly-detect.js";
-import { FinanceService } from "./FinanceService.js";
+import { FinanceService, FinanceValidationError } from "./FinanceService.js";
+import { consumeApprovedAction } from "../approval-gate/index.js";
 import { AnomalyService } from "../proactive-assistant/AnomalyService.js";
 import { getSessionContext } from "../user-rules/context.js";
 
@@ -49,7 +49,9 @@ function getAnomalies(): AnomalyService {
 }
 
 function resolveUserId(ctx: ExtensionContext): string {
-  return getSessionContext(ctx.sessionManager.getSessionId())?.userId ?? "owner";
+  const userId = getSessionContext(ctx.sessionManager.getSessionId())?.userId;
+  if (!userId) throw new FinanceValidationError("identity_required", "Session identity is required for finance tools.");
+  return userId;
 }
 
 export default function financeExtension(pi: ExtensionAPI): void {
@@ -180,8 +182,9 @@ export default function financeExtension(pi: ExtensionAPI): void {
       _onUpdate: unknown,
       ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ invoices: unknown[] }>> {
-      getFinance().refreshInvoiceStatuses();
-      const invoices = getFinance().listInvoices(resolveUserId(ctx));
+      const userId = resolveUserId(ctx);
+      getFinance().refreshInvoiceStatuses(new Date(), userId);
+      const invoices = getFinance().listInvoices(userId);
       const text =
         invoices.length === 0
           ? "Счетов нет."
@@ -203,28 +206,31 @@ export default function financeExtension(pi: ExtensionAPI): void {
       _onUpdate: unknown,
       ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ updated: boolean; approvalRequired?: boolean }>> {
-      const invoice = getFinance().getInvoice(params.id);
+      const userId = resolveUserId(ctx);
+      const invoice = getFinance().getInvoice(params.id, userId);
       if (!invoice) {
         return { content: [{ type: "text", text: "Invoice not found." }], details: { updated: false } };
       }
-
-      // Financial mutation: "paid" goes through the approval policy first.
-      if (params.status === "paid") {
-        const decision = requiresApproval("invoice.pay", { amount: invoice.amount, currency: invoice.currency });
-        if (decision.required) {
+      if (params.status === "paid" || params.status === "cancelled") {
+        if (!params.approvalId) {
           return {
-            content: [
-              {
-                type: "text",
-                text: `Смена статуса на paid требует подтверждения (${decision.reason}). Вызови approval_required с action="invoice.pay" и arguments={amount, currency}.`,
-              },
-            ],
+            content: [{ type: "text", text: `Смена статуса на ${params.status} требует подтверждения. Создай approval_required с action="invoice.${params.status === "paid" ? "pay" : "cancel"}" и передай approvalId после одобрения пользователем.` }],
+            details: { updated: false, approvalRequired: true },
+          };
+        }
+        const action = params.status === "paid" ? "invoice.pay" : "invoice.cancel";
+        const approval = consumeApprovedAction(params.approvalId, userId, {
+          action,
+          args: { invoiceId: invoice.id, amount: invoice.amount, currency: invoice.currency, status: params.status },
+        });
+        if (!approval.ok) {
+          return {
+            content: [{ type: "text", text: `Подтверждение не принято (${approval.code ?? "NOT_APPROVED"}).` }],
             details: { updated: false, approvalRequired: true },
           };
         }
       }
-
-      const updated = getFinance().setInvoiceStatus(params.id, params.status);
+      const updated = getFinance().setInvoiceStatus(params.id, userId, params.status);
       return {
         content: [{ type: "text", text: updated ? `Invoice ${params.status}.` : "Invoice not found." }],
         details: { updated: Boolean(updated) },
@@ -248,7 +254,8 @@ export default function financeExtension(pi: ExtensionAPI): void {
       const userId = resolveUserId(ctx);
       const service = getFinance();
 
-      // Scan for invoice anomalies on demand (duplicates + overdue).
+      // Refresh derived invoice statuses before anomalies and summaries.
+      service.refreshInvoiceStatuses(new Date(), userId);
       const invoices = service.listInvoices(userId);
       getAnomalies().record(
         detectDuplicateInvoices(
@@ -269,9 +276,9 @@ export default function financeExtension(pi: ExtensionAPI): void {
       const expenses = service.listExpenses(userId, { from: params.from, to: params.to });
       const summary = summarizeExpenses(expenses);
 
-      // Comparison with the previous period of equal length.
+      // Comparison with the previous period of equal length (single-currency only).
       let comparison;
-      if (params.from && params.to) {
+      if (params.from && params.to && !summary.mixedCurrencies) {
         const from = new Date(params.from).getTime();
         const to = new Date(params.to).getTime();
         if (Number.isFinite(from) && Number.isFinite(to)) {
@@ -283,9 +290,11 @@ export default function financeExtension(pi: ExtensionAPI): void {
         }
       }
 
-      const text = `Всего: ${summary.total}\n${Object.entries(summary.byCategory)
-        .map(([k, v]) => `- ${k}: ${v}`)
-        .join("\n")}`;
+      const currencyLines = Object.entries(summary.byCurrency).map(([currency, bucket]) => {
+        const categories = Object.entries(bucket.byCategory).map(([key, value]) => `  - ${key}: ${value} ${currency}`).join("\n");
+        return `Итого ${currency}: ${bucket.total} (${bucket.count})\n${categories}`;
+      });
+      const text = currencyLines.length > 0 ? currencyLines.join("\n") : "Расходов нет.";
       return {
         content: [{ type: "text", text }],
         details: { summary, comparison },

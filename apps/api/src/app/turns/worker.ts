@@ -1013,6 +1013,7 @@ export class TurnWorker {
         requestedMode: context.requestedMode,
         selectedTools: selectedToolNames,
         contextTokens: context.breakdown.totalEstimatedTokens,
+        ...(context.decisionPlan ? { decisionDomain: context.decisionPlan.intent.domain, decisionSkill: context.decisionPlan.skill?.id } : {}),
       });
     }
     const selectedTools = TOOLS.filter((tool) => selectedToolNames.includes(tool.function.name));

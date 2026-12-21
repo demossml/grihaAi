@@ -1,6 +1,7 @@
 import { allowedToolsForUser, assignmentAppliesToConversation, detectGrishaAddress, type DialogueMode, type Message, type Turn, type User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import type { ChatImage, ChatMessage } from "@griha/providers";
+import { buildDecisionPlan, type DecisionPlan } from "@griha/decision-core";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection, wrapExternalContent } from "../security/prompt-guard.js";
 
 export interface DialogueContextBudget {
@@ -34,6 +35,7 @@ export interface DialogueContext {
   selectedToolNames: string[];
   maxOutputTokens: number;
   breakdown: DialogueContextBreakdown;
+  decisionPlan?: DecisionPlan;
 }
 
 /**
@@ -159,17 +161,32 @@ export function buildDialogueContext(input: {
   images?: ChatImage[];
   requestedMode?: DialogueMode;
   budget?: Partial<DialogueContextBudget>;
+  now?: string;
 }): DialogueContext {
   const { store, turn, user, userMessage } = input;
   const budget = resolveDialogueBudget(input.budget);
   const requestedMode = input.requestedMode ?? turn.mode ?? "auto";
-  const mode = resolveDialogueMode(requestedMode, userMessage);
-  const system = staticSystemPrompt(mode, user, turn);
   const state = store.getDialogueState(turn.conversationId);
-  const summaryRaw = state?.summary?.trim() ?? "";
-  const summary = summaryRaw ? clampText(summaryRaw, budget.summary * 4) : "";
   const conversation = store.getConversation(turn.conversationId);
   const isGroupChat = conversation?.kind === "group";
+  const decisionPlan = buildDecisionPlan({
+    tenantId: turn.tenantId,
+    userId: turn.userId,
+    chatId: turn.conversationId,
+    channel: turn.channel === "telegram" ? "telegram" : "pwa",
+    sessionId: turn.conversationId,
+    mode: requestedMode,
+    text: userMessage,
+    availableTools: ["task_create", "task_list", "reminder_create", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request"],
+    isGroupChat,
+    timezone: user.timezone,
+    historyCount: state?.summary ? 13 : 0,
+    now: input.now,
+  });
+  const mode = decisionPlan.mode;
+  const system = staticSystemPrompt(mode, user, turn);
+  const summaryRaw = state?.summary?.trim() ?? "";
+  const summary = summaryRaw ? clampText(summaryRaw, budget.summary * 4) : "";
   // R-09: group chats use the same bounded context budget as personal chats (600 tokens / 8 messages),
   // so a busy group does not inflate every turn by ~50% of context.
   const history = historyMessages(store, turn, userMessage, budget);
@@ -180,11 +197,14 @@ export function buildDialogueContext(input: {
   const words = Array.from(new Set((userMessage.toLowerCase().match(/[a-zа-яё0-9]{3,}/gi) ?? []).slice(0, 4)));
   // R-25: one SQL query for all words (was one query per word + a full fallback list).
   const memoryCandidates = new Map<string, string>();
-  for (const item of store.searchMemoryByWords({ tenantId: turn.tenantId, userId: turn.userId, words, limit: budget.maxMemoryItems * 4 })) {
-    memoryCandidates.set(item.id, item.text);
-  }
-  if (memoryCandidates.size === 0) {
-    for (const item of store.listMemory(turn.tenantId, turn.userId, undefined).slice(0, budget.maxMemoryItems * 2)) memoryCandidates.set(item.id, item.text);
+  const shouldReadMemory = decisionPlan.memoryPlan.read.some((item) => item.scope === "personal" || item.scope === "group" || item.scope === "domain");
+  if (shouldReadMemory) {
+    for (const item of store.searchMemoryByWords({ tenantId: turn.tenantId, userId: turn.userId, words, limit: budget.maxMemoryItems * 4 })) {
+      memoryCandidates.set(item.id, item.text);
+    }
+    if (memoryCandidates.size === 0) {
+      for (const item of store.listMemory(turn.tenantId, turn.userId, undefined).slice(0, budget.maxMemoryItems * 2)) memoryCandidates.set(item.id, item.text);
+    }
   }
   const memoryItems: string[] = [];
   let memoryChars = 0;
@@ -224,7 +244,12 @@ export function buildDialogueContext(input: {
   if (assignmentText) dynamicParts.push(assignmentText);
   const dynamic = dynamicParts.join("\n\n");
   const userText = clampText(userMessage, budget.userMessage * 4);
-  const selectedToolNames = selectToolNames(mode, userMessage, budget.maxToolSchemas, allowedToolNames);
+  let selectedToolNames = decisionPlan.allowedTools
+    .filter((name) => !allowedToolNames || allowedToolNames.has(name))
+    .slice(0, budget.maxToolSchemas);
+  if (selectedToolNames.length === 0 && mode === "agent" && allowedToolNames) {
+    selectedToolNames = [...allowedToolNames].slice(0, budget.maxToolSchemas);
+  }
   const messages: ChatMessage[] = [{ role: "system", content: system }];
   if (dynamic) messages.push({ role: "system", content: dynamic });
   for (const m of history.messages) {
@@ -266,6 +291,7 @@ export function buildDialogueContext(input: {
     selectedToolNames,
     maxOutputTokens: mode === "chat" ? budget.maxOutputChat : budget.maxOutputAgent,
     breakdown,
+    decisionPlan,
   };
 }
 

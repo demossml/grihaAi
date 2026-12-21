@@ -26,7 +26,9 @@ function getService(): CommitmentService {
 }
 
 function resolveUserId(ctx: ExtensionContext): string {
-  return getSessionContext(ctx.sessionManager.getSessionId())?.userId ?? "owner";
+  const userId = getSessionContext(ctx.sessionManager.getSessionId())?.userId;
+  if (!userId) throw new Error("Session identity is required for commitment tools.");
+  return userId;
 }
 
 function format(c: Commitment): string {
@@ -115,8 +117,11 @@ export default function commitmentTracking(pi: ExtensionAPI): void {
     async execute(
       _toolCallId: string,
       params: CommitmentUpdateParams,
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ updated: boolean }>> {
-      const updated = getService().update(params.id, {
+      const updated = getService().update(params.id, resolveUserId(ctx), {
         text: params.text,
         status: params.status,
         dueDate: params.dueDate,
@@ -136,8 +141,11 @@ export default function commitmentTracking(pi: ExtensionAPI): void {
     async execute(
       _toolCallId: string,
       params: CommitmentUpdateParams,
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ updated: boolean }>> {
-      const updated = getService().update(params.id, { status: "completed" });
+      const updated = getService().update(params.id, resolveUserId(ctx), { status: "completed" });
       return {
         content: [{ type: "text", text: updated ? "Commitment completed." : "Commitment not found." }],
         details: { updated: Boolean(updated) },
@@ -153,8 +161,11 @@ export default function commitmentTracking(pi: ExtensionAPI): void {
     async execute(
       _toolCallId: string,
       params: CommitmentUpdateParams,
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ updated: boolean }>> {
-      const updated = getService().update(params.id, { status: "cancelled" });
+      const updated = getService().update(params.id, resolveUserId(ctx), { status: "cancelled" });
       return {
         content: [{ type: "text", text: updated ? "Commitment cancelled." : "Commitment not found." }],
         details: { updated: Boolean(updated) },

@@ -120,11 +120,11 @@ export class CalendarService {
       now,
       now,
     );
-    return this.get(id)!;
+    return this.get(id, input.userId)!;
   }
 
-  get(id: string): CalendarEvent | undefined {
-    const row = this.requireDb().prepare(`SELECT * FROM calendar_events WHERE id = ?`).get(id) as
+  get(id: string, userId: string): CalendarEvent | undefined {
+    const row = this.requireDb().prepare(`SELECT * FROM calendar_events WHERE id = ? AND user_id = ?`).get(id, userId) as
       | EventRow
       | undefined;
     return row ? rowToEvent(row) : undefined;
@@ -151,14 +151,15 @@ export class CalendarService {
     return rows.map(rowToEvent);
   }
 
-  cancel(id: string): CalendarEvent | undefined {
+  cancel(id: string, userId: string): CalendarEvent | undefined {
     const db = this.requireDb();
-    const existing = this.get(id);
+    const existing = this.get(id, userId);
     if (!existing) return undefined;
-    db.prepare(`UPDATE calendar_events SET status = 'cancelled', updated_at = ? WHERE id = ?`).run(
+    db.prepare(`UPDATE calendar_events SET status = 'cancelled', updated_at = ? WHERE id = ? AND user_id = ?`).run(
       new Date().toISOString(),
       id,
+      userId,
     );
-    return this.get(id);
+    return this.get(id, userId);
   }
 }

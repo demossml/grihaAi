@@ -1,0 +1,113 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  DECISION_ROUTER_VERSION,
+  FORBIDDEN_MODEL_TOOLS,
+  buildDecisionPlan,
+  explainDecision,
+  isForbiddenModelTool,
+  toolManifestFor,
+  type DecisionInput,
+} from "./index.js";
+
+function input(text: string, overrides: Partial<DecisionInput> = {}): DecisionInput {
+  return {
+    tenantId: "tenant-1",
+    userId: "user-1",
+    chatId: "chat-1",
+    sessionId: "session-1",
+    channel: "telegram",
+    mode: "auto",
+    text,
+    ...overrides,
+  };
+}
+
+describe("AgentDecisionCore", () => {
+  it("keeps plain chat in chat mode without tools", () => {
+    const plan = buildDecisionPlan(input("Привет, как дела?"));
+    assert.equal(plan.intent.domain, "chat");
+    assert.equal(plan.mode, "chat");
+    assert.equal(plan.allowedTools.length, 0);
+    assert.equal(plan.output.maxOutputTokens, 300);
+    assert.equal(plan.routerVersion, DECISION_ROUTER_VERSION);
+  });
+
+  it("routes explicit memory writes to personal memory and memory_save", () => {
+    const plan = buildDecisionPlan(input("Запомни, что я люблю кофе по утрам"));
+    assert.equal(plan.intent.domain, "memory");
+    assert.equal(plan.intent.action, "memory.write");
+    assert.equal(plan.skill?.id, "core");
+    assert.ok(plan.allowedTools.includes("memory_save"));
+    assert.ok(plan.memoryPlan.read.some((item) => item.scope === "personal"));
+    assert.equal(plan.memoryPlan.write[0]?.scope, "personal");
+    assert.equal(plan.memoryPlan.write[0]?.kind, "preference");
+  });
+
+  it("routes group memory writes to chat scope", () => {
+    const plan = buildDecisionPlan(input("Запомни, что решили по релизу", { isGroupChat: true, chatId: "-1001" }));
+    assert.equal(plan.intent.domain, "memory");
+    assert.equal(plan.memoryPlan.write[0]?.scope, "group");
+    assert.ok(plan.memoryPlan.read.some((item) => item.scope === "group"));
+  });
+
+  it("routes expense recording and summaries to finance", () => {
+    const record = buildDecisionPlan(input("Запиши расход 450 рублей на кофе"));
+    assert.equal(record.intent.domain, "finance");
+    assert.equal(record.intent.action, "expense.record");
+    assert.equal(record.skill?.id, "expenses");
+    assert.deepEqual(record.allowedTools, ["expense_add"]);
+    assert.equal(record.mode, "agent");
+    assert.equal(record.approval.required, false);
+    assert.equal(record.memoryPlan.write[0]?.store, "finance");
+
+    const summary = buildDecisionPlan(input("Сколько я потратил за месяц?"));
+    assert.equal(summary.intent.domain, "finance");
+    assert.equal(summary.intent.action, "expense.summary");
+    assert.ok(summary.allowedTools.includes("finance_summary"));
+    assert.ok(summary.allowedTools.includes("expense_list"));
+  });
+
+  it("marks invoice payment as approval-gated and exposes canonical invoice tools", () => {
+    const plan = buildDecisionPlan(input("Оплати счёт invoice-1"));
+    assert.equal(plan.intent.domain, "finance");
+    assert.equal(plan.intent.action, "invoice.pay");
+    assert.equal(plan.approval.required, true);
+    assert.ok(plan.allowedTools.includes("invoice_set_status"));
+    assert.ok(plan.allowedTools.includes("invoice_list"));
+    assert.ok(!plan.allowedTools.includes("approval_grant"));
+  });
+
+  it("resolves canonical tools to platform aliases", () => {
+    const plan = buildDecisionPlan(input("Запиши расход 100 рублей", { channel: "telegram", availableTools: ["secretary_record_expense", "expenses_sum"] }));
+    assert.deepEqual(plan.allowedTools, ["secretary_record_expense"]);
+    assert.equal(toolManifestFor("secretary_record_expense")?.name, "expense_add");
+  });
+
+  it("never exposes approval or policy mutation tools to the model", () => {
+    for (const name of FORBIDDEN_MODEL_TOOLS) assert.equal(isForbiddenModelTool(name), true);
+    const plan = buildDecisionPlan(input("Установи политику approval для платежей"));
+    assert.equal(plan.intent.domain, "admin");
+    assert.equal(plan.intent.action, "policy.set");
+    assert.equal(plan.approval.required, true);
+    assert.deepEqual(plan.allowedTools, []);
+  });
+
+  it("selects reminder, calendar, group and web tools by intent", () => {
+    assert.ok(buildDecisionPlan(input("Напомни завтра позвонить маме")).allowedTools.includes("reminder_create"));
+    assert.ok(buildDecisionPlan(input("Покажи события календаря")).allowedTools.includes("calendar_list"));
+    const group = buildDecisionPlan(input("Что решили в чате?", { isGroupChat: true, chatId: "-1001" }));
+    assert.equal(group.intent.domain, "group");
+    assert.ok(group.allowedTools.includes("group_catchup"));
+    const web = buildDecisionPlan(input("Собери сводку по кофейне"));
+    assert.equal(web.intent.domain, "web");
+    assert.deepEqual(web.allowedTools, ["http_request"]);
+  });
+
+  it("respects skill allow-list and produces an explainable plan", () => {
+    const plan = buildDecisionPlan(input("Запомни это", { skillAllowList: ["expenses"] }));
+    assert.equal(plan.skill, null);
+    assert.match(explainDecision(plan), /domain=memory action=memory\.write/);
+    assert.match(explainDecision(plan), /memoryRead=session/);
+  });
+});

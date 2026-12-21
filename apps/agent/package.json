@@ -43,7 +43,8 @@
     "zod": "^4.5.4",
     "@griha/secretary-data": "*",
     "@griha/secretary-core": "*",
-    "@griha/http-client": "*"
+    "@griha/http-client": "*",
+    "@griha/decision-core": "*"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",

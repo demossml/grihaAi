@@ -24,6 +24,7 @@ import { fillExpenseDocumentService } from "../../../src/services/documents/docu
 import { recordSecretaryExpense } from "../../../src/services/secretary/secretary-record-expense.js";
 import { getReceiptIntelligenceService } from "../../../src/services/documents/ReceiptIntelligenceService.js";
 import { emit } from "@griha/observability";
+import { consumeApprovedAction } from "../approval-gate/index.js";
 
 const PERIOD = Type.Optional(Type.Union([Type.Literal("7d"), Type.Literal("14d"), Type.Literal("30d"), Type.Literal("month")]));
 
@@ -280,6 +281,7 @@ export default function documents(
     paymentPurpose: Type.String({ description: "Назначение платежа (materials/equipment/services/rent/utilities/taxes/collection/salary/household/transport/repair/advertising/refund/accountable/other)." }),
     note: Type.Optional(Type.String({ description: "Свободное примечание." })),
     sourceMessageId: Type.Optional(Type.String({ description: "id исходного сообщения." })),
+    approvalId: Type.Optional(Type.String({ description: "ID одобрения, если policy требует approval." })),
   });
 
   pi.registerTool({
@@ -299,6 +301,7 @@ export default function documents(
         paymentPurpose: string;
         note?: string;
         sourceMessageId?: string;
+        approvalId?: string;
       },
       _signal: unknown,
       _onUpdate: unknown,
@@ -322,6 +325,25 @@ export default function documents(
       if (!(await assertCanReadChat(userId, chatId, aclDeps))) {
         return { content: [{ type: "text", text: "Чат не настроен или нет доступа." }], details: { id: "", paymentPurpose: "other" } };
       }
+      const policy = getReceiptIntelligenceService().evaluatePolicy(chatId, {
+        amountCents: Math.round((params.amount ?? 0) * 100),
+        supplier: params.supplier,
+      });
+      if (policy.requireApproval) {
+        if (!params.approvalId) {
+          return {
+            content: [{ type: "text", text: "Запись расхода требует подтверждения по политике workspace. Создай approval_required (action=\"expense.record\") и повтори с approvalId." }],
+            details: { id: "", paymentPurpose: "other" },
+          };
+        }
+        const approval = consumeApprovedAction(params.approvalId, userId, {
+          action: "expense.record",
+          args: { chatId, amount: params.amount, currency: params.currency ?? "RUB", supplier: params.supplier, paymentPurpose: params.paymentPurpose },
+        });
+        if (!approval.ok) {
+          return { content: [{ type: "text", text: `Подтверждение не принято (${approval.code ?? "NOT_APPROVED"}).` }], details: { id: "", paymentPurpose: "other" } };
+        }
+      }
       const doc = await recordSecretaryExpense(
         getDocumentsRepository(),
         {
@@ -332,6 +354,7 @@ export default function documents(
           paymentPurpose: params.paymentPurpose,
           note: params.note,
           sourceMessageId: params.sourceMessageId,
+          needsReview: Boolean(policy.policyId) && policy.requireReceipt,
         },
         userId,
       );
@@ -378,11 +401,15 @@ export default function documents(
       _onUpdate: unknown,
       ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ result: string }>> {
-      const tctx = toolContext(ctx);
+      const resolved = await resolveReportDataChat(ctx, { chatId: params.chatId, threadId: params.threadId }, aclDeps, listSetupRecords);
+      if (!resolved.ok) {
+        const text = denyJson(resolved);
+        return { content: [{ type: "text", text }], details: { result: text } };
+      }
       const repo = getDocumentsRepository();
       const q = await repo.query({
-        chatId: params.chatId ?? tctx.chatId,
-        threadId: params.threadId ?? tctx.threadId,
+        chatId: resolved.chatId,
+        threadId: resolved.threadId,
         fromDate: params.fromDate,
         toDate: params.toDate,
         limit: 200,
@@ -408,7 +435,8 @@ export default function documents(
         ? `${params.fromDate ?? "…"} — ${params.toDate ?? "…"}`
         : "весь период";
       const report = buildExpenseReport(docs, { periodLabel });
-      return { content: [{ type: "text", text: report }], details: { result: report } };
+      const text = q.truncated ? `${report}\n\nВнимание: показаны первые 200 документов из ${q.totalCount}; отчёт неполный.` : report;
+      return { content: [{ type: "text", text }], details: { result: text } };
     },
   });
 

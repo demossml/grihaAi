@@ -23,7 +23,9 @@ function getTravel(): TravelService {
 }
 
 function resolveUserId(ctx: ExtensionContext): string {
-  return getSessionContext(ctx.sessionManager.getSessionId())?.userId ?? "owner";
+  const userId = getSessionContext(ctx.sessionManager.getSessionId())?.userId;
+  if (!userId) throw new Error("Session identity is required for this tool.");
+  return userId;
 }
 
 export default function travelExtension(pi: ExtensionAPI): void {

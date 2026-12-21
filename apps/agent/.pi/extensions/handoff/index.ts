@@ -4,14 +4,28 @@ import { getSessionContext } from "../user-rules/context.js";
 import { getUsersService } from "../../../src/services/UsersService.js";
 import { getHandoffService, type HandoffStatus } from "../../../src/services/handoff/HandoffService.js";
 import { isTelegramHandoffEnabled } from "../../../src/services/telegram/flags.js";
+import { getChatSetupService } from "../chat-setup/ChatSetupService.js";
+import { assertCanReadChat } from "../../../src/services/documents/groupHistoryTools.js";
 
 function identity(ctx: ExtensionContext): { userId: string; chatId?: string; threadId?: string } {
   const tctx = getSessionContext(ctx.sessionManager.getSessionId());
+  if (!tctx?.userId) throw new Error("Session identity is required for handoff tools.");
   return {
-    userId: tctx?.userId ?? "owner",
-    ...(tctx?.chatId ? { chatId: tctx.chatId } : {}),
-    ...(tctx?.threadId ? { threadId: tctx.threadId } : {}),
+    userId: tctx.userId,
+    ...(tctx.chatId ? { chatId: tctx.chatId } : {}),
+    ...(tctx.threadId ? { threadId: tctx.threadId } : {}),
   };
+}
+
+async function canAccessHandoffChat(userId: string, chatId: string): Promise<boolean> {
+  const setup = getChatSetupService();
+  const users = getUsersService();
+  return assertCanReadChat(userId, chatId, {
+    isConfiguredSync: (id) => setup.isConfiguredSync(id),
+    canManage: (id) => users.canManage(id),
+    isAllowed: (id, targetChatId) => users.isAllowed(id, targetChatId),
+    listConfiguredChatIds: async () => (await setup.list()).filter((c) => c.status === "active").map((c) => c.chatId),
+  });
 }
 
 export default function handoff(pi: ExtensionAPI): void {
@@ -44,6 +58,9 @@ export default function handoff(pi: ExtensionAPI): void {
       const chatId = params.chatId ?? ctxChat;
       if (!chatId) {
         return { content: [{ type: "text", text: "Не определён chatId." }], details: { result: "" } };
+      }
+      if (!(await canAccessHandoffChat(userId, chatId))) {
+        return { content: [{ type: "text", text: "Нет доступа к этому чату." }], details: { result: "" } };
       }
       const record = getHandoffService().create({
         workspaceId: chatId,
@@ -82,10 +99,13 @@ export default function handoff(pi: ExtensionAPI): void {
       _onUpdate: unknown,
       ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ result: string }>> {
-      const { chatId: ctxChat } = identity(ctx);
+      const { userId, chatId: ctxChat } = identity(ctx);
       const chatId = params.chatId ?? ctxChat;
       if (!chatId) {
         return { content: [{ type: "text", text: "Не определён chatId." }], details: { result: "" } };
+      }
+      if (!(await canAccessHandoffChat(userId, chatId))) {
+        return { content: [{ type: "text", text: "Нет доступа к этому чату." }], details: { result: "" } };
       }
       const svc = getHandoffService();
       const text = JSON.stringify({ items: svc.list(chatId, params.status), stats: svc.stats(chatId) }, null, 2);
