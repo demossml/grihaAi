@@ -1,5 +1,5 @@
 import { allowedToolsForUser, assignmentAppliesToConversation, detectGrishaAddress, type DialogueMode, type Message, type Turn, type User } from "@griha/secretary-core";
-import type { SecretaryStore } from "@griha/secretary-data";
+import { SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
 import type { ChatImage, ChatMessage } from "@griha/providers";
 import { buildDecisionPlan, type DecisionPlan } from "@griha/decision-core";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection, wrapExternalContent } from "../security/prompt-guard.js";
@@ -197,17 +197,22 @@ export function buildDialogueContext(input: {
   if (isGroupChat && conversation?.passiveContext === false) {
     history.messages = history.messages.filter((m) => m.role === "assistant" || m.authorId === turn.userId);
   }
-  const words = Array.from(new Set((userMessage.toLowerCase().match(/[a-zа-яё0-9]{3,}/gi) ?? []).slice(0, 4)));
-  // R-25: one SQL query for all words (was one query per word + a full fallback list).
   const memoryCandidates = new Map<string, string>();
   const shouldReadMemory = decisionPlan.memoryPlan.read.some((item) => item.scope === "personal" || item.scope === "group" || item.scope === "domain");
   if (shouldReadMemory) {
-    for (const item of store.searchMemoryByWords({ tenantId: turn.tenantId, userId: turn.userId, words, limit: budget.maxMemoryItems * 4 })) {
-      memoryCandidates.set(item.id, item.text);
-    }
-    if (memoryCandidates.size === 0) {
-      for (const item of store.listMemory(turn.tenantId, turn.userId, undefined).slice(0, budget.maxMemoryItems * 2)) memoryCandidates.set(item.id, item.text);
-    }
+    const memoryPort = new SqliteSecretaryMemoryPort(store);
+    const recalled = memoryPort.recallSync({
+      scope: {
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        conversationId: turn.conversationId,
+        scope: isGroupChat ? "group" : "personal",
+      },
+      query: userMessage,
+      limit: budget.maxMemoryItems * 2,
+      maxChars: budget.memory * 4,
+    });
+    for (const record of recalled.records) memoryCandidates.set(record.id, record.text);
   }
   const memoryItems: string[] = [];
   let memoryChars = 0;
