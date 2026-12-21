@@ -1,6 +1,8 @@
 import { Type, type Static } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput } from "@griha/http-client";
+import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
+import { resolveMasterKey } from "@griha/config";
+import { AppSecretError, AppSecretVault, openSecretaryStore } from "@griha/secretary-data";
 import { getSessionContext } from "../user-rules/context.js";
 import { getEnabledSkillsForChat } from "../../../src/services/workspace/skills.js";
 
@@ -17,7 +19,7 @@ const HttpRequestSchema = Type.Object({
   auth: Type.Optional(
     Type.Object({
       type: Type.Union([Type.Literal("bearer"), Type.Literal("header")]),
-      secretRef: Type.String({ description: "env:NAME или file:/absolute/path" }),
+      secretRef: Type.String({ description: "env:NAME, file:/absolute/path или secret:NAME (сохранённый пользователем токен)" }),
       header: Type.Optional(Type.String()),
     }),
   ),
@@ -38,7 +40,7 @@ export default function httpClientExtension(pi: ExtensionAPI): void {
     name: "http_request",
     label: "External HTTP request",
     description:
-      "Выполнить внешний HTTP-запрос (GET/POST/PUT/PATCH/DELETE/HEAD) с политикой доступа, таймаутом, лимитом ответа и secretRef. Используй для health-check/API/внешних IP; не для внутренних адресов без allowlist.",
+      "Выполнить внешний HTTP-запрос (GET/POST/PUT/PATCH/DELETE/HEAD) с политикой доступа, таймаутом, лимитом ответа и secretRef (secret:NAME из сохранённых секретов, env:NAME или file:/path). Используй для health-check/API/внешних IP; не для внутренних адресов без allowlist.",
     parameters: HttpRequestSchema,
     async execute(
       _toolCallId: string,
@@ -68,7 +70,25 @@ export default function httpClientExtension(pi: ExtensionAPI): void {
           ...(params.followRedirects !== undefined ? { followRedirects: params.followRedirects } : {}),
           ...(params.responseFormat ? { responseFormat: params.responseFormat } : {}),
         };
-        const result = await client.request(input);
+        const privateChat = Boolean(tctx?.chatId && Number(tctx.chatId) > 0);
+        const secretResolver: HttpSecretResolver | undefined = tctx?.userId && privateChat
+          ? (ref, { targetHost }) => {
+              if (!ref.startsWith("secret:")) return undefined;
+              const store = openSecretaryStore();
+              try {
+                const user = store.getUserByTelegramId(tctx.userId);
+                if (!user) return undefined;
+                const vault = new AppSecretVault(store, resolveMasterKey());
+                return vault.resolveRef({ tenantId: user.tenantId, userId: user.id, ref, targetHost });
+              } catch (error) {
+                if (error instanceof AppSecretError) throw new HttpToolError(error.code, error.message);
+                throw error;
+              } finally {
+                store.close();
+              }
+            }
+          : undefined;
+        const result = await client.request(input, secretResolver ? { secretResolver } : {});
         const prettyBody = result.body.length > MAX_TOOL_BODY_CHARS ? `${result.body.slice(0, MAX_TOOL_BODY_CHARS)}\n...[truncated]` : result.body;
         const text = [
           `HTTP ${result.status} ${result.statusText}`,

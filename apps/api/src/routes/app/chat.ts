@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { createSqliteRepositories, type Repositories, type SecretaryStore } from "@griha/secretary-data";
-import { detectGrishaAddress } from "@griha/secretary-core";
+import { AppSecretVault, captureAndStoreSecrets, createSqliteRepositories, type Repositories, type SecretaryStore } from "@griha/secretary-data";
+import { captureSecretsInText, detectGrishaAddress, redactSecretTokens } from "@griha/secretary-core";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 import { addStreamPayload, createStreamBudget } from "../../app/turns/stream-budget.js";
@@ -44,10 +44,35 @@ export function resolveInitialEventSeq(queryAfterSeq: string | undefined, lastEv
   return Math.max(validQuery, validHeader);
 }
 
-export function createChatRoutes(store: SecretaryStore, repositories: Repositories = createSqliteRepositories(store)): Hono {
+export interface ChatRoutesOptions {
+  secretVault?: AppSecretVault;
+}
+
+export function createChatRoutes(
+  store: SecretaryStore,
+  repositories: Repositories = createSqliteRepositories(store),
+  options: ChatRoutesOptions = {},
+): Hono {
   // R-42: chat routes read/write through repository interfaces (SQLite adapter by default).
   const { conversations, messages, turns, attachments } = repositories;
   const app = new Hono();
+  const secretVault = options.secretVault ?? new AppSecretVault(store);
+  const prepareIncomingText = (
+    raw: string,
+    user: { tenantId: string; id: string },
+    conversationKind: string | undefined,
+  ): string => {
+    if (!raw || captureSecretsInText(raw).secrets.length === 0) return raw;
+    return captureAndStoreSecrets({
+      store,
+      vault: secretVault,
+      tenantId: user.tenantId,
+      userId: user.id,
+      text: raw,
+      source: "pwa",
+      persist: conversationKind !== "group",
+    }).text;
+  };
   const activeStreams = new Map<string, number>();
   const maxStreamsPerUser = Math.max(1, Number(process.env.GRIHA_APP_MAX_SSE_PER_USER ?? 5) || 5);
 
@@ -74,11 +99,12 @@ export function createChatRoutes(store: SecretaryStore, repositories: Repositori
         })
         .safeParse(body);
       if (!parsed.success) throw new AppError(400, "validation_error");
+      const safeTitle = parsed.data.title ? redactSecretTokens(parsed.data.title).text : undefined;
       const conv = conversations.create({
         tenantId: user.tenantId,
         userId: user.id,
         channel: parsed.data.channel ?? "pwa",
-        ...(parsed.data.title ? { title: parsed.data.title } : {}),
+        ...(safeTitle ? { title: safeTitle } : {}),
         ...(parsed.data.visibility ? { visibility: parsed.data.visibility } : {}),
         ...(parsed.data.kind ? { kind: parsed.data.kind } : {}),
         ...(parsed.data.aiMode ? { aiMode: parsed.data.aiMode } : {}),
@@ -160,8 +186,9 @@ export function createChatRoutes(store: SecretaryStore, repositories: Repositori
       const body = await c.req.json().catch(() => null);
       const parsed = MessageSchema.safeParse(body);
       if (!parsed.success) throw new AppError(400, "validation_error");
-      const text = parsed.data.text ?? "";
+      let text = parsed.data.text ?? "";
       if (!text && !(parsed.data.attachments?.length)) throw new AppError(400, "validation_error");
+      text = prepareIncomingText(text, user, conv.kind);
       const attachmentRecords = (parsed.data.attachments ?? []).map((item) => {
         const record = attachments.get(item.id);
         if (!record || record.tenantId !== user.tenantId || record.userId !== user.id) throw new AppError(404, "attachment_not_found");
@@ -235,6 +262,7 @@ export function createChatRoutes(store: SecretaryStore, repositories: Repositori
         status: created.turn.status,
         idempotent: !created.created,
         queued: Boolean(active && mode !== "interrupt"),
+        storedText: text,
       }, 202);
     } catch (error) {
       return appErrorResponse(error);
@@ -336,8 +364,9 @@ export function createChatRoutes(store: SecretaryStore, repositories: Repositori
       }
       const parsed = SteerSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
-      const steer = store.addSteering(turn.id, user.id, parsed.data.text);
-      turns.appendEvent(turn.id, "steer.queued", { id: steer.id, text: parsed.data.text });
+      const steeredText = prepareIncomingText(parsed.data.text, user, conv.kind);
+      const steer = store.addSteering(turn.id, user.id, steeredText);
+      turns.appendEvent(turn.id, "steer.queued", { id: steer.id, text: steeredText });
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.steered", targetType: "turn", targetId: turn.id });
       return c.json({ ok: true, steer }, 202);
     } catch (error) {
@@ -477,9 +506,10 @@ export function createChatRoutes(store: SecretaryStore, repositories: Repositori
         archived: z.boolean().optional(),
       }).safeParse(await c.req.json().catch(() => ({})));
       if (!parsed.success) throw new AppError(400, "validation_error");
-      const updated = store.updateConversationSettings(conv.id, user.tenantId, parsed.data);
+      const settingsPatch = parsed.data.title ? { ...parsed.data, title: redactSecretTokens(parsed.data.title).text } : parsed.data;
+      const updated = store.updateConversationSettings(conv.id, user.tenantId, settingsPatch);
       if (!updated) throw new AppError(404, "conversation_not_found");
-      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "conversation.settings.update", targetType: "conversation", targetId: conv.id, meta: parsed.data });
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "conversation.settings.update", targetType: "conversation", targetId: conv.id, meta: settingsPatch });
       return c.json({ ok: true, conversation: updated });
     } catch (error) {
       return appErrorResponse(error);

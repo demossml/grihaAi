@@ -1,4 +1,4 @@
-import { allowedToolsForUser, assignmentAppliesToConversation, detectGrishaAddress, type DialogueMode, type Message, type Turn, type User } from "@griha/secretary-core";
+import { allowedToolsForUser, assignmentAppliesToConversation, detectGrishaAddress, formatSavedSecretsForPrompt, type DialogueMode, type Message, type Turn, type User } from "@griha/secretary-core";
 import { SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
 import type { ChatImage, ChatMessage } from "@griha/providers";
 import { buildDecisionPlan, type DecisionPlan } from "@griha/decision-core";
@@ -78,9 +78,9 @@ export function resolveDialogueBudget(overrides: Partial<DialogueContextBudget> 
 
  const COFFEE_HINT_PATTERN = /67coffee|app\.67coffee|кофейн/i;
  const HTTP_INTENT_PATTERN =
-  /https?:\/\/|app\.67coffee|67coffee|http[- ]?запрос|api|сайт|веб|curl|сводк|сводку|выручк|продаж|кофейн|статистик|метрик|показател|баланс|заказ|меню|цен/i;
+  /https?:\/\/|app\.67coffee|67coffee|http[- ]?запрос|api|сайт|веб|curl|сводк|сводку|выручк|продаж|кофейн|статистик|метрик|показател|баланс|заказ|меню|цен|секрет|токен|подключ|secret:/i;
 const ACTION_PATTERN =
-  /напомн|напомин|созда|добав|запиш|запиши|сохран|постав|удал|перенес|измен|покаж|список|найд|вспомн|что\s+у\s+меня|табел|отч[её]т|календар|встреч|событ|почт|письм|gmail|email|задач|напиши\s+заметк|сводк|сводку|выручк|продаж|кофейн|статистик|метрик|показател|баланс|заказ|меню|цен|http|https?:\/\/|api|сайт|веб|curl|app\.67coffee/i;
+  /напомн|напомин|созда|добав|запиш|запиши|сохран|постав|удал|перенес|измен|покаж|список|найд|вспомн|что\s+у\s+меня|табел|отч[её]т|календар|встреч|событ|почт|письм|gmail|email|задач|напиши\s+заметк|сводк|сводку|выручк|продаж|кофейн|статистик|метрик|показател|баланс|заказ|меню|цен|http|https?:\/\/|api|сайт|веб|curl|app\.67coffee|секрет|токен|подключ|secret:/i;
 
 export function resolveDialogueMode(requested: DialogueMode | undefined, userText: string): "chat" | "agent" {
   const mode = requested ?? "auto";
@@ -115,7 +115,7 @@ export function selectToolNames(mode: "chat" | "agent", userText: string, maxToo
 }
 
 function staticSystemPrompt(mode: "chat" | "agent", user: User, turn: Turn): string {
-  const capabilities = "У тебя подключены: память (факты, предпочтения, поиск памяти), задачи, напоминания, финансы и расходы, календарь, почта, HTTP-инструменты. Никогда не утверждай, что памяти или навыков нет: при вопросе «что ты умеешь / есть ли у тебя память / какие навыки» перечисли эти реальные возможности.";
+  const capabilities = "У тебя подключены: память (факты, предпочтения, поиск памяти), задачи, напоминания, финансы и расходы, календарь, почта, HTTP-инструменты и сохранённые API-секреты. Никогда не утверждай, что памяти или навыков нет: при вопросе «что ты умеешь / есть ли у тебя память / какие навыки» перечисли эти реальные возможности. Если пользователь присылает API-токен или ключ, runtime сам сохраняет его в зашифрованном хранилище как secretRef `secret:NAME`; не выводи значение токена и не сохраняй его в память — используй secretRef из списка сохранённых секретов.";
   if (mode === "chat") {
     return `Ты Гриша - персональный AI-секретарь. Режим: диалог.
 Отвечай коротко: 1-3 предложениями, без таблиц и markdown, на языке пользователя.
@@ -245,11 +245,15 @@ export function buildDialogueContext(input: {
     ? `Активные поручения сотрудника (работай строго в их рамках):\n${activeAssignments.map((a) => `- ${a.title}: ${clampText(a.instructions, 500)} (разрешённые инструменты: ${a.allowedTools.join(", ") || "нет"})`).join("\n")}`
     : "";
   const dynamicParts: string[] = [];
+  const savedSecrets = isGroupChat ? [] : store.listAppSecrets(turn.tenantId, turn.userId);
+  if (savedSecrets.length > 0) {
+    dynamicParts.push(formatSavedSecretsForPrompt(savedSecrets));
+  }
   if (isGroupChat) {
     dynamicParts.push("Ты находишься в общем рабочем чате компании. Отвечай только когда к тебе прямо обратились (Гриша, @griha, reply на твоё сообщение). Не отвечай на обычные сообщения сотрудников. Не раскрывай личные чаты других сотрудников. Используй историю этого чата и активные поручения; отвечай кратко и по делу.");
   }
   if (COFFEE_HINT_PATTERN.test(userMessage)) {
-    dynamicParts.push("Справка по 6.7 Coffee API: публичный health — GET https://app.67coffee.ru/health (не /api/health). API агента: база https://app.67coffee.ru/api/agent/v1, примеры GET /me и /stores; защищённые запросы требуют Bearer-токен через secretRef env:GRIHA_APP_API_TOKEN (или GRIHA_COFFEE_TOKEN) и http_request.");
+    dynamicParts.push("Справка по 6.7 Coffee API: публичный health — GET https://app.67coffee.ru/health (не /api/health). API агента: база https://app.67coffee.ru/api/agent/v1, примеры GET /me и /stores; защищённые запросы требуют Bearer-токен через secretRef сохранённого секрета (secret:NAME для app.67coffee.ru), либо env:GRIHA_APP_API_TOKEN (или GRIHA_COFFEE_TOKEN), и http_request.");
   }
   if (summary) dynamicParts.push(`Краткая сводка предыдущего диалога:\n${summary}`);
   if (memoryText) dynamicParts.push(memoryText);

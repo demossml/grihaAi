@@ -25,6 +25,8 @@ import {
   shouldRunReportPdfFastPath,
 } from "../../../src/runtime/routing/format-intent.js";
 import coreAgent from "../core-agent/index.js";
+import appSecrets from "../app-secrets/index.js";
+import httpClient from "../http-client/index.js";
 import multiAgent from "../multi-agent/index.js";
 import modelRouter from "../model-router/index.js";
 import userRules from "../user-rules/index.js";
@@ -119,6 +121,8 @@ function providerBootstrap(pi: ExtensionAPI): void {
  */
 const SUB_SESSION_EXTENSIONS: ExtensionFactory[] = [
   coreAgent,
+  appSecrets,
+  httpClient,
   multiAgent,
   modelRouter,
   userRules,

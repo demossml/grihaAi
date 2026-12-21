@@ -69,11 +69,21 @@ export class HttpToolError extends Error {
   }
 }
 
+export type HttpSecretResolver = (
+  ref: string,
+  context: { targetHost: string },
+) => Promise<string | null | undefined> | string | null | undefined;
+
+export interface HttpToolRequestOptions {
+  secretResolver?: HttpSecretResolver;
+}
+
 export interface HttpToolClientOptions {
   policy?: Partial<HttpToolPolicy>;
   env?: NodeJS.ProcessEnv;
   lookup?: (hostname: string) => Promise<Array<{ address: string; family: number }>>;
   now?: () => number;
+  secretResolver?: HttpSecretResolver;
 }
 
 const ALLOWED_METHODS: Record<string, true> = { GET: true, POST: true, PUT: true, PATCH: true, DELETE: true, HEAD: true };
@@ -224,12 +234,14 @@ export class HttpToolClient {
   private readonly lookup: (hostname: string) => Promise<Array<{ address: string; family: number }>>;
   private readonly now: () => number;
   private readonly hits: number[] = [];
+  private readonly secretResolver?: HttpSecretResolver;
 
   constructor(options: HttpToolClientOptions = {}) {
     this.env = options.env ?? process.env;
     this.policy = { ...loadHttpToolPolicy(this.env), ...(options.policy ?? {}) };
     this.lookup = options.lookup ?? (async (hostname) => dns.lookup(hostname, { all: true }));
     this.now = options.now ?? (() => Date.now());
+    this.secretResolver = options.secretResolver;
   }
 
   private checkRateLimit(): void {
@@ -284,7 +296,40 @@ export class HttpToolClient {
     return { url, hostname, address: chosen.address, family: chosen.family, port };
   }
 
-  private async resolveSecret(ref: string): Promise<string> {
+  private async resolveSecret(
+    ref: string,
+    targetHost: string,
+    resolver?: HttpSecretResolver,
+  ): Promise<string> {
+    if (ref.startsWith("secret:")) {
+      const name = ref.slice("secret:".length).trim();
+      if (!/^[A-Z][A-Z0-9_]{1,63}$/.test(name)) {
+        throw new HttpToolError("invalid_secret_ref", "Invalid secret reference; expected secret:NAME");
+      }
+      if (
+        this.policy.allowedSecretRefs.length > 0 &&
+        !this.policy.allowedSecretRefs.includes(ref) &&
+        !this.policy.allowedSecretRefs.includes("secret:*")
+      ) {
+        throw new HttpToolError("secret_not_allowed", "Secret reference is not in GRIHA_HTTP_ALLOWED_SECRET_REFS");
+      }
+      const resolve = resolver ?? this.secretResolver;
+      if (!resolve) {
+        throw new HttpToolError("secret_not_found", `Secret store is not available for: ${name}`);
+      }
+      let value: string | null | undefined;
+      try {
+        value = await resolve(ref, { targetHost });
+      } catch (error) {
+        if (error instanceof HttpToolError) throw error;
+        const code = (error as { code?: unknown } | null)?.code;
+        const message = error instanceof Error ? error.message : "Secret resolution failed";
+        throw new HttpToolError(typeof code === "string" ? code : "secret_resolution_failed", message);
+      }
+      if (!value) throw new HttpToolError("secret_not_found", `Secret is not configured: ${name}`);
+      if (/[\r\n]/.test(value)) throw new HttpToolError("invalid_secret", "Secret contains forbidden control characters");
+      return value;
+    }
     if (this.policy.allowedSecretRefs.length > 0 && !this.policy.allowedSecretRefs.includes(ref)) {
       throw new HttpToolError("secret_not_allowed", "Secret reference is not in GRIHA_HTTP_ALLOWED_SECRET_REFS");
     }
@@ -327,7 +372,7 @@ export class HttpToolClient {
       if (/[\r\n]/.test(value)) throw new HttpToolError("invalid_secret", "Secret contains forbidden control characters");
       return value;
     }
-    throw new HttpToolError("invalid_secret_ref", "Use env:NAME or file:/absolute/path");
+    throw new HttpToolError("invalid_secret_ref", "Use env:NAME, file:/absolute/path or secret:NAME");
   }
 
   private async sendOnce(
@@ -395,7 +440,7 @@ export class HttpToolClient {
     return promise;
   }
 
-  async request(input: HttpRequestInput): Promise<HttpRequestResult> {
+  async request(input: HttpRequestInput, requestOptions: HttpToolRequestOptions = {}): Promise<HttpRequestResult> {
     if (!input || typeof input.url !== "string" || !input.url.trim()) {
       throw new HttpToolError("invalid_url", "url is required");
     }
@@ -419,7 +464,13 @@ export class HttpToolClient {
     const sensitiveHeaders = new Set<string>();
     if (input.auth) {
       if (input.auth.type !== "bearer" && input.auth.type !== "header") throw new HttpToolError("invalid_auth", "auth.type must be bearer or header");
-      const secret = await this.resolveSecret(input.auth.secretRef);
+      let targetHost = "";
+      try {
+        targetHost = new URL(input.url).hostname.toLowerCase();
+      } catch {
+        /* invalid_url is reported by resolveTarget */
+      }
+      const secret = await this.resolveSecret(input.auth.secretRef, targetHost, requestOptions.secretResolver);
       secrets.push(secret);
       if (input.auth.type === "bearer") {
         headers.Authorization = `Bearer ${secret}`;

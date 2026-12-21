@@ -10,6 +10,7 @@
  * - Сырой OCR-текст сохраняется как есть + флаги (needs_review/confidence).
  */
 import { randomUUID } from "node:crypto";
+import { redactSecretTokens } from "@griha/secretary-core";
 import { todayYmd } from "./extractors/parsers.js";
 import { normalizeThreadId } from "../../../.pi/extensions/telegram-bot/threads.js";
 import type { DocumentExtractor } from "./extractors/types.js";
@@ -260,8 +261,9 @@ export async function archiveFromTelegram(
   deps: ArchiveDeps,
 ): Promise<{ stored: boolean; needsReview?: boolean; confidence?: number }> {
   if (opts.kind === "text") {
-    const text = message.text?.trim();
-    if (!text) return { stored: false };
+    const rawText = message.text?.trim();
+    if (!rawText) return { stored: false };
+    const text = redactSecretTokens(rawText).text;
     const record = await service.archiveText({
       chatId: message.chat.id,
       threadId: message.threadId,

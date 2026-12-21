@@ -54,6 +54,7 @@ const RULES: CapabilityRule[] = [
   { method: "POST", pattern: /^\/voice(?:\/|$)/, capability: "voice" },
   { method: "GET", pattern: /^\/skills(?:\/|$)/, capability: "chat" },
   { method: "PATCH", pattern: /^\/skills\/[^/]+$/, capability: "chat" },
+  { method: "*", pattern: /^\/secrets(?:\/|$)/, capability: "chat" },
   { method: "POST", pattern: /^\/attachments$/, capability: "chat" },
   { method: "GET", pattern: /^\/attachments\/[^/]+$/, capability: "chat" },
   { method: "DELETE", pattern: /^\/attachments\/[^/]+$/, capability: "chat" },

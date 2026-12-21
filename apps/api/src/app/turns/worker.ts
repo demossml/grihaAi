@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
-import { SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
+import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
 import {
   ProviderError,
   type ChatImage,
@@ -12,7 +12,7 @@ import type { NotificationDispatcher } from "../notifications/dispatcher.js";
 import type { EmbeddingProvider } from "@griha/embeddings";
 import type { ConnectorService } from "../connectors/service.js";
 import { enforceDecisionRouter, isForbiddenModelTool } from "@griha/decision-core";
-import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput } from "@griha/http-client";
+import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
 import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
 import { estimateInputTokens, runProviderCall, ProviderLimitError } from "./provider-call.js";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection } from "../security/prompt-guard.js";
@@ -111,7 +111,7 @@ const TOOLS: ToolDefinition[] = [
     type: "function",
     function: {
       name: "http_request",
-      description: "Выполнить внешний HTTP-запрос (GET/POST/PUT/PATCH/DELETE/HEAD) к API/сайту с SSRF-политикой, таймаутом, лимитом ответа и secretRef для токена. Используй для health-check, API и внешних IP; не для внутренних адресов без allowlist.",
+      description: "Выполнить внешний HTTP-запрос (GET/POST/PUT/PATCH/DELETE/HEAD) к API/сайту с SSRF-политикой, таймаутом, лимитом ответа и secretRef для токена (secret:NAME из сохранённых секретов, env:NAME или file:/path). Используй для health-check, API и внешних IP; не для внутренних адресов без allowlist.",
       parameters: {
         type: "object",
         properties: {
@@ -126,7 +126,7 @@ const TOOLS: ToolDefinition[] = [
             type: "object",
             properties: {
               type: { type: "string", enum: ["bearer", "header"] },
-              secretRef: { type: "string", description: "env:NAME или file:/absolute/path" },
+              secretRef: { type: "string", description: "env:NAME, file:/absolute/path или secret:NAME (сохранённый пользователем токен)" },
               header: { type: "string" },
             },
             required: ["type", "secretRef"],
@@ -322,6 +322,7 @@ export class TurnWorker {
   private readonly workerId = `worker_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
   private readonly httpClient = createHttpToolClientFromEnv();
   private lastCleanupAt = 0;
+  private readonly secretVault: AppSecretVault;
 
   constructor(
     private readonly store: SecretaryStore,
@@ -330,7 +331,10 @@ export class TurnWorker {
     private readonly notifications?: NotificationDispatcher,
     private readonly embeddings?: EmbeddingProvider,
     private readonly connectors?: ConnectorService,
-  ) {}
+    secretVault?: AppSecretVault,
+  ) {
+    this.secretVault = secretVault ?? new AppSecretVault(store);
+  }
 
   start(intervalMs = 200): void {
     if (this.timer) return;
@@ -1010,8 +1014,24 @@ export class TurnWorker {
     if (name === "http_request") {
       if (!this.store.getHttpSkillEnabled(turn.userId)) return { ok: false, error: "skill_disabled" };
       if (typeof args.url !== "string" || !args.url.trim()) return { ok: false, error: "url_required" };
+      const secretResolver: HttpSecretResolver = (ref, context) => {
+        if (conversation?.kind === "group") {
+          throw new HttpToolError("secret_not_allowed", "Saved secrets are available only in personal chats");
+        }
+        try {
+          return this.secretVault.resolveRef({
+            tenantId: turn.tenantId,
+            userId: turn.userId,
+            ref,
+            targetHost: context.targetHost,
+          });
+        } catch (error) {
+          if (error instanceof AppSecretError) throw new HttpToolError(error.code, error.message);
+          throw error;
+        }
+      };
       try {
-        const result = await this.httpClient.request(args as unknown as HttpRequestInput);
+        const result = await this.httpClient.request(args as unknown as HttpRequestInput, { secretResolver });
         const body = result.body.length > 12_000 ? `${result.body.slice(0, 12_000)}…` : result.body;
         if (scanForInjection(body, "tool-result").issues.length > 0) {
           return { ok: false, error: "content_blocked_by_security" };

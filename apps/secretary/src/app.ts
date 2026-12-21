@@ -735,7 +735,7 @@ async function sendMessage(): Promise<void> {
       state.conversationId = conv.conversation.id;
       subscribeConversation(state.conversationId);
     }
-    const res = await apiFetch<{ turnId?: string; aiTriggered?: boolean; stored?: boolean }>(`/chat/${encodeURIComponent(state.conversationId)}/messages`, {
+    const res = await apiFetch<{ turnId?: string; aiTriggered?: boolean; stored?: boolean; storedText?: string }>(`/chat/${encodeURIComponent(state.conversationId)}/messages`, {
       method: "POST",
       headers: { "Idempotency-Key": makeIdempotencyKey() },
       body: JSON.stringify({
@@ -746,7 +746,7 @@ async function sendMessage(): Promise<void> {
       }),
     });
     state.replyTo = null;
-    state.messages.push({ id: `local-${Date.now()}`, role: "user", content: text, createdAt: new Date().toISOString(), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}) });
+    state.messages.push({ id: `local-${Date.now()}`, role: "user", content: res.storedText ?? text, createdAt: new Date().toISOString(), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}) });
     localUserAdded = true;
     if (res.aiTriggered === false || !res.turnId) {
       state.sending = false;

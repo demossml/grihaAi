@@ -1,0 +1,100 @@
+import { after, before, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { openSecretaryStore, type SecretaryStore } from "./store.js";
+import { AppSecretError, AppSecretVault, captureAndStoreSecrets } from "./app-secrets.js";
+
+const MASTER = Buffer.alloc(32, 9);
+
+describe("AppSecretVault", () => {
+  let dir = "";
+  let store: SecretaryStore;
+  let vault: AppSecretVault;
+
+  before(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "griha-app-secrets-"));
+    store = openSecretaryStore(path.join(dir, "secretary.sqlite"));
+    vault = new AppSecretVault(store, MASTER);
+  });
+
+  after(() => {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("stores ciphertext and resolves secret refs with host binding", () => {
+    const owner = store.ensureOwner("777000123", "Owner");
+    const saved = vault.save({
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      name: "API_APP_67COFFEE_RU",
+      value: "agt_secret_value",
+      host: "app.67coffee.ru",
+      hint: "67coffee",
+    });
+    assert.equal(saved.host, "app.67coffee.ru");
+    const record = store.getAppSecretRecord(owner.tenantId, owner.id, "API_APP_67COFFEE_RU");
+    assert.ok(record);
+    assert.equal(record.ciphertext.includes("agt_secret_value"), false);
+    const listed = vault.list(owner.tenantId, owner.id);
+    assert.equal(listed.length, 1);
+    assert.equal("ciphertext" in listed[0]!, false);
+
+    assert.equal(
+      vault.resolveRef({
+        tenantId: owner.tenantId,
+        userId: owner.id,
+        ref: "secret:API_APP_67COFFEE_RU",
+        targetHost: "app.67coffee.ru",
+      }),
+      "agt_secret_value",
+    );
+    assert.throws(
+      () =>
+        vault.resolveRef({
+          tenantId: owner.tenantId,
+          userId: owner.id,
+          ref: "secret:API_APP_67COFFEE_RU",
+          targetHost: "evil.example.com",
+        }),
+      (error: unknown) => error instanceof AppSecretError && error.code === "secret_not_allowed",
+    );
+    assert.throws(
+      () =>
+        vault.resolveRef({
+          tenantId: owner.tenantId,
+          userId: owner.id,
+          ref: "secret:MISSING",
+          targetHost: "app.67coffee.ru",
+        }),
+      (error: unknown) => error instanceof AppSecretError && error.code === "secret_not_found",
+    );
+  });
+
+  it("upserts on repeated save and never persists tokens from redacted-only flows", () => {
+    const owner = store.ensureOwner("777000123", "Owner");
+    vault.save({ tenantId: owner.tenantId, userId: owner.id, name: "API_APP_67COFFEE_RU", value: "agt_new_value" });
+    const record = store.getAppSecretRecord(owner.tenantId, owner.id, "API_APP_67COFFEE_RU");
+    assert.ok(record);
+    assert.equal(record.host, "app.67coffee.ru");
+    assert.equal(
+      vault.resolveRef({ tenantId: owner.tenantId, userId: owner.id, ref: "secret:API_APP_67COFFEE_RU", targetHost: "app.67coffee.ru" }),
+      "agt_new_value",
+    );
+
+    const result = captureAndStoreSecrets({
+      store,
+      vault,
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      text: "Вот токен для api.example.com: agt_redacted_only_1234",
+      source: "pwa",
+      persist: false,
+    });
+    assert.equal(result.text.includes("agt_redacted_only_1234"), false);
+    assert.equal(result.text.includes("сохранён"), false);
+    assert.equal(vault.list(owner.tenantId, owner.id).some((item) => item.host === "api.example.com"), false);
+  });
+});

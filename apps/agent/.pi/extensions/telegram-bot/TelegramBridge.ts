@@ -6,6 +6,7 @@
 import type { InlineButton } from "../../../src/utils/telegram/session-files.js";
 import type { TelegramRichMessage } from "../../../src/services/telegram/TelegramRichRenderer.js";
 import type { UpdateClaimResult } from "../../../src/services/documents/DocumentsRepository.js";
+import { redactSecretTokens } from "@griha/secretary-core";
 import { sanitizeForAgent } from "../../../src/utils/security/external-content.js";
 import { buildTelegramSessionKey } from "./session-key.js";
 import { buildTelegramCorrelationId, logTelegramError } from "./telegram-diagnostics.js";
@@ -1506,7 +1507,7 @@ export class TelegramBridge {
         this.options.onGroupMessage({
           chatId: String(chatId),
           userId: String(userId),
-          text,
+          text: redactSecretTokens(text).text,
           threadId: msg.threadId,
           messageId: msg.messageId !== undefined ? String(msg.messageId) : undefined,
           displayName: msg.from?.firstName ?? String(userId),

@@ -3,3 +3,4 @@ export * from "./repositories.js";
 export * from "./memory-port.js";
 export * from "./memory-migration.js";
 export * from "./approval-migration.js";
+export * from "./app-secrets.js";

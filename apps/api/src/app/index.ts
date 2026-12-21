@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { ROLE_CAPABILITIES, type User } from "@griha/secretary-core";
 import { estimateCostUsd } from "@griha/providers";
-import { createSqliteRepositories, openSecretaryStore, withRepositoryOverrides, type Repositories, type RepositoryOverrides, type SecretaryStore } from "@griha/secretary-data";
+import { AppSecretVault, createSqliteRepositories, openSecretaryStore, withRepositoryOverrides, type Repositories, type RepositoryOverrides, type SecretaryStore } from "@griha/secretary-data";
 import { createWidgetRepository, type WidgetRepository } from "@griha/widgets";
 import { createSttProviderFromEnv, type SttProvider } from "@griha/stt";
 import { createTtsProviderFromEnv, type TtsProvider } from "@griha/tts";
@@ -37,6 +37,7 @@ import { createConnectorRoutes } from "../routes/app/connectors.js";
 import { createInviteRoutes } from "../routes/app/invites.js";
 import { createAttachmentRoutes } from "../routes/app/attachments.js";
 import { createSkillRoutes } from "../routes/app/skills.js";
+import { createSecretRoutes } from "../routes/app/secrets.js";
 import { createMemberRoutes } from "../routes/app/members.js";
 import { createAssignmentRoutes } from "../routes/app/assignments.js";
 import { createGrantRoutes } from "../routes/app/grants.js";
@@ -58,6 +59,7 @@ export interface SecretaryRuntimeOptions {
   now?: () => Date;
   /** R-42: repository overrides (default: SQLite adapter over the store). */
   repositories?: RepositoryOverrides;
+  secretVault?: AppSecretVault;
 }
 
 export interface SecretaryRuntime {
@@ -72,6 +74,7 @@ export interface SecretaryRuntime {
   stt?: SttProvider;
   tts?: TtsProvider;
   repositories: Repositories;
+  secretVault: AppSecretVault;
 }
 
 export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): SecretaryRuntime {
@@ -90,7 +93,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   const connectors = options.connectors ?? new ConnectorService(store, config, { fetchImpl: options.fetchImpl, now });
   const peerStore = options.peerStore ?? new PeerLinkStore();
   const notifications = new NotificationDispatcher(store, options.notifications ?? {}, now);
-  const worker = new TurnWorker(store, providers, now, notifications, embeddings, connectors);
+  const secretVault = options.secretVault ?? new AppSecretVault(store, config.masterKey);
+  const worker = new TurnWorker(store, providers, now, notifications, embeddings, connectors, secretVault);
   const widgetRepo = options.widgetRepo ?? createWidgetRepository(undefined, now);
   const routes = new Hono();
   routes.use("*", createRateLimiter());
@@ -216,7 +220,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   });
 
   routes.route("/providers", createProviderRoutes(providers));
-  routes.route("/chat", createChatRoutes(store, repositories));
+  routes.route("/secrets", createSecretRoutes(store, { secretVault }));
+  routes.route("/chat", createChatRoutes(store, repositories, { secretVault }));
   routes.route("/voice", createVoiceRoutes({
     store,
     config,
@@ -372,7 +377,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
 
   if (config.autoStartWorker) worker.start();
 
-  return { routes, worker, store, config, providers, embeddings, connectors, repositories, ...(streamingStt ? { streamingStt } : {}), ...(stt ? { stt } : {}), ...(tts ? { tts } : {}) };
+  return { routes, worker, store, config, providers, embeddings, connectors, repositories, secretVault, ...(streamingStt ? { streamingStt } : {}), ...(stt ? { stt } : {}), ...(tts ? { tts } : {}) };
 }
 
 export type { User };

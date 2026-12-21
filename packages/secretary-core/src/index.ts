@@ -574,6 +574,7 @@ export * from "./mode-limit.js";
 export * from "./time.js";
 export * from "./memory-rules.js";
 export * from "./secret-patterns.js";
+export * from "./app-secrets.js";
 
 export function detectGrishaAddress(text: string): { addressed: boolean; cleaned: string } {
   const trimmed = text.trim();

@@ -14,7 +14,9 @@
 import path from "node:path";
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getConfigDir } from "@griha/config";
+import { getConfigDir, resolveMasterKey } from "@griha/config";
+import { AppSecretVault, openSecretaryStore } from "@griha/secretary-data";
+import { getCoffeeTimesheetConfig } from "../../../src/services/coffee-timesheet/config.js";
 import type { RenderRequest } from "@griha/render-contracts";
 import { ApprovalService } from "../approval-gate/ApprovalService.js";
 import { getSessionContext } from "../user-rules/context.js";
@@ -65,8 +67,39 @@ function success(data: unknown, extra: Record<string, unknown> = {}): AgentToolR
   return { content: [{ type: "text", text }], details: { result: text } };
 }
 
-function createClient(): CoffeeTimesheetClient {
-  return new CoffeeTimesheetClient();
+function savedCoffeeToken(ctx?: ExtensionContext): string | undefined {
+  const sessionId = ctx?.sessionManager.getSessionId();
+  const tctx = sessionId ? getSessionContext(sessionId) : undefined;
+  if (!tctx?.userId || !tctx.chatId || Number(tctx.chatId) <= 0) return undefined;
+  const store = openSecretaryStore();
+  try {
+    const user = store.getUserByTelegramId(tctx.userId);
+    if (!user) return undefined;
+    const vault = new AppSecretVault(store, resolveMasterKey());
+    const secrets = vault.list(user.tenantId, user.id);
+    const candidate =
+      secrets.find((secret) => secret.host && /(^|\.)67coffee\.ru$/i.test(secret.host)) ??
+      secrets.find((secret) => /67coffee/i.test(`${secret.name} ${secret.hint ?? ""}`));
+    if (!candidate) return undefined;
+    try {
+      return vault.resolveRef({
+        tenantId: user.tenantId,
+        userId: user.id,
+        ref: `secret:${candidate.name}`,
+        targetHost: "app.67coffee.ru",
+      });
+    } catch {
+      return undefined;
+    }
+  } finally {
+    store.close();
+  }
+}
+
+function createClient(ctx?: ExtensionContext): CoffeeTimesheetClient {
+  if (getCoffeeTimesheetConfig().token) return new CoffeeTimesheetClient();
+  const saved = savedCoffeeToken(ctx);
+  return saved ? new CoffeeTimesheetClient({ config: { token: saved } }) : new CoffeeTimesheetClient();
 }
 
 function validateMonth(month?: string): string | undefined {
@@ -177,9 +210,15 @@ export default function coffeeTimesheet(pi: ExtensionAPI): void {
       "Проверить подключение к 6.7 Coffee: GET /me и GET /stores. Показывает доступные точки (uuid/name). " +
       "Используй перед чтением табеля, если не знаешь storeUuid.",
     parameters: Type.Object({}),
-    async execute(): Promise<AgentToolResult<{ result: string }>> {
+    async execute(
+      _toolCallId: string,
+      _params: unknown,
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<{ result: string }>> {
       try {
-        const client = createClient();
+        const client = createClient(ctx);
         const [me, stores] = await Promise.all([client.me(), client.stores()]);
         return success(
           {
@@ -212,9 +251,12 @@ export default function coffeeTimesheet(pi: ExtensionAPI): void {
     async execute(
       _toolCallId: string,
       params: { storeUuid?: string; storeName?: string; month?: string; day?: string; staffId?: number },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ result: string }>> {
       try {
-        const client = createClient();
+        const client = createClient(ctx);
         const store = await resolveStore(client, params);
         const data = await client.timesheet({
           storeUuid: store.uuid,
@@ -240,9 +282,12 @@ export default function coffeeTimesheet(pi: ExtensionAPI): void {
     async execute(
       _toolCallId: string,
       params: { storeUuid?: string; storeName?: string; year?: number },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ result: string }>> {
       try {
-        const client = createClient();
+        const client = createClient(ctx);
         const store = await resolveStore(client, params);
         const data = await client.periods(store.uuid, params.year);
         return success(data, { store: { uuid: store.uuid, name: store.name } });
@@ -262,9 +307,12 @@ export default function coffeeTimesheet(pi: ExtensionAPI): void {
     async execute(
       _toolCallId: string,
       params: { storeUuid?: string; storeName?: string },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ result: string }>> {
       try {
-        const client = createClient();
+        const client = createClient(ctx);
         const store = await resolveStore(client, params);
         const data = await client.rates(store.uuid);
         return success(data, { store: { uuid: store.uuid, name: store.name } });
@@ -297,7 +345,7 @@ export default function coffeeTimesheet(pi: ExtensionAPI): void {
           const text = formatGuardMessage(guard.reason, "PDF");
           return { content: [{ type: "text", text }], details: { result: JSON.stringify({ ok: false, code: "FORMAT_GUARD", message: text }) } };
         }
-        const client = createClient();
+        const client = createClient(ctx);
         const store = await resolveStore(client, params);
         const month = validateMonth(params.month) ?? client.defaultMonth;
         const raw = await client.timesheet({ storeUuid: store.uuid, month });
@@ -344,9 +392,12 @@ export default function coffeeTimesheet(pi: ExtensionAPI): void {
     async execute(
       _toolCallId: string,
       params: { storeUuid?: string; storeName?: string; month?: string; format?: "json" | "csv" },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ result: string }>> {
       try {
-        const client = createClient();
+        const client = createClient(ctx);
         const store = await resolveStore(client, params);
         const month = validateMonth(params.month) ?? client.defaultMonth;
         const data = await client.exportTimesheet({
@@ -388,9 +439,12 @@ export default function coffeeTimesheet(pi: ExtensionAPI): void {
     async execute(
       _toolCallId: string,
       params: { storeUuid?: string; month?: string; status?: string },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ result: string }>> {
       try {
-        const client = createClient();
+        const client = createClient(ctx);
         const data = await client.listProposals({
           status: params.status,
           storeUuid: params.storeUuid?.trim() || undefined,
@@ -413,9 +467,12 @@ export default function coffeeTimesheet(pi: ExtensionAPI): void {
     async execute(
       _toolCallId: string,
       params: { proposalId: number },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ result: string }>> {
       try {
-        const client = createClient();
+        const client = createClient(ctx);
         const data = await client.getProposal(params.proposalId);
         return success(data);
       } catch (err: unknown) {
@@ -464,7 +521,7 @@ export default function coffeeTimesheet(pi: ExtensionAPI): void {
     ): Promise<AgentToolResult<{ result: string }>> {
       try {
         await ensureManager(ctx);
-        const client = createClient();
+        const client = createClient(ctx);
         const store = await resolveStore(client, params);
         const month = requireMonth(params.month);
         const approvalArgs = {
@@ -517,7 +574,7 @@ export default function coffeeTimesheet(pi: ExtensionAPI): void {
           String(params.proposalId),
         );
         if (blocked) return blocked;
-        const client = createClient();
+        const client = createClient(ctx);
         const data = await client.withdrawProposal(params.proposalId);
         return success(data);
       } catch (err: unknown) {

@@ -183,6 +183,40 @@ describe("HttpToolClient", () => {
     );
   });
 
+  it("resolves user-vault secret refs per request and passes target host", async () => {
+    const calls: Array<{ ref: string; host: string }> = [];
+    const client = new HttpToolClient({
+      env: {},
+      policy: { allowHttp: true, allowPrivate: true, allowedPorts: [port] },
+    });
+    const result = await client.request(
+      {
+        url: `http://127.0.0.1:${port}/echo`,
+        auth: { type: "bearer", secretRef: "secret:API_LOCAL_TOKEN" },
+      },
+      {
+        secretResolver: (ref, context) => {
+          calls.push({ ref, host: context.targetHost });
+          return "vault-secret-token";
+        },
+      },
+    );
+    assert.deepEqual(calls, [{ ref: "secret:API_LOCAL_TOKEN", host: "127.0.0.1" }]);
+    assert.match(result.body, /Bearer \[REDACTED\]/);
+    assert.equal(result.body.includes("vault-secret-token"), false);
+    await assert.rejects(
+      () =>
+        client.request(
+          {
+            url: `http://127.0.0.1:${port}/echo`,
+            auth: { type: "bearer", secretRef: "secret:API_LOCAL_TOKEN" },
+          },
+          { secretResolver: () => undefined },
+        ),
+      (error: unknown) => error instanceof HttpToolError && error.code === "secret_not_found",
+    );
+  });
+
   it("restricts file secrets to configured roots", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "griha-http-secret-"));
     const allowedDir = path.join(dir, "allowed");

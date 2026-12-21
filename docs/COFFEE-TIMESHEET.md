@@ -17,7 +17,13 @@ The token is created by the owner/manager via admin API with scopes:
 - `timesheet:propose`
 - `timesheet:proposals:read`
 
- Keep the token in server secrets only. Для PWA-инструмента `http_request` передавайте токен через `secretRef` (`env:GRIHA_APP_API_TOKEN` или `env:GRIHA_COFFEE_TOKEN`), не в тексте запроса и не в ответе.
+ - Keep the token in server secrets only. Для `http_request` можно передать токен через `secretRef`: `secret:NAME` (пользователь прислал токен в чат — runtime сохранил его в зашифрованном хранилище) либо `env:GRIHA_APP_API_TOKEN` / `env:GRIHA_COFFEE_TOKEN` (серверный env). Не вставляйте токен в текст запроса и не выводите его в ответе.
+
+## Connection options
+
+Option 1 — просто в чате (рекомендуется): отправьте Грише в личку сообщение с токеном и хостом, например `Вот тебе токен для app.67coffee.ru: agt_...`. Runtime сохранит его зашифрованным в `secretary.sqlite` как `secret:API_APP_67COFFEE_RU`; инструменты `coffee_timesheet_*` и `http_request` подхватят его автоматически. Серверный env и перезапуск не нужны.
+
+Option 2 — серверный env (как раньше): задайте `GRIHA_COFFEE_TOKEN` в drop-in для `griha-ai`. Env имеет приоритет над сохранённым секретом.
 
 ## Server configuration
 
@@ -25,13 +31,13 @@ Environment variables of the `griha-ai` process:
 
 | Variable | Required | Meaning |
 |---|---|---|
-| `GRIHA_COFFEE_TOKEN` | yes | `agt_...` agent token |
+| `GRIHA_COFFEE_TOKEN` | optional | `agt_...` agent token; fallback — `secret:NAME` из чата |
 | `GRIHA_COFFEE_STORE_UUID` | optional | default store when the token has one store |
 | `GRIHA_COFFEE_STORE_UUIDS` | optional | comma-separated default stores |
 | `GRIHA_COFFEE_BASE_URL` | optional | override base URL |
 | `GRIHA_COFFEE_TIMEOUT_MS` | optional | request timeout, default `20000` |
 
-The token is intentionally never written to `config.json` or the repository.
+The token is intentionally never written to `config.json` or the repository. Chat-provided tokens are stored encrypted in `secretary.sqlite` (`app_secrets`), not in logs, memory, or chat history.
 
 Verify after restart:
 

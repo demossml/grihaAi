@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,6 +16,38 @@ export const CONFIG_FILE_NAME = "config.json";
 export function getConfigDir(): string {
   const base = process.env.GRISH_AI_HOME ?? process.env.HOME ?? process.cwd();
   return path.join(base, CONFIG_DIR_NAME);
+}
+
+/** Parse a base64-encoded 32-byte AES master key. */
+export function parseMasterKey(raw: string): Buffer {
+  const key = Buffer.from(raw.trim(), "base64");
+  if (key.length !== 32) {
+    throw new Error("GRIHA_MASTER_KEY must be base64-encoded 32 bytes");
+  }
+  return key;
+}
+
+/**
+ * Resolve the shared master key: GRIHA_MASTER_KEY env → `<configDir>/master.key`
+ * → generate a new 0600 key file. Both griha-api and griha-ai use the same
+ * GRISH_AI_HOME on one host, so encrypted user secrets are readable across channels.
+ */
+export function resolveMasterKey(env: NodeJS.ProcessEnv = process.env): Buffer {
+  const envKey = env.GRIHA_MASTER_KEY?.trim();
+  if (envKey) return parseMasterKey(envKey);
+  const file = path.join(getConfigDir(), "master.key");
+  if (fs.existsSync(file)) {
+    return parseMasterKey(fs.readFileSync(file, "utf8"));
+  }
+  const key = randomBytes(32).toString("base64");
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, key, { encoding: "utf8", mode: 0o600 });
+  try {
+    fs.chmodSync(file, 0o600);
+  } catch {
+    /* best effort on filesystems without chmod */
+  }
+  return parseMasterKey(key);
 }
 
 export function getConfigPath(): string {

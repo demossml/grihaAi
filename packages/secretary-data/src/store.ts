@@ -7,6 +7,8 @@ import * as sqliteVec from "sqlite-vec";
 import { getConfigDir } from "@griha/config";
 import type {
   AppApproval,
+  AppSecretMetadata,
+  AppSecretRecord,
   AssignmentEventRecord,
   AssignmentRecord,
   AttachmentRecord,
@@ -445,6 +447,19 @@ CREATE TABLE IF NOT EXISTS user_skill_settings (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (user_id, skill_name)
 );
+CREATE TABLE IF NOT EXISTS app_secrets (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  ciphertext TEXT NOT NULL,
+  host TEXT,
+  hint TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(tenant_id, user_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_app_secrets_user ON app_secrets(tenant_id, user_id, updated_at DESC);
 CREATE TABLE IF NOT EXISTS app_approvals (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -3430,6 +3445,95 @@ export class SecretaryStore {
       )
       .run(userId, skillName, enabled ? 1 : 0, this.nowIso);
     if (skillName === "http-client") this.setHttpSkillEnabled(userId, enabled);
+  }
+
+  // ---------- user-scoped API secrets (encrypted at rest) ----------
+  private appSecretMetadata(row: Record<string, unknown>): AppSecretMetadata {
+    return {
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      name: String(row.name),
+      ...(row.host ? { host: String(row.host) } : {}),
+      ...(row.hint ? { hint: String(row.hint) } : {}),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  upsertAppSecret(input: {
+    tenantId: string;
+    userId: string;
+    name: string;
+    ciphertext: string;
+    host?: string;
+    hint?: string;
+  }): AppSecretMetadata {
+    const ts = this.nowIso;
+    const existing = this.db
+      .prepare(`SELECT id FROM app_secrets WHERE tenant_id = ? AND user_id = ? AND name = ?`)
+      .get(input.tenantId, input.userId, input.name) as { id?: string } | undefined;
+    if (existing) {
+      this.db
+        .prepare(
+          `UPDATE app_secrets
+           SET ciphertext = ?, host = COALESCE(?, host), hint = COALESCE(?, hint), updated_at = ?
+           WHERE tenant_id = ? AND user_id = ? AND name = ?`,
+        )
+        .run(
+          input.ciphertext,
+          input.host ?? null,
+          input.hint ?? null,
+          ts,
+          input.tenantId,
+          input.userId,
+          input.name,
+        );
+    } else {
+      this.db
+        .prepare(
+          `INSERT INTO app_secrets (id, tenant_id, user_id, name, ciphertext, host, hint, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          `sec_${randomBytes(8).toString("hex")}`,
+          input.tenantId,
+          input.userId,
+          input.name,
+          input.ciphertext,
+          input.host ?? null,
+          input.hint ?? null,
+          ts,
+          ts,
+        );
+    }
+    return this.getAppSecretRecord(input.tenantId, input.userId, input.name) as AppSecretMetadata;
+  }
+
+  getAppSecretRecord(tenantId: string, userId: string, name: string): AppSecretRecord | null {
+    const row = this.db
+      .prepare(`SELECT * FROM app_secrets WHERE tenant_id = ? AND user_id = ? AND name = ?`)
+      .get(tenantId, userId, name) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return { ...this.appSecretMetadata(row), ciphertext: String(row.ciphertext) };
+  }
+
+  listAppSecrets(tenantId: string, userId: string): AppSecretMetadata[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, tenant_id, user_id, name, host, hint, created_at, updated_at
+         FROM app_secrets WHERE tenant_id = ? AND user_id = ? ORDER BY updated_at DESC, name ASC`,
+      )
+      .all(tenantId, userId) as Array<Record<string, unknown>>;
+    return rows.map((row) => this.appSecretMetadata(row));
+  }
+
+  deleteAppSecret(tenantId: string, userId: string, name: string): boolean {
+    return (
+      this.db
+        .prepare(`DELETE FROM app_secrets WHERE tenant_id = ? AND user_id = ? AND name = ?`)
+        .run(tenantId, userId, name).changes > 0
+    );
   }
 
   createApproval(input: {

@@ -197,7 +197,7 @@ export const DEFAULT_SKILLS: SkillDescriptor[] = [
   {
     id: "http-client",
     description: "Внешние HTTP-запросы и API",
-    triggers: ["http", "https://", "api", "сайт", "веб", "curl", "67coffee", "внешн"],
+    triggers: ["http", "https://", "api", "сайт", "веб", "curl", "67coffee", "внешн", "токен", "подключ", "secret:"],
     domains: ["web"],
   },
   {
@@ -373,7 +373,7 @@ const APPROVAL_ACTIONS: ReadonlySet<string> = new Set([
 
 const DOMAIN_RULES: Array<{ domain: Domain; pattern: RegExp; weight: number }> = [
   { domain: "admin", pattern: /(политик|approval|подтвержд|доступ|роль|приглас|бюджет).*?(настро|измен|установ|выдай|созда|открой)|(настро|измен|установ|выдай|созда|открой).*?(политик|approval|подтвержд|доступ|роль|приглас)|^(?:\/approve|\/policy)/i, weight: 8 },
-  { domain: "web", pattern: /(https?:\/\/|app\.67coffee|67coffee|\bapi\b|сайт|веб|curl|http[- ]?запрос|внешн[а-я]*\s+(?:api|сайт|ip)|сводк[а-я]*\s+по\s+кофейн|кофейн[а-я]*\s+сводк)/i, weight: 7 },
+  { domain: "web", pattern: /(https?:\/\/|app\.67coffee|67coffee|\bapi\b|сайт|веб|curl|http[- ]?запрос|внешн[а-я]*\s+(?:api|сайт|ip)|сводк[а-я]*\s+по\s+кофейн|кофейн[а-я]*\s+сводк|\bsecret:[A-Z][A-Z0-9_]+|секрет\s+сохран[её]н|(?:токен|token|api[_-]?ключ|секрет)\s+для\s+[a-z0-9._-]+|подключ[а-я]*\s+(?:к\s+)?(?:api|сайт|веб|сервис|внешн))/i, weight: 7 },
   { domain: "finance", pattern: /(расход|потрат|бюджет|счет|счёт|invoice|оплат|заплат|финанс|выручк|продаж|баланс|чек|квитанц|касс)/i, weight: 6 },
   { domain: "memory", pattern: /(запомн|запомнить|remember|что\s+ты\s+(?:обо\s+мне\s+)?помн|что\s+помн|забудь|из\s+памяти|предпочтени|заметк)/i, weight: 6 },
   { domain: "reminder", pattern: /(напомн|напомин|напоминани|remind)/i, weight: 6 },
