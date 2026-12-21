@@ -95,6 +95,7 @@ describe("AgentDecisionCore", () => {
 
   it("selects reminder, calendar, group and web tools by intent", () => {
     assert.ok(buildDecisionPlan(input("Напомни завтра позвонить маме")).allowedTools.includes("reminder_create"));
+    assert.ok(buildDecisionPlan(input("Напоминай каждое утро в 9 делать зарядку")).allowedTools.includes("cron_create"));
     assert.ok(buildDecisionPlan(input("Покажи события календаря")).allowedTools.includes("calendar_list"));
     const group = buildDecisionPlan(input("Что решили в чате?", { isGroupChat: true, chatId: "-1001" }));
     assert.equal(group.intent.domain, "group");

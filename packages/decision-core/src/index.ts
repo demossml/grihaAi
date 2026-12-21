@@ -221,6 +221,8 @@ export const DEFAULT_TOOL_MANIFEST: ToolManifestEntry[] = [
   { name: "memory_search", domain: "memory", toolset: "memory", risk: "low", scopes: ["memory:read"], requiresApproval: false, ownerScope: "personal" },
   { name: "memory_delete", domain: "memory", toolset: "memory", risk: "medium", scopes: ["memory:write"], requiresApproval: false, ownerScope: "personal" },
   { name: "reminder_create", domain: "reminder", toolset: "reminder", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal", aliases: ["group_reminder_add", "commitment_add"] },
+  { name: "cron_create", domain: "reminder", toolset: "reminder", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
+  { name: "cron_list", domain: "reminder", toolset: "reminder", risk: "low", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal" },
   { name: "reminder_list", domain: "reminder", toolset: "reminder", risk: "low", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal", aliases: ["group_reminder_list", "commitment_list"] },
   { name: "task_create", domain: "task", toolset: "tasks", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
   { name: "task_list", domain: "task", toolset: "tasks", risk: "low", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal" },
@@ -250,7 +252,7 @@ const DOMAIN_RULES: Array<{ domain: Domain; pattern: RegExp; weight: number }> =
   { domain: "web", pattern: /(https?:\/\/|app\.67coffee|67coffee|\bapi\b|сайт|веб|curl|http[- ]?запрос|внешн[а-я]*\s+(?:api|сайт|ip)|сводк[а-я]*\s+по\s+кофейн|кофейн[а-я]*\s+сводк)/i, weight: 7 },
   { domain: "finance", pattern: /(расход|потрат|бюджет|счет|счёт|invoice|оплат|заплат|финанс|выручк|продаж|баланс|чек|квитанц|касс)/i, weight: 6 },
   { domain: "memory", pattern: /(запомн|запомнить|remember|что\s+ты\s+(?:обо\s+мне\s+)?помн|что\s+помн|забудь|из\s+памяти|предпочтени|заметк)/i, weight: 6 },
-  { domain: "reminder", pattern: /(напомн|напоминани|remind)/i, weight: 6 },
+  { domain: "reminder", pattern: /(напомн|напомин|напоминани|remind)/i, weight: 6 },
   { domain: "task", pattern: /(задач|поручен|сделать|план|todo|надо\s+сделать)/i, weight: 5 },
   { domain: "calendar", pattern: /(календар|встреч|событ|мероприят|запланир)/i, weight: 5 },
   { domain: "documents", pattern: /(документ|pdf|excel|xlsx|word|docx|табел|отч[её]т|файл|скан|фото|прикреп)/i, weight: 5 },
@@ -273,7 +275,8 @@ const DOMAIN_ACTIONS: Record<Domain, Array<{ pattern: RegExp; action: string; we
     { pattern: /(что\s+ты\s+(?:обо\s+мне\s+)?помн|что\s+помн|из\s+памяти|предпочтени)/i, action: "memory.read", weight: 9 },
   ],
   reminder: [
-    { pattern: /(напомн|напоминани|remind)/i, action: "reminder.create", weight: 9 },
+    { pattern: /(кажд|ежеднев|регулярн|по\s+расписанию|расписан|каждое\s+утро|каждую\s+неделю)/i, action: "reminder.schedule", weight: 10 },
+    { pattern: /(напомн|напомин|напоминани|remind)/i, action: "reminder.create", weight: 9 },
     { pattern: /(список|покаж|какие)/i, action: "reminder.list", weight: 7 },
   ],
   task: [
@@ -390,6 +393,7 @@ function selectCanonicalTools(domain: Domain, action: string, input: DecisionInp
     if (action === "memory.read") add("memory_search", "memory_read");
     if (action === "memory.delete") add("memory_delete", "memory_delete");
   } else if (domain === "reminder") {
+    if (action === "reminder.schedule") add("cron_create", "reminder_schedule");
     if (action === "reminder.create") add("reminder_create", "reminder_create");
     if (action === "reminder.list") add("reminder_list", "reminder_list");
   } else if (domain === "task") {
@@ -473,7 +477,7 @@ function buildMemoryPlan(domain: Domain, action: string, input: DecisionInput): 
     if (action === "memory.delete") write.push({ scope: input.isGroupChat ? "group" : "personal", kind: "delete", requiresApproval: true });
   }
   if (domain === "finance" && action === "expense.record") write.push({ scope: "domain", store: "finance", kind: "expense", requiresApproval: false, dedupeKey: `${input.channel}:${input.chatId ?? input.userId}:${input.sessionId}` });
-  if (domain === "reminder" && action === "reminder.create") write.push({ scope: input.isGroupChat ? "group" : "personal", kind: "reminder", requiresApproval: false, dedupeKey: `${input.channel}:${input.chatId ?? input.userId}:${input.sessionId}` });
+  if (domain === "reminder" && (action === "reminder.create" || action === "reminder.schedule")) write.push({ scope: input.isGroupChat ? "group" : "personal", kind: "reminder", requiresApproval: false, dedupeKey: `${input.channel}:${input.chatId ?? input.userId}:${input.sessionId}` });
   if (domain === "task" && action === "task.create") write.push({ scope: input.isGroupChat ? "group" : "personal", kind: "task", requiresApproval: false });
   if (domain === "calendar" && action === "calendar.add") write.push({ scope: "domain", store: "calendar", kind: "event", requiresApproval: false });
   return {
