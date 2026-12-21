@@ -16,7 +16,7 @@ import {
 import { createEmbeddingService } from "../../../src/utils/memory/embeddings.js";
 import { detectSecret, secretReason } from "../../../src/utils/security/secret-filter.js";
 import { getSessionContext } from "../user-rules/context.js";
-import { addSharedMemory, deleteSharedMemory, searchSharedMemory } from "../../../src/services/memory/SecretaryMemoryBridge.js";
+import { addSharedMemoryWithEmbedding, deleteSharedMemory, searchSharedMemoryHybrid } from "../../../src/services/memory/SecretaryMemoryBridge.js";
 
 const DB_PATH = resolveConfigPath("memory.sqlite");
 
@@ -66,7 +66,13 @@ export default function sqliteRagMemory(pi: ExtensionAPI): void {
         };
       }
       if (!chatScope) {
-        const sharedId = addSharedMemory(tctx.userId, { text: params.content, category: params.category, ...(tctx.chatId ? { conversationId: tctx.chatId } : {}) });
+        const cfg = loadConfig();
+        const sharedId = await addSharedMemoryWithEmbedding(
+          tctx.userId,
+          { text: params.content, category: params.category, ...(tctx.chatId ? { conversationId: tctx.chatId } : {}) },
+          createEmbeddingService(cfg),
+          cfg?.embedding?.model ?? "hashing-384",
+        );
         if (sharedId) {
           return { content: [{ type: "text", text: `Stored memory ${sharedId}` }], details: { id: sharedId } };
         }
@@ -103,8 +109,16 @@ export default function sqliteRagMemory(pi: ExtensionAPI): void {
       if (!tctx?.userId) return { content: [{ type: "text", text: "Session identity is required for memory tools." }], details: { results: [] } };
       const chatScope = tctx.chatId && Number(tctx.chatId) < 0 ? tctx.chatId : null;
       // Dual-read merge: secretary.sqlite (shared) + legacy memory.sqlite until migration completes.
+      const cfg = loadConfig();
       const sharedResults =
-        chatScope === null ? searchSharedMemory(tctx.userId, params.query) : [];
+        chatScope === null
+          ? await searchSharedMemoryHybrid(
+              tctx.userId,
+              params.query,
+              createEmbeddingService(cfg),
+              cfg?.embedding?.model ?? "hashing-384",
+            )
+          : [];
       const service = await getService();
       const startedAt = Date.now();
       const { results: legacyResults, candidatesCount: legacyCandidates } = await service.searchWithStats(params.query, {

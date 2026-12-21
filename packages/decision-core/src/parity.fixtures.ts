@@ -16,7 +16,7 @@ export const PARITY_FIXTURES: ParityFixture[] = [
   { text: "Запиши расход 450 рублей на кофе", domain: "finance", action: "expense.record", tools: ["expense_add"], approval: false },
   { text: "Сколько я потратил за месяц?", domain: "finance", action: "expense.summary", tools: ["finance_summary", "expense_list"], approval: false },
   { text: "Покажи расходы за неделю", domain: "finance", action: "expense.summary", tools: ["finance_summary", "expense_list"], approval: false },
-  { text: "Создай счёт INV-2 на 12000 рублей", domain: "finance", action: "invoice.create", tools: ["invoice_set_status", "invoice_add"], approval: false },
+  { text: "Создай счёт INV-2 на 12000 рублей", domain: "finance", action: "invoice.create", tools: ["invoice_add"], approval: false },
   { text: "Оплати счёт invoice-1", domain: "finance", action: "invoice.pay", tools: ["invoice_set_status", "invoice_list"], approval: true },
   { text: "Напомни завтра позвонить маме", domain: "reminder", action: "reminder.create", tools: ["reminder_create"], approval: false },
   { text: "Покажи мои напоминания", domain: "reminder", action: "reminder.list", tools: ["reminder_list"], approval: false },

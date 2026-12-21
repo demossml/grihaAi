@@ -96,6 +96,8 @@ describe("Telegram audit fixes", () => {
     assert.equal(isBlockedDecision(disallowed), true);
     const allowed = handler({ toolName: "expense_add" }, ctx);
     assert.deepEqual(allowed, {});
+    const unknown = handler({ toolName: "not_in_manifest_tool" }, ctx);
+    assert.equal(isBlockedDecision(unknown), true);
     clearSessionDecisionPlan(sessionId);
   });
 

@@ -8,7 +8,11 @@ import { isTelegramModerationEnabled } from "../../../src/services/telegram/flag
 
 function identity(ctx: ExtensionContext): { userId: string; chatId?: string } {
   const tctx = getSessionContext(ctx.sessionManager.getSessionId());
-  return { userId: tctx?.userId ?? "owner", ...(tctx?.chatId ? { chatId: tctx.chatId } : {}) };
+  if (tctx) {
+    if (!tctx.userId || tctx.userId === "owner") throw new Error("identity_required: Telegram/PWA tool path requires a real user id");
+    return { userId: tctx.userId, ...(tctx.chatId ? { chatId: tctx.chatId } : {}) };
+  }
+  return { userId: "owner" };
 }
 
 export default function moderation(pi: ExtensionAPI): void {

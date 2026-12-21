@@ -25,11 +25,12 @@ export default function gateway(pi: ExtensionAPI): void {
     const plan = getSessionDecisionPlan(sessionId);
     if (plan && enforceDecisionRouter()) {
       const manifest = toolManifestFor(event.toolName);
-      if (manifest) {
-        const allowed = plan.allowedTools.some((name) => name === event.toolName || name === manifest.name || manifest.aliases?.includes(name));
-        if (!allowed) {
-          return { block: true, reason: `tool ${event.toolName} is not allowed by decision plan (${plan.intent.domain}/${plan.intent.action})` };
-        }
+      if (!manifest) {
+        return { block: true, reason: `tool ${event.toolName} is not registered in decision manifest` };
+      }
+      const allowed = plan.allowedTools.some((name) => name === event.toolName || name === manifest.name || manifest.aliases?.includes(name));
+      if (!allowed) {
+        return { block: true, reason: `tool ${event.toolName} is not allowed by decision plan (${plan.intent.domain}/${plan.intent.action})` };
       }
     }
     const scopes = getSessionScopes(sessionId);

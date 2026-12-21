@@ -42,6 +42,10 @@ export function openSharedSecretaryUser(telegramId: string) {
   return { store, user };
 }
 
+export interface MemoryEmbedder {
+  embed(text: string): Promise<number[]>;
+}
+
 export function addSharedMemory(telegramId: string, input: { text: string; category: string; conversationId?: string }): string | null {
   if (canonicalStoreMode() !== "enforce") return null;
   const shared = openSharedSecretaryUser(telegramId);
@@ -59,6 +63,88 @@ export function addSharedMemory(telegramId: string, input: { text: string; categ
       ...(input.conversationId ? { sourceConversationId: input.conversationId } : {}),
     });
     return item.id;
+  } finally {
+    shared.store.close();
+  }
+}
+
+export async function addSharedMemoryWithEmbedding(
+  telegramId: string,
+  input: { text: string; category: string; conversationId?: string },
+  embeddings: MemoryEmbedder,
+  model: string,
+): Promise<string | null> {
+  if (canonicalStoreMode() !== "enforce") return null;
+  const shared = openSharedSecretaryUser(telegramId);
+  if (!shared) {
+    if (isCanonicalStrict()) throw new CanonicalMemoryMappingError(telegramId);
+    return null;
+  }
+  try {
+    const item = shared.store.addMemory({
+      tenantId: shared.user.tenantId,
+      userId: shared.user.id,
+      kind: mapSharedMemoryKind(input.category),
+      text: input.text,
+      sourceChannel: "telegram",
+      ...(input.conversationId ? { sourceConversationId: input.conversationId } : {}),
+    });
+    try {
+      const vector = await embeddings.embed(input.text);
+      shared.store.saveMemoryEmbedding({
+        memoryId: item.id,
+        tenantId: shared.user.tenantId,
+        userId: shared.user.id,
+        model,
+        vector,
+      });
+    } catch {
+      // Lexical memory remains available; a later reindex can add the embedding.
+    }
+    return item.id;
+  } finally {
+    shared.store.close();
+  }
+}
+
+export async function searchSharedMemoryHybrid(
+  telegramId: string,
+  query: string,
+  embeddings: MemoryEmbedder,
+  model: string,
+): Promise<Array<{ id: string; content: string; category: string }>> {
+  if (canonicalStoreMode() !== "enforce") return [];
+  const shared = openSharedSecretaryUser(telegramId);
+  if (!shared) {
+    if (isCanonicalStrict()) throw new CanonicalMemoryMappingError(telegramId);
+    return [];
+  }
+  try {
+    try {
+      const vector = await embeddings.embed(query);
+      const hits = await shared.store.searchMemoryByVectorAsync({
+        tenantId: shared.user.tenantId,
+        userId: shared.user.id,
+        queryVector: vector,
+        model,
+        limit: 20,
+        minScore: 0.1,
+      });
+      if (hits.length > 0) {
+        return hits.map((hit) => ({
+          id: hit.item.id,
+          content: hit.item.text,
+          category: hit.item.kind,
+        }));
+      }
+    } catch {
+      // Fall through to lexical shared-memory search.
+    }
+    return shared.store.listMemory(shared.user.tenantId, shared.user.id, query).map((item) => ({
+      id: item.id,
+      content: item.text,
+      category: item.kind,
+    }));
   } finally {
     shared.store.close();
   }

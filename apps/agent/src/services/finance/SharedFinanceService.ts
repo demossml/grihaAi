@@ -68,7 +68,7 @@ export class SharedFinanceBackend {
     return mapExpense(record, this.publicUserId);
   }
 
-  listExpenses(userId: string, options?: { from?: string; to?: string; category?: string }): Expense[] {
+  listExpenses(userId: string, options?: { from?: string; to?: string; category?: string; scope?: "personal" | "chat" | "workspace"; conversationId?: string }): Expense[] {
     return this.shared.store
       .listFinanceExpenses(this.shared.user.tenantId, this.shared.user.id, options ?? {})
       .map((record) => mapExpense(record, userId));
@@ -96,6 +96,8 @@ export class SharedFinanceBackend {
       currency: input.currency,
       ...(input.vendor ? { vendor: input.vendor } : {}),
       ...(input.dueDate ? { dueDate: input.dueDate } : {}),
+      ...(input.scope ? { scope: input.scope } : {}),
+      ...(input.conversationId ? { conversationId: input.conversationId } : {}),
     });
     return mapInvoice(record, input.userId);
   }
@@ -105,9 +107,12 @@ export class SharedFinanceBackend {
     return record ? mapInvoice(record, userId) : undefined;
   }
 
-  listInvoices(userId: string, options?: { status?: InvoiceStatus }): Invoice[] {
+  listInvoices(
+    userId: string,
+    options?: { status?: InvoiceStatus; scope?: "personal" | "chat" | "workspace"; conversationId?: string },
+  ): Invoice[] {
     return this.shared.store
-      .listFinanceInvoices(this.shared.user.tenantId, this.shared.user.id, options?.status)
+      .listFinanceInvoices(this.shared.user.tenantId, this.shared.user.id, options?.status, options)
       .map((record) => mapInvoice(record, userId));
   }
 
@@ -158,7 +163,7 @@ export class HybridFinanceService {
     return this.withShared(input.userId, (legacy) => legacy.addExpense(input), (shared) => shared.addExpense(input));
   }
 
-  listExpenses(userId: string, options?: { from?: string; to?: string; category?: string }): Expense[] {
+  listExpenses(userId: string, options?: { from?: string; to?: string; category?: string; scope?: "personal" | "chat" | "workspace"; conversationId?: string }): Expense[] {
     return this.withShared(userId, (legacy) => legacy.listExpenses(userId, options), (shared) => shared.listExpenses(userId, options));
   }
 
@@ -174,7 +179,10 @@ export class HybridFinanceService {
     return this.withShared(userId, (legacy) => legacy.getInvoice(id, userId), (shared) => shared.getInvoice(id, userId));
   }
 
-  listInvoices(userId: string, options?: { status?: InvoiceStatus }): Invoice[] {
+  listInvoices(
+    userId: string,
+    options?: { status?: InvoiceStatus; scope?: "personal" | "chat" | "workspace"; conversationId?: string },
+  ): Invoice[] {
     return this.withShared(userId, (legacy) => legacy.listInvoices(userId, options), (shared) => shared.listInvoices(userId, options));
   }
 

@@ -112,7 +112,12 @@ function storeParamsSchema() {
 }
 
 function actorIdFromContext(ctx: ExtensionContext): string {
-  return getSessionContext(ctx.sessionManager.getSessionId())?.userId ?? "owner";
+  const tctx = getSessionContext(ctx.sessionManager.getSessionId());
+  if (tctx) {
+    if (!tctx.userId || tctx.userId === "owner") throw new CoffeeTimesheetApiError(403, "DENY", "Identity required for Telegram/PWA tool path.");
+    return tctx.userId;
+  }
+  return "owner";
 }
 
 async function ensureManager(ctx: ExtensionContext): Promise<void> {

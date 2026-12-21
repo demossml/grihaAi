@@ -7,6 +7,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { openSecretaryStore } from "@griha/secretary-data";
 import { createSecretaryRuntime, type SecretaryRuntime } from "./app/index.js";
+import { financeInvoiceStatusActionHash } from "./routes/app/finance.js";
 
 const OWNER = "777000111";
 const MASTER = Buffer.alloc(32, 5);
@@ -72,6 +73,71 @@ describe("PWA finance ledger", () => {
     assert.equal(body.byCurrency.find((item) => item.currency === "USD")?.total, 20);
   });
 
+  it("isolates personal and chat expenses and rejects invalid dates/sub-cent amounts", async () => {
+    const owner = runtime.store.getUserByTelegramId(OWNER)!;
+    const conv = runtime.store.createConversation({
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      channel: "pwa",
+      title: "Finance chat",
+    });
+    const chatExpense = await authed("/api/app/finance/expenses", {
+      method: "POST",
+      body: JSON.stringify({
+        date: "2026-12-21",
+        vendor: "Group Coffee",
+        amount: 100,
+        currency: "RUB",
+        scope: "chat",
+        conversationId: conv.id,
+      }),
+    });
+    assert.equal(chatExpense.status, 201);
+    const personal = runtime.store.listFinanceExpenses(owner.tenantId, owner.id, { scope: "personal" });
+    assert.equal(personal.some((item) => item.vendor === "Group Coffee"), false);
+    const chat = runtime.store.listFinanceExpenses(owner.tenantId, owner.id, { scope: "chat", conversationId: conv.id });
+    assert.equal(chat.some((item) => item.vendor === "Group Coffee"), true);
+
+    const badDate = await authed("/api/app/finance/expenses", {
+      method: "POST",
+      body: JSON.stringify({ date: "2026-02-31", vendor: "Bad date", amount: 10, currency: "RUB" }),
+    });
+    assert.equal(badDate.status, 400);
+    const subCent = await authed("/api/app/finance/expenses", {
+      method: "POST",
+      body: JSON.stringify({ date: "2026-12-21", vendor: "Tiny", amount: 0.001, currency: "RUB" }),
+    });
+    assert.equal(subCent.status, 400);
+  });
+
+  it("rejects approval bound to another invoice status", async () => {
+    const owner = runtime.store.getUserByTelegramId(OWNER)!;
+    const create = await authed("/api/app/finance/invoices", {
+      method: "POST",
+      body: JSON.stringify({ number: "INV-APPROVAL-BIND", amount: 500, currency: "RUB", dueDate: "2020-01-01" }),
+    });
+    assert.equal(create.status, 201);
+    const invoiceId = InvoiceResponseSchema.parse(await create.json()).invoice.id;
+    const approval = runtime.store.createApproval({
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      toolName: "finance.invoice.status",
+      actionHash: financeInvoiceStatusActionHash({ userId: owner.id, invoiceId, status: "paid" }),
+      risk: "high",
+    });
+    assert.ok(runtime.store.decideApproval(approval.id, owner.tenantId, owner.id, "approve", "ok", owner.id));
+    const mismatched = await authed(`/api/app/finance/invoices/${invoiceId}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: "cancelled", approvalId: approval.id }),
+    });
+    assert.equal(mismatched.status, 409);
+    const paid = await authed(`/api/app/finance/invoices/${invoiceId}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: "paid", approvalId: approval.id }),
+    });
+    assert.equal(paid.status, 200);
+  });
+
   it("requires an actor-bound approval for paid invoices and consumes it once", async () => {
     const create = await authed("/api/app/finance/invoices", {
       method: "POST",
@@ -93,7 +159,7 @@ describe("PWA finance ledger", () => {
       tenantId: owner.tenantId,
       userId: owner.id,
       toolName: "finance.invoice.status",
-      actionHash: "hash-finance-1",
+      actionHash: financeInvoiceStatusActionHash({ userId: owner.id, invoiceId, status: "paid" }),
       risk: "high",
     });
     assert.ok(runtime.store.decideApproval(approval.id, owner.tenantId, owner.id, "approve", "ok", owner.id));

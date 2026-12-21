@@ -6,10 +6,11 @@ import { getSessionContext } from "../user-rules/context.js";
 
 function connectorIdentity(ctx: ExtensionContext): { userId: string; workspaceId?: string } {
   const tctx = getSessionContext(ctx.sessionManager.getSessionId());
-  return {
-    userId: tctx?.userId ?? "owner",
-    ...(tctx?.chatId ? { workspaceId: tctx.chatId } : {}),
-  };
+  if (tctx) {
+    if (!tctx.userId || tctx.userId === "owner") throw new Error("identity_required: Telegram/PWA tool path requires a real user id");
+    return { userId: tctx.userId, ...(tctx.chatId ? { workspaceId: tctx.chatId } : {}) };
+  }
+  return { userId: "owner" };
 }
 
 /**

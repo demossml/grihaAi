@@ -1,28 +1,20 @@
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_TOOL_MANIFEST, FORBIDDEN_MODEL_TOOLS, isForbiddenModelTool } from "./index.js";
 
-/** Real tool names exposed by apps/api/src/app/turns/worker.ts TOOLS (keep in sync). */
-const PWA_WORKER_TOOLS = new Set([
-  "task_create",
-  "task_list",
-  "reminder_create",
-  "memory_save",
-  "memory_search",
-  "calendar_list",
-  "email_summary",
-  "http_request",
-  "expense_add",
-  "expense_list",
-  "finance_summary",
-  "invoice_add",
-  "invoice_list",
-  "invoice_set_status",
-  "cron_create",
-  "cron_list",
-  "reminder_list",
-  "reminder_cancel",
-]);
+const workerSource = fs.readFileSync(
+  fileURLToPath(new URL("../../../apps/api/src/app/turns/worker.ts", import.meta.url)),
+  "utf8",
+);
+const toolsStart = workerSource.indexOf("const TOOLS");
+const toolsEnd = workerSource.indexOf("const TOOL_META", toolsStart);
+if (toolsStart < 0 || toolsEnd <= toolsStart) throw new Error("Could not locate PWA TOOLS in worker.ts");
+const PWA_WORKER_TOOLS = new Set(
+  [...workerSource.slice(toolsStart, toolsEnd).matchAll(/name:\s*"([a-z_]+)"/g)].map((match) => match[1]!),
+);
+assert.ok(PWA_WORKER_TOOLS.size > 0, "PWA worker tool list must not be empty");
 
 describe("DEFAULT_TOOL_MANIFEST honesty", () => {
   it("has unique tool names", () => {

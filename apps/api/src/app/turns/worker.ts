@@ -268,6 +268,10 @@ function toolMetaFor(name: string, args: Record<string, unknown>): { risk: "low"
     const write = method !== "GET" && method !== "HEAD";
     return { risk: write ? "high" : "low", write };
   }
+  if (name === "invoice_set_status") {
+    const status = typeof args.status === "string" ? args.status : "";
+    return { risk: status === "paid" || status === "cancelled" ? "high" : "medium", write: true };
+  }
   return TOOL_META[name];
 }
 
@@ -886,6 +890,7 @@ export class TurnWorker {
         ...(typeof args.from === "string" ? { from: args.from } : {}),
         ...(typeof args.to === "string" ? { to: args.to } : {}),
         ...(typeof args.category === "string" ? { category: args.category } : {}),
+        ...(conversation?.kind === "group" ? { scope: "chat" as const, conversationId: turn.conversationId } : { scope: "personal" as const }),
       });
       return { ok: true, items };
     }
@@ -893,6 +898,7 @@ export class TurnWorker {
       const byCurrency = this.store.summarizeFinanceExpenses(turn.tenantId, turn.userId, {
         ...(typeof args.from === "string" ? { from: args.from } : {}),
         ...(typeof args.to === "string" ? { to: args.to } : {}),
+        ...(conversation?.kind === "group" ? { scope: "chat" as const, conversationId: turn.conversationId } : { scope: "personal" as const }),
       });
       return { ok: true, byCurrency, mixedCurrencies: byCurrency.length > 1 };
     }
@@ -921,7 +927,8 @@ export class TurnWorker {
       this.store.refreshFinanceInvoiceStatuses(turn.tenantId, turn.userId, this.now());
       const status = typeof args.status === "string" ? args.status : undefined;
       const allowed: Array<"draft" | "sent" | "due" | "overdue" | "paid" | "cancelled"> = ["draft", "sent", "due", "overdue", "paid", "cancelled"];
-      return { ok: true, invoices: this.store.listFinanceInvoices(turn.tenantId, turn.userId, allowed.includes(status as typeof allowed[number]) ? (status as typeof allowed[number]) : undefined) };
+      const scope = conversation?.kind === "group" ? { scope: "chat" as const, conversationId: turn.conversationId } : { scope: "personal" as const };
+      return { ok: true, invoices: this.store.listFinanceInvoices(turn.tenantId, turn.userId, allowed.includes(status as typeof allowed[number]) ? (status as typeof allowed[number]) : undefined, scope) };
     }
     if (name === "invoice_set_status") {
       if (typeof args.id !== "string" || typeof args.status !== "string") return { ok: false, error: "validation_error" };

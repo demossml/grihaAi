@@ -55,6 +55,12 @@ function resolveUserId(ctx: ExtensionContext): string {
   return userId;
 }
 
+function resolveFinanceScope(ctx: ExtensionContext): { scope: "personal" | "chat"; conversationId?: string } {
+  const chatId = getSessionContext(ctx.sessionManager.getSessionId())?.chatId;
+  if (chatId && Number(chatId) < 0) return { scope: "chat", conversationId: chatId };
+  return { scope: "personal" };
+}
+
 export default function financeExtension(pi: ExtensionAPI): void {
   pi.on("session_start", () => {
     getFinance();
@@ -85,7 +91,7 @@ export default function financeExtension(pi: ExtensionAPI): void {
       _onUpdate: unknown,
       ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ id: string }>> {
-      const expense = getFinance().addExpense({ userId: resolveUserId(ctx), ...params });
+      const expense = getFinance().addExpense({ userId: resolveUserId(ctx), ...params, ...resolveFinanceScope(ctx) });
       return {
         content: [{ type: "text", text: `Expense ${expense.id} recorded.` }],
         details: { id: expense.id },
@@ -109,6 +115,7 @@ export default function financeExtension(pi: ExtensionAPI): void {
         from: params.from,
         to: params.to,
         category: params.category,
+        ...resolveFinanceScope(ctx),
       });
       const text =
         expenses.length === 0
@@ -163,7 +170,7 @@ export default function financeExtension(pi: ExtensionAPI): void {
       _onUpdate: unknown,
       ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ id: string }>> {
-      const invoice = getFinance().addInvoice({ userId: resolveUserId(ctx), ...params });
+      const invoice = getFinance().addInvoice({ userId: resolveUserId(ctx), ...params, ...resolveFinanceScope(ctx) });
       return {
         content: [{ type: "text", text: `Invoice ${invoice.number} (${invoice.id}) created.` }],
         details: { id: invoice.id },
@@ -185,7 +192,7 @@ export default function financeExtension(pi: ExtensionAPI): void {
     ): Promise<AgentToolResult<{ invoices: unknown[] }>> {
       const userId = resolveUserId(ctx);
       getFinance().refreshInvoiceStatuses(new Date(), userId);
-      const invoices = getFinance().listInvoices(userId);
+      const invoices = getFinance().listInvoices(userId, resolveFinanceScope(ctx));
       const text =
         invoices.length === 0
           ? "Счетов нет."
@@ -274,7 +281,7 @@ export default function financeExtension(pi: ExtensionAPI): void {
         }));
       getAnomalies().record(overdue);
 
-      const expenses = service.listExpenses(userId, { from: params.from, to: params.to });
+      const expenses = service.listExpenses(userId, { from: params.from, to: params.to, ...resolveFinanceScope(ctx) });
       const summary = summarizeExpenses(expenses);
 
       // Comparison with the previous period of equal length (single-currency only).

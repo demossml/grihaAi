@@ -6,7 +6,7 @@
 
 ## 1. Итог
 
-Код собирается, тесты проходят, но **production-readiness не подтверждён**: найдены реальные ошибки в финансовой бизнес-логике, ownership/ACL, маршрутизации инструментов и памяти. Блокирующие находки - в PWA finance approval, scope финансов, fallback tool selection и неполной plan/gateway проверке.
+Код собирается, тесты проходят, но **production-readiness не подтверждён**: найдены реальные ошибки в финансовой бизнес-логике, ownership/ACL, маршрутизации инструментов и памяти. Блокирующие находки - в PWA finance approval, scope финансов, неполной plan/gateway проверке и нестрогой валидации денег/дат.
 
 ### Фактические проверки
 
@@ -50,7 +50,7 @@ if (!store.consumeApproval(approval.id, approval.actionHash)) ...
 
 **Исправление:** ввести явный контракт `{ scope: "personal" | "chat" | "workspace", conversationId? }`; для `chat/workspace` проверять membership и обязательно фильтровать; для personal summary - `scope=personal` и `conversation IS NULL` (или `scope=personal`); добавить тесты isolation personal/group. В UI показывать выбранный scope.
 
-### A-03. DecisionCore fallback bypasses JIT tool plan
+### A-03. DecisionCore fallback для employee allowlist (переоценено после проверки)
 
 **Где:** `apps/api/src/app/turns/context-builder.ts:250-255`
 
@@ -61,9 +61,9 @@ if (selectedToolNames.length === 0 && mode === "agent" && allowedToolNames) {
 }
 ```
 
-Если DecisionCore не выбрал инструменты (неизвестный intent, отключённый skill, отсутствие match), в `agent`-режиме модели выдаются **все доступные tools** до 8 штук. Это ломает JIT-policy, увеличивает стоимость контекста и может открыть write/high-risk операции, не предусмотренные планом. Это также объясняет часть симптома «инструменты не все подтягиваются / подтягиваются не те».
+Уточнение после проверки: fallback срабатывает только когда `allowedToolNames !== null`, то есть для **employee assignment allowlist**, а не для owner/admin. Для обычного агента `allowedToolNames` равен `null`, и fallback не выполняется. Это ограниченный employee-сценарий, не P0; тем не менее fallback обходит JIT-выбор для сотрудника. Оставить как есть с тестом (`security-allowlist.test.ts`) или явно логировать `decision_fallback` в trace.
 
-**Исправление:** убрать fallback или заменить на явный безопасный набор read-only tools с записью `decision_fallback` в trace; для `allowedToolNames` employee-ограничения сохранять. Добавить тест: при пустом `allowedTools` в agent-режиме tools` не расширяются.
+**Статус:** не является P0-багом; поведение employee allowlist сохранено, чтобы не сломать R-01 контракт.
 
 ### A-04. Gateway пропускает tools, которых нет в manifest
 
@@ -107,7 +107,7 @@ if (action === "invoice.create") add("invoice_add", ...);
 
 **Исправление:** единый canonical API с явным `scope`/`conversationId`; убрать alias до parity-теста; `core-agent` должен передавать фактически доступные tool names / решать alias в plan; тест: одинаковый групповой запрос в Telegram/PWA создаёт запись одного scope.
 
-### A-07. Telegram core-agent показывает все skills при отсутствии выбранного skill
+### A-07. Telegram core-agent показывает индекс всех skills при skill=null (не баг)
 
 **Где:** `apps/agent/.pi/extensions/core-agent/index.ts:265-270`
 
@@ -118,9 +118,7 @@ const plannedSkills = decisionPlan?.skill
 if (plannedSkills.length > 0) sections.unshift("## Available skills", formatSkillsForPrompt(plannedSkills), ...)
 ```
 
-При `decisionPlan.skill === null` (обычный chat, неоднозначный запрос) в system prompt попадают **все skills**, а не индекс/только выбранный skill. Это раздувает контекст и противоречит JIT-плану.
-
-**Исправление:** при `skill === null` вставлять только компактный индекс (name + description) или ничего; полный `SKILL.md` только для выбранного skill; тест на отсутствие полного skill text при null.
+Уточнение после проверки: `formatSkillsForPrompt()` из `packages/skills/src/format.ts` выводит только компактный индекс (`name + description`), а не полный `SKILL.md`. Поэтому при `skill=null` в prompt попадает индекс всех skills, что соответствует базовому JIT-индексу; полный текст skill в prompt не попадает. Это не баг, а возможная оптимизация контекста.
 
 ### A-08. Telegram shared memory search не использует vector RAG
 
@@ -176,14 +174,14 @@ if (plannedSkills.length > 0) sections.unshift("## Available skills", formatSkil
 
 1. **A-01** - исправить checksum approval для invoice status; добавить негативные тесты (другой invoice, другой status, replay).
 2. **A-02** - ввести scope filter для `listFinanceExpenses`/summary и API; запретить произвольный conversationId; тесты personal/chat isolation.
-3. **A-03** - удалить агентский fallback `allowedToolNames`; DecisionCore plan is authoritative; тест пустого плана.
+3. **A-03** - переоценено: fallback только employee allowlist; оставить с тестом / логировать trace (не P0).
 4. **A-04** - gateway deny unknown tools в enforce; синхронизировать manifest с реальными handlers; ci-тест.
 5. **A-05** - убрать `invoice_set_status` из `invoice.create`; выровнять approval flags.
 
 ### P1 (следующие 2-3 PR)
 
 6. **A-06** - один canonical finance service с explicit `scope/conversationId`; убрать двойные алиасы; добавить parity-тесты Telegram/PWA.
-7. **A-07** - skills prompt: при null только индекс; JIT полный skill только выбранный; snapshot token budget.
+7. **A-07** - переоценено: `formatSkillsForPrompt` уже индекс, не полный текст; оставить как есть.
 8. **A-08** - единый MemoryService/search hybrid; мигрировать/проиндексировать shared memory; group scope.
 9. **A-09** - fail-closed identity в оставшихся extensions, CLI bootstrap отдельно.
 10. **A-10/A-11** - strict dates/MoneyMinor, idempotency conflict, unified tool risk policy.

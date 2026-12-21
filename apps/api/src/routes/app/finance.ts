@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import type { FinanceInvoiceRecord } from "@griha/secretary-core";
+import { actionHash, type FinanceExpenseRecord, type FinanceInvoiceRecord, type User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
@@ -44,17 +44,47 @@ function optionalQuery(value: string | undefined): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+export function financeInvoiceStatusActionHash(input: {
+  userId: string;
+  invoiceId: string;
+  status: FinanceInvoiceRecord["status"];
+}): string {
+  return actionHash({
+    tool: "finance.invoice.status",
+    userId: input.userId,
+    invoiceId: input.invoiceId,
+    status: input.status,
+  });
+}
+
+function resolveFinanceScope(
+  store: SecretaryStore,
+  user: User,
+  scopeRaw: string | undefined,
+  conversationIdRaw: string | undefined,
+): { scope: FinanceExpenseRecord["scope"]; conversationId?: string } {
+  const scope = scopeRaw === "personal" || scopeRaw === "chat" || scopeRaw === "workspace" ? scopeRaw : "personal";
+  if (scope === "personal") return { scope };
+  const conversationId = conversationIdRaw?.trim();
+  if (!conversationId) throw new AppError(400, "conversation_id_required");
+  if (!store.canAccessConversation(conversationId, user.tenantId, user.id)) {
+    throw new AppError(403, "conversation_forbidden");
+  }
+  return { scope, conversationId };
+}
+
 export function createFinanceRoutes(store: SecretaryStore): Hono {
   const app = new Hono();
 
   app.get("/expenses", (c) => {
     try {
       const user = appUser(c);
+      const scope = resolveFinanceScope(store, user, c.req.query("scope"), c.req.query("conversationId"));
       const items = store.listFinanceExpenses(user.tenantId, user.id, {
         ...(optionalQuery(c.req.query("from")) ? { from: optionalQuery(c.req.query("from")) } : {}),
         ...(optionalQuery(c.req.query("to")) ? { to: optionalQuery(c.req.query("to")) } : {}),
         ...(optionalQuery(c.req.query("category")) ? { category: optionalQuery(c.req.query("category")) } : {}),
-        ...(optionalQuery(c.req.query("conversationId")) ? { conversationId: optionalQuery(c.req.query("conversationId")) } : {}),
+        ...scope,
       });
       return c.json({ ok: true, items });
     } catch (error) {
@@ -67,10 +97,12 @@ export function createFinanceRoutes(store: SecretaryStore): Hono {
       const user = appUser(c);
       const parsed = ExpenseCreate.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
+      const scope = resolveFinanceScope(store, user, parsed.data.scope, parsed.data.conversationId);
       const expense = store.addFinanceExpense({
         tenantId: user.tenantId,
         userId: user.id,
         ...parsed.data,
+        ...scope,
       });
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "finance.expense.add", targetType: "finance_expense", targetId: expense.id, meta: { currency: expense.currency, amountMinor: expense.amountMinor } });
       return c.json({ ok: true, expense }, 201);
@@ -84,10 +116,11 @@ export function createFinanceRoutes(store: SecretaryStore): Hono {
   app.get("/summary", (c) => {
     try {
       const user = appUser(c);
+      const scope = resolveFinanceScope(store, user, c.req.query("scope"), c.req.query("conversationId"));
       const totals = store.summarizeFinanceExpenses(user.tenantId, user.id, {
         ...(optionalQuery(c.req.query("from")) ? { from: optionalQuery(c.req.query("from")) } : {}),
         ...(optionalQuery(c.req.query("to")) ? { to: optionalQuery(c.req.query("to")) } : {}),
-        ...(optionalQuery(c.req.query("conversationId")) ? { conversationId: optionalQuery(c.req.query("conversationId")) } : {}),
+        ...scope,
       });
       return c.json({ ok: true, byCurrency: totals, mixedCurrencies: totals.length > 1 });
     } catch (error) {
@@ -99,10 +132,11 @@ export function createFinanceRoutes(store: SecretaryStore): Hono {
     try {
       const user = appUser(c);
       store.refreshFinanceInvoiceStatuses(user.tenantId, user.id);
+      const scope = resolveFinanceScope(store, user, c.req.query("scope"), c.req.query("conversationId"));
       const status = c.req.query("status");
       const allowed: FinanceInvoiceRecord["status"][] = ["draft", "sent", "due", "overdue", "paid", "cancelled"];
       const filter = allowed.includes(status as FinanceInvoiceRecord["status"]) ? (status as FinanceInvoiceRecord["status"]) : undefined;
-      return c.json({ ok: true, invoices: store.listFinanceInvoices(user.tenantId, user.id, filter) });
+      return c.json({ ok: true, invoices: store.listFinanceInvoices(user.tenantId, user.id, filter, scope) });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -113,7 +147,8 @@ export function createFinanceRoutes(store: SecretaryStore): Hono {
       const user = appUser(c);
       const parsed = InvoiceCreate.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
-      const invoice = store.addFinanceInvoice({ tenantId: user.tenantId, userId: user.id, ...parsed.data });
+      const scope = resolveFinanceScope(store, user, parsed.data.scope, parsed.data.conversationId);
+      const invoice = store.addFinanceInvoice({ tenantId: user.tenantId, userId: user.id, ...parsed.data, ...scope });
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "finance.invoice.add", targetType: "finance_invoice", targetId: invoice.id });
       return c.json({ ok: true, invoice }, 201);
     } catch (error) {
@@ -136,7 +171,12 @@ export function createFinanceRoutes(store: SecretaryStore): Hono {
         if (!approval || approval.tenantId !== user.tenantId || approval.userId !== user.id || approval.status !== "approved" || approval.toolName !== "finance.invoice.status") {
           throw new AppError(403, "approval_invalid");
         }
-        if (!store.consumeApproval(approval.id, approval.actionHash)) throw new AppError(409, "approval_not_consumable");
+        const expectedHash = financeInvoiceStatusActionHash({
+          userId: user.id,
+          invoiceId: current.id,
+          status: parsed.data.status,
+        });
+        if (!store.consumeApproval(approval.id, expectedHash)) throw new AppError(409, "approval_not_consumable");
       }
       const invoice = store.setFinanceInvoiceStatus(current.id, user.tenantId, user.id, parsed.data.status);
       if (!invoice) throw new AppError(404, "invoice_not_found");

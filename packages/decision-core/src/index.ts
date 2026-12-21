@@ -503,7 +503,7 @@ function selectCanonicalTools(domain: Domain, action: string, input: DecisionInp
   };
   if (domain === "chat") return { canonical: [], reasons: ["chat_mode_no_tools"] };
   if (domain === "finance") {
-    if (action === "invoice.pay" || action === "invoice.create") add("invoice_set_status", action === "invoice.pay" ? "invoice_pay" : "invoice_create");
+    if (action === "invoice.pay") add("invoice_set_status", "invoice_pay");
     if (action === "invoice.create") add("invoice_add", "invoice_create");
     if (action === "invoice.pay") add("invoice_list", "invoice_pay_lookup");
     if (action === "expense.record") add("expense_add", "explicit_expense_record");

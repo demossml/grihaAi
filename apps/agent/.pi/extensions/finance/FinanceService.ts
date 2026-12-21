@@ -90,6 +90,9 @@ export interface InvoiceAddInput {
   currency: string;
   dueDate?: string;
   contactId?: string;
+  sourceKey?: string;
+  scope?: "personal" | "chat" | "workspace";
+  conversationId?: string;
 }
 
 export class FinanceValidationError extends Error {
@@ -127,7 +130,11 @@ export function validatePositiveAmount(amount: number): number {
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new FinanceValidationError("invalid_amount", "Amount must be a positive finite number.");
   }
-  return Math.round(amount * 100) / 100;
+  const roundedMinor = Math.round(amount * 100);
+  if (!Number.isFinite(roundedMinor) || roundedMinor <= 0) {
+    throw new FinanceValidationError("invalid_amount", "Amount must be at least 0.01.");
+  }
+  return roundedMinor / 100;
 }
 
 export function validateFinanceDate(raw: string, field: string, required: boolean): string | undefined {
@@ -136,10 +143,18 @@ export function validateFinanceDate(raw: string, field: string, required: boolea
     if (required) throw new FinanceValidationError("invalid_date", `${field} is required.`);
     return undefined;
   }
-  if (!/^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(value) || Number.isNaN(new Date(value).getTime())) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/.exec(value);
+  if (!match) {
     throw new FinanceValidationError("invalid_date", `${field} must be an ISO date (YYYY-MM-DD or ISO timestamp).`);
   }
-  return value;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const calendar = new Date(Date.UTC(year, month - 1, day));
+  if (calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day) {
+    throw new FinanceValidationError("invalid_date", `${field} is not a valid calendar date.`);
+  }
+  return `${match[1]}-${match[2]}-${match[3]}`;
 }
 
 function rowToExpense(row: ExpenseRow): Expense {
@@ -248,7 +263,7 @@ export class FinanceService {
     return row ? rowToExpense(row) : undefined;
   }
 
-  listExpenses(userId: string, options?: { from?: string; to?: string; category?: string }): Expense[] {
+  listExpenses(userId: string, options?: { from?: string; to?: string; category?: string; scope?: "personal" | "chat" | "workspace"; conversationId?: string }): Expense[] {
     const db = this.requireDb();
     let sql = `SELECT * FROM expenses WHERE user_id = ?`;
     const params: unknown[] = [userId];

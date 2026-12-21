@@ -872,10 +872,22 @@ function financeDate(raw: string, field: string, required: boolean): string | un
     if (required) throw new Error(`Finance ${field} is required.`);
     return undefined;
   }
-  if (!/^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(value) || Number.isNaN(new Date(value).getTime())) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/.exec(value);
+  if (!match) {
     throw new Error(`Finance ${field} must be ISO date (YYYY-MM-DD or ISO timestamp).`);
   }
-  return value;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const calendar = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendar.getUTCFullYear() !== year ||
+    calendar.getUTCMonth() !== month - 1 ||
+    calendar.getUTCDate() !== day
+  ) {
+    throw new Error(`Finance ${field} is not a valid calendar date.`);
+  }
+  return `${match[1]}-${match[2]}-${match[3]}`;
 }
 
 function rowToFinanceExpense(row: Record<string, unknown>): FinanceExpenseRecord {
@@ -2416,11 +2428,16 @@ export class SecretaryStore {
     confidence?: number;
   }): FinanceExpenseRecord {
     if (!Number.isFinite(input.amount) || input.amount <= 0) throw new Error("Finance amount must be a positive finite number.");
+    const amountMinor = Math.round(input.amount * 100);
+    if (!Number.isFinite(amountMinor) || amountMinor <= 0) throw new Error("Finance amount must be at least 0.01.");
     const vendor = input.vendor.trim();
     if (!vendor) throw new Error("Finance vendor is required.");
-    const amountMinor = Math.round(input.amount * 100);
     const currency = normalizeFinanceCurrency(input.currency);
     const date = financeDate(input.date, "date", true)!;
+    const scope = input.scope ?? "personal";
+    if (scope !== "personal" && !input.conversationId) {
+      throw new Error("Finance conversationId is required for chat/workspace scope.");
+    }
     const sourceKey = input.sourceKey?.trim() || null;
     if (sourceKey) {
       const existing = this.db
@@ -2430,12 +2447,32 @@ export class SecretaryStore {
     }
     const id = shortId("fexp");
     const ts = this.nowIso;
-    this.db
-      .prepare(
-        `INSERT INTO finance_expenses (id, tenant_id, user_id, conversation_id, scope, date, vendor, amount_minor, currency, category, payment_method, source, source_key, confidence, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(id, input.tenantId, input.userId, input.conversationId ?? null, input.scope ?? "personal", date, vendor, amountMinor, currency, input.category?.trim() || null, input.paymentMethod?.trim() || null, input.source ?? "pwa", sourceKey, input.confidence ?? 1, ts, ts);
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO finance_expenses (id, tenant_id, user_id, conversation_id, scope, date, vendor, amount_minor, currency, category, payment_method, source, source_key, confidence, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(id, input.tenantId, input.userId, input.conversationId ?? null, scope, date, vendor, amountMinor, currency, input.category?.trim() || null, input.paymentMethod?.trim() || null, input.source ?? "pwa", sourceKey, input.confidence ?? 1, ts, ts);
+    } catch (error) {
+      const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
+      if (sourceKey && code.startsWith("SQLITE_CONSTRAINT")) {
+        const existing = this.db
+          .prepare(`SELECT * FROM finance_expenses WHERE tenant_id = ? AND user_id = ? AND source_key = ?`)
+          .get(input.tenantId, input.userId, sourceKey) as Record<string, unknown> | undefined;
+        if (existing) {
+          const sameAmount = Number(existing.amount_minor) === amountMinor;
+          const sameCurrency = String(existing.currency) === currency;
+          const sameDate = String(existing.date) === date;
+          const sameVendor = String(existing.vendor) === vendor;
+          if (!sameAmount || !sameCurrency || !sameDate || !sameVendor) {
+            throw new Error("Finance idempotency conflict for sourceKey.");
+          }
+          return rowToFinanceExpense(existing);
+        }
+      }
+      throw error;
+    }
     const row = this.db.prepare(`SELECT * FROM finance_expenses WHERE id = ?`).get(id) as Record<string, unknown>;
     return rowToFinanceExpense(row);
   }
@@ -2445,18 +2482,30 @@ export class SecretaryStore {
     return row ? rowToFinanceExpense(row) : null;
   }
 
-  listFinanceExpenses(tenantId: string, userId: string, options: { from?: string; to?: string; category?: string; conversationId?: string } = {}): FinanceExpenseRecord[] {
-    const where = ["tenant_id = ?", "user_id = ?"];
-    const params: unknown[] = [tenantId, userId];
-    if (options.from) { where.push("date >= ?"); params.push(options.from); }
-    if (options.to) { where.push("date <= ?"); params.push(options.to); }
+  listFinanceExpenses(
+    tenantId: string,
+    userId: string,
+    options: { from?: string; to?: string; category?: string; conversationId?: string; scope?: FinanceExpenseRecord["scope"] } = {},
+  ): FinanceExpenseRecord[] {
+    const scope = options.scope ?? "personal";
+    if (scope !== "personal" && !options.conversationId) {
+      throw new Error("Finance conversationId is required for chat/workspace scope.");
+    }
+    const where = ["tenant_id = ?", "user_id = ?", "scope = ?"];
+    const params: unknown[] = [tenantId, userId, scope];
+    if (options.from) { where.push("substr(date, 1, 10) >= ?"); params.push(financeDate(options.from, "from", true)!); }
+    if (options.to) { where.push("substr(date, 1, 10) <= ?"); params.push(financeDate(options.to, "to", true)!); }
     if (options.category) { where.push("category = ?"); params.push(options.category); }
-    if (options.conversationId) { where.push("conversation_id = ?"); params.push(options.conversationId); }
+    if (scope !== "personal" && options.conversationId) { where.push("conversation_id = ?"); params.push(options.conversationId); }
     const rows = this.db.prepare(`SELECT * FROM finance_expenses WHERE ${where.join(" AND ")} ORDER BY date ASC, created_at ASC`).all(...params) as Array<Record<string, unknown>>;
     return rows.map(rowToFinanceExpense);
   }
 
-  summarizeFinanceExpenses(tenantId: string, userId: string, options: { from?: string; to?: string; category?: string; conversationId?: string } = {}): Array<{ currency: string; total: number; totalMinor: number; count: number; byCategory: Record<string, number> }> {
+  summarizeFinanceExpenses(
+    tenantId: string,
+    userId: string,
+    options: { from?: string; to?: string; category?: string; conversationId?: string; scope?: FinanceExpenseRecord["scope"] } = {},
+  ): Array<{ currency: string; total: number; totalMinor: number; count: number; byCategory: Record<string, number> }> {
     const items = this.listFinanceExpenses(tenantId, userId, options);
     const buckets = new Map<string, { totalMinor: number; count: number; byCategory: Record<string, number> }>();
     for (const item of items) {
@@ -2488,11 +2537,16 @@ export class SecretaryStore {
     dueDate?: string;
   }): FinanceInvoiceRecord {
     if (!Number.isFinite(input.amount) || input.amount <= 0) throw new Error("Finance amount must be a positive finite number.");
+    const amountMinor = Math.round(input.amount * 100);
+    if (!Number.isFinite(amountMinor) || amountMinor <= 0) throw new Error("Finance amount must be at least 0.01.");
     const number = input.number.trim();
     if (!number) throw new Error("Finance invoice number is required.");
-    const amountMinor = Math.round(input.amount * 100);
     const currency = normalizeFinanceCurrency(input.currency);
     const dueDate = financeDate(input.dueDate ?? "", "dueDate", false);
+    const scope = input.scope ?? "personal";
+    if (scope !== "personal" && !input.conversationId) {
+      throw new Error("Finance conversationId is required for chat/workspace scope.");
+    }
     const now = this.now();
     const ts = this.nowIso;
     const status: FinanceInvoiceRecord["status"] = dueDate ? (new Date(dueDate).getTime() <= now.getTime() ? "overdue" : "sent") : "draft";
@@ -2502,7 +2556,7 @@ export class SecretaryStore {
         `INSERT INTO finance_invoices (id, tenant_id, user_id, conversation_id, scope, number, vendor, amount_minor, currency, due_date, status, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, input.tenantId, input.userId, input.conversationId ?? null, input.scope ?? "personal", number, input.vendor?.trim() || null, amountMinor, currency, dueDate ?? null, status, ts, ts);
+        .run(id, input.tenantId, input.userId, input.conversationId ?? null, scope, number, input.vendor?.trim() || null, amountMinor, currency, dueDate ?? null, status, ts, ts);
     const row = this.db.prepare(`SELECT * FROM finance_invoices WHERE id = ?`).get(id) as Record<string, unknown>;
     return rowToFinanceInvoice(row);
   }
@@ -2512,10 +2566,31 @@ export class SecretaryStore {
     return row ? rowToFinanceInvoice(row) : null;
   }
 
-  listFinanceInvoices(tenantId: string, userId: string, status?: FinanceInvoiceRecord["status"]): FinanceInvoiceRecord[] {
-    const rows = status
-      ? (this.db.prepare(`SELECT * FROM finance_invoices WHERE tenant_id = ? AND user_id = ? AND status = ? ORDER BY created_at ASC`).all(tenantId, userId, status) as Array<Record<string, unknown>>)
-      : (this.db.prepare(`SELECT * FROM finance_invoices WHERE tenant_id = ? AND user_id = ? ORDER BY created_at ASC`).all(tenantId, userId) as Array<Record<string, unknown>>);
+  listFinanceInvoices(
+    tenantId: string,
+    userId: string,
+    status?: FinanceInvoiceRecord["status"],
+    options: { scope?: FinanceInvoiceRecord["scope"]; conversationId?: string; allScopes?: boolean } = {},
+  ): FinanceInvoiceRecord[] {
+    const where = ["tenant_id = ?", "user_id = ?"];
+    const params: unknown[] = [tenantId, userId];
+    if (status) {
+      where.push("status = ?");
+      params.push(status);
+    }
+    if (!options.allScopes) {
+      const scope = options.scope ?? "personal";
+      if (scope !== "personal" && !options.conversationId) throw new Error("Finance conversationId is required for chat/workspace scope.");
+      where.push("scope = ?");
+      params.push(scope);
+      if (scope !== "personal") {
+        where.push("conversation_id = ?");
+        params.push(options.conversationId);
+      }
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM finance_invoices WHERE ${where.join(" AND ")} ORDER BY created_at ASC`)
+      .all(...params) as Array<Record<string, unknown>>;
     return rows.map(rowToFinanceInvoice);
   }
 
@@ -2536,7 +2611,7 @@ export class SecretaryStore {
   }
 
   refreshFinanceInvoiceStatuses(tenantId: string, userId: string, now = this.now()): number {
-    const rows = this.listFinanceInvoices(tenantId, userId);
+    const rows = this.listFinanceInvoices(tenantId, userId, undefined, { allScopes: true });
     let changed = 0;
     for (const invoice of rows) {
       const next = nextFinanceInvoiceStatus(invoice.status, invoice.dueDate, now);
