@@ -1289,6 +1289,7 @@ export class TurnWorker {
     }, 10_000);
     const pending = this.store.getPendingTool(turn.id);
     const context = await this.buildContext(turn, user, runtime.config.kind);
+    const turnUserMessage = this.currentUserMessage(turn);
     let messages: ChatMessage[];
     let selectedToolNames = [...context.selectedToolNames];
     if (pending) {
@@ -1332,6 +1333,7 @@ export class TurnWorker {
     const batchMs = Number.isFinite(batchRaw) && batchRaw >= 0 ? batchRaw : 60;
     const budgetSpec = this.turnBudget(turn, user, conversation);
     let budgetStopped = false;
+    let memoryToolCalled = false;
     let pendingDelta = "";
     let lastFlushAt = Date.now();
     let lastCancelCheck = 0;
@@ -1411,7 +1413,10 @@ export class TurnWorker {
             pendingDelta += chunkText;
             if (nowMs - lastFlushAt >= batchMs) flushDelta();
           },
-          onToolCall: (toolCall) => toolCalls.push(toolCall),
+          onToolCall: (toolCall) => {
+            toolCalls.push(toolCall);
+            if (toolCall.name === "memory_save" || toolCall.name === "memory_add") memoryToolCalled = true;
+          },
           });
         } finally {
           if (reservationId) this.store.releaseBudgetReservation(reservationId);
@@ -1421,6 +1426,28 @@ export class TurnWorker {
         const text = call.text;
         const lateSteering = this.applyPendingSteering(turn, messages);
         if (toolCalls.length === 0 && lateSteering === 0) {
+          if (
+            !memoryToolCalled &&
+            context.decisionPlan?.intent.action === "memory.write" &&
+            selectedToolNames.includes("memory_save") &&
+            turnUserMessage?.content
+          ) {
+            const candidate = extractMemoryCandidates({
+              userText: turnUserMessage.content,
+              assistantText: text,
+              isGroupChat: conversation?.kind === "group",
+            })[0];
+            if (candidate) {
+              const saved = await this.executeTool(turn, "memory_save", { text: candidate.text, kind: candidate.kind });
+              const failed = saved !== null && typeof saved === "object" && "ok" in saved && saved.ok === false;
+              if (!failed) {
+                finalText = `Запомнил: ${candidate.text}`;
+              } else {
+                finalText = text;
+              }
+              break;
+            }
+          }
           finalText = text;
           break;
         }
@@ -1438,7 +1465,6 @@ export class TurnWorker {
       }
       if (this.store.getTurn(turn.id)?.status === "cancelled") return;
       // R-33: the assistant's answer quotes the user message of this turn.
-      const turnUserMessage = [...this.store.listMessages(turn.conversationId, { limit: 20 })].reverse().find((m) => m.role === "user" && m.turnId === turn.id);
       const content = finalText.trim() || (budgetStopped
         ? (budgetSpec?.scope === "conversation"
           ? "Дневной лимит токенов общего чата исчерпан."

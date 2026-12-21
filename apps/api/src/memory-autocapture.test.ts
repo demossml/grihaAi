@@ -78,4 +78,57 @@ describe("PWA memory auto-capture", () => {
     assert.ok(audit);
     assert.equal(audit.meta?.kind, "preference");
   });
+
+  it("falls back to memory_save when the model hallucinates instead of calling the tool", async () => {
+    const owner = store.ensureOwner(OWNER_TG, "Owner");
+    const oldCapture = process.env.GRIHA_MEMORY_AUTOCAPTURE;
+    process.env.GRIHA_MEMORY_AUTOCAPTURE = "off";
+    try {
+      const config = resolveSecretaryConfig({
+        enabled: true,
+        devMode: true,
+        ownerTelegramId: OWNER_TG,
+        masterKey: Buffer.alloc(32, 42),
+        voiceDir: path.join(tmpDir, "voice"),
+      });
+      const fetchImpl: typeof fetch = async () =>
+        sse([
+          { choices: [{ delta: { content: "Контент документа у меня не открылся — он заблокирован." } }] },
+          { usage: { prompt_tokens: 12, completion_tokens: 10 } },
+        ]);
+      const providers = new ProviderService(store, config, fetchImpl);
+      providers.create(owner, { kind: "deepseek", apiKey: "sk-test" });
+      const worker = new TurnWorker(store, providers);
+      const conv = store.createConversation({
+        tenantId: owner.tenantId,
+        userId: owner.id,
+        channel: "pwa",
+        title: "Hallucination fallback",
+      });
+      const turn = store.createTurn({
+        conversationId: conv.id,
+        userId: owner.id,
+        tenantId: owner.tenantId,
+        channel: "pwa",
+        idempotencyKey: "memory-hallucination-fallback-1",
+      }).turn;
+      store.appendMessage({
+        conversationId: conv.id,
+        turnId: turn.id,
+        role: "user",
+        content: "Запомни, что я люблю зелёный чай",
+      });
+
+      assert.equal(await worker.tick(), true);
+      const memories = store.listMemory(owner.tenantId, owner.id, "чай", "preference");
+      assert.equal(memories.length, 1);
+      const messages = store.listMessages(conv.id, { limit: 10 });
+      const reply = messages.find((message) => message.role === "assistant" && message.content.startsWith("Запомнил:"));
+      assert.ok(reply);
+      assert.equal(reply.content.includes("документ"), false);
+    } finally {
+      if (oldCapture === undefined) delete process.env.GRIHA_MEMORY_AUTOCAPTURE;
+      else process.env.GRIHA_MEMORY_AUTOCAPTURE = oldCapture;
+    }
+  });
 });

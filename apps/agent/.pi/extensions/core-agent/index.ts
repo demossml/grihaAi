@@ -68,6 +68,12 @@ const DELEGATION_POLICY = [
   "6. Важные находки субагентов сохраняй в Shared Insights (инструмент get_shared_insights).",
 ].join("\n");
 
+const MEMORY_POLICY = `## Memory and capability policy
+- Память подключена: memory_save/memory_add для записи, memory_search для поиска.
+- Если пользователь явно говорит «запомни / запомните / remember» — обязательно вызови инструмент записи памяти.
+- Не отвечай про документы, файлы или блокировку, если пользователь не говорил о документе/файле и инструмент не вернул такую ошибку.
+- На вопросы «что ты умеешь / есть ли память / какие навыки» перечисляй реальные возможности; не утверждай, что памяти или навыков нет.`.trim();
+
 const ORCHESTRATION_POLICY = [
   "## Orchestration flow",
   "Ты — оркестратор. Для каждой задачи иди по цепочке, не выполняя бизнес-логику сам:",
@@ -173,13 +179,17 @@ export default function coreAgent(pi: ExtensionAPI): void {
     lastPromptBySession.delete(sessionId);
     const captureTctx = getSessionContext(sessionId);
     const captureMode = (process.env.GRIHA_MEMORY_AUTOCAPTURE ?? "off").trim().toLowerCase();
-    if (captureTctx?.userId && promptForCapture && (captureMode === "shadow" || captureMode === "enforce")) {
+    const alreadySavedMemory = event.toolResults.some((result) => result.toolName === "memory_add" || result.toolName === "memory_save");
+    const explicitRemember = /(^|\s)(запомни|запомните|remember)\b/i.test(promptForCapture);
+    const explicitFallback = explicitRemember && !alreadySavedMemory;
+    const captureAllowed = !alreadySavedMemory && (captureMode === "shadow" || captureMode === "enforce");
+    if (captureTctx?.userId && promptForCapture && (captureAllowed || explicitFallback)) {
       const candidates = extractMemoryCandidates({
         userText: promptForCapture,
         assistantText: extractMessageText(event.message),
         isGroupChat: Boolean(captureTctx.chatId && Number(captureTctx.chatId) < 0),
       });
-      if (candidates.length > 0 && captureMode === "shadow") {
+      if (candidates.length > 0 && captureMode === "shadow" && !explicitFallback) {
         console.info("[memory.autocapture.shadow]", { count: candidates.length, kinds: candidates.map((item) => item.kind) });
       } else if (candidates.length > 0) {
         const cfg = loadConfig();
@@ -307,7 +317,7 @@ export default function coreAgent(pi: ExtensionAPI): void {
     const plannedSkills = decisionPlan?.skill
       ? skills.filter((skill) => skill.name === decisionPlan.skill?.id)
       : skills;
-    const sections = [DELEGATION_POLICY, ORCHESTRATION_POLICY];
+    const sections = [DELEGATION_POLICY, ORCHESTRATION_POLICY, MEMORY_POLICY];
     if (plannedSkills.length > 0) {
       sections.unshift("## Available skills", formatSkillsForPrompt(plannedSkills), LEARNING_LOOP_POLICY);
     }
