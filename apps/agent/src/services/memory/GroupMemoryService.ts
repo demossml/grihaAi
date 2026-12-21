@@ -408,6 +408,45 @@ export class GroupMemoryService {
     return row ? rowToItem(row) : undefined;
   }
 
+  /** Manual group-memory write used by MemoryPort callers. */
+  addManual(input: {
+    chatId: string;
+    kind: TelegramMemoryItemKind;
+    text: string;
+    status?: TelegramMemoryItemStatus;
+    confidence?: number;
+    owner?: string;
+    dueAt?: string;
+    sourceMessageIds?: string[];
+  }): TelegramMemoryItem {
+    const text = normalizeText(input.text);
+    const dedupeKey = `manual:${input.kind}:${hashText(text)}`;
+    const status = input.status ?? (input.kind === "question" || input.kind === "follow_up" ? "open" : "confirmed");
+    return this.insertItem({
+      chatId: input.chatId,
+      kind: input.kind,
+      text,
+      status,
+      confidence: input.confidence ?? 0.8,
+      ...(input.owner ? { owner: input.owner } : {}),
+      ...(input.dueAt ? { dueAt: input.dueAt } : {}),
+      sourceMessageIds: input.sourceMessageIds ?? [],
+      dedupeKey,
+      createdAt: this.now(),
+    }).item;
+  }
+
+  deleteItem(id: string): boolean {
+    const row = this.db.prepare(`SELECT * FROM group_memory_items WHERE id = ?`).get(id) as ItemRow | undefined;
+    if (!row) return false;
+    const tx = this.db.transaction(() => {
+      if (this.ftsAvailable) this.db.prepare(`DELETE FROM group_memory_fts WHERE item_id = ?`).run(id);
+      this.db.prepare(`DELETE FROM group_memory_items WHERE id = ?`).run(id);
+    });
+    tx();
+    return true;
+  }
+
   list(chatId: string, options: GroupMemoryListOptions = {}): TelegramMemoryItem[] {
     const clauses = ["chat_id = ?", "status != 'superseded'"];
     const params: Array<string | number> = [chatId];
