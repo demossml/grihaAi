@@ -256,6 +256,7 @@ export const DEFAULT_TOOL_MANIFEST: ToolManifestEntry[] = [
   { channels: ["telegram"], name: "cleaning_check", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram"], name: "cleaning_retention", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram"], name: "cleaning_summary", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "coffee_sales_sellers", domain: "finance", toolset: "finance", risk: "low", scopes: ["finance:read"], requiresApproval: false, ownerScope: "chat" },
   { channels: ["telegram"], name: "coffee_timesheet_export", domain: "documents", toolset: "documents", risk: "medium", scopes: ["documents:write"], requiresApproval: false, ownerScope: "chat" },
   { channels: ["telegram"], name: "coffee_timesheet_get", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
   { channels: ["telegram"], name: "coffee_timesheet_pdf", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
@@ -512,9 +513,18 @@ function selectCanonicalTools(
     reasons.push(reason);
   };
   if (domain === "chat") return { canonical: [], reasons: ["chat_mode_no_tools"], packs: [] };
-  if (domain !== "web" && /https?:\/\/|app\.67coffee|67coffee|\bapi\b/i.test(input.text)) {
+  if (/https?:\/\/|app\.67coffee|67coffee|\bapi\b/i.test(input.text)) {
     add("http_request", "http_signal_in_other_domain");
     reasons.push("pack:web.cross_domain");
+  }
+  const coffeeSalesIntent =
+    /(?:рейтинг|топ|лидер|лучш|сравн|результат)[\s\S]{0,80}(?:продавц|сотрудник|бариста|продаж|выручк|десерт)/i.test(input.text) ||
+    /(?:продавц|сотрудник|бариста)[\s\S]{0,80}(?:продаж|выручк|десерт|касс|чек|карт)/i.test(input.text) ||
+    /(?:продаж|выручк)[\s\S]{0,80}(?:десерт|продавц)/i.test(input.text);
+  if (coffeeSalesIntent) {
+    add("coffee_sales_sellers", "coffee_sales_intent");
+    add("http_request", "coffee_sales_http_fallback");
+    reasons.push("pack:finance.coffee.sales.sellers");
   }
   const packs = selectedPacks.map((pack) => pack.id);
   if (selected.includes("http_request") && domain !== "web") packs.push("web.cross_domain");

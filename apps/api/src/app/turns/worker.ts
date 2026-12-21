@@ -143,6 +143,21 @@ const TOOLS: ToolDefinition[] = [
   {
     type: "function",
     function: {
+      name: "coffee_sales_sellers",
+      description: "Рейтинг продавцов 6.7 Coffee за месяц: общая продажа, количество продаж, средний чек, продажа десертов, продажа с картой лояльности, оплата банковской картой. Используй для запросов «рейтинг продавцов», «продажи по продавцам», «продажа десертов», «продажа с картой».",
+      parameters: {
+        type: "object",
+        properties: {
+          storeUuid: { type: "string", description: "UUID точки 6.7 Coffee (если известен)." },
+          storeName: { type: "string", description: "Название точки, например «Арбат»." },
+          month: { type: "string", description: "Месяц YYYY-MM; если не указан — текущий." },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "expense_add",
       description: "Записать расход пользователя. Сумма положительная, валюта ISO (RUB/USD/EUR), дата ISO.",
       parameters: {
@@ -250,6 +265,7 @@ const TOOL_META: Record<string, { risk: "low" | "medium" | "high"; write: boolea
   calendar_list: { risk: "low", write: false },
   email_summary: { risk: "low", write: false },
   http_request: { risk: "low", write: false },
+  coffee_sales_sellers: { risk: "low", write: false },
   expense_add: { risk: "medium", write: true },
   expense_list: { risk: "low", write: false },
   finance_summary: { risk: "low", write: false },
@@ -273,6 +289,37 @@ function toolMetaFor(name: string, args: Record<string, unknown>): { risk: "low"
     return { risk: status === "paid" || status === "cancelled" ? "high" : "medium", write: true };
   }
   return TOOL_META[name];
+}
+
+function normalizeCoffeeStores(payload: unknown): Array<{ uuid: string; name: string }> {
+  const root = payload && typeof payload === "object" && !Array.isArray(payload) ? (payload as Record<string, unknown>) : null;
+  const nested = root?.data && typeof root.data === "object" && !Array.isArray(root.data) ? (root.data as Record<string, unknown>) : null;
+  const candidates: unknown[] = Array.isArray(payload)
+    ? payload
+    : root && Array.isArray(root.stores)
+      ? root.stores
+      : root && Array.isArray(root.items)
+        ? root.items
+        : root && Array.isArray(root.data)
+          ? root.data
+          : nested && Array.isArray(nested.stores)
+            ? nested.stores
+            : nested && Array.isArray(nested.items)
+              ? nested.items
+              : [];
+  const stores: Array<{ uuid: string; name: string }> = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue;
+    const record = candidate as Record<string, unknown>;
+    const uuidRaw = record.uuid ?? record.storeUuid ?? record.store_uuid ?? record.id;
+    const uuid = typeof uuidRaw === "string" ? uuidRaw.trim() : "";
+    if (!uuid || seen.has(uuid)) continue;
+    seen.add(uuid);
+    const nameRaw = record.name ?? record.label ?? record.title ?? uuid;
+    stores.push({ uuid, name: typeof nameRaw === "string" && nameRaw.trim() ? nameRaw.trim() : uuid });
+  }
+  return stores;
 }
 
 function parseToolArgs(raw: string): Record<string, unknown> {
@@ -1011,6 +1058,118 @@ export class TurnWorker {
         return { ok: false, error: error instanceof Error ? error.message : "finance_error" };
       }
     }
+    if (name === "coffee_sales_sellers") {
+      const baseUrl = (process.env.GRIHA_COFFEE_BASE_URL?.trim() || "https://app.67coffee.ru/api/agent/v1").replace(/\/+$/, "");
+      const saved = conversation?.kind === "group"
+        ? undefined
+        : this.store.listAppSecrets(turn.tenantId, turn.userId).find((secret) =>
+            (Boolean(secret.host) && /(^|\.)67coffee\.ru$/i.test(secret.host ?? "")) ||
+            /67coffee/i.test(`${secret.name} ${secret.hint ?? ""}`),
+          );
+      const secretRef = saved
+        ? `secret:${saved.name}`
+        : process.env.GRIHA_COFFEE_TOKEN?.trim()
+          ? "env:GRIHA_COFFEE_TOKEN"
+          : process.env.GRIHA_APP_API_TOKEN?.trim()
+            ? "env:GRIHA_APP_API_TOKEN"
+            : undefined;
+      if (!secretRef) {
+        return {
+          ok: false,
+          error: "coffee_not_configured",
+          message: "Нет токена 6.7 Coffee. Пришлите его в личном чате сообщением «Вот тебе токен для app.67coffee.ru: agt_...» — он сохранится зашифрованным автоматически.",
+        };
+      }
+      const secretResolver: HttpSecretResolver = (ref, context) => {
+        if (conversation?.kind === "group") {
+          throw new HttpToolError("secret_not_allowed", "Saved secrets are available only in personal chats");
+        }
+        try {
+          return this.secretVault.resolveRef({
+            tenantId: turn.tenantId,
+            userId: turn.userId,
+            ref,
+            targetHost: context.targetHost,
+          });
+        } catch (error) {
+          if (error instanceof AppSecretError) throw new HttpToolError(error.code, error.message);
+          throw error;
+        }
+      };
+      const callCoffee = async (path: string, query?: Record<string, string | number | boolean | undefined>): Promise<Record<string, unknown>> => {
+        try {
+          const result = await this.httpClient.request(
+            {
+              url: `${baseUrl}${path}`,
+              method: "GET",
+              ...(query ? { query } : {}),
+              auth: { type: "bearer", secretRef },
+              responseFormat: "json",
+              timeoutMs: 20_000,
+            },
+            { secretResolver },
+          );
+          let parsed: Record<string, unknown> | null = null;
+          try {
+            const raw = JSON.parse(result.body) as unknown;
+            if (raw && typeof raw === "object" && !Array.isArray(raw)) parsed = raw as Record<string, unknown>;
+          } catch {
+            parsed = null;
+          }
+          if (result.status >= 400) {
+            return {
+              ok: false,
+              error: typeof parsed?.error === "string" ? parsed.error : `http_${result.status}`,
+              ...(typeof parsed?.message === "string" ? { message: parsed.message } : {}),
+              status: result.status,
+            };
+          }
+          if (!parsed) return { ok: false, error: "coffee_bad_json" };
+          return parsed;
+        } catch (error) {
+          if (error instanceof HttpToolError) return { ok: false, error: error.code, message: error.message };
+          return { ok: false, error: error instanceof Error ? error.message : "coffee_request_failed" };
+        }
+      };
+      {
+        let storeUuid = typeof args.storeUuid === "string" ? args.storeUuid.trim() : "";
+        if (!storeUuid) storeUuid = process.env.GRIHA_COFFEE_STORE_UUID?.trim() ?? "";
+        if (!storeUuid) {
+          const storesResponse = await callCoffee("/stores");
+          if (storesResponse.ok === false) return storesResponse;
+          const stores = normalizeCoffeeStores(storesResponse);
+          const requestedName = typeof args.storeName === "string" ? args.storeName.trim().toLowerCase() : "";
+          if (requestedName) {
+            const matches = stores.filter((store) => store.name.toLowerCase() === requestedName || store.name.toLowerCase().includes(requestedName));
+            if (matches.length !== 1) {
+              return {
+                ok: false,
+                error: matches.length === 0 ? "store_not_found" : "store_ambiguous",
+                message: matches.length === 0 ? `Точка «${String(args.storeName)}» не найдена` : "Уточните точку",
+                stores,
+              };
+            }
+            storeUuid = matches[0]!.uuid;
+          } else if (stores.length === 1) {
+            storeUuid = stores[0]!.uuid;
+          } else {
+            return {
+              ok: false,
+              error: stores.length === 0 ? "no_stores" : "store_required",
+              message: stores.length === 0 ? "У токена нет доступных точек" : "Доступно несколько точек — укажите storeName или storeUuid",
+              stores,
+            };
+          }
+        }
+        const monthRaw = typeof args.month === "string" ? args.month.trim() : "";
+        if (monthRaw && !/^\d{4}-(0[1-9]|1[0-2])$/.test(monthRaw)) {
+          return { ok: false, error: "invalid_month", message: "month должен быть YYYY-MM" };
+        }
+        const data = await callCoffee("/sales/sellers", { storeUuid, ...(monthRaw ? { month: monthRaw } : {}) });
+        if (data.ok === false) return data;
+        return data;
+      }
+    }
     if (name === "http_request") {
       if (!this.store.getHttpSkillEnabled(turn.userId)) return { ok: false, error: "skill_disabled" };
       if (typeof args.url !== "string" || !args.url.trim()) return { ok: false, error: "url_required" };
@@ -1347,6 +1506,7 @@ export class TurnWorker {
     const visionModelOverride = hasImages && runtime.config.kind === "deepseek" && !runtime.config.models.vision ? "deepseek-flash" : undefined;
     const MAX_ITER = context.mode === "chat" ? 1 : 4;
     let finalText = "";
+    let emptyResponseRetries = 0;
     // R-15: batch message.delta events (default 60 ms) instead of one SQL write per chunk.
     const batchEnv = (process.env.GRIHA_STREAM_BATCH_MS ?? "").trim();
     const batchRaw = batchEnv === "" ? Number.NaN : Number(batchEnv);
@@ -1446,6 +1606,14 @@ export class TurnWorker {
         const text = call.text;
         const lateSteering = this.applyPendingSteering(turn, messages);
         if (toolCalls.length === 0 && lateSteering === 0) {
+          if (!text.trim() && context.mode === "agent" && selectedTools.length > 0 && emptyResponseRetries < 2) {
+            emptyResponseRetries += 1;
+            messages.push({
+              role: "user",
+              content: "Твой предыдущий ответ был пустым и без вызова инструментов. Вызови нужный инструмент сейчас (для рейтинга/продаж 6.7 Coffee — coffee_sales_sellers) и дай ответ по его данным. Не отвечай «Готово» без результата.",
+            });
+            continue;
+          }
           if (
             !memoryToolCalled &&
             context.decisionPlan?.intent.action === "memory.write" &&
@@ -1489,7 +1657,9 @@ export class TurnWorker {
         ? (budgetSpec?.scope === "conversation"
           ? "Дневной лимит токенов общего чата исчерпан."
           : "Дневной лимит токенов исчерпан.")
-        : "Готово.");
+        : context.mode === "agent"
+          ? "Не удалось получить ответ от модели. Повторите запрос."
+          : "Готово.");
       const saved = this.store.appendMessage({
         conversationId: turn.conversationId,
         turnId: turn.id,

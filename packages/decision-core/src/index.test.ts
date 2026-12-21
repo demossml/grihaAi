@@ -79,6 +79,29 @@ describe("AgentDecisionCore", () => {
     assert.ok(summary.allowedTools.includes("expense_list"));
   });
 
+  it("adds coffee sales seller tool for seller rating requests", () => {
+    const plan = buildDecisionPlan(
+      input(
+        "Так, мне надо построить рейтинг по продавцам параметры: это продажа десертов, продажа, общая продажа и продажа с картой.",
+        {
+          availableTools: [
+            "expense_add",
+            "expense_list",
+            "finance_summary",
+            "invoice_add",
+            "invoice_list",
+            "invoice_set_status",
+            "coffee_sales_sellers",
+            "http_request",
+          ],
+        },
+      ),
+    );
+    assert.equal(plan.mode, "agent");
+    assert.ok(plan.allowedTools.includes("coffee_sales_sellers"));
+    assert.ok(plan.allowedTools.includes("http_request"));
+  });
+
   it("marks invoice payment as approval-gated and exposes canonical invoice tools", () => {
     const plan = buildDecisionPlan(input("Оплати счёт invoice-1"));
     assert.equal(plan.intent.domain, "finance");

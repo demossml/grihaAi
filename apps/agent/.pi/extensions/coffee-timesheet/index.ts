@@ -323,6 +323,38 @@ export default function coffeeTimesheet(pi: ExtensionAPI): void {
   });
 
   pi.registerTool({
+    name: "coffee_sales_sellers",
+    label: "Get 6.7 Coffee seller sales rating",
+    description:
+      "Рейтинг продавцов 6.7 Coffee за месяц: общая продажа, количество продаж, средний чек, продажа десертов, продажа с картой лояльности и оплата банковской картой. " +
+      "Используй для запросов «рейтинг продавцов», «продажи по продавцам», «продажа десертов», «продажа с картой». " +
+      "Данные берутся из /sales/sellers, никогда не выдумывай цифры.",
+    parameters: Type.Object({
+      ...storeParamsSchema(),
+      month: Type.Optional(Type.String({ description: "YYYY-MM; если не указан — текущий месяц." })),
+    }),
+    async execute(
+      _toolCallId: string,
+      params: { storeUuid?: string; storeName?: string; month?: string },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<{ result: string }>> {
+      try {
+        const client = createClient(ctx);
+        const store = await resolveStore(client, params);
+        const data = await client.sellerSales({
+          storeUuid: store.uuid,
+          ...(validateMonth(params.month) ? { month: validateMonth(params.month) } : {}),
+        });
+        return success(data, { store: { uuid: store.uuid, name: store.name } });
+      } catch (err: unknown) {
+        return failure(err);
+      }
+    },
+  });
+
+  pi.registerTool({
     name: "coffee_timesheet_pdf",
     label: "Generate 6.7 Coffee timesheet PDF",
     description:

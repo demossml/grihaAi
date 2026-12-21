@@ -76,11 +76,11 @@ export function resolveDialogueBudget(overrides: Partial<DialogueContextBudget> 
   };
 }
 
- const COFFEE_HINT_PATTERN = /67coffee|app\.67coffee|кофейн/i;
+ const COFFEE_HINT_PATTERN = /67coffee|app\.67coffee|кофейн|десерт|продавц|бариста/i;
  const HTTP_INTENT_PATTERN =
-  /https?:\/\/|app\.67coffee|67coffee|http[- ]?запрос|api|сайт|веб|curl|сводк|сводку|выручк|продаж|кофейн|статистик|метрик|показател|баланс|заказ|меню|цен|секрет|токен|подключ|secret:/i;
+  /https?:\/\/|app\.67coffee|67coffee|http[- ]?запрос|api|сайт|веб|curl|сводк|сводку|выручк|продаж|кофейн|статистик|метрик|показател|баланс|заказ|меню|цен|секрет|токен|подключ|рейтинг|продавц|десерт|secret:/i;
 const ACTION_PATTERN =
-  /напомн|напомин|созда|добав|запиш|запиши|сохран|постав|удал|перенес|измен|покаж|список|найд|вспомн|что\s+у\s+меня|табел|отч[её]т|календар|встреч|событ|почт|письм|gmail|email|задач|напиши\s+заметк|сводк|сводку|выручк|продаж|кофейн|статистик|метрик|показател|баланс|заказ|меню|цен|http|https?:\/\/|api|сайт|веб|curl|app\.67coffee|секрет|токен|подключ|secret:/i;
+  /напомн|напомин|созда|добав|запиш|запиши|сохран|постав|удал|перенес|измен|покаж|список|найд|вспомн|что\s+у\s+меня|табел|отч[её]т|календар|встреч|событ|почт|письм|gmail|email|задач|напиши\s+заметк|сводк|сводку|выручк|продаж|кофейн|статистик|метрик|показател|баланс|заказ|меню|цен|http|https?:\/\/|api|сайт|веб|curl|app\.67coffee|секрет|токен|подключ|рейтинг|продавц|десерт|secret:/i;
 
 export function resolveDialogueMode(requested: DialogueMode | undefined, userText: string): "chat" | "agent" {
   const mode = requested ?? "auto";
@@ -128,6 +128,7 @@ ${capabilities}
 Для действий используй только доступные в этом запросе инструменты. Если нужный инструмент есть в списке tools — вызывай его, не утверждай, что инструмента нет. Не выдумывай данные; если аргументов не хватает, задай один уточняющий вопрос.
 ${capabilities}
 Для явной команды «запомни / remember» обязательно вызови memory_save с фактом. Не отвечай про документы, файлы или блокировку, если пользователь не говорил о документе и инструмент не вернул такую ошибку.
+Если пользователь просит рейтинг продавцов, продажи по продавцам, продажи десертов или продажи с картой — обязательно вызови инструмент coffee_sales_sellers и ответь по его данным. Никогда не отвечай «Готово» вместо данных. Покажи рейтинг компактной таблицей: место, продавец, продажи (чеки), общая продажа ₽, десерты ₽, с картой ₽, оплата картой ₽, средний чек ₽; укажи точку и период, итог и продажи без продавца при наличии.
 Часовой пояс пользователя: ${user.timezone ?? "Europe/Moscow"}. Канал: ${turn.channel}.`;
 }
 
@@ -183,7 +184,7 @@ export function buildDialogueContext(input: {
     sessionId: turn.conversationId,
     mode: requestedMode,
     text: userMessage,
-    availableTools: ["task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status"],
+    availableTools: ["task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status", "coffee_sales_sellers"],
     isGroupChat,
     disabledSkills,
     timezone: user.timezone,
@@ -253,7 +254,7 @@ export function buildDialogueContext(input: {
     dynamicParts.push("Ты находишься в общем рабочем чате компании. Отвечай только когда к тебе прямо обратились (Гриша, @griha, reply на твоё сообщение). Не отвечай на обычные сообщения сотрудников. Не раскрывай личные чаты других сотрудников. Используй историю этого чата и активные поручения; отвечай кратко и по делу.");
   }
   if (COFFEE_HINT_PATTERN.test(userMessage)) {
-    dynamicParts.push("Справка по 6.7 Coffee API: публичный health — GET https://app.67coffee.ru/health (не /api/health). API агента: база https://app.67coffee.ru/api/agent/v1, примеры GET /me и /stores; защищённые запросы требуют Bearer-токен через secretRef сохранённого секрета (secret:NAME для app.67coffee.ru), либо env:GRIHA_APP_API_TOKEN (или GRIHA_COFFEE_TOKEN), и http_request.");
+    dynamicParts.push("Справка по 6.7 Coffee API: публичный health — GET https://app.67coffee.ru/health (не /api/health). API агента: база https://app.67coffee.ru/api/agent/v1, примеры GET /me, /stores, /sales/sellers?storeUuid=...&month=YYYY-MM. Для рейтинга продавцов и продаж используй инструмент coffee_sales_sellers; он сам берёт сохранённый секрет secret:NAME для app.67coffee.ru (или env:GRIHA_COFFEE_TOKEN). Защищённые запросы требуют Bearer-токен; не вставляй токен в текст.");
   }
   if (summary) dynamicParts.push(`Краткая сводка предыдущего диалога:\n${summary}`);
   if (memoryText) dynamicParts.push(memoryText);

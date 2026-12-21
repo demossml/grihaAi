@@ -327,6 +327,7 @@ export default function coreAgent(pi: ExtensionAPI): void {
     }
     sections.push(IDENTITY_POLICY);
     sections.push(OUTPUT_FORMAT_POLICY);
+    sections.push("## 6.7 Coffee sales\nДля запросов «рейтинг продавцов», «продажи по продавцам», «продажа десертов», «продажа с картой» обязательно вызывай инструмент coffee_sales_sellers (GET /sales/sellers) и отвечай по его данным. Никогда не отвечай «Готово» вместо результата и не выдумывай цифры; если инструмент не установлен, скажи об этом прямо. Покажи рейтинг таблицей/списком: место, продавец, продажи (чеки), общая продажа ₽, десерты ₽, с картой ₽, оплата картой ₽, средний чек ₽; укажи точку и период, итог и продажи без продавца при наличии.");
     if (isTelegramWidgetsEnabled(process.env) && tctx?.chatId) sections.push(NATIVE_TELEGRAM_POLICY);
     sections.push(LANGUAGE_POLICY);
 

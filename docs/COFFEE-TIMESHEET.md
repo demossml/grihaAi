@@ -48,6 +48,19 @@ curl -s https://app.67coffee.ru/api/agent/v1/stores \
   -H "Authorization: Bearer $GRIHA_COFFEE_TOKEN"
 ```
 
+## Seller sales rating
+
+`GET /api/agent/v1/sales/sellers?storeUuid=<uuid>&month=YYYY-MM` (scope `sales:read`; `timesheet:read` тоже принимается) возвращает рейтинг продавцов точки за месяц:
+
+- `totalSalesKop` / `totalSalesRub` — общая продажа (net SELL минус PAYBACK);
+- `salesCount`, `avgCheckKop` — количество продаж и средний чек;
+- `dessertQty`, `dessertSalesKop` — продажа десертов (строки `sales_lines`, категория/товар с признаками десерта/выпечки);
+- `cardSalesKop`, `cardSalesCount`, `cardSalesSharePct` — продажа с картой лояльности 6.7 (`sales_receipts.card_id`);
+- `bankCardSalesKop`, `cashSalesKop` — оплата банковской картой и наличными (из `cash_operations`);
+- `rank`, `sharePct`, `sellerKey`, `sellerName`; `unattributed` — продажи без определённого продавца; `attributionCoveragePct`.
+
+Продавец определяется по `cash_operations.employee_uuid` → `cash_shifts.opened_by_uuid` → `staff_device_link`. Инструмент Гриши: `coffee_sales_sellers` (Telegram и PWA), возвращает JSON как есть — не выдумывай цифры.
+
 ## Agent tools
 
 Read-only:

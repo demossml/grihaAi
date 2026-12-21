@@ -279,6 +279,15 @@ export class CoffeeTimesheetClient {
     return this.request("GET", "/timesheet/rates", { query: { storeUuid } });
   }
 
+  async sellerSales(params: { storeUuid: string; month?: string }): Promise<unknown> {
+    return this.request("GET", "/sales/sellers", {
+      query: {
+        storeUuid: params.storeUuid,
+        month: params.month ?? this.defaultMonth,
+      },
+    });
+  }
+
   async exportTimesheet(params: {
     storeUuid: string;
     month?: string;

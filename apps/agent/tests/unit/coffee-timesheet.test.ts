@@ -155,6 +155,22 @@ describe("CoffeeTimesheetClient", () => {
     );
   });
 
+  it("requests seller sales rating with store and month", async () => {
+    let seenUrl = "";
+    const client = new CoffeeTimesheetClient({
+      config: base,
+      fetchFn: async (url) => {
+        seenUrl = String(url);
+        return jsonResponse({ ok: true, sellers: [], totals: {} });
+      },
+    });
+    await client.sellerSales({ storeUuid: "u1", month: "2026-12" });
+    assert.equal(
+      seenUrl,
+      "https://coffee.test/api/agent/v1/sales/sellers?storeUuid=u1&month=2026-12",
+    );
+  });
+
   it("returns CSV export as raw text", async () => {
     const client = new CoffeeTimesheetClient({
       config: base,
@@ -210,6 +226,7 @@ describe("CoffeeTimesheetClient", () => {
         "coffee_timesheet_get",
         "coffee_timesheet_periods",
         "coffee_timesheet_rates",
+        "coffee_sales_sellers",
         "coffee_timesheet_pdf",
         "coffee_timesheet_export",
         "coffee_timesheet_proposals_list",
