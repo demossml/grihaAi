@@ -14,6 +14,7 @@ import { emptyResponseText } from "@griha/core";
 import { getTelegramUsageLedger, recordAssistantMessageUsage, recordEstimatedTurnUsage } from "../../../src/runtime/providers/telegram-usage.js";
 import { applyConfig } from "../../../src/utils/bootstrap/provider-bootstrap.js";
 import { checkCanonicalProviderLimits, loadEffectiveConfig } from "../../../src/utils/bootstrap/provider-config.js";
+import { buildCoreShadowRecord, isCoreShadowEnabled } from "./core-shadow.js";
 import { takeSessionFileRecord, takeSessionInlineButtons, type InlineButton } from "../../../src/utils/telegram/session-files.js";
 import {
   checkFileDelivery,
@@ -1102,6 +1103,56 @@ export class TelegramSessionPool {
     // Output-format contract: фиксируем формат запроса на весь ход, чтобы
     // инструменты (generate_report / send_file) не могли подменить его PDF-ом.
     setRequestedFormat(sessionId, detectFormatIntent(message));
+
+    // Stage 3 unified core rollout: shadow DecisionPlan without provider/tool calls.
+    // Opt-in only (GRIHA_TG_CORE=shadow); failures never affect the real turn.
+    if (isCoreShadowEnabled()) {
+      try {
+        const shadow = buildCoreShadowRecord(
+          {
+            sessionId,
+            ...(chatId ? { chatId } : {}),
+            ...(threadId !== undefined ? { threadId: String(threadId) } : {}),
+            ...(userId ? { userId: String(userId) } : {}),
+            text: message,
+            isGroupChat: chatType === "group" || chatType === "supergroup",
+          },
+          {
+            ...(routed.decision?.role ? { role: routed.decision.role } : {}),
+            ...(routed.decision?.complexity ? { complexity: routed.decision.complexity } : {}),
+            ...(routed.decision?.kind ? { kind: routed.decision.kind } : {}),
+            ...(routed.budget?.initialMaxTokens !== undefined ? { initialMaxTokens: routed.budget.initialMaxTokens } : {}),
+          },
+        );
+        logTelegramEvent({
+          event: "core.shadow",
+          ...baseEvent,
+          status: shadow.domain,
+          reason: shadow.action,
+          role: shadow.legacy.role,
+          complexity: shadow.legacy.complexity,
+          kind: shadow.legacy.kind,
+          initialMaxTokens: shadow.legacy.initialMaxTokens,
+        });
+        emit({
+          level: "info",
+          component: "runtime.routing",
+          event: "core.shadow",
+          correlationId,
+          chatId,
+          threadId,
+          userId,
+          sessionKey: sessionId,
+          data: { ...shadow },
+        });
+      } catch (err) {
+        logTelegramEvent({
+          event: "core.shadow.failed",
+          ...baseEvent,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
 
     // Phase 2.3 (STRATEGY B): применить budget + flash-модель к session (setModel → restore в finish).
     const previousModel = session.model;

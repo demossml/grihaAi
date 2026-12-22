@@ -1,0 +1,31 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { buildCoreShadowRecord, isCoreShadowEnabled } from "../../.pi/extensions/telegram-bot/core-shadow.js";
+
+describe("Telegram core shadow mode", () => {
+  it("is opt-in only via GRIHA_TG_CORE=shadow", () => {
+    assert.equal(isCoreShadowEnabled({}), false);
+    assert.equal(isCoreShadowEnabled({ GRIHA_TG_CORE: "off" }), false);
+    assert.equal(isCoreShadowEnabled({ GRIHA_TG_CORE: "shadow" }), true);
+  });
+
+  it("builds the canonical DecisionPlan and keeps legacy routing alongside", () => {
+    const record = buildCoreShadowRecord(
+      {
+        sessionId: "s-shadow",
+        chatId: "42",
+        userId: "7",
+        text: "рейтинг продавцов по продажам за месяц",
+        isGroupChat: false,
+      },
+      { role: "main", complexity: "complex", kind: "general", initialMaxTokens: 600 },
+    );
+    assert.ok(record.planId.length > 0);
+    assert.ok(record.domain.length > 0);
+    assert.ok(record.action.length > 0);
+    assert.ok(record.allowedTools.includes("coffee_sales_sellers"));
+    assert.equal(record.requiresTools, true);
+    assert.equal(record.legacy.role, "main");
+    assert.equal(record.legacy.initialMaxTokens, 600);
+  });
+});
