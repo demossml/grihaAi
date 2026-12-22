@@ -7,6 +7,7 @@ import {
   decisionRouterMode,
   enforceDecisionRouter,
   explainDecision,
+  inheritFollowUpPlan,
   isForbiddenModelTool,
   toolManifestFor,
   type DecisionInput,
@@ -103,6 +104,41 @@ describe("AgentDecisionCore", () => {
     assert.equal(plan.allowedTools.includes("invoice_add"), false, "coffee sales intent must not leak invoice tools");
   });
 
+  it("routes coffee sales queries and backend health checks to callable tools", () => {
+    const sales = buildDecisionPlan(input("Вытащи продажи за сегодня по кофейне из API 6.7 Coffee"));
+    assert.equal(sales.mode, "agent");
+    assert.ok(sales.allowedTools.includes("coffee_sales_sellers"));
+    assert.ok(sales.allowedTools.includes("http_request"));
+    assert.equal(sales.skill?.id, "coffee-external-api");
+
+    const localSales = buildDecisionPlan(input("Вытащи продажи за сегодня по кофейне"));
+    assert.equal(localSales.intent.domain, "finance");
+    assert.ok(localSales.allowedTools.includes("http_request"));
+
+    const health = buildDecisionPlan(input("Сделай один простой запрос Скажи мне работает у нас доступ к нашему бэк"));
+    assert.equal(health.intent.domain, "web");
+    assert.deepEqual(health.allowedTools, ["http_request"]);
+  });
+
+  it("inherits the previous tool allowlist for conversational follow-ups", () => {
+    const previous = buildDecisionPlan(input("Вытащи продажи за сегодня по кофейне"));
+    const followUp = buildDecisionPlan(input("Багратиона"));
+    assert.equal(followUp.intent.domain, "chat");
+    assert.deepEqual(followUp.allowedTools, []);
+    const effective = inheritFollowUpPlan(followUp, previous);
+    assert.deepEqual(effective.allowedTools, previous.allowedTools);
+    assert.equal(effective.mode, "agent");
+    assert.ok(effective.trace.reasons.includes("inherited_followup_tools"));
+  });
+
+  it("never widens an admin plan through follow-up inheritance", () => {
+    const previous = buildDecisionPlan(input("Вытащи продажи за сегодня по кофейне"));
+    const admin = buildDecisionPlan(input("Установи политику approval для платежей"));
+    const effective = inheritFollowUpPlan(admin, previous);
+    assert.equal(effective.intent.domain, "admin");
+    assert.deepEqual(effective.allowedTools, []);
+  });
+
   it("marks invoice payment as approval-gated and exposes canonical invoice tools", () => {
     const plan = buildDecisionPlan(input("Оплати счёт invoice-1"));
     assert.equal(plan.intent.domain, "finance");
@@ -141,7 +177,7 @@ describe("AgentDecisionCore", () => {
   });
 
   it("removes web tools when the http-client skill is disabled", () => {
-    const plan = buildDecisionPlan(input("Собери сводку по кофейне", { disabledSkills: ["http-client"] }));
+    const plan = buildDecisionPlan(input("Собери сводку по кофейне", { disabledSkills: ["http-client", "coffee-external-api"] }));
     assert.equal(plan.skill, null);
     assert.deepEqual(plan.allowedTools, []);
   });

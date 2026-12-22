@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { discoverSkills, formatSkillsForPrompt } from "@griha/skills";
-import { buildDecisionPlan, explainDecision } from "@griha/decision-core";
+import { buildDecisionPlan, explainDecision, inheritFollowUpPlan } from "@griha/decision-core";
 import { getSessionDecisionPlan, setSessionDecisionPlan } from "../../../src/runtime/decision/plan-registry.js";
 import { loadConfig } from "@griha/config";
 import { buildRouterHint } from "../../../src/utils/routing/adaptive-router.js";
@@ -299,7 +299,8 @@ export default function coreAgent(pi: ExtensionAPI): void {
     }
     const allSkills = await discoverSkills();
     const skills = filterSkillsForWorkspace(allSkills, getEnabledSkillsForChat(tctx?.chatId));
-    const decisionPlan = sessionId && promptText.trim()
+    const previousPlan = sessionId ? getSessionDecisionPlan(sessionId) : undefined;
+    const rawDecisionPlan = sessionId && promptText.trim()
       ? buildDecisionPlan({
           tenantId: tctx?.chatId ?? "default",
           userId: tctx?.userId ?? "anonymous",
@@ -314,6 +315,7 @@ export default function coreAgent(pi: ExtensionAPI): void {
           now: new Date().toISOString(),
         })
       : null;
+    const decisionPlan = rawDecisionPlan ? inheritFollowUpPlan(rawDecisionPlan, previousPlan) : null;
     if (sessionId && decisionPlan) setSessionDecisionPlan(sessionId, decisionPlan);
     const plannedSkills = decisionPlan?.skill
       ? skills.filter((skill) => skill.name === decisionPlan.skill?.id)

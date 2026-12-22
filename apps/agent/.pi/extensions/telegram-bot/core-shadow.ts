@@ -1,5 +1,6 @@
-import { buildDecisionPlan } from "@griha/decision-core";
+import { buildDecisionPlan, inheritFollowUpPlan } from "@griha/decision-core";
 import { discoverSkillsSync } from "@griha/skills";
+import { getSessionDecisionPlan } from "../../../src/runtime/decision/plan-registry.js";
 import { getPiToolRegistry } from "./pi-tool-bridge.js";
 
 export interface CoreShadowInput {
@@ -52,7 +53,7 @@ export function buildCoreShadowRecord(
 ): CoreShadowRecord {
   const skills = discoverSkillsSync();
   const registry = getPiToolRegistry(input.sessionId);
-  const plan = buildDecisionPlan({
+  const rawPlan = buildDecisionPlan({
     tenantId: input.chatId ?? "default",
     userId: input.userId ?? "anonymous",
     chatId: input.chatId,
@@ -65,6 +66,7 @@ export function buildCoreShadowRecord(
     skillAllowList: skills.map((skill) => skill.name),
     now: new Date().toISOString(),
   });
+  const plan = inheritFollowUpPlan(rawPlan, getSessionDecisionPlan(input.sessionId));
   const missingAllowedTools = plan.allowedTools.filter((name) => !registry?.has(name));
   return {
     planId: plan.planId,

@@ -1,6 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { buildDecisionPlan } from "@griha/decision-core";
 import { buildCoreShadowRecord, isCoreShadowEnabled } from "../../.pi/extensions/telegram-bot/core-shadow.js";
+import { clearSessionDecisionPlan, setSessionDecisionPlan } from "../../src/runtime/decision/plan-registry.js";
 
 describe("Telegram core shadow mode", () => {
   it("is opt-in only via GRIHA_TG_CORE=shadow", () => {
@@ -29,5 +31,30 @@ describe("Telegram core shadow mode", () => {
     assert.equal(record.plannedToolsAvailable, false);
     assert.equal(record.legacy.role, "main");
     assert.equal(record.legacy.initialMaxTokens, 600);
+  });
+
+  it("inherits the previous turn tool allowlist for short follow-ups", () => {
+    const sessionId = "s-shadow-followup";
+    const previous = buildDecisionPlan({
+      tenantId: "42",
+      userId: "7",
+      chatId: "42",
+      sessionId,
+      channel: "telegram",
+      mode: "auto",
+      text: "Вытащи продажи за сегодня по кофейне",
+      now: new Date().toISOString(),
+    });
+    setSessionDecisionPlan(sessionId, previous);
+    try {
+      const record = buildCoreShadowRecord(
+        { sessionId, chatId: "42", userId: "7", text: "Багратиона", isGroupChat: false },
+        {},
+      );
+      assert.deepEqual(record.allowedTools, previous.allowedTools);
+      assert.ok(record.allowedTools.includes("http_request"));
+    } finally {
+      clearSessionDecisionPlan(sessionId);
+    }
   });
 });
