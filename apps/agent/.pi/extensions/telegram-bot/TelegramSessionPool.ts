@@ -10,7 +10,7 @@ import {
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 import { getConfigDir, loadConfig } from "@griha/config";
-import { createEvolutionSinkFromEnv, emptyResponseText } from "@griha/core";
+import { emptyResponseText } from "@griha/core";
 import { getTelegramUsageLedger, recordAssistantMessageUsage, recordEstimatedTurnUsage } from "../../../src/runtime/providers/telegram-usage.js";
 import { applyConfig } from "../../../src/utils/bootstrap/provider-bootstrap.js";
 import { checkCanonicalProviderLimits, loadEffectiveConfig } from "../../../src/utils/bootstrap/provider-config.js";
@@ -97,10 +97,7 @@ import {
   withSpan,
 } from "@griha/observability";
 
-const evolutionSink = createEvolutionSinkFromEnv({
-  ...process.env,
-  EVOLUTION_SERVICE: "agent",
-});
+import { telegramEvolutionSink as evolutionSink } from "./telegram-evolution.js";
 
 /**
  * Inline extension for isolated Telegram sub-sessions: registers the provider

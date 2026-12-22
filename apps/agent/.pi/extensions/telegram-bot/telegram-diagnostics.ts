@@ -1,3 +1,5 @@
+import { telegramEvolutionSink } from "./telegram-evolution.js";
+
 /**
  * PROMPT 4 — структурированная техническая диагностика ошибок Telegram-пути.
  *
@@ -100,9 +102,48 @@ export interface TelegramEvent {
   flashErrorMessage?: string;
 }
 
+function bridgeTelegramEventToEvolution(event: TelegramEvent): void {
+  if (!telegramEvolutionSink) return;
+  const conversation_id =
+    event.chatId !== undefined ? `tg:${String(event.chatId)}` : undefined;
+  const common = {
+    conversation_id,
+    turn_id: event.correlationId,
+    channel: "telegram",
+  };
+  if (event.event === "tool.execution.completed" && event.toolName) {
+    const ok = event.status === "ok" || event.status === "success" || event.status === "completed";
+    telegramEvolutionSink.emit({
+      event_type: ok ? "tool_call_finished" : "tool_call_failed",
+      severity: ok ? "INFO" : "ERROR",
+      tool_name: event.toolName,
+      duration_ms: event.durationMs,
+      error_message: ok ? undefined : event.reason,
+      metadata: { status: event.status },
+      ...common,
+    });
+    return;
+  }
+  if (
+    event.event === "session.prompt.failed" ||
+    event.event === "session.prompt.timeout" ||
+    event.event === "session.prompt.provider_limit_exceeded" ||
+    event.event === "session.prompt.budget_exceeded"
+  ) {
+    telegramEvolutionSink.emit({
+      event_type: "error",
+      severity: "ERROR",
+      error_type: event.event,
+      error_message: event.reason ?? event.status ?? event.event,
+      ...common,
+    });
+  }
+}
+
 /** Записать структурированное событие lifecycle. Не бросает никогда. */
 export function logTelegramEvent(event: TelegramEvent): void {
   try {
+    bridgeTelegramEventToEvolution(event);
     const entry: Record<string, string | number | boolean> = { event: event.event };
     if (event.toolName !== undefined) entry.toolName = event.toolName;
     if (event.correlationId !== undefined) entry.correlationId = event.correlationId;
