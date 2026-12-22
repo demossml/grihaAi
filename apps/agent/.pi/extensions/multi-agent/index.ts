@@ -7,7 +7,76 @@ import { SubAgentManager, type SubAgentRunner, type SubAgentResult } from "./Sub
 import { createRealSubAgentRunner } from "./RealSubAgentRunner.js";
 import { SqliteRagMemoryService } from "../sqlite-rag-memory/MemoryService.js";
 import { createEmbeddingService } from "../../../src/utils/memory/embeddings.js";
+import { DelegationService, openSecretaryStore } from "@griha/secretary-data";
+import { DEFAULT_DELEGATION_LIMITS, type BackgroundJob } from "@griha/secretary-core";
+import { getSessionContext } from "../user-rules/context.js";
 import type { SearchResult, SubAgentState, SubAgentTask } from "../../../src/types/index.js";
+
+function telegramDelegationScope(ctx: ExtensionContext): { tenantId: string; userId: string } | null {
+  const sessionId = ctx.sessionManager.getSessionId();
+  const tctx = getSessionContext(sessionId);
+  if (!tctx?.userId) return null;
+  const store = openSecretaryStore();
+  try {
+    const user = store.getUserByTelegramId(tctx.userId);
+    return user ? { tenantId: user.tenantId, userId: user.id } : null;
+  } finally {
+    store.close();
+  }
+}
+
+function jobStatus(job: BackgroundJob): SubAgentTask["status"] {
+  if (job.status === "queued") return "pending";
+  if (job.status === "running") return "running";
+  if (job.status === "completed") return "completed";
+  if (job.status === "cancelled") return "stopped";
+  return "failed";
+}
+
+function jobToTask(job: BackgroundJob): SubAgentTask {
+  let text = "";
+  if (job.result && typeof job.result === "object" && "text" in job.result && typeof job.result.text === "string") {
+    text = job.result.text;
+  }
+  return {
+    id: job.id,
+    goal: typeof job.input.goal === "string" ? job.input.goal : typeof job.input.prompt === "string" ? job.input.prompt : job.id,
+    ...(typeof job.input.context === "string" ? { context: job.input.context } : {}),
+    ...(typeof job.input.role === "string" ? { role: job.input.role } : {}),
+    status: jobStatus(job),
+    ...(text || job.error ? { result: text || job.error } : {}),
+    parentSessionId: "telegram",
+    subtreeSessionId: job.id,
+    createdAt: job.createdAt,
+    ...(job.finishedAt ? { finishedAt: job.finishedAt } : {}),
+  };
+}
+
+function jobToState(job: BackgroundJob): SubAgentState {
+  const task = jobToTask(job);
+  return {
+    taskId: job.id,
+    subtreeSessionId: job.id,
+    goal: task.goal,
+    ...(task.role ? { role: task.role } : {}),
+    status: task.status,
+    startedAt: job.createdAt,
+    lastUpdateAt: job.updatedAt,
+    ...(task.result ? { finalResult: task.result } : {}),
+    parentSessionId: "telegram",
+  };
+}
+
+function canonicalDelegationTasks(ctx: ExtensionContext): SubAgentTask[] {
+  const scope = telegramDelegationScope(ctx);
+  if (!scope) return [];
+  const store = openSecretaryStore();
+  try {
+    return new DelegationService(store).list(scope.tenantId, scope.userId, "telegram").map(jobToTask);
+  } finally {
+    store.close();
+  }
+}
 
 const BOTS_DIR = path.join(process.cwd(), ".grish-ai", "bots");
 const MEMORY_DB_PATH = resolveConfigPath("memory.sqlite");
@@ -128,6 +197,37 @@ export default function multiAgent(pi: ExtensionAPI): void {
       _onUpdate: unknown,
       ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ results: SubAgentResult[] }>> {
+      const scope = telegramDelegationScope(ctx);
+      if (scope) {
+        const store = openSecretaryStore();
+        try {
+          const service = new DelegationService(store);
+          const jobs = service.submit({
+            tenantId: scope.tenantId,
+            userId: scope.userId,
+            tasks: params.tasks,
+            source: "telegram",
+          });
+          const finished = await Promise.all(
+            jobs.map((job) => service.waitFor(job.id, DEFAULT_DELEGATION_LIMITS.timeoutMs)),
+          );
+          const results: SubAgentResult[] = finished.map((job) => {
+            const task = jobToTask(job);
+            return {
+              taskId: job.id,
+              subtreeSessionId: job.id,
+              result: job.status === "completed" ? (task.result ?? "") : (job.error ?? task.result ?? job.status),
+            };
+          });
+          const text = results.length === 0 ? "No tasks delegated." : results.map((r) => `- ${r.result}`).join("\n");
+          return { content: [{ type: "text", text }], details: { results } };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return { content: [{ type: "text", text: `Delegation failed: ${message}` }], details: { results: [] } };
+        } finally {
+          store.close();
+        }
+      }
       const parentSessionId = ctx.sessionManager.getSessionId();
       const results = await getManager().delegate(
         params.tasks.map((t) => ({ ...t, parentSessionId })),
@@ -145,8 +245,8 @@ export default function multiAgent(pi: ExtensionAPI): void {
     label: "Check sub-agents",
     description: "Показать статус запущенных субагентов.",
     parameters: Type.Object({}),
-    async execute(): Promise<AgentToolResult<{ tasks: SubAgentTask[] }>> {
-      const tasks = getManager().listTasks();
+    async execute(_id: string, _params: unknown, _signal: unknown, _onUpdate: unknown, ctx: ExtensionContext): Promise<AgentToolResult<{ tasks: SubAgentTask[] }>> {
+      const tasks = [...canonicalDelegationTasks(ctx), ...getManager().listTasks()];
       const text =
         tasks.length === 0
           ? "No sub-agents."
@@ -248,8 +348,18 @@ export default function multiAgent(pi: ExtensionAPI): void {
     label: "List sub-agents",
     description: "Показать все активные и недавно завершённые субагенты с их статусом и частичным результатом.",
     parameters: Type.Object({}),
-    async execute(): Promise<AgentToolResult<{ states: SubAgentState[] }>> {
-      const states = getManager().listAll();
+    async execute(_id: string, _params: unknown, _signal: unknown, _onUpdate: unknown, ctx: ExtensionContext): Promise<AgentToolResult<{ states: SubAgentState[] }>> {
+      const scope = telegramDelegationScope(ctx);
+      let canonicalStates: SubAgentState[] = [];
+      if (scope) {
+        const store = openSecretaryStore();
+        try {
+          canonicalStates = new DelegationService(store).list(scope.tenantId, scope.userId, "telegram").map(jobToState);
+        } finally {
+          store.close();
+        }
+      }
+      const states = [...canonicalStates, ...getManager().listAll()];
       const text =
         states.length === 0
           ? "No sub-agents."
@@ -276,17 +386,39 @@ export default function multiAgent(pi: ExtensionAPI): void {
     async execute(
       _toolCallId: string,
       params: { taskId: string; message: string; action: "continue" | "redirect" | "stop" },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
     ): Promise<AgentToolResult<{ state: SubAgentState | null }>> {
-      await getManager().steer(params.taskId, {
-        taskId: params.taskId,
-        message: params.message,
-        action: params.action,
-      });
-      const state = getManager().getState(params.taskId);
-      return {
-        content: [{ type: "text", text: `Sub-agent ${params.taskId}: ${params.action}.` }],
-        details: { state },
-      };
+      try {
+        await getManager().steer(params.taskId, {
+          taskId: params.taskId,
+          message: params.message,
+          action: params.action,
+        });
+        const state = getManager().getState(params.taskId);
+        return {
+          content: [{ type: "text", text: `Sub-agent ${params.taskId}: ${params.action}.` }],
+          details: { state },
+        };
+      } catch (error) {
+        if (!params.taskId.startsWith("job_")) throw error;
+        const scope = telegramDelegationScope(ctx);
+        if (!scope) throw error;
+        const store = openSecretaryStore();
+        try {
+          const service = new DelegationService(store);
+          const current = service.get(scope.tenantId, scope.userId, params.taskId);
+          if (!current) throw error;
+          const updated = params.action === "stop" ? service.cancel(scope.tenantId, scope.userId, params.taskId) : current;
+          return {
+            content: [{ type: "text", text: params.action === "stop" ? `Sub-agent ${params.taskId}: stopped.` : `Sub-agent ${params.taskId}: live steering is unavailable in the shared queue; use stop or cancel.` }],
+            details: { state: updated ? jobToState(updated) : null },
+          };
+        } finally {
+          store.close();
+        }
+      }
     },
   });
 
