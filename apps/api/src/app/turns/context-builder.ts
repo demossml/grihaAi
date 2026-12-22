@@ -6,7 +6,6 @@ import { buildDecisionPlan, inheritFollowUpPlan, type DecisionPlan } from "@grih
 import { discoverSkillsSync, formatSkillsForPrompt } from "@griha/skills";
 import { readFileSync } from "node:fs";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection, wrapExternalContent } from "../security/prompt-guard.js";
-import { getConversationDecisionPlan, setConversationDecisionPlan } from "./plan-registry.js";
 
 export interface DialogueContextBudget {
   staticPrefix: number;
@@ -88,7 +87,7 @@ const ACTION_PATTERN =
 // Follow-up commands that rely on the previous turn's tool context instead of
 // naming a domain themselves. Deliberately excludes greetings/small talk.
 const FOLLOW_UP_ACTION_PATTERN =
-  /(?:^\s*(?:ну\s+)?(?:давай|запроси|запросить|отправ(?:ь|ил|ить|лять|ляй)|сделай|повтори|продолж(?:и|ать)|проверь|покаж(?:и|и\s+ещё)|ещё\s+раз|еще\s+раз)(?:\s|$))|(?:почему\s+(?:не\s+отвечаешь|так\s+долго|молчишь|нет\s+ответа)|(?:где|а\s+где)\s+(?:отч[её]т|результат|ответ|данные)|что\s+там|как\s+там|ты\s+тут|где\s+ты|результат|статус|(?:^|\s)сам(?:\s|$))/i;
+  /(?:^\s*(?:ну\s+)?(?:давай|запроси|запросить|отправ(?:ь|ил|ить|лять|ляй)|сделай|сделать|повтори|продолж(?:и|ать)|проверь|покаж(?:и|и\s+ещё)|ещё\s+раз|еще\s+раз)(?:\s|$))|(?:можешь\s+(?:сделать|отправить|запросить|проверить)|почему\s+(?:не\s+отвечаешь|так\s+долго|молчишь|нет\s+ответа)|(?:где|а\s+где)\s+(?:[а-яё]+\s+){0,2}(?:отч[её]т|запрос|результат|ответ|данные)|(?:что|как)\s+там(?:\s+с\s+расследован[а-яё]*)?|ты\s+тут|где\s+ты|расследовани[еяю]|результат|статус|(?:^|\s)сам(?:\s|$))/i;
 const SMALL_TALK_PATTERN = /^(?:как\s+дела|как\s+ты|что\s+нового|привет|здравствуй|спасибо|благодарю|пока)[\s!?.]*$/i;
 
 export function resolveDialogueMode(requested: DialogueMode | undefined, userText: string): "chat" | "agent" {
@@ -205,7 +204,8 @@ export function buildDialogueContext(input: {
     historyCount: state?.summary ? 13 : 0,
     now: input.now,
   });
-  const previousPlan = getConversationDecisionPlan(turn.conversationId);
+  const previousPlanRaw = store.getDialogueDecisionPlan(turn.conversationId);
+  const previousPlan = previousPlanRaw && typeof previousPlanRaw === "object" ? (previousPlanRaw as DecisionPlan) : undefined;
   const trimmedUserMessage = userMessage.trim();
   const lastAssistantMessage = [...history.messages].reverse().find((message) => message.role === "assistant");
   const assistantAskedQuestion = Boolean(lastAssistantMessage && /\?\s*$/.test(lastAssistantMessage.content.trim()));
@@ -223,7 +223,7 @@ export function buildDialogueContext(input: {
   // Keep the last tool-bearing plan across small-talk turns; a new plan with
   // tools replaces it so unrelated domains do not leak stale allowlists.
   if (decisionPlan.allowedTools.length > 0 || !previousPlan) {
-    setConversationDecisionPlan(turn.conversationId, decisionPlan);
+    store.saveDialogueDecisionPlan(turn.conversationId, decisionPlan);
   }
   const mode = decisionPlan.mode;
   const system = staticSystemPrompt(mode, user, turn);

@@ -199,7 +199,7 @@ export class InvestigationWorker {
     const scope = parseJsonObject(row.scope_json);
     const context = parseJsonObject(row.context_json);
     const budget = parseJsonObject(row.budget_json);
-    const maxTokens = numberOr(budget.max_tokens, this.opts.defaultMaxTokens ?? 8000);
+    const maxTokens = numberOr(budget.max_tokens, this.opts.defaultMaxTokens ?? 32000);
     const timeoutSeconds = numberOr(budget.timeout_seconds, this.opts.defaultTimeoutSeconds ?? 120);
     const maxIterations = numberOr(budget.max_iterations, this.opts.maxIterations ?? 6);
     const deadline = Date.now() + timeoutSeconds * 1000;

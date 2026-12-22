@@ -57,7 +57,7 @@ export class InvestigationTrigger {
     this.autoInvestigate = opts.autoInvestigate !== false;
     this.cooldownMinutes = opts.cooldownMinutes ?? 60;
     this.maxConcurrent = Math.max(1, opts.maxConcurrent ?? 1);
-    this.maxTokens = opts.maxTokens ?? 8000;
+    this.maxTokens = opts.maxTokens ?? 32000;
     this.timeoutSeconds = opts.timeoutSeconds ?? 120;
   }
 

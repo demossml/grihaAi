@@ -16,7 +16,7 @@ export interface EvolutionCommandRequest {
 }
 
 const FEEDBACK_PATTERN =
-  /(?:гриш[ау]?[,\s]*)?(?:ты|вы)\s+ошиб(?:ся|лись)|ты\s+неправ|неправильн(?:ый|о|ая)\s+ответ|ответ\s+неверн|ошибся\s+в\s+ответ|выдал\s+неправильн/i;
+  /(?:гриш[ау]?[,\s]*)?(?:ты|вы)\s+ошиб(?:ся|лась|лись|ался|алась|ались)|ты\s+неправ|неправильн(?:ый|о|ая)\s+ответ|ответ\s+неверн|ошиб(?:ся|лась)\s+в\s+ответ|выдал\s+неправильн/i;
 const INVESTIGATION_PATTERN =
   /контур\s+исследования|исследовательск[а-яё]*\s+контур|подними\s+контур|поднять\s+контур|исследуй|расследуй|разбери\s+(?:последн|ошибк|логи)|проверь\s+логи|проверь\s+ошибк/i;
 // Owner asks to hand the current errors over to Evolution:
@@ -47,7 +47,9 @@ export function parseEvolutionCommand(input: EvolutionCommandInput): EvolutionCo
     ...(input.channel ? { channel: input.channel } : {}),
     correction: text,
   };
-  const budget = { max_tokens: 8000, timeout_seconds: 120 };
+  // Investigations use tool calls for evidence; 8000 tokens ran out after the first
+  // tool round (prompt + completion), failing before the final answer.
+  const budget = { max_tokens: 32000, timeout_seconds: 120 };
 
   if (FEEDBACK_PATTERN.test(lower)) {
     return {

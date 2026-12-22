@@ -2,7 +2,6 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { openSecretaryStore } from "@griha/secretary-data";
 import { buildDialogueContext } from "./app/turns/context-builder.js";
-import { clearConversationDecisionPlan } from "./app/turns/plan-registry.js";
 
 const OWNER = "777000999";
 
@@ -110,7 +109,6 @@ describe("PWA follow-up tool inheritance", () => {
       });
       assert.equal(forcedChat.mode, "chat");
       assert.deepEqual(forcedChat.selectedToolNames, []);
-      clearConversationDecisionPlan(conv.id);
     } finally {
       store.close();
     }

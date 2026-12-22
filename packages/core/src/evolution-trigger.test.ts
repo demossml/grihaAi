@@ -77,6 +77,16 @@ describe("parseEvolutionCommand", () => {
       now: NOW,
     });
     assert.equal(explicit?.scope.kind, "last_window");
+    assert.equal(transfer?.budget.max_tokens, 32000);
+
+    const pastTense = parseEvolutionCommand({
+      text: "Гриша ты ошибался что было не так",
+      conversationId: "pwa:1",
+      channel: "pwa",
+      now: NOW,
+    });
+    assert.equal(pastTense?.trigger, "user_feedback");
+    assert.equal(pastTense?.scope.kind, "last_messages");
   });
 
   it("ignores normal messages", () => {

@@ -212,6 +212,7 @@ CREATE TABLE IF NOT EXISTS dialogue_state (
   summary TEXT NOT NULL DEFAULT '',
   summary_tokens INTEGER NOT NULL DEFAULT 0,
   last_summarized_message_id TEXT,
+  decision_plan_json TEXT,
   updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS turn_pending_tools (
@@ -1106,6 +1107,7 @@ export class SecretaryStore {
     this.ensureColumn("provider_usage", "estimate_method", "TEXT");
     this.ensureColumn("provider_usage", "estimated", "INTEGER");
     this.ensureColumn("turn_pending_tools", "usage_json", "TEXT");
+    this.ensureColumn("dialogue_state", "decision_plan_json", "TEXT");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_provider_usage_conversation ON provider_usage(conversation_id, created_at)");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_provider_usage_user ON provider_usage(tenant_id, user_id, created_at)");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_provider_usage_turn ON provider_usage(turn_id)");
@@ -3881,6 +3883,27 @@ export class SecretaryStore {
          ON CONFLICT(conversation_id) DO UPDATE SET summary = excluded.summary, summary_tokens = excluded.summary_tokens, last_summarized_message_id = excluded.last_summarized_message_id, updated_at = excluded.updated_at`,
       )
       .run(input.conversationId, input.summary, input.summaryTokens, input.lastSummarizedMessageId ?? null, this.nowIso);
+  }
+
+  getDialogueDecisionPlan(conversationId: string): unknown | null {
+    const row = this.db.prepare(`SELECT decision_plan_json FROM dialogue_state WHERE conversation_id = ?`).get(conversationId) as { decision_plan_json?: string | null } | undefined;
+    if (!row?.decision_plan_json) return null;
+    try {
+      return JSON.parse(row.decision_plan_json) as unknown;
+    } catch {
+      return null;
+    }
+  }
+
+  saveDialogueDecisionPlan(conversationId: string, plan: unknown): void {
+    const json = JSON.stringify(plan);
+    this.db
+      .prepare(
+        `INSERT INTO dialogue_state (conversation_id, summary, summary_tokens, decision_plan_json, updated_at)
+         VALUES (?, '', 0, ?, ?)
+         ON CONFLICT(conversation_id) DO UPDATE SET decision_plan_json = excluded.decision_plan_json, updated_at = excluded.updated_at`,
+      )
+      .run(conversationId, json, this.nowIso);
   }
 
   getDailyTokenBudget(userId: string): number {

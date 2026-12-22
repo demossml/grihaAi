@@ -27,9 +27,9 @@ const EvolutionSchema = z.object({
       max_concurrent_analyses: z.number().default(2),
       token_budget: z
         .object({
-          per_analysis: z.number().default(8000),
-          daily: z.number().default(30000),
-          monthly: z.number().default(500000),
+          per_analysis: z.number().default(32000),
+          daily: z.number().default(150000),
+          monthly: z.number().default(2000000),
         })
         .default({}),
     })

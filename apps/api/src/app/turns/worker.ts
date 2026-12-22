@@ -1254,7 +1254,7 @@ export class TurnWorker {
             ...(parsed?.trigger === "user_feedback" ? { correction: userText } : {}),
           };
           const budget = {
-            max_tokens: typeof rawBudget.max_tokens === "number" ? rawBudget.max_tokens : (parsed?.budget.max_tokens ?? 8000),
+            max_tokens: typeof rawBudget.max_tokens === "number" ? rawBudget.max_tokens : (parsed?.budget.max_tokens ?? 32000),
             timeout_seconds: typeof rawBudget.timeout_seconds === "number" ? rawBudget.timeout_seconds : (parsed?.budget.timeout_seconds ?? 120),
           };
           return await this.evolutionClient.startInvestigation({

@@ -114,6 +114,18 @@ describe("AgentDecisionCore", () => {
     const contour = buildDecisionPlan(input("подними исследовательский контур"));
     assert.equal(contour.intent.domain, "evolution");
     assert.ok(contour.allowedTools.includes("evolution_start_investigation"));
+
+    const pastTense = buildDecisionPlan(input("Гриша ты ошибался что было не так"));
+    assert.equal(pastTense.intent.domain, "evolution");
+    assert.equal(pastTense.intent.action, "evolution.feedback");
+
+    const status = buildDecisionPlan(input("что там с расследованием"));
+    assert.equal(status.intent.domain, "evolution");
+    assert.ok(status.allowedTools.includes("evolution_get_investigation"));
+
+    const makeRequest = buildDecisionPlan(input("Ты сейчас можешь сделать запрос"));
+    assert.equal(makeRequest.intent.domain, "web");
+    assert.ok(makeRequest.allowedTools.includes("http_request"));
   });
 
   it("routes coffee sales queries and backend health checks to callable tools", () => {

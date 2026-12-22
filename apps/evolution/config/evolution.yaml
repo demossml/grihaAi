@@ -8,9 +8,9 @@ evolution:
     manual_analysis: true
     max_concurrent_analyses: 2
     token_budget:
-      per_analysis: 8000
-      daily: 30000
-      monthly: 500000
+      per_analysis: 32000
+      daily: 150000
+      monthly: 2000000
 
   observer:
     enabled: true
