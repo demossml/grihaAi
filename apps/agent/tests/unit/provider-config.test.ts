@@ -6,7 +6,7 @@ import path from "node:path";
 import { saveConfig } from "@griha/config";
 import { openSecretaryStore } from "@griha/secretary-data";
 import { encryptSecret, providerKeyAad } from "@griha/providers";
-import { applyCanonicalProvider, loadEffectiveConfig } from "../../src/utils/bootstrap/provider-config.js";
+import { applyCanonicalProvider, checkCanonicalProviderLimits, loadEffectiveConfig } from "../../src/utils/bootstrap/provider-config.js";
 
 describe("Telegram canonical provider config", () => {
   it("uses the canonical SQLite provider over config.json while preserving Telegram settings", () => {
@@ -51,6 +51,45 @@ describe("Telegram canonical provider config", () => {
       if (oldHome === undefined) delete process.env.GRISH_AI_HOME;
       else process.env.GRISH_AI_HOME = oldHome;
       delete process.env.GRIHA_MASTER_KEY;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces canonical provider daily/monthly limits for Telegram", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-provider-limits-"));
+    const oldHome = process.env.GRISH_AI_HOME;
+    const oldKey = process.env.GRIHA_MASTER_KEY;
+    process.env.GRISH_AI_HOME = home;
+    const key = Buffer.alloc(32, 9);
+    process.env.GRIHA_MASTER_KEY = key.toString("base64");
+    try {
+      const store = openSecretaryStore();
+      const owner = store.ensureOwner("777000222", "Owner");
+      store.createProvider({
+        tenantId: owner.tenantId,
+        userId: owner.id,
+        kind: "deepseek",
+        models: { main: "deepseek-v4-pro" },
+        apiKeyEncrypted: encryptSecret("sk-test", key, providerKeyAad(owner.tenantId, owner.id, "provider")),
+        limits: { dailyTokens: 100 },
+        enabled: true,
+      });
+      assert.equal(checkCanonicalProviderLimits("777000222"), null);
+      store.recordUsage({
+        tenantId: owner.tenantId,
+        userId: owner.id,
+        model: "deepseek-v4-pro",
+        inputTokens: 80,
+        outputTokens: 30,
+        costUsd: 0.1,
+      });
+      store.close();
+      assert.equal(checkCanonicalProviderLimits("777000222"), "provider_daily_limit_exceeded");
+    } finally {
+      if (oldHome === undefined) delete process.env.GRISH_AI_HOME;
+      else process.env.GRISH_AI_HOME = oldHome;
+      if (oldKey === undefined) delete process.env.GRIHA_MASTER_KEY;
+      else process.env.GRIHA_MASTER_KEY = oldKey;
       fs.rmSync(home, { recursive: true, force: true });
     }
   });

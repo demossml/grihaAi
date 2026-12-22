@@ -12,7 +12,7 @@ import {
 import { getConfigDir, loadConfig } from "@griha/config";
 import { getTelegramUsageLedger, recordAssistantMessageUsage, recordEstimatedTurnUsage } from "../../../src/runtime/providers/telegram-usage.js";
 import { applyConfig } from "../../../src/utils/bootstrap/provider-bootstrap.js";
-import { loadEffectiveConfig } from "../../../src/utils/bootstrap/provider-config.js";
+import { checkCanonicalProviderLimits, loadEffectiveConfig } from "../../../src/utils/bootstrap/provider-config.js";
 import { takeSessionFileRecord, takeSessionInlineButtons, type InlineButton } from "../../../src/utils/telegram/session-files.js";
 import {
   checkFileDelivery,
@@ -1244,6 +1244,19 @@ export class TelegramSessionPool {
     try {
       // R-08: daily token budget for the Telegram runtime (accounting is always on;
       // the limit activates when GRIHA_TELEGRAM_DAILY_TOKEN_BUDGET > 0).
+      const providerLimit = checkCanonicalProviderLimits(userId);
+      if (providerLimit) {
+        logTelegramEvent({
+          event: "session.prompt.provider_limit_exceeded",
+          ...baseEvent,
+          status: "blocked",
+          reason: providerLimit,
+        });
+        turnOk = false;
+        turnCode = providerLimit;
+        finish({ text: `Лимит провайдера исчерпан (${providerLimit}). Попробуйте позже.` });
+        return reply;
+      }
       const usageLedger = getTelegramUsageLedger();
       if (usageLedger?.isBudgetExceededFor(userId)) {
         logTelegramEvent({

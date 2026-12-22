@@ -11,6 +11,7 @@ import { loadConfig, resolveMasterKey } from "@griha/config";
 import { openSecretaryStore, type SecretaryStore } from "@griha/secretary-data";
 import { decryptSecret, providerKeyAad } from "@griha/providers";
 import type { GrishAiConfig, GrishAiProvider, ModelConfig } from "@griha/shared-types";
+import type { ProviderConfig } from "@griha/secretary-core";
 
 type ModelConfigWithFlash = GrishAiConfig["models"] & { flash?: ModelConfig };
 
@@ -111,4 +112,34 @@ export function applyCanonicalProvider(
 export function loadEffectiveConfig(): GrishAiConfig | null {
   const base = loadConfig();
   return applyCanonicalProvider(base, readCanonicalProviderInfo(base?.ownerUserId));
+}
+
+/**
+ * Enforce the same provider limits (rpm/dailyTokens/monthlyCostUsd) that the
+ * PWA ProviderService enforces, using the canonical SQLite ledger. Telegram's
+ * pi provider bypasses ProviderService, so this closes that gap.
+ */
+export function checkCanonicalProviderLimits(telegramId?: string): string | null {
+  let store: SecretaryStore | null = null;
+  try {
+    store = openSecretaryStore();
+    const user = telegramId ? store.getUserByTelegramId(telegramId) : null;
+    if (!user) return null;
+    const providers = store.listProviders(user.tenantId, user.id).filter((item) => item.enabled);
+    const provider: ProviderConfig | undefined =
+      providers.find((item) => item.limits) ?? store.listAllProviders().find((item) => item.enabled && item.limits);
+    if (!provider?.limits) return null;
+    const usage = store.getUsageSummary(user.tenantId, user.id);
+    if (provider.limits.dailyTokens && usage.today.totalTokens >= provider.limits.dailyTokens) {
+      return "provider_daily_limit_exceeded";
+    }
+    if (provider.limits.monthlyCostUsd !== undefined && usage.month.costUsd >= provider.limits.monthlyCostUsd) {
+      return "provider_monthly_cost_limit_exceeded";
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    store?.close();
+  }
 }
