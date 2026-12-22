@@ -2,7 +2,8 @@
 # Self-contained test for deploy/update-safe.sh (R-12).
 # Builds a throwaway git repo + data dir + fake /ready server and verifies:
 #   1. a broken build triggers automatic rollback (git SHA, data, readiness);
-#   2. a good update succeeds and the snapshot contains sqlite/master.key/attachments.
+#   2. a good update succeeds and the snapshot contains sqlite/master.key/attachments;
+#   3. a dirty worktree aborts without resetting local changes.
 # Usage: bash deploy/test-update-safe.sh
 set -euo pipefail
 
@@ -142,5 +143,16 @@ done
 grep -q "runtime-api" "$REPO_ROOT/Containerfile" || { echo "FAIL: Containerfile has no API target"; exit 1; }
 grep -q "GRIHA_SECRETARY_PWA" "$REPO_ROOT/deploy/griha-api@.container" || { echo "FAIL: griha-api@.container missing PWA env"; exit 1; }
 echo "scenario 3 OK"
+
+echo "== scenario 4: dirty worktree aborts without resetting local changes"
+echo "local-production-patch" >> "$APP/package.json"
+set +e
+run_update
+DIRTY_RC=$?
+set -e
+if [ "$DIRTY_RC" -ne 3 ]; then echo "FAIL: expected dirty abort exit 3, got $DIRTY_RC"; exit 1; fi
+[ "$(git -C "$APP" rev-parse HEAD)" = "$NEW_SHA" ] || { echo "FAIL: HEAD changed on dirty abort"; exit 1; }
+grep -q "local-production-patch" "$APP/package.json" || { echo "FAIL: local change was lost"; exit 1; }
+echo "scenario 4 OK (dirty worktree preserved)"
 
 echo "update-safe.sh tests passed"

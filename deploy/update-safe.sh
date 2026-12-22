@@ -16,6 +16,9 @@
 # Everything is overridable via env (used by tests and non-systemd hosts):
 #   APP_DIR, GRISH_AI_HOME, GRIHA_STATE_DIR, GRIHA_READY_URL, GRIHA_SERVICES,
 #   GRIHA_INSTALL_CMD, GRIHA_BUILD_CMD, GRIHA_RESTART_CMD, GRIHA_READY_TIMEOUT.
+#
+# Refuses to run when the worktree has uncommitted changes, so a failed pull
+# cannot `git reset --hard` away local production patches.
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-$HOME/grihaAi}"
@@ -34,6 +37,12 @@ META_BACKUP="$BACKUP/meta"
 
 PREV_SHA="$(git -C "$APP_DIR" rev-parse HEAD)"
 PREV_REF="$(git -C "$APP_DIR" rev-parse --abbrev-ref HEAD)"
+
+if [ -n "$(git -C "$APP_DIR" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+  echo "update aborted: uncommitted changes to tracked files in $APP_DIR; commit or stash them first" >&2
+  git -C "$APP_DIR" status --short --untracked-files=no >&2 || true
+  exit 3
+fi
 
 mkdir -p "$DATA_BACKUP" "$META_BACKUP" "$STATE_DIR"
 chmod 700 "$STATE_DIR" "$BACKUP"
