@@ -11,7 +11,7 @@ import type { ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
 import type { EmbeddingProvider } from "@griha/embeddings";
 import type { ConnectorService } from "../connectors/service.js";
-import { DEFAULT_DELEGATION_LIMITS, emptyResponseText, MAX_DELEGATION_PROMPT_CHARS, runTurnLoop } from "@griha/core";
+import { createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, emptyResponseText, MAX_DELEGATION_PROMPT_CHARS, runTurnLoop } from "@griha/core";
 import { enforceDecisionRouter, isForbiddenModelTool } from "@griha/decision-core";
 import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
 import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
@@ -257,40 +257,7 @@ const TOOLS: ToolDefinition[] = [
   },
 ];
 
-const TOOL_META: Record<string, { risk: "low" | "medium" | "high"; write: boolean }> = {
-  task_create: { risk: "medium", write: true },
-  reminder_create: { risk: "medium", write: true },
-  memory_save: { risk: "medium", write: true },
-  task_list: { risk: "low", write: false },
-  memory_search: { risk: "low", write: false },
-  calendar_list: { risk: "low", write: false },
-  email_summary: { risk: "low", write: false },
-  http_request: { risk: "low", write: false },
-  coffee_sales_sellers: { risk: "low", write: false },
-  expense_add: { risk: "medium", write: true },
-  expense_list: { risk: "low", write: false },
-  finance_summary: { risk: "low", write: false },
-  invoice_add: { risk: "medium", write: true },
-  invoice_list: { risk: "low", write: false },
-  invoice_set_status: { risk: "high", write: true },
-  cron_create: { risk: "medium", write: true },
-  cron_list: { risk: "low", write: false },
-  reminder_list: { risk: "low", write: false },
-  reminder_cancel: { risk: "medium", write: true },
-};
-
-function toolMetaFor(name: string, args: Record<string, unknown>): { risk: "low" | "medium" | "high"; write: boolean } | undefined {
-  if (name === "http_request") {
-    const method = typeof args.method === "string" ? args.method.toUpperCase() : "GET";
-    const write = method !== "GET" && method !== "HEAD";
-    return { risk: write ? "high" : "low", write };
-  }
-  if (name === "invoice_set_status") {
-    const status = typeof args.status === "string" ? args.status : "";
-    return { risk: status === "paid" || status === "cancelled" ? "high" : "medium", write: true };
-  }
-  return TOOL_META[name];
-}
+const PWA_TOOLS = createPwaToolRegistry(TOOLS);
 
 function normalizeCoffeeStores(payload: unknown): Array<{ uuid: string; name: string }> {
   const root = payload && typeof payload === "object" && !Array.isArray(payload) ? (payload as Record<string, unknown>) : null;
@@ -1280,7 +1247,7 @@ export class TurnWorker {
       const tc = toolCalls[i]!;
       const args = parseToolArgs(tc.arguments);
       const digest = actionHash({ tool: tc.name, args, turnId: turn.id, toolCallId: tc.id });
-      const meta = toolMetaFor(tc.name, args);
+      const meta = PWA_TOOLS.metaFor(tc.name, args);
       let result: unknown;
       if (meta && !isToolAllowedForUser({ role: user?.role ?? "member", toolName: tc.name, assignments: employeeAssignments, enforce: enforceToolAllowlist })) {
         this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "permission_denied" });
@@ -1511,7 +1478,7 @@ export class TurnWorker {
         } : {}),
       });
     }
-    const selectedTools = TOOLS.filter((tool) => selectedToolNames.includes(tool.function.name));
+    const selectedTools = PWA_TOOLS.definitionsFor(selectedToolNames);
     const toolSchemaTokens = selectedTools.length ? Math.max(context.breakdown.toolSchemaTokens, Math.ceil(JSON.stringify(selectedTools).length / 4)) : 0;
     const hasImages = context.messages.some((message) => Boolean(message.images?.length));
     const providerRole: "fast" | "main" | "vision" = hasImages ? "vision" : context.mode === "chat" ? "fast" : "main";
