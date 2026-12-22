@@ -66,9 +66,34 @@ describe("PWA follow-up tool inheritance", () => {
       assert.equal(follow2.mode, "agent");
       assert.ok(follow2.selectedToolNames.includes("http_request"));
 
-      const chat = buildDialogueContext({
+      store.appendMessage({
+        conversationId: conv.id,
+        role: "assistant",
+        content: "За какой период нужен отчёт по точке «Багратиона» — за сегодня, за месяц или другой диапазон?",
+      });
+      const clarification = buildDialogueContext({
         store,
         turn: turn("followup-4"),
+        user: owner,
+        userMessage: "сегодня",
+        requestedMode: "auto",
+      });
+      assert.equal(clarification.mode, "agent");
+      assert.ok(clarification.selectedToolNames.includes("http_request"));
+
+      const status = buildDialogueContext({
+        store,
+        turn: turn("followup-5"),
+        user: owner,
+        userMessage: "где отчёт",
+        requestedMode: "auto",
+      });
+      assert.equal(status.mode, "agent");
+      assert.ok(status.selectedToolNames.includes("http_request"));
+
+      const chat = buildDialogueContext({
+        store,
+        turn: turn("followup-6"),
         user: owner,
         userMessage: "Как дела?",
         requestedMode: "auto",
@@ -78,7 +103,7 @@ describe("PWA follow-up tool inheritance", () => {
 
       const forcedChat = buildDialogueContext({
         store,
-        turn: turn("followup-5"),
+        turn: turn("followup-7"),
         user: owner,
         userMessage: "Запроси что-нибудь сам",
         requestedMode: "chat",

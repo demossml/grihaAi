@@ -18,7 +18,11 @@ export interface EvolutionCommandRequest {
 const FEEDBACK_PATTERN =
   /(?:гриш[ау]?[,\s]*)?(?:ты|вы)\s+ошиб(?:ся|лись)|ты\s+неправ|неправильн(?:ый|о|ая)\s+ответ|ответ\s+неверн|ошибся\s+в\s+ответ|выдал\s+неправильн/i;
 const INVESTIGATION_PATTERN =
-  /контур\s+исследования|подними\s+контур|поднять\s+контур|исследуй|расследуй|разбери\s+(?:последн|ошибк|логи)|проверь\s+логи|проверь\s+ошибк/i;
+  /контур\s+исследования|исследовательск[а-яё]*\s+контур|подними\s+контур|поднять\s+контур|исследуй|расследуй|разбери\s+(?:последн|ошибк|логи)|проверь\s+логи|проверь\s+ошибк/i;
+// Owner asks to hand the current errors over to Evolution:
+// «передай ошибки в контур», «какие ошибки произошли — отправь в исследовательский контур».
+const TRANSFER_ERRORS_PATTERN =
+  /(?:переда(?:й|йте|ть|вать)|отправ(?:ь|ьте|ить|лять)|сообщ(?:и|ите|ить)|залог(?:ируй|ировать)|зафиксир(?:уй|ировать))[^.!?]{0,80}ошибк|ошибк[а-яё]*[^.!?]{0,60}(?:переда|отправ|сообщ|исследовательск|контур)|какие\s+ошибк|что\s+за\s+ошибк/i;
 
 function isoMinus(now: Date, ms: number): string {
   return new Date(now.getTime() - ms).toISOString();
@@ -55,6 +59,20 @@ export function parseEvolutionCommand(input: EvolutionCommandInput): EvolutionCo
         ...(input.conversationId ? { conversation_id: input.conversationId } : {}),
       },
       context: { ...context, correction: text },
+      budget,
+    };
+  }
+
+  if (TRANSFER_ERRORS_PATTERN.test(lower)) {
+    return {
+      trigger: "manual",
+      question: text,
+      scope: {
+        kind: "last_messages",
+        count: 10,
+        ...(input.conversationId ? { conversation_id: input.conversationId } : {}),
+      },
+      context,
       budget,
     };
   }

@@ -104,6 +104,18 @@ describe("AgentDecisionCore", () => {
     assert.equal(plan.allowedTools.includes("invoice_add"), false, "coffee sales intent must not leak invoice tools");
   });
 
+  it("routes error-transfer requests to Evolution tools", () => {
+    const transfer = buildDecisionPlan(input("Какие ошибки у тебя произошли передай их в исследовательский контур"));
+    assert.equal(transfer.intent.domain, "evolution");
+    assert.equal(transfer.mode, "agent");
+    assert.ok(transfer.allowedTools.includes("evolution_start_investigation"));
+    assert.ok(transfer.allowedTools.includes("evolution_list_errors"));
+
+    const contour = buildDecisionPlan(input("подними исследовательский контур"));
+    assert.equal(contour.intent.domain, "evolution");
+    assert.ok(contour.allowedTools.includes("evolution_start_investigation"));
+  });
+
   it("routes coffee sales queries and backend health checks to callable tools", () => {
     const sales = buildDecisionPlan(input("Вытащи продажи за сегодня по кофейне из API 6.7 Coffee"));
     assert.equal(sales.mode, "agent");

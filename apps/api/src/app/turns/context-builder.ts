@@ -88,7 +88,8 @@ const ACTION_PATTERN =
 // Follow-up commands that rely on the previous turn's tool context instead of
 // naming a domain themselves. Deliberately excludes greetings/small talk.
 const FOLLOW_UP_ACTION_PATTERN =
-  /(?:^\s*(?:ну\s+)?(?:давай|запроси|запросить|отправ(?:ь|ил|ить|лять|ляй)|сделай|повтори|продолж(?:и|ать)|проверь|покаж(?:и|и\s+ещё)|ещё\s+раз|еще\s+раз)(?:\s|$))|(?:почему\s+не\s+отвечаешь|что\s+там|как\s+там|результат|статус|(?:^|\s)сам(?:\s|$))/i;
+  /(?:^\s*(?:ну\s+)?(?:давай|запроси|запросить|отправ(?:ь|ил|ить|лять|ляй)|сделай|повтори|продолж(?:и|ать)|проверь|покаж(?:и|и\s+ещё)|ещё\s+раз|еще\s+раз)(?:\s|$))|(?:почему\s+(?:не\s+отвечаешь|так\s+долго|молчишь|нет\s+ответа)|(?:где|а\s+где)\s+(?:отч[её]т|результат|ответ|данные)|что\s+там|как\s+там|ты\s+тут|где\s+ты|результат|статус|(?:^|\s)сам(?:\s|$))/i;
+const SMALL_TALK_PATTERN = /^(?:как\s+дела|как\s+ты|что\s+нового|привет|здравствуй|спасибо|благодарю|пока)[\s!?.]*$/i;
 
 export function resolveDialogueMode(requested: DialogueMode | undefined, userText: string): "chat" | "agent" {
   const mode = requested ?? "auto";
@@ -186,6 +187,9 @@ export function buildDialogueContext(input: {
   const isGroupChat = conversation?.kind === "group";
   const skillSettings = store.listSkillSettings(turn.userId);
   const disabledSkills = Object.entries(skillSettings).filter(([, enabled]) => !enabled).map(([name]) => name);
+  // R-09: group chats use the same bounded context budget as personal chats (600 tokens / 8 messages),
+  // so a busy group does not inflate every turn by ~50% of context.
+  const history = historyMessages(store, turn, userMessage, budget);
   const rawDecisionPlan = buildDecisionPlan({
     tenantId: turn.tenantId,
     userId: turn.userId,
@@ -202,8 +206,18 @@ export function buildDialogueContext(input: {
     now: input.now,
   });
   const previousPlan = getConversationDecisionPlan(turn.conversationId);
+  const trimmedUserMessage = userMessage.trim();
+  const lastAssistantMessage = [...history.messages].reverse().find((message) => message.role === "assistant");
+  const assistantAskedQuestion = Boolean(lastAssistantMessage && /\?\s*$/.test(lastAssistantMessage.content.trim()));
+  const isShortClarificationAnswer =
+    assistantAskedQuestion &&
+    trimmedUserMessage.length > 0 &&
+    trimmedUserMessage.length <= 80 &&
+    trimmedUserMessage.split(/\s+/).length <= 4 &&
+    !SMALL_TALK_PATTERN.test(trimmedUserMessage);
+  const isFollowUp = FOLLOW_UP_ACTION_PATTERN.test(trimmedUserMessage) || isShortClarificationAnswer;
   const decisionPlan =
-    requestedMode === "auto" && rawDecisionPlan.allowedTools.length === 0 && previousPlan && FOLLOW_UP_ACTION_PATTERN.test(userMessage)
+    requestedMode === "auto" && rawDecisionPlan.allowedTools.length === 0 && previousPlan && isFollowUp
       ? inheritFollowUpPlan(rawDecisionPlan, previousPlan)
       : rawDecisionPlan;
   // Keep the last tool-bearing plan across small-talk turns; a new plan with
@@ -215,9 +229,6 @@ export function buildDialogueContext(input: {
   const system = staticSystemPrompt(mode, user, turn);
   const summaryRaw = state?.summary?.trim() ?? "";
   const summary = summaryRaw ? clampText(summaryRaw, budget.summary * 4) : "";
-  // R-09: group chats use the same bounded context budget as personal chats (600 tokens / 8 messages),
-  // so a busy group does not inflate every turn by ~50% of context.
-  const history = historyMessages(store, turn, userMessage, budget);
   // R-36: passiveContext=false means the group's ambient messages are not fed to the model.
   if (isGroupChat && conversation?.passiveContext === false) {
     history.messages = history.messages.filter((m) => m.role === "assistant" || m.authorId === turn.userId);

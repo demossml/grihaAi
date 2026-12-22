@@ -57,6 +57,28 @@ describe("parseEvolutionCommand", () => {
     assert.match(String(feedback?.context.correction), /продажи не за тот день/);
   });
 
+  it("routes requests to hand current errors over to Evolution", () => {
+    const transfer = parseEvolutionCommand({
+      text: "Какие ошибки у тебя произошли передай их в исследовательский контур",
+      conversationId: "pwa:1",
+      turnId: "turn_10",
+      channel: "pwa",
+      now: NOW,
+    });
+    assert.equal(transfer?.trigger, "manual");
+    assert.equal(transfer?.scope.kind, "last_messages");
+    assert.equal(transfer?.scope.conversation_id, "pwa:1");
+    assert.equal(transfer?.context.turn_id, "turn_10");
+
+    const explicit = parseEvolutionCommand({
+      text: "подними исследовательский контур",
+      conversationId: "pwa:1",
+      channel: "pwa",
+      now: NOW,
+    });
+    assert.equal(explicit?.scope.kind, "last_window");
+  });
+
   it("ignores normal messages", () => {
     assert.equal(parseEvolutionCommand({ text: "Как дела?" }), null);
     assert.equal(parseEvolutionCommand({ text: "Рейтинг продавцов за месяц" }), null);
