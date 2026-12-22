@@ -11,11 +11,15 @@
       "import": "./dist/index.js"
     }
   },
-  "files": ["dist", "src"],
+  "files": [
+    "dist",
+    "src"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsx --test src/**/*.test.ts"
+    "test": "tsx --test src/**/*.test.ts",
+    "test:coverage": "tsx --test --experimental-test-coverage --test-coverage-exclude='**/.omp/**' --test-coverage-exclude='**/*.test.ts' \"src/**/*.test.ts\""
   },
   "devDependencies": {
     "tsx": "^4.23.13",

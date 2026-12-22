@@ -14,7 +14,8 @@
     "system-update": "tsx src/services/update/cli.ts",
     "system-update:status": "tsx src/services/update/cli.ts --status",
     "reparse:expenses": "tsx scripts/reparse-expenses.ts",
-    "migrate:telegram-v2": "tsx scripts/migrate-telegram-v2.ts"
+    "migrate:telegram-v2": "tsx scripts/migrate-telegram-v2.ts",
+    "test:coverage": "GRIHA_OBS=0 tsx --test --experimental-test-coverage --test-coverage-exclude='**/.omp/**' --test-coverage-exclude='**/*.test.ts' \"tests/**/*.test.ts\""
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "^1.10.0",

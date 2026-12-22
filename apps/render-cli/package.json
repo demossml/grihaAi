@@ -3,12 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "bin": { "griha-render": "./dist/bin.js" },
+  "bin": {
+    "griha-render": "./dist/bin.js"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsx --test \"src/**/*.test.ts\"",
-    "dev": "tsx src/bin.ts"
+    "dev": "tsx src/bin.ts",
+    "test:coverage": "tsx --test --experimental-test-coverage --test-coverage-exclude='**/.omp/**' --test-coverage-exclude='**/*.test.ts' \"src/**/*.test.ts\""
   },
   "dependencies": {
     "@griha/render-contracts": "*",

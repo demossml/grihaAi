@@ -1,0 +1,102 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  capabilityDenied,
+  normalizeAppPath,
+  requiredCapabilityForRequest,
+  viewerWriteBlocked,
+} from "./permissions.js";
+import type { SecretaryStore } from "@griha/secretary-data";
+import type { User } from "@griha/secretary-core";
+
+describe("app route capabilities", () => {
+  it("normalizes app prefixes", () => {
+    assert.equal(normalizeAppPath("/api/app"), "/");
+    assert.equal(normalizeAppPath("/api/app/chat/1"), "/chat/1");
+    assert.equal(normalizeAppPath("/pult/api/app/me"), "/me");
+    assert.equal(normalizeAppPath("/pult/api/app"), "/");
+    assert.equal(normalizeAppPath("/other"), "/other");
+  });
+
+  it("maps methods/routes to capabilities", () => {
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/me"), null);
+    assert.equal(requiredCapabilityForRequest("PATCH", "/api/app/me"), null);
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/audit"), "audit.read");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/usage"), "usage.read");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/search"), "chat");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/digest"), "chat");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/assignments"), "assignments.read");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/assignments/a1/events"), "assignments.read");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/assignments"), "assignments.manage");
+    assert.equal(requiredCapabilityForRequest("PATCH", "/api/app/assignments/a1"), "assignments.manage");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/grants"), "remote.control");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/grants"), "remote.control");
+    assert.equal(requiredCapabilityForRequest("DELETE", "/api/app/grants/g1"), "remote.control");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/members"), "remote.control");
+    assert.equal(requiredCapabilityForRequest("PATCH", "/api/app/members/u1"), "remote.control");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/invites"), "remote.control");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/invites"), "remote.control");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/environments"), "remote.control");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/environments"), "remote.control");
+    assert.equal(requiredCapabilityForRequest("DELETE", "/api/app/environments/e1"), "remote.control");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/mcp"), "integrations");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/connectors"), "integrations");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/connectors"), "integrations");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/approvals/a1/decide"), "approvals.decide");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/approvals"), "approvals.read");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/jobs"), "jobs.read");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/jobs"), "jobs.write");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/jobs/j1/cancel"), "jobs.write");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/providers"), "providers.read");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/providers/catalog"), "providers.read");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/providers"), "providers.manage");
+    assert.equal(requiredCapabilityForRequest("PATCH", "/api/app/providers/p1"), "providers.manage");
+    assert.equal(requiredCapabilityForRequest("DELETE", "/api/app/providers/p1"), "providers.manage");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/providers/p1/test"), "providers.manage");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/providers/p1/activate"), "providers.manage");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/chat/c1/messages"), "chat");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/voice"), "voice.read");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/voice/transcribe"), "voice");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/skills"), "chat");
+    assert.equal(requiredCapabilityForRequest("PATCH", "/api/app/skills/s1"), "chat");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/secrets"), "chat");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/attachments"), "chat");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/attachments/a1"), "chat");
+    assert.equal(requiredCapabilityForRequest("DELETE", "/api/app/attachments/a1"), "chat");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/memory"), "memory.read");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/memory"), "memory.write");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/tasks"), "tasks");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/reminders"), "tasks");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/finance"), "finance.read");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/finance/expenses"), "finance.write");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/widgets"), "widgets.read");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/widgets"), "widgets.write");
+    assert.equal(requiredCapabilityForRequest("DELETE", "/api/app/widgets/w1"), "widgets.write");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/push"), "notifications.read");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/push/subscriptions"), "notifications.manage");
+    assert.equal(requiredCapabilityForRequest("DELETE", "/api/app/push/subscriptions/s1"), "notifications.manage");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/dev"), "system.dev");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/unknown"), null);
+  });
+
+  it("blocks viewer writes to chat routes only and audits denials", () => {
+    assert.equal(viewerWriteBlocked("GET", "/api/app/chat/1"), false);
+    assert.equal(viewerWriteBlocked("HEAD", "/api/app/chat/1"), false);
+    assert.equal(viewerWriteBlocked("POST", "/api/app/chat/1/messages"), true);
+    assert.equal(viewerWriteBlocked("POST", "/api/app/tasks"), false);
+    const audits: Array<Record<string, unknown>> = [];
+    const store = {
+      appendAudit: (event: Record<string, unknown>) => audits.push(event),
+    } as unknown as SecretaryStore;
+    const user = { id: "u1", tenantId: "t1", role: "viewer" } as User;
+    capabilityDenied(store, user, "chat", "/chat/1");
+    assert.deepEqual(audits[0], {
+      tenantId: "t1",
+      userId: "u1",
+      action: "capability.denied",
+      targetType: "route",
+      targetId: "/chat/1",
+      meta: { capability: "chat" },
+    });
+  });
+});

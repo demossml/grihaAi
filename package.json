@@ -24,7 +24,8 @@
     "load-test": "tsx scripts/load-test.ts",
     "restore-drill": "tsx scripts/restore-drill.ts",
     "pg-export": "tsx scripts/pg-migration.ts export",
-    "pg-verify": "tsx scripts/pg-migration.ts verify"
+    "pg-verify": "tsx scripts/pg-migration.ts verify",
+    "test:coverage": "turbo run test:coverage"
   },
   "overrides": {
     "exceljs": {
