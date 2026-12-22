@@ -2,10 +2,11 @@ import { allowedToolsForUser, assignmentAppliesToConversation, detectGrishaAddre
 import { SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
 import type { ChatImage, ChatMessage } from "@griha/providers";
 import { maxTurnOutputTokens } from "@griha/core";
-import { buildDecisionPlan, type DecisionPlan } from "@griha/decision-core";
+import { buildDecisionPlan, inheritFollowUpPlan, type DecisionPlan } from "@griha/decision-core";
 import { discoverSkillsSync, formatSkillsForPrompt } from "@griha/skills";
 import { readFileSync } from "node:fs";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection, wrapExternalContent } from "../security/prompt-guard.js";
+import { getConversationDecisionPlan, setConversationDecisionPlan } from "./plan-registry.js";
 
 export interface DialogueContextBudget {
   staticPrefix: number;
@@ -79,11 +80,15 @@ export function resolveDialogueBudget(overrides: Partial<DialogueContextBudget> 
   };
 }
 
- const COFFEE_HINT_PATTERN = /67coffee|app\.67coffee|кофейн|десерт|продавц|бариста/i;
+ const COFFEE_HINT_PATTERN = /67coffee|app\.67coffee|6\.7\s*coffee|coffee|кофейн|десерт|продавц|бариста/i;
  const HTTP_INTENT_PATTERN =
   /https?:\/\/|app\.67coffee|67coffee|http[- ]?запрос|api|сайт|веб|curl|сводк|сводку|выручк|продаж|кофейн|статистик|метрик|показател|баланс|заказ|меню|цен|секрет|токен|подключ|рейтинг|продавц|десерт|secret:/i;
 const ACTION_PATTERN =
   /напомн|напомин|созда|добав|запиш|запиши|сохран|постав|удал|перенес|измен|покаж|список|найд|вспомн|что\s+у\s+меня|табел|отч[её]т|календар|встреч|событ|почт|письм|gmail|email|задач|напиши\s+заметк|сводк|сводку|выручк|продаж|кофейн|статистик|метрик|показател|баланс|заказ|меню|цен|http|https?:\/\/|api|сайт|веб|curl|app\.67coffee|секрет|токен|подключ|рейтинг|продавц|десерт|secret:/i;
+// Follow-up commands that rely on the previous turn's tool context instead of
+// naming a domain themselves. Deliberately excludes greetings/small talk.
+const FOLLOW_UP_ACTION_PATTERN =
+  /(?:^\s*(?:ну\s+)?(?:давай|запроси|запросить|отправ(?:ь|ил|ить|лять|ляй)|сделай|повтори|продолж(?:и|ать)|проверь|покаж(?:и|и\s+ещё)|ещё\s+раз|еще\s+раз)(?:\s|$))|(?:почему\s+не\s+отвечаешь|что\s+там|как\s+там|результат|статус|(?:^|\s)сам(?:\s|$))/i;
 
 export function resolveDialogueMode(requested: DialogueMode | undefined, userText: string): "chat" | "agent" {
   const mode = requested ?? "auto";
@@ -124,12 +129,14 @@ function staticSystemPrompt(mode: "chat" | "agent", user: User, turn: Turn): str
 Отвечай коротко: 1-3 предложениями, без таблиц и markdown, на языке пользователя.
 Не вызывай инструменты без явной просьбы. Если нужно действие (напомнить, создать задачу, запомнить), скажи, что переключаешься в режим секретаря или предложи выполнить действие.
 ${capabilities}
-Часовой пояс пользователя: ${user.timezone ?? "Europe/Moscow"}. Канал: ${turn.channel}.`;
-  }
+Часовой пояс пользователя: ${user.timezone ?? "Europe/Moscow"}. Канал: ${turn.channel}.
+Никогда не говори «отправляю запрос», «запрос ушёл/отправлен» или «уже выполнил», если инструмент фактически не вызывался. Если для действия нужен инструмент, а в этом запросе он недоступен — скажи об этом прямо и предложи выполнить действие в режиме секретаря.`;
+}
   return `Ты Гриша - персональный AI-секретарь. Режим: секретарь.
 Отвечай кратко и по делу, на языке пользователя.
 Для действий используй только доступные в этом запросе инструменты. Если нужный инструмент есть в списке tools — вызывай его, не утверждай, что инструмента нет. Не выдумывай данные; если аргументов не хватает, задай один уточняющий вопрос.
 ${capabilities}
+Никогда не утверждай, что вызвал инструмент или отправил запрос, если фактически его не вызвал: если инструмент доступен — вызови его, а если параметров не хватает — задай один уточняющий вопрос без обещания «уже отправляю».
 Для явной команды «запомни / remember» обязательно вызови memory_save с фактом. Не отвечай про документы, файлы или блокировку, если пользователь не говорил о документе и инструмент не вернул такую ошибку.
 Если пользователь просит рейтинг продавцов, продажи по продавцам, продажи десертов или продажи с картой — обязательно вызови инструмент coffee_sales_sellers и ответь по его данным. Никогда не отвечай «Готово» вместо данных. Покажи рейтинг компактной таблицей: место, продавец, продажи (чеки), общая продажа ₽, десерты ₽, с картой ₽, оплата картой ₽, средний чек ₽; укажи точку и период, итог и продажи без продавца при наличии.
 Часовой пояс пользователя: ${user.timezone ?? "Europe/Moscow"}. Канал: ${turn.channel}.`;
@@ -179,7 +186,7 @@ export function buildDialogueContext(input: {
   const isGroupChat = conversation?.kind === "group";
   const skillSettings = store.listSkillSettings(turn.userId);
   const disabledSkills = Object.entries(skillSettings).filter(([, enabled]) => !enabled).map(([name]) => name);
-  const decisionPlan = buildDecisionPlan({
+  const rawDecisionPlan = buildDecisionPlan({
     tenantId: turn.tenantId,
     userId: turn.userId,
     chatId: turn.conversationId,
@@ -194,6 +201,16 @@ export function buildDialogueContext(input: {
     historyCount: state?.summary ? 13 : 0,
     now: input.now,
   });
+  const previousPlan = getConversationDecisionPlan(turn.conversationId);
+  const decisionPlan =
+    requestedMode === "auto" && rawDecisionPlan.allowedTools.length === 0 && previousPlan && FOLLOW_UP_ACTION_PATTERN.test(userMessage)
+      ? inheritFollowUpPlan(rawDecisionPlan, previousPlan)
+      : rawDecisionPlan;
+  // Keep the last tool-bearing plan across small-talk turns; a new plan with
+  // tools replaces it so unrelated domains do not leak stale allowlists.
+  if (decisionPlan.allowedTools.length > 0 || !previousPlan) {
+    setConversationDecisionPlan(turn.conversationId, decisionPlan);
+  }
   const mode = decisionPlan.mode;
   const system = staticSystemPrompt(mode, user, turn);
   const summaryRaw = state?.summary?.trim() ?? "";
@@ -256,7 +273,9 @@ export function buildDialogueContext(input: {
   if (isGroupChat) {
     dynamicParts.push("Ты находишься в общем рабочем чате компании. Отвечай только когда к тебе прямо обратились (Гриша, @griha, reply на твоё сообщение). Не отвечай на обычные сообщения сотрудников. Не раскрывай личные чаты других сотрудников. Используй историю этого чата и активные поручения; отвечай кратко и по делу.");
   }
-  if (COFFEE_HINT_PATTERN.test(userMessage)) {
+  const coffeeContext =
+    COFFEE_HINT_PATTERN.test(userMessage) || history.messages.some((message) => COFFEE_HINT_PATTERN.test(message.content));
+  if (coffeeContext) {
     dynamicParts.push("Справка по 6.7 Coffee API: публичный health — GET https://app.67coffee.ru/health (не /api/health). API агента: база https://app.67coffee.ru/api/agent/v1, примеры GET /me, /stores, /sales/sellers?storeUuid=...&month=YYYY-MM. Для рейтинга продавцов и продаж используй инструмент coffee_sales_sellers; он сам берёт сохранённый секрет secret:NAME для app.67coffee.ru (или env:GRIHA_COFFEE_TOKEN). Защищённые запросы требуют Bearer-токен; не вставляй токен в текст.");
   }
   // Surface available skills (markdown) to the PWA model, mirroring the Telegram
