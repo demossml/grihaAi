@@ -6,6 +6,7 @@ interface RegisteredPiTool {
   name: string;
   description: string;
   parameters?: unknown;
+  execute?: (...args: unknown[]) => unknown;
 }
 
 export interface PiToolBridge {
@@ -50,6 +51,14 @@ function wrapExtension(factory: ExtensionFactory, registry: ToolRegistry): Exten
               },
               metaForPiTool(tool.name),
             );
+            if (typeof tool.execute === "function") {
+              const originalExecute = tool.execute;
+              registry.registerHandler(tool.name, (...args) => originalExecute.apply(tool, args));
+              return originalRegisterTool({
+                ...tool,
+                execute: (...args: unknown[]) => registry.invoke(tool.name, args),
+              } as Parameters<ExtensionAPI["registerTool"]>[0]);
+            }
             return originalRegisterTool(tool as Parameters<ExtensionAPI["registerTool"]>[0]);
           };
         }

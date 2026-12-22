@@ -21,12 +21,15 @@ export interface ToolSpec extends ToolMeta {
   resolveMeta?: (args: Record<string, unknown>) => ToolMeta;
 }
 
+export type ToolHandler = (...args: unknown[]) => unknown;
+
 /**
  * Shared registry for tools exposed to model runtimes. Definitions and risk
  * metadata live together so PWA and Telegram share one catalogue.
  */
 export class ToolRegistry {
   private readonly specs = new Map<string, ToolSpec>();
+  private readonly handlers = new Map<string, ToolHandler>();
 
   register(spec: ToolSpec): void {
     this.specs.set(spec.name, spec);
@@ -44,6 +47,20 @@ export class ToolRegistry {
       write: meta.write,
       ...(resolveMeta ? { resolveMeta } : {}),
     });
+  }
+
+  registerHandler(name: string, handler: ToolHandler): void {
+    this.handlers.set(name, handler);
+  }
+
+  hasHandler(name: string): boolean {
+    return this.handlers.has(name);
+  }
+
+  async invoke(name: string, args: unknown[]): Promise<unknown> {
+    const handler = this.handlers.get(name);
+    if (!handler) throw new Error(`tool handler not registered: ${name}`);
+    return await handler(...args);
   }
 
   get(name: string): ToolSpec | undefined {
