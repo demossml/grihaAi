@@ -133,7 +133,7 @@ ENV_FILE="$REPO_ROOT/deploy/griha-ai.env.example"
 for key in GRIHA_SECRETARY_PWA GRIHA_SECRETARY_WORKER GRIHA_APP_URL GRIHA_MASTER_KEY GRIHA_TELEGRAM_DAILY_TOKEN_BUDGET GRIHA_USAGE_INGEST_TOKEN GRIHA_DEFAULT_EMPLOYEE_DAILY_TOKENS GRIHA_STT_PROVIDER GRIHA_TTS_PROVIDER; do
   grep -q "^#\? *$key=" "$ENV_FILE" || { echo "FAIL: $key missing from griha-ai.env.example"; exit 1; }
 done
-for unit in deploy/griha-ai.service deploy/griha-api.service deploy/griha-ai-backup.service deploy/griha-ai-backup.timer; do
+for unit in deploy/griha-ai.service deploy/griha-api.service deploy/grisha-evolution.service deploy/griha-ai-backup.service deploy/griha-ai-backup.timer; do
   [ -f "$REPO_ROOT/$unit" ] || { echo "FAIL: missing $unit"; exit 1; }
   grep -q "^\[Unit\]" "$REPO_ROOT/$unit" || { echo "FAIL: $unit has no [Unit] section"; exit 1; }
   if command -v systemd-analyze >/dev/null 2>&1; then
