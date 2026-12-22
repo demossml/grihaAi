@@ -187,7 +187,7 @@ export function buildDialogueContext(input: {
     sessionId: turn.conversationId,
     mode: requestedMode,
     text: userMessage,
-    availableTools: ["task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status", "coffee_sales_sellers"],
+    availableTools: ["task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status", "coffee_sales_sellers", ...(user.role === "owner" ? ["evolution_start_investigation", "evolution_get_investigation", "evolution_get_report", "evolution_list_errors", "evolution_logs_query", "evolution_logs_sql"] : [])],
     isGroupChat,
     disabledSkills,
     timezone: user.timezone,
@@ -281,6 +281,15 @@ export function buildDialogueContext(input: {
     }
   } catch {
     // skills are optional — never fail a turn over them
+  }
+  if (decisionPlan.intent.domain === "evolution" && user.role === "owner") {
+    dynamicParts.push(
+      "## Контур исследования Grisha Evolution\n" +
+        "Для команд «подними контур исследования», «исследуй последние N сообщений», «проверь ошибки за час» вызывай evolution_start_investigation. " +
+        "Для фидбека «Гриша, ты ошибся» вызывай evolution_start_investigation с trigger='user_feedback' и context.correction. " +
+        "Несколько сообщений/шагов используй evolution_get_investigation и evolution_get_report; ошибки — evolution_list_errors; логи — evolution_logs_query/evolution_logs_sql. " +
+        "Эти инструменты доступны только владельцу; не выдумывай результаты, возвращай фактические данные инструмента.",
+    );
   }
   if (summary) dynamicParts.push(`Краткая сводка предыдущего диалога:\n${summary}`);
   if (memoryText) dynamicParts.push(memoryText);

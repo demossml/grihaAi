@@ -10,10 +10,11 @@ import {
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 import { getConfigDir, loadConfig } from "@griha/config";
-import { emptyResponseText } from "@griha/core";
+import { createEvolutionClientFromEnv, emptyResponseText, parseEvolutionCommand } from "@griha/core";
 import { getTelegramUsageLedger, recordAssistantMessageUsage, recordEstimatedTurnUsage } from "../../../src/runtime/providers/telegram-usage.js";
 import { applyConfig } from "../../../src/utils/bootstrap/provider-bootstrap.js";
 import { checkCanonicalProviderLimits, loadEffectiveConfig } from "../../../src/utils/bootstrap/provider-config.js";
+import { isOwnerUserId } from "../../../src/services/update/owner.js";
 import { buildCoreShadowRecord, isCoreShadowEnabled } from "./core-shadow.js";
 import { clearPiToolRegistry, createPiToolBridge, registerPiToolRegistry } from "./pi-tool-bridge.js";
 import { takeSessionFileRecord, takeSessionInlineButtons, type InlineButton } from "../../../src/utils/telegram/session-files.js";
@@ -59,6 +60,7 @@ import insights from "../insights/index.js";
 import handoff from "../handoff/index.js";
 import obsTools from "../obs-tools/index.js";
 import systemUpdate from "../system-update/index.js";
+import evolutionExtension from "../evolution/index.js";
 import { clearSessionContext, getSessionUsedSkills, setSessionContext } from "../user-rules/context.js";
 import { clearSessionTrust, setSessionTrust } from "../../../src/sandbox/gateway-context.js";
 import {
@@ -157,6 +159,7 @@ const SUB_SESSION_EXTENSIONS: ExtensionFactory[] = [
   handoff,
   obsTools,
   systemUpdate,
+  evolutionExtension,
   providerBootstrap,
 ];
 
@@ -958,6 +961,32 @@ export class TelegramSessionPool {
         ...(textHash ? { textHash } : {}),
       },
     });
+
+    const evolutionClient = createEvolutionClientFromEnv();
+    if (evolutionClient?.configured && userId && isOwnerUserId(userId)) {
+      const parsed = parseEvolutionCommand({
+        text: message,
+        conversationId: chatId ? `tg:${chatId}` : undefined,
+        turnId: correlationId,
+        messageIds: messageId !== undefined ? [String(messageId)] : undefined,
+        channel: "telegram",
+      });
+      if (parsed) {
+        try {
+          const result = await evolutionClient.startInvestigation(parsed);
+          const id = typeof result.investigation_id === "string" ? result.investigation_id : "unknown";
+          const text = parsed.trigger === "user_feedback"
+            ? `Передал разбор ошибки в контур исследования: ${id}. Статус и отчёт: evolution_get_investigation / evolution_get_report.`
+            : `Запустил расследование в контуре исследования: ${id}. Статус и отчёт: evolution_get_investigation / evolution_get_report.`;
+          finish({ text });
+        } catch (err) {
+          turnOk = false;
+          turnCode = "evolution_request_failed";
+          finish({ text: `Не удалось запустить контур исследования: ${err instanceof Error ? err.message : "evolution_request_failed"}` });
+        }
+        return reply;
+      }
+    }
 
     let streamedText = "";
     let usageRecorded = false;

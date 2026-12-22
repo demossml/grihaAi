@@ -24,6 +24,12 @@ export const PWA_TOOL_META: Record<string, ToolMeta> = {
   cron_list: { risk: "low", write: false },
   reminder_list: { risk: "low", write: false },
   reminder_cancel: { risk: "medium", write: true },
+  evolution_start_investigation: { risk: "medium", write: true },
+  evolution_get_investigation: { risk: "low", write: false },
+  evolution_get_report: { risk: "low", write: false },
+  evolution_list_errors: { risk: "low", write: false },
+  evolution_logs_query: { risk: "low", write: false },
+  evolution_logs_sql: { risk: "low", write: false },
 };
 
 export function createPwaToolRegistry(definitions: readonly ToolDefinitionLike[]): ToolRegistry {

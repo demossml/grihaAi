@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
+import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, toolApprovalDecision, type BackgroundJob, type Conversation, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
 import {
   ProviderError,
@@ -11,7 +11,7 @@ import type { ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
 import type { EmbeddingProvider } from "@griha/embeddings";
 import type { ConnectorService } from "../connectors/service.js";
-import { createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, emptyResponseText, evaluateToolPolicy, MAX_DELEGATION_PROMPT_CHARS, runTurnLoop, type EvolutionSink } from "@griha/core";
+import { createEvolutionClientFromEnv, createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, emptyResponseText, evaluateToolPolicy, MAX_DELEGATION_PROMPT_CHARS, parseEvolutionCommand, runTurnLoop, type EvolutionClient, type EvolutionSink } from "@griha/core";
 import { enforceDecisionRouter, isForbiddenModelTool, toolManifestFor } from "@griha/decision-core";
 import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
 import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
@@ -154,6 +154,76 @@ const TOOLS: ToolDefinition[] = [
           month: { type: "string", description: "Месяц YYYY-MM; если не указан — текущий." },
         },
       },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "evolution_start_investigation",
+      description: "Запустить расследование контура Evolution (только владелец). Для «подними контур исследования», «исследуй последние N сообщений», «проверь ошибки за час», «Гриша, ты ошибся».",
+      parameters: {
+        type: "object",
+        properties: {
+          question: { type: "string", description: "Что исследовать" },
+          scope: { type: "object", description: "Scope: last_messages, last_window, turn, trace, error, all" },
+          context: { type: "object", description: "turn_id, conversation_id, message_ids, correction" },
+          budget: { type: "object", properties: { max_tokens: { type: "number" }, timeout_seconds: { type: "number" } } },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "evolution_get_investigation",
+      description: "Получить статус расследования Evolution по investigation_id.",
+      parameters: { type: "object", properties: { investigation_id: { type: "string" } }, required: ["investigation_id"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "evolution_get_report",
+      description: "Получить отчёт расследования Evolution по report_id.",
+      parameters: { type: "object", properties: { report_id: { type: "string" } }, required: ["report_id"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "evolution_list_errors",
+      description: "Показать сгруппированные ошибки Evolution.",
+      parameters: { type: "object", properties: { status: { type: "string" }, limit: { type: "number" } } },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "evolution_logs_query",
+      description: "Запросить логи Evolution по структурированным фильтрам.",
+      parameters: {
+        type: "object",
+        properties: {
+          from: { type: "string" },
+          to: { type: "string" },
+          type: { type: "string" },
+          severity: { type: "string" },
+          module: { type: "string" },
+          trace_id: { type: "string" },
+          conversation_id: { type: "string" },
+          turn_id: { type: "string" },
+          q: { type: "string" },
+          limit: { type: "number" },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "evolution_logs_sql",
+      description: "Выполнить безопасный read-only SQL по логам Evolution (только владелец).",
+      parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
     },
   },
   {
@@ -336,6 +406,7 @@ export class TurnWorker {
   private running = false;
   private readonly workerId = `worker_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
   private readonly httpClient = createHttpToolClientFromEnv();
+  private readonly evolutionClient: EvolutionClient | undefined = createEvolutionClientFromEnv();
   private lastCleanupAt = 0;
   private readonly secretVault: AppSecretVault;
 
@@ -1150,6 +1221,78 @@ export class TurnWorker {
         return data;
       }
     }
+    if (name.startsWith("evolution_")) {
+      if (user?.role !== "owner") return { ok: false, error: "permission_denied" };
+      if (!this.evolutionClient?.configured) {
+        return { ok: false, error: "evolution_not_configured", message: "Evolution API недоступен: проверьте EVOLUTION_URL и EVOLUTION_AGENT_TOKEN." };
+      }
+      try {
+        if (name === "evolution_start_investigation") {
+          const userText = this.currentUserMessage(turn)?.content ?? "";
+          const parsed = parseEvolutionCommand({
+            text: userText,
+            conversationId: turn.conversationId,
+            turnId: turn.id,
+            channel: turn.channel,
+          });
+          const rawScope = args.scope && typeof args.scope === "object" && !Array.isArray(args.scope)
+            ? (args.scope as Record<string, unknown>)
+            : {};
+          const rawContext = args.context && typeof args.context === "object" && !Array.isArray(args.context)
+            ? (args.context as Record<string, unknown>)
+            : {};
+          const rawBudget = args.budget && typeof args.budget === "object" && !Array.isArray(args.budget)
+            ? (args.budget as Record<string, unknown>)
+            : {};
+          const scope = parsed?.scope ?? (Object.keys(rawScope).length ? rawScope : { kind: "last_window", from: new Date(this.now().getTime() - 86_400_000).toISOString(), to: this.now().toISOString() });
+          const context = {
+            conversation_id: turn.conversationId,
+            turn_id: turn.id,
+            channel: turn.channel,
+            ...(parsed?.context ?? {}),
+            ...rawContext,
+            ...(parsed?.trigger === "user_feedback" ? { correction: userText } : {}),
+          };
+          const budget = {
+            max_tokens: typeof rawBudget.max_tokens === "number" ? rawBudget.max_tokens : (parsed?.budget.max_tokens ?? 8000),
+            timeout_seconds: typeof rawBudget.timeout_seconds === "number" ? rawBudget.timeout_seconds : (parsed?.budget.timeout_seconds ?? 120),
+          };
+          return await this.evolutionClient.startInvestigation({
+            trigger: parsed?.trigger ?? (typeof args.trigger === "string" ? args.trigger : "manual"),
+            question: typeof args.question === "string" && args.question.trim() ? args.question : (parsed?.question ?? userText),
+            scope,
+            context,
+            budget,
+          });
+        }
+        if (name === "evolution_get_investigation" && typeof args.investigation_id === "string") {
+          return await this.evolutionClient.getInvestigation(args.investigation_id);
+        }
+        if (name === "evolution_get_report" && typeof args.report_id === "string") {
+          return await this.evolutionClient.getReport(args.report_id);
+        }
+        if (name === "evolution_list_errors") {
+          return await this.evolutionClient.listErrors(
+            typeof args.status === "string" ? args.status : undefined,
+            typeof args.limit === "number" ? args.limit : undefined,
+          );
+        }
+        if (name === "evolution_logs_query") {
+          const filters: Record<string, unknown> = {};
+          for (const key of ["from", "to", "type", "severity", "module", "task_id", "trace_id", "conversation_id", "turn_id", "message_id", "q"]) {
+            if (typeof args[key] === "string") filters[key] = args[key];
+          }
+          if (typeof args.limit === "number") filters.limit = args.limit;
+          return await this.evolutionClient.logsQuery(filters);
+        }
+        if (name === "evolution_logs_sql" && typeof args.query === "string") {
+          return await this.evolutionClient.logsSql(args.query);
+        }
+        return { ok: false, error: "validation_error" };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : "evolution_request_failed" };
+      }
+    }
     if (name === "http_request") {
       if (!this.store.getHttpSkillEnabled(turn.userId)) return { ok: false, error: "skill_disabled" };
       if (typeof args.url !== "string" || !args.url.trim()) return { ok: false, error: "url_required" };
@@ -1383,7 +1526,7 @@ export class TurnWorker {
    * R-09 / R-18: daily personal budget (personal chats only) and group chat budget
    * (conversation owner pays). Writes the assistant message and finishes the turn.
    */
-  private budgetBlocked(turn: Turn, user: User, conversation: import("@griha/secretary-core").Conversation | null): boolean {
+  private budgetBlocked(turn: Turn, user: User, conversation: Conversation | null): boolean {
     const isGroupChat = conversation?.kind === "group";
     if (!isGroupChat) {
       const dailyBudget = this.store.getDailyTokenBudget(user.id);
@@ -1418,8 +1561,60 @@ export class TurnWorker {
     return false;
   }
 
-  /** R-22: which budget applies to this turn (chat budget for groups, daily budget for personal chats). */
-  private turnBudget(turn: Turn, user: User, conversation: import("@griha/secretary-core").Conversation | null): { scope: "personal" | "conversation"; budget: number } | null {
+  private async maybeRunEvolutionCommand(turn: Turn, user: User): Promise<boolean> {
+    if (user.role !== "owner") return false;
+    if (this.store.getPendingTool(turn.id)) return false;
+    const userMessage = this.currentUserMessage(turn);
+    if (!userMessage) return false;
+    const parsed = parseEvolutionCommand({
+      text: userMessage.content,
+      conversationId: turn.conversationId,
+      turnId: turn.id,
+      channel: turn.channel,
+      messageIds: this.store.listMessages(turn.conversationId, { limit: 10 }).map((m) => m.id),
+    });
+    if (!parsed) return false;
+    let message: string;
+    if (!this.evolutionClient?.configured) {
+      message = "Контур исследования недоступен: проверьте EVOLUTION_URL и EVOLUTION_AGENT_TOKEN.";
+    } else {
+      try {
+        const result = await this.evolutionClient.startInvestigation(parsed);
+        const id = typeof result.investigation_id === "string" ? result.investigation_id : "unknown";
+        message = parsed.trigger === "user_feedback"
+          ? `Передал разбор ошибки в контур исследования: ${id}. Статус и отчёт: evolution_get_investigation / evolution_get_report.`
+          : `Запустил расследование в контуре исследования: ${id}. Статус и отчёт: evolution_get_investigation / evolution_get_report.`;
+      } catch (error) {
+        message = `Не удалось запустить контур исследования: ${error instanceof Error ? error.message : "evolution_request_failed"}`;
+      }
+    }
+    this.store.appendEvent(turn.id, "message.delta", { text: message });
+    const saved = this.store.appendMessage({
+      conversationId: turn.conversationId,
+      turnId: turn.id,
+      role: "assistant",
+      content: message,
+      replyToMessageId: userMessage.id,
+    });
+    this.evolution?.emit({
+      event_type: "message_sent",
+      severity: "INFO",
+      conversation_id: turn.conversationId,
+      turn_id: turn.id,
+      message_id: saved.id,
+      channel: "pwa",
+      message_role: "assistant",
+      message_text: message,
+    });
+    this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content: message });
+    this.store.appendEvent(turn.id, "done", { status: "completed" });
+    this.store.finishTurn(turn.id, "completed");
+    this.recordAssignmentProgress(turn.id, "completed");
+    return true;
+  }
+
+  /** R-22: which budget applies for this turn (chat budget for groups, daily budget for personal chats). */
+  private turnBudget(turn: Turn, user: User, conversation: Conversation | null): { scope: "personal" | "conversation"; budget: number } | null {
     if (conversation?.kind === "group") {
       const budget = conversation.tokenBudgetDaily ?? 0;
       return budget > 0 ? { scope: "conversation", budget } : null;
@@ -1448,6 +1643,7 @@ export class TurnWorker {
     // Budgets are a hard gate: checked before the provider lookup so an exhausted
     // personal/chat budget is reported even when no provider is configured.
     if (this.budgetBlocked(turn, user, conversation)) return;
+    if (await this.maybeRunEvolutionCommand(turn, user)) return;
     const runtime = this.providers.getRuntime(billingUser);
     if (!runtime) {
       if (groupBilling) {

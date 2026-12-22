@@ -24,7 +24,7 @@
 | 04 | [04-storage-and-retention.md](04-storage-and-retention.md) | SQLite-схема, индексы, FTS5, лимит 5 ГБ, pruning, backup | Готов |
 | 05 | [05-api-and-log-query.md](05-api-and-log-query.md) | HTTP API `/api/v1`, `LogQueryService`, structured filters, read-only SQL, OpenAPI | Готов |
 | 06 | [06-investigation-worker-llm.md](06-investigation-worker-llm.md) | Очередь расследований, worker, реальный LLM, evidence pack, agentic loop, отчёт | Готов |
-| 07 | `07-triggers-and-grisha-tools.md` | Автозапуск по ошибке, «Подними контур», фидбек «Гриша, ты ошибся», инструменты | В очереди |
+| 07 | [07-triggers-and-grisha-tools.md](07-triggers-and-grisha-tools.md) | Автозапуск по ошибке, «Подними контур», фидбек «Гриша, ты ошибся», инструменты | Готов |
 | 08 | `08-service-code-layout.md` | Структура отдельного репозитория, модули, конфиг, CLI, ошибки | В очереди |
 | 09 | `09-deployment-ops.md` | systemd-юниты, прокси, env, мониторинг, алерты, бэкапы, ротация | В очереди |
 | 10 | `10-testing-acceptance.md` | Тестовая матрица, нагрузка, безопасность, критерии приёмки | В очереди |

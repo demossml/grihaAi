@@ -9,7 +9,7 @@ const workerSource = fs.readFileSync(
   "utf8",
 );
 const toolsStart = workerSource.indexOf("const TOOLS");
-const toolsEnd = workerSource.indexOf("const TOOL_META", toolsStart);
+const toolsEnd = workerSource.indexOf("const PWA_TOOLS", toolsStart);
 if (toolsStart < 0 || toolsEnd <= toolsStart) throw new Error("Could not locate PWA TOOLS in worker.ts");
 const PWA_WORKER_TOOLS = new Set(
   [...workerSource.slice(toolsStart, toolsEnd).matchAll(/name:\s*"([a-z_]+)"/g)].map((match) => match[1]!),

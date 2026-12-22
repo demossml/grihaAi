@@ -196,4 +196,23 @@ describe("AgentDecisionCore", () => {
     assert.match(explainDecision(plan), /domain=memory action=memory\.write/);
     assert.match(explainDecision(plan), /memoryRead=session/);
   });
+
+  it("routes Evolution owner commands and feedback to evolution tools", () => {
+    const investigate = buildDecisionPlan(
+      input("Гриша, подними контур исследования", {
+        availableTools: ["evolution_start_investigation", "evolution_get_investigation", "evolution_logs_query"],
+      }),
+    );
+    assert.equal(investigate.intent.domain, "evolution");
+    assert.ok(investigate.allowedTools.includes("evolution_start_investigation"));
+
+    const feedback = buildDecisionPlan(
+      input("Гриша, ты ошибся, ответ неправильный", {
+        availableTools: ["evolution_start_investigation", "evolution_get_investigation"],
+      }),
+    );
+    assert.equal(feedback.intent.domain, "evolution");
+    assert.equal(feedback.intent.action, "evolution.feedback");
+    assert.ok(feedback.allowedTools.includes("evolution_start_investigation"));
+  });
 });

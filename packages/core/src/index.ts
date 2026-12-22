@@ -5,3 +5,5 @@ export * from "./tool-registry.js";
 export * from "./pwa-tool-registry.js";
 export * from "./tool-policy.js";
 export * from "./evolution-sink.js";
+export * from "./evolution-client.js";
+export * from "./evolution-trigger.js";

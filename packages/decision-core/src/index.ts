@@ -12,7 +12,8 @@ export type Domain =
   | "travel"
   | "web"
   | "admin"
-  | "group";
+  | "group"
+  | "evolution";
 
 export type MemoryScope =
   | "session"
@@ -263,6 +264,12 @@ export const DEFAULT_TOOL_MANIFEST: ToolManifestEntry[] = [
   { channels: ["telegram"], name: "cleaning_retention", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram"], name: "cleaning_summary", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "coffee_sales_sellers", domain: "finance", toolset: "finance", risk: "low", scopes: ["finance:read"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram", "pwa"], name: "evolution_start_investigation", domain: "evolution", toolset: "evolution", risk: "medium", scopes: ["evolution:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "evolution_get_investigation", domain: "evolution", toolset: "evolution", risk: "low", scopes: ["evolution:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "evolution_get_report", domain: "evolution", toolset: "evolution", risk: "low", scopes: ["evolution:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "evolution_list_errors", domain: "evolution", toolset: "evolution", risk: "low", scopes: ["evolution:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "evolution_logs_query", domain: "evolution", toolset: "evolution", risk: "low", scopes: ["evolution:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "evolution_logs_sql", domain: "evolution", toolset: "evolution", risk: "low", scopes: ["evolution:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram"], name: "coffee_timesheet_export", domain: "documents", toolset: "documents", risk: "medium", scopes: ["documents:write"], requiresApproval: false, ownerScope: "chat" },
   { channels: ["telegram"], name: "coffee_timesheet_get", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
   { channels: ["telegram"], name: "coffee_timesheet_pdf", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
@@ -378,7 +385,8 @@ const APPROVAL_ACTIONS: ReadonlySet<string> = new Set([
   "memory.delete",
 ]);
 
-const DOMAIN_RULES: Array<{ domain: Domain; pattern: RegExp; weight: number }> = [
+ const DOMAIN_RULES: Array<{ domain: Domain; pattern: RegExp; weight: number }> = [
+  { domain: "evolution", pattern: /(контур\s+исследования|подними\s+контур|поднять\s+контур|исследуй|расследуй|ты\s+ошиб(?:ся|лись)|ты\s+неправ|неправильн[а-я]*\s+ответ|ответ\s+неверн|проверь\s+ошибк|проверь\s+логи|последн[а-яё]*\s+\d+\s+сообщен)/i, weight: 10 },
   { domain: "admin", pattern: /(политик|approval|подтвержд|доступ|роль|приглас|бюджет).*?(настро|измен|установ|выдай|созда|открой)|(настро|измен|установ|выдай|созда|открой).*?(политик|approval|подтвержд|доступ|роль|приглас)|^(?:\/approve|\/policy)/i, weight: 8 },
   { domain: "web", pattern: /(https?:\/\/|app\.67coffee|67coffee|\bapi\b|сайт|веб|curl|http[- ]?запрос|внешн[а-я]*\s+(?:api|сайт|ip)|сводк[а-я]*\s+по\s+кофейн|кофейн[а-я]*\s+сводк|\bsecret:[A-Z][A-Z0-9_]+|секрет\s+сохран[её]н|(?:токен|token|api[_-]?ключ|секрет)\s+для\s+[a-z0-9._-]+|подключ[а-я]*\s+(?:к\s+)?(?:api|сайт|веб|сервис|внешн)|\bбэк(?:енд)?\b|\bbackend\b|\bhealth(?:[- ]?check)?\b|доступ[а-я]*\s+(?:к\s+)?(?:бэк|backend|сервер|api|нашему)|\bсделай\b[\s\S]{0,60}\bзапрос\b)/i, weight: 7 },
   { domain: "finance", pattern: /(расход|потрат|бюджет|счет|счёт|invoice|оплат|заплат|финанс|выручк|продаж|баланс|чек|квитанц|касс)/i, weight: 6 },
@@ -394,6 +402,12 @@ const DOMAIN_RULES: Array<{ domain: Domain; pattern: RegExp; weight: number }> =
 
 const DOMAIN_ACTIONS: Record<Domain, Array<{ pattern: RegExp; action: string; weight: number }>> = {
   chat: [],
+  evolution: [
+    { pattern: /ты\s+ошиб|ты\s+неправ|неправильн|ответ\s+неверн|ошибся/i, action: "evolution.feedback", weight: 12 },
+    { pattern: /последн[а-яё]*\s+\d+\s+сообщен|last_messages/i, action: "evolution.messages", weight: 10 },
+    { pattern: /ошибк|error|сбо[йя]/i, action: "evolution.errors", weight: 9 },
+    { pattern: /./i, action: "evolution.investigate", weight: 1 },
+  ],
   finance: [
     { pattern: /(запомн|сохран).*(чек|квитанц)|(?:чек|квитанц).*(запомн|сохран)/i, action: "expense.record", weight: 12 },
     { pattern: /(оплат|заплат|paid|провед[её]н)/i, action: "invoice.pay", weight: 10 },
