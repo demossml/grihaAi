@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import https from "node:https";
+import net from "node:net";
 import type { TLSSocket } from "node:tls";
 import type { Socket } from "node:net";
 import { Bot } from "grammy";
@@ -15,6 +16,7 @@ import {
   TelegramResilientFetcher,
   isRetryableConnectError,
   socketOptionsFor,
+  connectTls,
   sharedTelegramFetcher,
 } from "../../../.pi/extensions/telegram-bot/telegram-network.js";
 
@@ -394,6 +396,169 @@ describe("telegram network integration (real TLS + resilient fetch)", () => {
       assert.equal(tls.state.servernames[0], "api.telegram.org");
     } finally {
       await fetcher.close();
+      await tls.close();
+    }
+  });
+});
+
+// ── SOCKS5-ветка (GRIHA_TG_SOCKS5): локальный мини-прокси, без реального Telegram ─
+
+interface Socks5Proxy {
+  port: number;
+  connections: number;
+  targets: Array<{ host: string; port: number }>;
+  close: () => Promise<void>;
+}
+
+/**
+ * Минимальный SOCKS5-сервер (no-auth) только для теста: парсит greeting и
+ * CONNECT-запрос (ATYP=IPv4/domain), соединяется с целью на loopback и
+ * прозрачно пипает трафик. Проверяет, что клиент реально пришёл через прокси.
+ */
+async function startSocks5Proxy(): Promise<Socks5Proxy> {
+  const state = { connections: 0, targets: [] as Array<{ host: string; port: number }> };
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer((client) => {
+    state.connections++;
+    sockets.add(client);
+    client.on("error", () => {});
+    let stage = 0;
+    client.on("data", function onData(buf: Buffer) {
+      if (stage === 0) {
+        // greeting: ver(5) nmethods methods...
+        if (buf.length < 3 || buf[0] !== 0x05) {
+          client.destroy();
+          return;
+        }
+        client.write(Buffer.from([0x05, 0x00])); // вер. 5, метод no-auth
+        stage = 1;
+        return;
+      }
+      // stage 1: CONNECT ver cmd rsv atyp ...
+      if (buf.length < 4 || buf[0] !== 0x05 || buf[1] !== 0x01) {
+        client.destroy();
+        return;
+      }
+      const atyp = buf[3];
+      let host: string;
+      let port: number;
+      if (atyp === 0x01) {
+        host = `${buf[4]}.${buf[5]}.${buf[6]}.${buf[7]}`;
+        port = buf.readUInt16BE(8);
+      } else if (atyp === 0x03) {
+        const len = buf[4];
+        host = buf.slice(5, 5 + len).toString("utf8");
+        port = buf.readUInt16BE(5 + len);
+      } else {
+        client.destroy();
+        return;
+      }
+      state.targets.push({ host, port });
+      client.removeListener("data", onData);
+      const target = net.connect(port, host, () => {
+        client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]));
+        client.pipe(target);
+        target.pipe(client);
+      });
+      sockets.add(target);
+      target.on("error", () => client.destroy());
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  return {
+    port,
+    get connections(): number {
+      return state.connections;
+    },
+    get targets(): Array<{ host: string; port: number }> {
+      return state.targets;
+    },
+    close: () =>
+      new Promise<void>((resolve) => {
+        for (const s of sockets) s.destroy();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+/** HTTP/1.1 GET по уже установленному TLS-сокету; возвращает строку статуса. */
+function httpGetOverSocket(sock: Socket, path: string, host: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    sock.once("error", reject);
+    let buf = "";
+    sock.on("data", (d: Buffer) => {
+      buf += d.toString("utf8");
+      if (buf.includes("\r\n\r\n")) resolve(buf);
+    });
+    sock.write(`GET ${path} HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
+  });
+}
+
+describe("SOCKS5 branch (GRIHA_TG_SOCKS5)", () => {
+  it("routes connectTls through the SOCKS5 proxy when GRIHA_TG_SOCKS5 is set", async () => {
+    const tls = await startTlsTestServer();
+    const proxy = await startSocks5Proxy();
+    const prev = process.env.GRIHA_TG_SOCKS5;
+    process.env.GRIHA_TG_SOCKS5 = `127.0.0.1:${proxy.port}`;
+    let socket: Socket | null = null;
+    try {
+      socket = await connectTls(
+        {
+          host: "127.0.0.1",
+          port: tls.port,
+          servername: "api.telegram.org",
+          rejectUnauthorized: false,
+        },
+        2000,
+      );
+
+      // Соединение реально прошло через прокси, цель — TLS-сервер на loopback.
+      assert.equal(proxy.connections, 1, "клиент должен подключиться к прокси");
+      assert.deepEqual(proxy.targets, [{ host: "127.0.0.1", port: tls.port }]);
+      assert.equal(tls.state.tcpConnections, 1, "прокси должен открыть TCP к цели");
+
+      // TLS-хендшейк поверх SOCKS5-туннеля завершён (сертификат самоподписанный).
+      assert.equal((socket as TLSSocket).encrypted, true);
+
+      // Полный кругооборот данных: HTTP 200 от TLS-сервера через туннель.
+      const status = await httpGetOverSocket(socket, "/getMe", "api.telegram.org");
+      assert.match(status, /^HTTP\/1\.1 200/);
+    } finally {
+      socket?.destroy();
+      if (prev === undefined) delete process.env.GRIHA_TG_SOCKS5;
+      else process.env.GRIHA_TG_SOCKS5 = prev;
+      await proxy.close();
+      await tls.close();
+    }
+  });
+
+  it("connects directly (no proxy) when GRIHA_TG_SOCKS5 is unset", async () => {
+    const tls = await startTlsTestServer();
+    const proxy = await startSocks5Proxy();
+    delete process.env.GRIHA_TG_SOCKS5;
+    let socket: Socket | null = null;
+    try {
+      socket = await connectTls(
+        {
+          host: "127.0.0.1",
+          port: tls.port,
+          servername: "api.telegram.org",
+          rejectUnauthorized: false,
+        },
+        2000,
+      );
+
+      assert.equal((socket as TLSSocket).encrypted, true);
+      assert.equal(tls.state.tcpConnections, 1, "прямое соединение к TLS-серверу");
+      assert.equal(proxy.connections, 0, "прокси не должен быть задействован");
+
+      const status = await httpGetOverSocket(socket, "/getMe", "api.telegram.org");
+      assert.match(status, /^HTTP\/1\.1 200/);
+    } finally {
+      socket?.destroy();
+      await proxy.close();
       await tls.close();
     }
   });

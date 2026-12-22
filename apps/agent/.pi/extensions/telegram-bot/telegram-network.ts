@@ -1,5 +1,6 @@
 import tls from "node:tls";
 import https from "node:https";
+import net from "node:net";
 import type { Socket } from "node:net";
 import { Readable, type Duplex } from "node:stream";
 import { TELEGRAM_API_HOST, discoverTelegramIps } from "./telegram-ips.js";
@@ -69,11 +70,120 @@ function connectError(code: string, message: string): Error {
   return err;
 }
 
-/** tls.connect с таймаутом: резолвится на secureConnect. */
+/** Разобрать endpoint SOCKS5-прокси "host:port" (default 127.0.0.1:1080). */
+function parseSocks5Endpoint(raw: string): { host: string; port: number } {
+  const idx = raw.lastIndexOf(":");
+  if (idx <= 0) return { host: "127.0.0.1", port: Number(raw) || 1080 };
+  return { host: raw.slice(0, idx) || "127.0.0.1", port: Number(raw.slice(idx + 1)) || 1080 };
+}
+
+function isIpv4Literal(host: string): boolean {
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+}
+
+/**
+ * Сырое TCP-соединение к `targetHost:targetPort` через SOCKS5-прокси (no-auth).
+ * Используется только при заданном GRIHA_TG_SOCKS5 — маршрутизирует Telegram
+ * через локальный VPN-прокси (sing-box) вместо прямого доступа к заблокированным IP.
+ */
+function socks5Connect(
+  proxyHost: string,
+  proxyPort: number,
+  targetHost: string,
+  targetPort: number,
+  timeoutMs: number,
+): Promise<Socket> {
+  return new Promise<Socket>((resolve, reject) => {
+    const socket = net.connect(proxyPort, proxyHost);
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      reject(err);
+    };
+    timer = setTimeout(
+      () => fail(connectError("ETIMEDOUT", `socks5 connect timeout to ${proxyHost}:${proxyPort}`)),
+      timeoutMs,
+    );
+    socket.once("error", fail);
+    socket.once("connect", () => {
+      // greeting: ver=5, 1 метод, no-auth
+      socket.write(Buffer.from([0x05, 0x01, 0x00]));
+    });
+
+    let stage = 0;
+    socket.on("data", function onData(buf: Buffer) {
+      if (stage === 0) {
+        if (buf.length < 2 || buf[0] !== 0x05 || buf[1] !== 0x00) {
+          fail(connectError("EPROTO", "socks5: no acceptable auth method"));
+          return;
+        }
+        stage = 1;
+        const hostBuf = Buffer.from(targetHost, "utf8");
+        if (isIpv4Literal(targetHost)) {
+          const req = Buffer.alloc(10);
+          req[0] = 0x05; req[1] = 0x01; req[2] = 0x00; req[3] = 0x01; // ver, CONNECT, rsv, ATYP=IPv4
+          targetHost.split(".").forEach((p, i) => {
+            req[4 + i] = Number(p);
+          });
+          req.writeUInt16BE(targetPort, 8);
+          socket.write(req);
+        } else {
+          const req = Buffer.alloc(4 + 1 + hostBuf.length + 2);
+          req[0] = 0x05; req[1] = 0x01; req[2] = 0x00; req[3] = 0x03; // ver, CONNECT, rsv, ATYP=domain
+          req[4] = hostBuf.length;
+          hostBuf.copy(req, 5);
+          req.writeUInt16BE(targetPort, 5 + hostBuf.length);
+          socket.write(req);
+        }
+        return;
+      }
+      // stage 1: ответ на CONNECT
+      if (buf.length < 2 || buf[0] !== 0x05 || buf[1] !== 0x00) {
+        fail(connectError("EPROTO", "socks5: connect failed"));
+        return;
+      }
+      clearTimeout(timer);
+      socket.removeListener("data", onData);
+      socket.removeAllListeners("error");
+      settled = true;
+      resolve(socket);
+    });
+  });
+}
+
+/** tls.connect с таймаутом: резолвится на secureConnect. При GRIHA_TG_SOCKS5 — через SOCKS5. */
 export function connectTls(
   options: tls.ConnectionOptions,
   timeoutMs: number = DEFAULT_CONNECT_TIMEOUT_MS,
 ): Promise<Socket> {
+  const socks5 = process.env.GRIHA_TG_SOCKS5?.trim();
+  if (socks5) {
+    const { host: proxyHost, port: proxyPort } = parseSocks5Endpoint(socks5);
+    const targetHost = String(options.host ?? "");
+    const targetPort = Number(options.port ?? 443);
+    return socks5Connect(proxyHost, proxyPort, targetHost, targetPort, timeoutMs).then(
+      (raw) =>
+        new Promise<Socket>((resolve, reject) => {
+          const tlsSocket = tls.connect({ ...options, socket: raw });
+          const timer = setTimeout(() => {
+            tlsSocket.destroy();
+            reject(connectError("ETIMEDOUT", `tls handshake timeout to ${targetHost}:${targetPort}`));
+          }, timeoutMs);
+          tlsSocket.once("secureConnect", () => {
+            clearTimeout(timer);
+            resolve(tlsSocket);
+          });
+          tlsSocket.once("error", (err) => {
+            clearTimeout(timer);
+            reject(err);
+          });
+        }),
+    );
+  }
   return new Promise<Socket>((resolve, reject) => {
     const socket = tls.connect(options);
     const timer = setTimeout(() => {
