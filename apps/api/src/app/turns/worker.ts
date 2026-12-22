@@ -11,7 +11,7 @@ import type { ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
 import type { EmbeddingProvider } from "@griha/embeddings";
 import type { ConnectorService } from "../connectors/service.js";
-import { DEFAULT_DELEGATION_LIMITS, emptyResponseText, MAX_DELEGATION_PROMPT_CHARS, maxTurnIterations } from "@griha/core";
+import { DEFAULT_DELEGATION_LIMITS, emptyResponseText, MAX_DELEGATION_PROMPT_CHARS, runTurnLoop } from "@griha/core";
 import { enforceDecisionRouter, isForbiddenModelTool } from "@griha/decision-core";
 import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
 import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
@@ -1516,9 +1516,7 @@ export class TurnWorker {
     const hasImages = context.messages.some((message) => Boolean(message.images?.length));
     const providerRole: "fast" | "main" | "vision" = hasImages ? "vision" : context.mode === "chat" ? "fast" : "main";
     const visionModelOverride = hasImages && runtime.config.kind === "deepseek" && !runtime.config.models.vision ? "deepseek-flash" : undefined;
-    const MAX_ITER = maxTurnIterations(context.mode);
     let finalText = "";
-    let emptyResponseRetries = 0;
     let iterationsRun = 0;
     let hadToolCalls = false;
     // R-15: batch message.delta events (default 60 ms) instead of one SQL write per chunk.
@@ -1528,6 +1526,7 @@ export class TurnWorker {
     const budgetSpec = this.turnBudget(turn, user, conversation);
     let budgetStopped = false;
     let memoryToolCalled = false;
+    const selectedToolSet = new Set(selectedToolNames);
     let pendingDelta = "";
     let lastFlushAt = Date.now();
     let lastCancelCheck = 0;
@@ -1538,16 +1537,18 @@ export class TurnWorker {
       lastFlushAt = Date.now();
     };
     try {
-      for (let iteration = 0; iteration < MAX_ITER; iteration++) {
-        iterationsRun += 1;
-        this.store.heartbeatTurn(turn.id, this.workerId);
-        if (this.store.getTurn(turn.id)?.status === "cancelled") return;
-        this.applyPendingSteering(turn, messages);
-        const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
+      const loop = await runTurnLoop<ChatMessage>({
+        mode: context.mode,
+        maxOutputTokens: context.maxOutputTokens,
+        hasTools: selectedTools.length > 0,
+        messages,
+        isCancelled: () => this.store.getTurn(turn.id)?.status === "cancelled",
+        heartbeat: () => this.store.heartbeatTurn(turn.id, this.workerId),
+        applySteering: (current) => this.applyPendingSteering(turn, current),
         // R-22: reserve the estimated input + max output for THIS iteration before calling
-        // the provider, so MAX_ITER loops and parallel workers cannot overrun the budget.
-        let reservationId: string | undefined;
-        if (budgetSpec) {
+        // the provider, so loops and parallel workers cannot overrun the budget.
+        reserveIteration: () => {
+          if (!budgetSpec) return "none";
           const reserveTokens = estimateInputTokens(messages, selectedTools) + context.maxOutputTokens;
           const reservation = this.store.reserveBudget({
             tenantId: turn.tenantId,
@@ -1557,78 +1558,69 @@ export class TurnWorker {
             tokens: reserveTokens,
             ...(budgetSpec.scope === "conversation" ? { conversationId: turn.conversationId } : {}),
           });
-          if (!reservation) {
-            budgetStopped = true;
-            break;
-          }
-          reservationId = reservation.id;
-        }
-        let call;
-        try {
-          call = await runProviderCall({
-          providers: this.providers,
-          store: this.store,
-          config: runtime.config,
-          apiKey: runtime.apiKey,
-          user: billingUser,
-          role: providerRole,
-          ...(visionModelOverride ? { model: visionModelOverride } : {}),
-          messages,
-          ...(selectedTools.length ? { tools: selectedTools } : {}),
-          temperature: context.mode === "chat" ? 0.5 : 0.2,
-          maxTokens: context.maxOutputTokens,
-          signal: controller.signal,
-          attribution: {
-            tenantId: turn.tenantId,
-            userId: turn.userId,
-            ...(billingUser.id !== turn.userId ? { billingUserId: billingUser.id } : {}),
-            conversationId: turn.conversationId,
-            turnId: turn.id,
-            providerConfigId: runtime.config.id,
-            mode: context.mode,
-            contextTokens: context.breakdown.totalEstimatedTokens,
-            summaryTokens: context.breakdown.summaryTokens,
-            memoryTokens: context.breakdown.memoryTokens,
-            toolSchemaTokens,
-          },
-          onText: (chunkText) => {
-            const nowMs = Date.now();
-            // Check for cancel at most every 200 ms (cancelWatch also aborts in the background).
-            if (nowMs - lastCancelCheck >= 200) {
-              lastCancelCheck = nowMs;
-              if (this.store.getTurn(turn.id)?.status === "cancelled") {
-                controller.abort();
+          return reservation?.id;
+        },
+        releaseReservation: (reservationId) => {
+          if (reservationId !== "none") this.store.releaseBudgetReservation(reservationId);
+        },
+        callProvider: async ({ messages: currentMessages }) => {
+          const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
+          const call = await runProviderCall({
+            providers: this.providers,
+            store: this.store,
+            config: runtime.config,
+            apiKey: runtime.apiKey,
+            user: billingUser,
+            role: providerRole,
+            ...(visionModelOverride ? { model: visionModelOverride } : {}),
+            messages: currentMessages,
+            ...(selectedTools.length ? { tools: selectedTools } : {}),
+            temperature: context.mode === "chat" ? 0.5 : 0.2,
+            maxTokens: context.maxOutputTokens,
+            signal: controller.signal,
+            attribution: {
+              tenantId: turn.tenantId,
+              userId: turn.userId,
+              ...(billingUser.id !== turn.userId ? { billingUserId: billingUser.id } : {}),
+              conversationId: turn.conversationId,
+              turnId: turn.id,
+              providerConfigId: runtime.config.id,
+              mode: context.mode,
+              contextTokens: context.breakdown.totalEstimatedTokens,
+              summaryTokens: context.breakdown.summaryTokens,
+              memoryTokens: context.breakdown.memoryTokens,
+              toolSchemaTokens,
+            },
+            onText: (chunkText) => {
+              const nowMs = Date.now();
+              // Check for cancel at most every 200 ms (cancelWatch also aborts in the background).
+              if (nowMs - lastCancelCheck >= 200) {
+                lastCancelCheck = nowMs;
+                if (this.store.getTurn(turn.id)?.status === "cancelled") {
+                  controller.abort();
+                  return;
+                }
+              }
+              if (batchMs <= 0) {
+                this.store.appendEvent(turn.id, "message.delta", { text: chunkText });
                 return;
               }
-            }
-            if (batchMs <= 0) {
-              this.store.appendEvent(turn.id, "message.delta", { text: chunkText });
-              return;
-            }
-            pendingDelta += chunkText;
-            if (nowMs - lastFlushAt >= batchMs) flushDelta();
-          },
-          onToolCall: (toolCall) => {
-            toolCalls.push(toolCall);
-            if (toolCall.name === "memory_save" || toolCall.name === "memory_add") memoryToolCalled = true;
-          },
+              pendingDelta += chunkText;
+              if (nowMs - lastFlushAt >= batchMs) flushDelta();
+            },
+            onToolCall: (toolCall) => {
+              toolCalls.push(toolCall);
+            },
           });
-        } finally {
-          if (reservationId) this.store.releaseBudgetReservation(reservationId);
-        }
-        flushDelta();
-        if (this.store.getTurn(turn.id)?.status === "cancelled") return;
-        const text = call.text;
-        const lateSteering = this.applyPendingSteering(turn, messages);
-        if (toolCalls.length === 0 && lateSteering === 0) {
-          if (!text.trim() && context.mode === "agent" && selectedTools.length > 0 && emptyResponseRetries < 2) {
-            emptyResponseRetries += 1;
-            messages.push({
-              role: "user",
-              content: "Твой предыдущий ответ был пустым и без вызова инструментов. Вызови нужный инструмент сейчас (для рейтинга/продаж 6.7 Coffee — coffee_sales_sellers) и дай ответ по его данным. Не отвечай «Готово» без результата.",
-            });
-            continue;
-          }
+          flushDelta();
+          return { text: call.text, toolCalls };
+        },
+        onToolCall: (toolCall) => {
+          if (toolCall.name === "memory_save" || toolCall.name === "memory_add") memoryToolCalled = true;
+        },
+        processToolBatch: (currentMessages, toolCalls) =>
+          this.processToolBatch(turn, currentMessages, toolCalls, undefined, selectedToolSet),
+        tryMemoryAutoSave: async (assistantText) => {
           if (
             !memoryToolCalled &&
             context.decisionPlan?.intent.action === "memory.write" &&
@@ -1637,37 +1629,23 @@ export class TurnWorker {
           ) {
             const candidate = extractMemoryCandidates({
               userText: turnUserMessage.content,
-              assistantText: text,
+              assistantText,
               isGroupChat: conversation?.kind === "group",
             })[0];
             if (candidate) {
               const saved = await this.executeTool(turn, "memory_save", { text: candidate.text, kind: candidate.kind });
               const failed = saved !== null && typeof saved === "object" && "ok" in saved && saved.ok === false;
-              if (!failed) {
-                finalText = `Запомнил: ${candidate.text}`;
-              } else {
-                finalText = text;
-              }
-              break;
+              return failed ? assistantText : `Запомнил: ${candidate.text}`;
             }
           }
-          finalText = text;
-          break;
-        }
-        if (toolCalls.length === 0 && lateSteering > 0) {
-          if (text) messages.push({ role: "assistant", content: text });
-          continue;
-        }
-        hadToolCalls = true;
-        messages.push({
-          role: "assistant",
-          content: text,
-          tool_calls: toolCalls.map((tc) => ({ id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments } })),
-        });
-        const outcome = await this.processToolBatch(turn, messages, toolCalls, undefined, new Set(selectedToolNames));
-        if (outcome === "waiting") return;
-      }
-      if (this.store.getTurn(turn.id)?.status === "cancelled") return;
+          return null;
+        },
+      });
+      if (loop.cancelled || loop.waiting) return;
+      finalText = loop.finalText;
+      budgetStopped = loop.budgetStopped;
+      hadToolCalls = loop.hadToolCalls;
+      iterationsRun = loop.iterationsRun;
       // R-33: the assistant's answer quotes the user message of this turn.
       const trimmedFinal = finalText.trim();
       let content: string;

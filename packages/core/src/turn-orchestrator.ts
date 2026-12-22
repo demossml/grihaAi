@@ -1,0 +1,138 @@
+import { TURN_POLICY, type TurnMode } from "./turn-policy.js";
+
+/**
+ * Minimal message shape the shared loop needs. Channel adapters can pass their
+ * own message type as long as it is structurally compatible.
+ */
+export interface TurnLoopMessage {
+  role: string;
+  content?: string | null;
+  tool_calls?: Array<{ id: string; type: string; function: { name: string; arguments: string } }>;
+}
+
+export interface TurnLoopToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+export interface TurnLoopProviderResult {
+  text: string;
+  toolCalls: TurnLoopToolCall[];
+}
+
+export interface TurnLoopOptions<M extends TurnLoopMessage> {
+  mode: TurnMode;
+  maxOutputTokens: number;
+  maxIterations?: number;
+  maxEmptyResponseRetries?: number;
+  hasTools: boolean;
+  messages: M[];
+  isCancelled: () => boolean;
+  heartbeat?: () => void;
+  /** Mutates messages with pending steering and returns how many were applied. */
+  applySteering: (messages: M[]) => number;
+  /** Reserve budget before one provider iteration. Return undefined when exhausted. */
+  reserveIteration?: () => string | undefined;
+  releaseReservation?: (reservationId: string) => void;
+  callProvider: (args: { iteration: number; messages: M[] }) => Promise<TurnLoopProviderResult>;
+  onToolCall?: (toolCall: TurnLoopToolCall) => void;
+  /** Executes a tool batch. "waiting" pauses the turn for approval/resume. */
+  processToolBatch: (messages: M[], toolCalls: TurnLoopToolCall[]) => Promise<"continue" | "waiting">;
+  /** Opportunity to auto-save memory on a final text without tool calls. */
+  tryMemoryAutoSave?: (assistantText: string) => Promise<string | null>;
+}
+
+export interface TurnLoopResult {
+  finalText: string;
+  budgetStopped: boolean;
+  hadToolCalls: boolean;
+  iterationsRun: number;
+  waiting: boolean;
+  cancelled: boolean;
+}
+
+const EMPTY_TOOL_RETRY_PROMPT =
+  "Твой предыдущий ответ был пустым и без вызова инструментов. Вызови нужный инструмент сейчас (для рейтинга/продаж 6.7 Coffee — coffee_sales_sellers) и дай ответ по его данным. Не отвечай «Готово» без результата.";
+
+export async function runTurnLoop<M extends TurnLoopMessage>(
+  options: TurnLoopOptions<M>,
+): Promise<TurnLoopResult> {
+  const maxIterations = options.maxIterations ?? TURN_POLICY.maxIterations[options.mode];
+  const maxEmptyRetries = options.maxEmptyResponseRetries ?? TURN_POLICY.maxEmptyResponseRetries;
+  const { messages } = options;
+  let finalText = "";
+  let emptyResponseRetries = 0;
+  let iterationsRun = 0;
+  let hadToolCalls = false;
+  let budgetStopped = false;
+
+  for (let iteration = 0; iteration < maxIterations; iteration++) {
+    iterationsRun += 1;
+    options.heartbeat?.();
+    if (options.isCancelled()) {
+      return { finalText, budgetStopped, hadToolCalls, iterationsRun, waiting: false, cancelled: true };
+    }
+    options.applySteering(messages);
+
+    let reservationId: string | undefined;
+    if (options.reserveIteration) {
+      reservationId = options.reserveIteration();
+      if (!reservationId) {
+        budgetStopped = true;
+        break;
+      }
+    }
+
+    let call: TurnLoopProviderResult;
+    try {
+      call = await options.callProvider({ iteration, messages });
+    } finally {
+      if (reservationId && options.releaseReservation) {
+        options.releaseReservation(reservationId);
+      }
+    }
+    for (const toolCall of call.toolCalls) options.onToolCall?.(toolCall);
+
+    if (options.isCancelled()) {
+      return { finalText, budgetStopped, hadToolCalls, iterationsRun, waiting: false, cancelled: true };
+    }
+
+    const text = call.text;
+    const lateSteering = options.applySteering(messages);
+    if (call.toolCalls.length === 0 && lateSteering === 0) {
+      if (!text.trim() && options.mode === "agent" && options.hasTools && emptyResponseRetries < maxEmptyRetries) {
+        emptyResponseRetries += 1;
+        messages.push({ role: "user", content: EMPTY_TOOL_RETRY_PROMPT } as M);
+        continue;
+      }
+      const memoryText = options.tryMemoryAutoSave ? await options.tryMemoryAutoSave(text) : null;
+      finalText = memoryText ?? text;
+      break;
+    }
+    if (call.toolCalls.length === 0 && lateSteering > 0) {
+      if (text) messages.push({ role: "assistant", content: text } as M);
+      continue;
+    }
+
+    hadToolCalls = true;
+    messages.push({
+      role: "assistant",
+      content: text,
+      tool_calls: call.toolCalls.map((toolCall) => ({
+        id: toolCall.id,
+        type: "function",
+        function: { name: toolCall.name, arguments: toolCall.arguments },
+      })),
+    } as M);
+    const outcome = await options.processToolBatch(messages, call.toolCalls);
+    if (outcome === "waiting") {
+      return { finalText, budgetStopped, hadToolCalls, iterationsRun, waiting: true, cancelled: false };
+    }
+  }
+
+  if (options.isCancelled()) {
+    return { finalText, budgetStopped, hadToolCalls, iterationsRun, waiting: false, cancelled: true };
+  }
+  return { finalText, budgetStopped, hadToolCalls, iterationsRun, waiting: false, cancelled: false };
+}
