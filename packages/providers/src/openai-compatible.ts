@@ -28,15 +28,18 @@ function readCacheHitTokens(usage: Record<string, unknown>): number | undefined 
 }
 
 /**
- * R-19: DeepSeek thinking mode is ON by default for deepseek-flash (V4.1), which adds
- * hidden reasoning output tokens to chat/fast/vision calls. Disable it explicitly for
- * those roles; reasoning keeps the model default. Opt-out: GRIHA_THINKING_DISABLE=0.
+ * R-19: DeepSeek thinking mode is ON by default for deepseek-v4-pro/deepseek-flash (V4.x),
+ * which adds hidden reasoning output tokens to the request. Hidden reasoning counts
+ * toward max_tokens; with the dialogue output cap (300/600), it can consume the whole
+ * budget and return empty content. Disable it for operational roles (main/fast/vision);
+ * only the explicit "reasoning" role keeps the provider default.
+ * Opt-out: GRIHA_THINKING_DISABLE=0.
  */
 function thinkingPayload(config: ProviderConfig, role: ChatRequest["role"]): Record<string, unknown> {
   if (config.kind !== "deepseek") return {};
   if (process.env.GRIHA_THINKING_DISABLE === "0") return {};
-  if (role === "fast" || role === "vision") return { thinking: { type: "disabled" } };
-  return {};
+  if (role === "reasoning") return {};
+  return { thinking: { type: "disabled" } };
 }
 
 function parseRetryAfter(header: string | null | undefined): number | undefined {

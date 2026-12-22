@@ -30,7 +30,7 @@ function sseResponse(payloads: unknown[]): Response {
 }
 
 describe("thinking mode, stream usage and cache-hit parsing (R-19)", () => {
-  it("disables thinking for fast/vision roles, keeps it for main, and asks for stream usage", async () => {
+  it("disables thinking for operational roles, keeps it only for reasoning, and asks for stream usage", async () => {
     const requests: Array<Record<string, unknown>> = [];
     const fetchImpl: typeof fetch = async (_input, init) => {
       requests.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
@@ -40,15 +40,18 @@ describe("thinking mode, stream usage and cache-hit parsing (R-19)", () => {
     for await (const _chunk of adapter.chat({ config, apiKey: "sk-test", role: "fast", messages: [{ role: "user", content: "hi" }], fetchImpl })) void _chunk;
     for await (const _chunk of adapter.chat({ config, apiKey: "sk-test", role: "vision", messages: [{ role: "user", content: "hi" }], fetchImpl })) void _chunk;
     for await (const _chunk of adapter.chat({ config, apiKey: "sk-test", role: "main", messages: [{ role: "user", content: "hi" }], fetchImpl })) void _chunk;
+    for await (const _chunk of adapter.chat({ config, apiKey: "sk-test", role: "reasoning", messages: [{ role: "user", content: "hi" }], fetchImpl })) void _chunk;
 
     assert.deepEqual(requests[0]?.thinking, { type: "disabled" });
     assert.deepEqual(requests[1]?.thinking, { type: "disabled" });
-    assert.equal(requests[2]?.thinking, undefined, "main keeps the provider default thinking behaviour");
+    assert.deepEqual(requests[2]?.thinking, { type: "disabled" }, "main must not burn max_tokens on hidden reasoning");
+    assert.equal(requests[3]?.thinking, undefined, "explicit reasoning role keeps the provider default");
     for (const request of requests) {
       assert.deepEqual(request.stream_options, { include_usage: true });
     }
     assert.equal(requests[0]?.model, "deepseek-flash");
     assert.equal(requests[2]?.model, "deepseek-v4-pro");
+    assert.equal(requests[3]?.model, "deepseek-v4-pro");
 
     // Opt-out flag keeps thinking untouched.
     process.env.GRIHA_THINKING_DISABLE = "0";
