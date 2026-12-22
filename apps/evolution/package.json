@@ -1,0 +1,38 @@
+{
+  "name": "@griha/evolution",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Independent observation, diagnostics and development subsystem for Grisha Core",
+  "type": "module",
+  "main": "dist/app/main.js",
+  "bin": {
+    "grisha-evolution": "./dist/app/main.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/app/main.js",
+    "demo": "tsx src/app/main.ts --demo",
+    "status": "tsx src/app/main.ts --status",
+    "dev": "tsx src/app/main.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.0.3",
+    "pino": "^9.6.0",
+    "yaml": "^2.7.0",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@vitest/coverage-v8": "^2.1.8",
+    "tsx": "^4.19.2",
+    "typescript": "^7.0.2",
+    "vitest": "^2.1.8"
+  }
+}
