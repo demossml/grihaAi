@@ -10,7 +10,7 @@
 - Сбор логов работает постоянно и без LLM; исследовательский worker запускается только по триггеру.
 - Доступ снаружи — через существующий домен и HTTPS reverse proxy, без Tailscale.
 - Токены — в env/systemd `EnvironmentFile`, не в git и не в логах.
-- Векторную БД не используем: SQLite + индексы + FTS5 + read-only SQL.
+- Поиск по логам — SQLite + индексы + FTS5 + read-only SQL.
 - Бюджет логов — 5 ГБ; отчёты и расследования хранятся отдельно и дольше.
 - Никаких изменений кода Гриши, записи в `main`, merge и автодеплоя.
 
@@ -21,8 +21,8 @@
 | 01 | [01-architecture-and-runtime.md](01-architecture-and-runtime.md) | Архитектура, границы сервисов, процессы, жизненный цикл, конфигурация | Готов |
 | 02 | [02-domain-auth-security.md](02-domain-auth-security.md) | Домен, reverse proxy, токены, scopes, аудит, базовая безопасность | Готов |
 | 03 | [03-event-contract-and-logging.md](03-event-contract-and-logging.md) | Контракт событий v1, 100% логирование, `EvolutionSink`, outbox, redaction | Готов |
-| 04 | `04-storage-and-retention.md` | SQLite-схема, индексы, FTS5, лимит 5 ГБ, pruning, backup | В очереди |
-| 05 | `05-api-and-log-query.md` | HTTP API `/api/v1`, `LogQueryService`, structured filters, read-only SQL, OpenAPI | В очереди |
+| 04 | [04-storage-and-retention.md](04-storage-and-retention.md) | SQLite-схема, индексы, FTS5, лимит 5 ГБ, pruning, backup | Готов |
+| 05 | [05-api-and-log-query.md](05-api-and-log-query.md) | HTTP API `/api/v1`, `LogQueryService`, structured filters, read-only SQL, OpenAPI | Готов |
 | 06 | `06-investigation-worker-llm.md` | Очередь расследований, worker, реальный LLM, evidence pack, agentic loop, отчёт | В очереди |
 | 07 | `07-triggers-and-grisha-tools.md` | Автозапуск по ошибке, «Подними контур», фидбек «Гриша, ты ошибся», инструменты | В очереди |
 | 08 | `08-service-code-layout.md` | Структура отдельного репозитория, модули, конфиг, CLI, ошибки | В очереди |
@@ -41,4 +41,3 @@
 - Раздел 9 (инструменты Гриши) → документ 07.
 - Раздел 10 (безопасность) → документ 02.
 - Разделы 11–12 (этапы и приёмка) → документы 09, 10, 11.
-- Раздел 13 (решение по векторной БД) → документ 04 и 05.
