@@ -1,5 +1,6 @@
 import { buildDecisionPlan } from "@griha/decision-core";
 import { discoverSkillsSync } from "@griha/skills";
+import { getPiToolRegistry } from "./pi-tool-bridge.js";
 
 export interface CoreShadowInput {
   sessionId: string;
@@ -30,6 +31,7 @@ export interface CoreShadowRecord {
   outputFormat: string;
   maxOutputTokens: number;
   requiresTools: boolean;
+  telegramToolsCount: number;
   legacy: CoreShadowLegacyRouting;
 }
 
@@ -73,6 +75,7 @@ export function buildCoreShadowRecord(
     outputFormat: plan.output.format,
     maxOutputTokens: plan.output.maxOutputTokens,
     requiresTools: plan.allowedTools.length > 0,
+    telegramToolsCount: getPiToolRegistry(input.sessionId)?.names().length ?? 0,
     legacy,
   };
 }

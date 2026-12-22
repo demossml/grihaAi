@@ -15,6 +15,7 @@ import { getTelegramUsageLedger, recordAssistantMessageUsage, recordEstimatedTur
 import { applyConfig } from "../../../src/utils/bootstrap/provider-bootstrap.js";
 import { checkCanonicalProviderLimits, loadEffectiveConfig } from "../../../src/utils/bootstrap/provider-config.js";
 import { buildCoreShadowRecord, isCoreShadowEnabled } from "./core-shadow.js";
+import { clearPiToolRegistry, createPiToolBridge, registerPiToolRegistry } from "./pi-tool-bridge.js";
 import { takeSessionFileRecord, takeSessionInlineButtons, type InlineButton } from "../../../src/utils/telegram/session-files.js";
 import {
   checkFileDelivery,
@@ -292,11 +293,12 @@ export class TelegramSessionPool {
       meta.threadId ? `t-${sanitizeDirSegment(meta.threadId)}` : "main",
       "sessions",
     );
+    const toolBridge = createPiToolBridge(SUB_SESSION_EXTENSIONS);
     const resourceLoader = new DefaultResourceLoader({
       cwd: this.cwd,
       agentDir: getAgentDir(),
       noExtensions: true,
-      extensionFactories: SUB_SESSION_EXTENSIONS,
+      extensionFactories: toolBridge.extensions,
     });
     await resourceLoader.reload();
 
@@ -308,6 +310,7 @@ export class TelegramSessionPool {
       sessionStartEvent: { type: "session_start", reason: "startup" },
     });
     await session.bindExtensions({ mode: "json" });
+    registerPiToolRegistry(session.sessionId, toolBridge.registry);
     // P1: Telegram-сессии — untrusted (gateway режет shell/execute_code/file mutation).
     setSessionTrust(session.sessionId, "untrusted");
     return session;
@@ -357,6 +360,7 @@ export class TelegramSessionPool {
     clearSessionTrust(session.sessionId);
     clearSessionScopes(session.sessionId);
     clearSessionContext(session.sessionId);
+    clearPiToolRegistry(session.sessionId);
     try {
       session.dispose();
     } catch {
@@ -458,6 +462,7 @@ export class TelegramSessionPool {
     });
     if (session) {
       clearSessionTrust(session.sessionId);
+      clearPiToolRegistry(session.sessionId);
       session.dispose();
     }
   }
@@ -632,6 +637,7 @@ export class TelegramSessionPool {
       this.sessions.delete(sessionKey);
     }
     clearSessionTrust(session.sessionId);
+    clearPiToolRegistry(session.sessionId);
     try {
       session.dispose();
     } catch (err: unknown) {
@@ -1411,6 +1417,7 @@ export class TelegramSessionPool {
       });
       if (session) {
         clearSessionTrust(session.sessionId);
+        clearPiToolRegistry(session.sessionId);
         session.dispose();
       }
     }
