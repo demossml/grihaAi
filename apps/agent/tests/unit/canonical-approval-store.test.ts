@@ -60,6 +60,38 @@ describe("canonical approvals adapter", () => {
     }
   });
 
+  it("shows a PWA-created canonical approval to the Telegram ApprovalService", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "canonical-cross-"));
+    const oldHome = process.env.GRISH_AI_HOME;
+    const oldMode = process.env.GRIHA_CANONICAL_APPROVALS;
+    process.env.GRISH_AI_HOME = home;
+    process.env.GRIHA_CANONICAL_APPROVALS = "enforce";
+    const svc = new ApprovalService(path.join(home, "approvals.sqlite"));
+    try {
+      const initial = openSecretaryStore();
+      const owner = initial.ensureOwner("777002", "Owner");
+      const approval = initial.createApproval({
+        tenantId: owner.tenantId,
+        userId: owner.id,
+        toolName: "invoice.pay",
+        actionHash: "hash-1",
+        risk: "medium",
+      });
+      initial.close();
+      svc.init();
+      const pending = svc.listPending("777002");
+      assert.ok(pending.some((item) => item.id === approval.id));
+      assert.equal(svc.approve(approval.id, "777002").ok, true);
+    } finally {
+      svc.close();
+      if (oldHome === undefined) delete process.env.GRISH_AI_HOME;
+      else process.env.GRISH_AI_HOME = oldHome;
+      if (oldMode === undefined) delete process.env.GRIHA_CANONICAL_APPROVALS;
+      else process.env.GRIHA_CANONICAL_APPROVALS = oldMode;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("falls back to legacy approvals.sqlite for unmapped users", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "legacy-approvals-"));
     const oldHome = process.env.GRISH_AI_HOME;

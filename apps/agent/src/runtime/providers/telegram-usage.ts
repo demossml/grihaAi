@@ -8,6 +8,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { openSecretaryStore, type SecretaryStore } from "@griha/secretary-data";
 import { QuotaStore, defaultQuotaDbPath, usageDayKey, type UsageReportRow } from "./quota-store.js";
 
 export interface TelegramUsageRecord {
@@ -56,6 +57,8 @@ export class TelegramUsageLedger {
   private readonly apiToken?: string;
   private readonly fetchImpl?: typeof fetch;
   private readonly account?: string;
+  /** Shared canonical ledger (secretary.sqlite provider_usage). */
+  private canonical: SecretaryStore | null = null;
 
   constructor(options: {
     filePath?: string;
@@ -64,6 +67,8 @@ export class TelegramUsageLedger {
     apiToken?: string;
     fetchImpl?: typeof fetch;
     account?: string;
+    /** Mirror each call into the canonical secretary.sqlite usage ledger. */
+    canonical?: boolean;
   } = {}) {
     this.now = options.now ?? (() => new Date());
     const filePath = options.filePath ?? defaultQuotaDbPath();
@@ -77,6 +82,41 @@ export class TelegramUsageLedger {
     this.apiToken = options.apiToken;
     this.fetchImpl = options.fetchImpl;
     this.account = options.account;
+    if (options.canonical) {
+      try {
+        this.canonical = openSecretaryStore();
+      } catch {
+        this.canonical = null;
+      }
+    }
+  }
+
+  /** Write usage into the same SQLite ledger the PWA/API uses. */
+  private recordCanonicalUsage(record: TelegramUsageRecord, costUsd: number): void {
+    if (!this.canonical) return;
+    const telegramId = record.telegramId?.trim();
+    const user = telegramId
+      ? this.canonical.getUserByTelegramId(telegramId)
+      : record.userId
+        ? this.canonical.getUser(record.userId)
+        : null;
+    if (!user) return;
+    try {
+      this.canonical.recordUsage({
+        tenantId: user.tenantId,
+        userId: user.id,
+        model: record.model,
+        inputTokens: record.inputTokens,
+        outputTokens: record.outputTokens,
+        cacheHitTokens: record.cacheHitTokens ?? 0,
+        costUsd,
+        mode: "telegram",
+        estimated: record.costUsd === undefined,
+        estimateMethod: record.costUsd === undefined ? "payload_estimate" : "provider_usage",
+      });
+    } catch {
+      // Canonical mirror must never break a Telegram turn.
+    }
   }
 
   recordUsage(record: TelegramUsageRecord): void {
@@ -89,6 +129,7 @@ export class TelegramUsageLedger {
       outputTokens: record.outputTokens,
       costUsd,
     });
+    this.recordCanonicalUsage(record, costUsd);
     void this.forwardToApiLedger({ ...record, costUsd });
   }
 
@@ -148,9 +189,34 @@ export class TelegramUsageLedger {
     return this.dailyUsage().exceeded;
   }
 
-  budgetExceededMessage(): string {
+  /**
+   * Unified budget check: legacy global env limit plus the PWA/API personal
+   * daily budget from secretary.sqlite for the mapped Telegram user.
+   */
+  isBudgetExceededFor(telegramId?: string): boolean {
+    if (this.isBudgetExceeded()) return true;
+    if (!this.canonical || !telegramId) return false;
+    const user = this.canonical.getUserByTelegramId(telegramId.trim());
+    if (!user) return false;
+    const budget = this.canonical.getDailyTokenBudget(user.id);
+    if (budget <= 0) return false;
+    return this.canonical.getUsageSummary(user.tenantId, user.id).today.totalTokens >= budget;
+  }
+
+  budgetExceededMessage(telegramId?: string): string {
     const usage = this.dailyUsage();
-    return `Дневной лимит токенов в Telegram исчерпан (${usage.totalTokens}/${usage.budget}). Попробуйте завтра.`;
+    if (usage.budget > 0 && usage.exceeded) {
+      return `Дневной лимит токенов в Telegram исчерпан (${usage.totalTokens}/${usage.budget}). Попробуйте завтра.`;
+    }
+    if (this.canonical && telegramId) {
+      const user = this.canonical.getUserByTelegramId(telegramId.trim());
+      const budget = user ? this.canonical.getDailyTokenBudget(user.id) : 0;
+      if (user && budget > 0) {
+        const used = this.canonical.getUsageSummary(user.tenantId, user.id).today.totalTokens;
+        return `Дневной лимит токенов исчерпан (${used}/${budget}). Попробуйте завтра.`;
+      }
+    }
+    return `Дневной лимит токенов исчерпан (${usage.totalTokens}/${usage.budget}). Попробуйте завтра.`;
   }
 
   report(): UsageReportRow[] {
@@ -159,6 +225,8 @@ export class TelegramUsageLedger {
 
   close(): void {
     this.store.close();
+    this.canonical?.close();
+    this.canonical = null;
   }
 }
 
@@ -167,6 +235,7 @@ export function createTelegramUsageLedgerFromEnv(options: { filePath?: string; n
     ...options,
     ...(process.env.GRIHA_API_URL ? { apiUrl: process.env.GRIHA_API_URL } : {}),
     ...(process.env.GRIHA_USAGE_INGEST_TOKEN ? { apiToken: process.env.GRIHA_USAGE_INGEST_TOKEN } : {}),
+    canonical: process.env.GRIHA_TELEGRAM_CANONICAL_USAGE !== "0",
   });
 }
 

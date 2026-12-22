@@ -9,11 +9,11 @@ import {
   CUSTOM_BASE_URL_DEFAULT,
 } from "../../../src/utils/bootstrap/provider-bootstrap.js";
 import {
-  configExists,
   getConfigPath,
   loadConfig,
   saveConfig,
 } from "@griha/config";
+import { loadEffectiveConfig } from "../../../src/utils/bootstrap/provider-config.js";
 import { getModelsForProvider } from "../../../src/utils/routing/model-catalog.js";
 import { setSessionTrust } from "../../../src/sandbox/gateway-context.js";
 
@@ -281,15 +281,12 @@ export default function firstRunSetup(pi: ExtensionAPI): void {
     setSessionTrust(ctx.sessionManager.getSessionId(), "trusted");
     if (event.reason !== "startup") return;
 
-    if (!configExists()) {
-      await runFirstRunSetup(pi, ctx);
-      return;
-    }
-
-    const cfg = loadConfig();
+    const cfg = loadEffectiveConfig();
     if (cfg) {
       await applyConfig(pi, ctx, cfg);
+      return;
     }
+    await runFirstRunSetup(pi, ctx);
   });
 
   pi.registerCommand("setup", {

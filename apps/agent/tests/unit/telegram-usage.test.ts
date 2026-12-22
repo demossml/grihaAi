@@ -11,6 +11,7 @@ import {
   resetTelegramUsageLedgerForTests,
 } from "../../src/runtime/providers/telegram-usage.js";
 import { usageDayKey } from "../../src/runtime/providers/quota-store.js";
+import { openSecretaryStore } from "@griha/secretary-data";
 
 function tempDir(): { dir: string; cleanup: () => void } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "griha-telegram-usage-"));
@@ -70,6 +71,51 @@ describe("Telegram runtime usage ledger (R-08)", () => {
     } finally {
       if (previousBudget === undefined) delete process.env.GRIHA_TELEGRAM_DAILY_TOKEN_BUDGET;
       else process.env.GRIHA_TELEGRAM_DAILY_TOKEN_BUDGET = previousBudget;
+      cleanup();
+    }
+  });
+
+  it("mirrors Telegram usage into the canonical secretary.sqlite ledger for mapped users", async () => {
+    const { dir, cleanup } = tempDir();
+    const previousHome = process.env.GRISH_AI_HOME;
+    try {
+      process.env.GRISH_AI_HOME = dir;
+      const store = openSecretaryStore();
+      const owner = store.ensureOwner("777000111", "Owner");
+      store.close();
+      const ledger = new TelegramUsageLedger({
+        filePath: path.join(dir, "providers.sqlite"),
+        canonical: true,
+      });
+      try {
+        ledger.recordUsage({ providerId: "deepseek", model: "deepseek-v4-pro", inputTokens: 100, outputTokens: 25, telegramId: "777000111" });
+      } finally {
+        ledger.close();
+      }
+      const verify = openSecretaryStore();
+      try {
+        const usage = verify.getUsageSummary(owner.tenantId, owner.id);
+        assert.equal(usage.today.calls, 1);
+        assert.equal(usage.today.totalTokens, 125);
+        const row = verify.db.prepare("SELECT mode FROM provider_usage LIMIT 1").get() as { mode?: string } | undefined;
+        assert.equal(row?.mode, "telegram");
+        verify.setDailyTokenBudget(owner.id, 100);
+      } finally {
+        verify.close();
+      }
+      const budgetCheck = new TelegramUsageLedger({
+        filePath: path.join(dir, "providers.sqlite"),
+        canonical: true,
+      });
+      try {
+        assert.equal(budgetCheck.isBudgetExceededFor("777000111"), true);
+        assert.match(budgetCheck.budgetExceededMessage("777000111"), /125\/100/);
+      } finally {
+        budgetCheck.close();
+      }
+    } finally {
+      if (previousHome === undefined) delete process.env.GRISH_AI_HOME;
+      else process.env.GRISH_AI_HOME = previousHome;
       cleanup();
     }
   });

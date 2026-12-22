@@ -100,6 +100,7 @@ describe("AgentDecisionCore", () => {
     assert.equal(plan.mode, "agent");
     assert.ok(plan.allowedTools.includes("coffee_sales_sellers"));
     assert.ok(plan.allowedTools.includes("http_request"));
+    assert.equal(plan.allowedTools.includes("invoice_add"), false, "coffee sales intent must not leak invoice tools");
   });
 
   it("marks invoice payment as approval-gated and exposes canonical invoice tools", () => {

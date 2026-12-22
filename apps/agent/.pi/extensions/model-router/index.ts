@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { loadConfig } from "@griha/config";
+import { loadEffectiveConfig } from "../../../src/utils/bootstrap/provider-config.js";
 import {
   runAnalyzeImage,
   type AnalyzeImageParams,
@@ -51,7 +51,7 @@ export default function modelRouter(pi: ExtensionAPI): void {
       _id: string,
       params: AnalyzeImageParams,
     ): Promise<AgentToolResult<{ ok: boolean }>> {
-      const cfg = loadConfig();
+      const cfg = loadEffectiveConfig();
       if (!cfg) {
         return {
           content: [{ type: "text", text: "No config found — run /setup first." }],
@@ -98,7 +98,7 @@ export default function modelRouter(pi: ExtensionAPI): void {
   pi.registerCommand("models", {
     description: "Show main + vision model status",
     async handler() {
-      const cfg = loadConfig();
+      const cfg = loadEffectiveConfig();
       if (!cfg) {
         pi.sendMessage({
           customType: "models",

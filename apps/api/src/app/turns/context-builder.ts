@@ -2,9 +2,8 @@ import { allowedToolsForUser, assignmentAppliesToConversation, detectGrishaAddre
 import { SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
 import type { ChatImage, ChatMessage } from "@griha/providers";
 import { buildDecisionPlan, type DecisionPlan } from "@griha/decision-core";
-import { formatSkillsForPrompt, getSkillsRoot, type SkillMeta } from "@griha/skills";
-import { readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
-import path from "node:path";
+import { discoverSkillsSync, formatSkillsForPrompt } from "@griha/skills";
+import { readFileSync } from "node:fs";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection, wrapExternalContent } from "../security/prompt-guard.js";
 
 export interface DialogueContextBudget {
@@ -161,52 +160,6 @@ function historyMessages(store: SecretaryStore, turn: Turn, userMessage: string,
   return { messages: picked, tokens };
 }
 
-/**
- * Synchronous skill discovery mirroring @griha/skills `discoverSkills`, so the
- * PWA context builder can list skills without becoming async. Reads SKILL.md
- * frontmatter (name/description/tags) from the skills root.
- */
-function discoverSkillsSync(): SkillMeta[] {
-  const root = getSkillsRoot();
-  const skills: SkillMeta[] = [];
-  const stack: string[] = [root];
-  const frontmatterRe = /^---\r?\n([\s\S]*?)\r?\n---/;
-  while (stack.length > 0) {
-    const dir = stack.pop()!;
-    let entries: Dirent[];
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    const skillMd = path.join(dir, "SKILL.md");
-    try {
-      if (statSync(skillMd).isFile()) {
-        const raw = readFileSync(skillMd, "utf8");
-        const fm = frontmatterRe.exec(raw)?.[1] ?? "";
-        const field = (key: string): string => {
-          const line = fm.split("\n").find((l) => l.trim().startsWith(`${key}:`));
-          return line ? line.slice(line.indexOf(":") + 1).trim().replace(/^['"]|['"]$/g, "") : "";
-        };
-        const name = field("name") || path.basename(dir);
-        const description = field("description");
-        const tagsRaw = field("tags");
-        const tags = tagsRaw
-          ? tagsRaw.replace(/^\[|\]$/g, "").split(",").map((t) => t.trim()).filter(Boolean)
-          : undefined;
-        skills.push({ name, description, path: skillMd, ...(tags && tags.length ? { tags } : {}) });
-        continue;
-      }
-    } catch {
-      // not a skill dir — fall through to recursion
-    }
-    for (const entry of entries) {
-      if (entry.isDirectory()) stack.push(path.join(dir, entry.name));
-    }
-  }
-  return skills.sort((a, b) => a.name.localeCompare(b.name));
-}
-
 export function buildDialogueContext(input: {
   store: SecretaryStore;
   turn: Turn;
@@ -333,12 +286,12 @@ export function buildDialogueContext(input: {
   if (assignmentText) dynamicParts.push(assignmentText);
   const dynamic = dynamicParts.join("\n\n");
   const userText = clampText(userMessage, budget.userMessage * 4);
-  let selectedToolNames = decisionPlan.allowedTools
+  // decision-core is the single source of truth for selected tools. Never
+  // widen an empty plan to every assigned tool: that sent unrelated schemas
+  // (e.g. invoice_add for a coffee sales-rating request) to the model.
+  const selectedToolNames = decisionPlan.allowedTools
     .filter((name) => !allowedToolNames || allowedToolNames.has(name))
     .slice(0, budget.maxToolSchemas);
-  if (selectedToolNames.length === 0 && mode === "agent" && allowedToolNames) {
-    selectedToolNames = [...allowedToolNames].slice(0, budget.maxToolSchemas);
-  }
   const messages: ChatMessage[] = [{ role: "system", content: system }];
   if (dynamic) messages.push({ role: "system", content: dynamic });
   for (const m of history.messages) {

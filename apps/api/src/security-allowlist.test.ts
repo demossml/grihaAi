@@ -140,13 +140,13 @@ describe("employee tool allowlist enforcement (R-01)", () => {
       const started = events.find((event) => event.type === "turn.started");
       assert.ok(started);
       const selectedTools = started.payload.selectedTools as string[];
-      assert.deepEqual(selectedTools, ["task_list"]);
       assert.equal(selectedTools.includes("task_create"), false);
+      assert.equal(selectedTools.length, 0, "decision plan must not be widened to all assigned tools");
       // The denied tool schema is never sent to the model.
       const firstRequest = requests[0];
       assert.ok(firstRequest);
       const sentToolNames = ((firstRequest.tools ?? []) as Array<{ function?: { name?: string } }>).map((tool) => tool.function?.name);
-      assert.deepEqual(sentToolNames, ["task_list"]);
+      assert.deepEqual(sentToolNames, []);
       const audit = ctx.store.listAudit({ tenantId: ctx.owner.tenantId, limit: 50 }).filter((entry) => entry.action === "tool.permission_denied");
       assert.equal(audit.length, 1);
       assert.equal(audit[0]?.meta?.tool, "task_create");

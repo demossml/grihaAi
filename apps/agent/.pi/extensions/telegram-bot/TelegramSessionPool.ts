@@ -12,6 +12,7 @@ import {
 import { getConfigDir, loadConfig } from "@griha/config";
 import { getTelegramUsageLedger, recordAssistantMessageUsage, recordEstimatedTurnUsage } from "../../../src/runtime/providers/telegram-usage.js";
 import { applyConfig } from "../../../src/utils/bootstrap/provider-bootstrap.js";
+import { loadEffectiveConfig } from "../../../src/utils/bootstrap/provider-config.js";
 import { takeSessionFileRecord, takeSessionInlineButtons, type InlineButton } from "../../../src/utils/telegram/session-files.js";
 import {
   checkFileDelivery,
@@ -100,7 +101,7 @@ import {
  */
 function providerBootstrap(pi: ExtensionAPI): void {
   pi.on("session_start", async (_event, ctx) => {
-    const cfg = loadConfig();
+    const cfg = loadEffectiveConfig();
     if (!cfg) {
       console.warn("[telegram-bot] sub-session: no config found — model not configured");
       return;
@@ -1019,7 +1020,7 @@ export class TelegramSessionPool {
         usageRecorded = recordEstimatedTurnUsage({
           prompt: message,
           reply: text,
-          model: loadConfig()?.models?.main?.model,
+          model: loadEffectiveConfig()?.models?.main?.model,
           attribution: { ...(userId ? { telegramId: userId } : {}), ...(userId ? { userId } : {}) },
         });
       }
@@ -1083,7 +1084,7 @@ export class TelegramSessionPool {
     let routed: PoolRoutingResult = { decision: null, budget: null };
     let flashModelId: string | undefined;
     try {
-      const cfg = loadConfig();
+      const cfg = loadEffectiveConfig();
       const flashDeps = cfg ? flashDepsFromConfig(cfg) : undefined;
       flashModelId = flashDeps?.model ?? undefined;
       routed = await preparePoolRouting(
@@ -1244,7 +1245,7 @@ export class TelegramSessionPool {
       // R-08: daily token budget for the Telegram runtime (accounting is always on;
       // the limit activates when GRIHA_TELEGRAM_DAILY_TOKEN_BUDGET > 0).
       const usageLedger = getTelegramUsageLedger();
-      if (usageLedger?.isBudgetExceeded()) {
+      if (usageLedger?.isBudgetExceededFor(userId)) {
         logTelegramEvent({
           event: "session.prompt.budget_exceeded",
           ...baseEvent,
@@ -1254,7 +1255,7 @@ export class TelegramSessionPool {
         });
         turnOk = false;
         turnCode = "daily_budget_exceeded";
-        finish({ text: usageLedger.budgetExceededMessage() });
+        finish({ text: usageLedger.budgetExceededMessage(userId) });
         return reply;
       }
       // R-GR-3: rulesContext — явный per-turn префикс (не только первый ход).

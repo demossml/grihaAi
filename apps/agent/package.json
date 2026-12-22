@@ -22,6 +22,7 @@
     "@earendil-works/pi-coding-agent": "^1.10.0",
     "@griha/config": "*",
     "@griha/observability": "*",
+    "@griha/providers": "*",
     "@griha/render-contracts": "*",
     "@griha/render-tools": "*",
     "@griha/report-data": "*",

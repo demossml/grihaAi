@@ -52,6 +52,7 @@ export function registerDeepSeekProvider(pi: ExtensionAPI, cfg: GrishAiConfig): 
     models: [
       makeModel("deepseek-v4-pro", "DeepSeek V4 Pro"),
       makeModel("deepseek-v4-flash", "DeepSeek V4 Flash"),
+      makeModel("deepseek-flash", "DeepSeek Flash"),
       makeModel("deepseek-v4-flash-vision-exp", "DeepSeek V4 Flash Vision (Exp)", { vision: true }),
     ],
   });

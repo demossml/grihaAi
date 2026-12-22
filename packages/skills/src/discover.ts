@@ -1,13 +1,12 @@
-import fs from "node:fs/promises";
-import type { Dirent } from "node:fs";
+import fs from "node:fs";
 import path from "node:path";
 import { parseFrontmatter } from "./parse.js";
 import { getSkillsRoot } from "./paths.js";
 import type { SkillMeta } from "./types.js";
 
-async function pathExists(p: string): Promise<boolean> {
+function pathExists(p: string): boolean {
   try {
-    await fs.access(p);
+    fs.accessSync(p);
     return true;
   } catch {
     return false;
@@ -44,8 +43,8 @@ function normalizeCommands(value: string[] | string | undefined): string[] | und
   return undefined;
 }
 
-async function parseSkillFile(filePath: string, baseDir: string): Promise<SkillMeta> {
-  const raw = await fs.readFile(filePath, "utf8");
+function parseSkillFile(filePath: string, baseDir: string): SkillMeta {
+  const raw = fs.readFileSync(filePath, "utf8");
   const frontmatter = parseFrontmatter(raw);
 
   const isSkillMd = path.basename(filePath).toLowerCase() === "skill.md";
@@ -71,28 +70,32 @@ async function parseSkillFile(filePath: string, baseDir: string): Promise<SkillM
  * Recursively discover agentskills.io skills under `rootDir` (default:
  * the package's own `skills/` directory).
  *
+ * Synchronous variant for callers whose context builder is synchronous
+ * (apps/api). Both PWA and Telegram must use this single loader — do not
+ * duplicate frontmatter parsing elsewhere.
+ *
  * Discovery rules:
  * - a directory containing SKILL.md is a skill root and is not recursed further;
  * - otherwise, direct .md children in the directory are treated as skills;
  * - subdirectories are recursed to find SKILL.md.
  */
-export async function discoverSkills(rootDir?: string): Promise<SkillMeta[]> {
+export function discoverSkillsSync(rootDir?: string): SkillMeta[] {
   const root = rootDir ?? getSkillsRoot();
   const skills: SkillMeta[] = [];
   const stack: string[] = [root];
 
   while (stack.length > 0) {
     const dir = stack.pop()!;
-    let entries: Dirent[];
+    let entries: fs.Dirent[];
     try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
+      entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
       continue;
     }
 
     const skillMd = path.join(dir, "SKILL.md");
-    if (await pathExists(skillMd)) {
-      skills.push(await parseSkillFile(skillMd, dir));
+    if (pathExists(skillMd)) {
+      skills.push(parseSkillFile(skillMd, dir));
       continue;
     }
 
@@ -101,7 +104,7 @@ export async function discoverSkills(rootDir?: string): Promise<SkillMeta[]> {
       if (entry.isDirectory()) {
         stack.push(full);
       } else if (entry.name.endsWith(".md")) {
-        skills.push(await parseSkillFile(full, dir));
+        skills.push(parseSkillFile(full, dir));
       }
     }
   }
@@ -109,4 +112,9 @@ export async function discoverSkills(rootDir?: string): Promise<SkillMeta[]> {
   // Deterministic ordering: sort by name so prompt formatting and registry
   // consumers see a stable list regardless of filesystem readdir order.
   return skills.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Async API kept for existing callers; delegates to the single sync loader. */
+export async function discoverSkills(rootDir?: string): Promise<SkillMeta[]> {
+  return discoverSkillsSync(rootDir);
 }

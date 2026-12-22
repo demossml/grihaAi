@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { discoverSkills, formatSkillsForPrompt } from "./index.js";
+import { discoverSkills, discoverSkillsSync, formatSkillsForPrompt } from "./index.js";
 
 let root: string;
 
@@ -89,5 +89,10 @@ describe("discoverSkills", () => {
     assert.ok(httpSkill, "shipped http-client skill is discoverable");
     assert.deepEqual(httpSkill?.commands, ["http"]);
     assert.ok(httpSkill?.tags?.includes("http"));
+  });
+
+  it("sync and async loaders return the same metadata", async () => {
+    assert.deepEqual(discoverSkillsSync(root), await discoverSkills(root));
+    assert.deepEqual(discoverSkillsSync(), await discoverSkills());
   });
 });
