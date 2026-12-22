@@ -2,6 +2,8 @@
  * Permission-mode ceilings and narrowing (adapted from T3 Code DispatchModeLimit.ts, MIT).
  * Rights can only narrow: a caller/child session never exceeds its limit or a ceiling.
  */
+import type { ToolRisk } from "@griha/core";
+
 export type PermissionMode = "readonly" | "strict" | "default" | "auto_safe";
 
 const PERMISSION_RANK: Record<PermissionMode, number> = {
@@ -43,7 +45,6 @@ export function permissionModeCeilingRefusal(
   return isPermissionModeAbove(requested, limit) ? { requested, limit } : undefined;
 }
 
-export type ToolRisk = "low" | "medium" | "high";
 export type ToolApprovalDecision = "allow" | "require_approval" | "deny";
 
 /** Decide whether a tool may run under a permission mode (T3-style honest modes). */
