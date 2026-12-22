@@ -1,4 +1,4 @@
-import { allowedToolsForUser, assignmentAppliesToConversation, detectGrishaAddress, formatSavedSecretsForPrompt, type DialogueMode, type Message, type Turn, type User } from "@griha/secretary-core";
+import { allowedToolsForUser, assignmentAppliesToConversation, detectGrishaAddress, formatSavedSecretsForPrompt, maxTurnOutputTokens, type DialogueMode, type Message, type Turn, type User } from "@griha/secretary-core";
 import { SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
 import type { ChatImage, ChatMessage } from "@griha/providers";
 import { buildDecisionPlan, type DecisionPlan } from "@griha/decision-core";
@@ -331,7 +331,7 @@ export function buildDialogueContext(input: {
     requestedMode,
     messages,
     selectedToolNames,
-    maxOutputTokens: mode === "chat" ? budget.maxOutputChat : budget.maxOutputAgent,
+    maxOutputTokens: Math.min(mode === "chat" ? budget.maxOutputChat : budget.maxOutputAgent, maxTurnOutputTokens(mode)),
     breakdown,
     decisionPlan,
   };

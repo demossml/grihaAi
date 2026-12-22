@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, DEFAULT_DELEGATION_LIMITS, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, MAX_DELEGATION_PROMPT_CHARS, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
+import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, DEFAULT_DELEGATION_LIMITS, detectGrishaAddress, emptyResponseText, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, MAX_DELEGATION_PROMPT_CHARS, maxTurnIterations, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
 import {
   ProviderError,
@@ -1515,7 +1515,7 @@ export class TurnWorker {
     const hasImages = context.messages.some((message) => Boolean(message.images?.length));
     const providerRole: "fast" | "main" | "vision" = hasImages ? "vision" : context.mode === "chat" ? "fast" : "main";
     const visionModelOverride = hasImages && runtime.config.kind === "deepseek" && !runtime.config.models.vision ? "deepseek-flash" : undefined;
-    const MAX_ITER = context.mode === "chat" ? 1 : 4;
+    const MAX_ITER = maxTurnIterations(context.mode);
     let finalText = "";
     let emptyResponseRetries = 0;
     let iterationsRun = 0;
@@ -1685,9 +1685,7 @@ export class TurnWorker {
           selectedTools: selectedToolNames,
           iterations: iterationsRun,
         });
-        content = hadToolCalls
-          ? "Гриша не отвечает: модель не вернула итоговый ответ после вызова инструментов. Попробуйте повторить запрос."
-          : "Гриша не отвечает: пришёл пустой ответ от модели. Попробуйте повторить запрос.";
+        content = emptyResponseText(hadToolCalls ? "tool_loop_exhausted" : "empty_model_response");
       }
       const saved = this.store.appendMessage({
         conversationId: turn.conversationId,

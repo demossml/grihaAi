@@ -10,6 +10,7 @@ import {
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 import { getConfigDir, loadConfig } from "@griha/config";
+import { emptyResponseText } from "@griha/secretary-core";
 import { getTelegramUsageLedger, recordAssistantMessageUsage, recordEstimatedTurnUsage } from "../../../src/runtime/providers/telegram-usage.js";
 import { applyConfig } from "../../../src/utils/bootstrap/provider-bootstrap.js";
 import { checkCanonicalProviderLimits, loadEffectiveConfig } from "../../../src/utils/bootstrap/provider-config.js";
@@ -1046,7 +1047,7 @@ export class TelegramSessionPool {
         status: "ok",
         artifactId: deliverFile?.dedupeKey,
       });
-      const baseText = text && text.trim() ? text : "Гриша не отвечает: пришёл пустой ответ от модели.";
+      const baseText = text && text.trim() ? text : emptyResponseText("empty_model_response");
       finish({
         text: formatNote ? `${baseText}\n\n${formatNote}` : baseText,
         filePath: deliverFile?.filePath,
