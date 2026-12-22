@@ -11,8 +11,8 @@ import type { ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
 import type { EmbeddingProvider } from "@griha/embeddings";
 import type { ConnectorService } from "../connectors/service.js";
-import { createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, emptyResponseText, MAX_DELEGATION_PROMPT_CHARS, runTurnLoop } from "@griha/core";
-import { enforceDecisionRouter, isForbiddenModelTool } from "@griha/decision-core";
+import { createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, emptyResponseText, evaluateToolPolicy, MAX_DELEGATION_PROMPT_CHARS, runTurnLoop } from "@griha/core";
+import { enforceDecisionRouter, isForbiddenModelTool, toolManifestFor } from "@griha/decision-core";
 import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
 import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
 import { estimateInputTokens, runProviderCall, ProviderLimitError } from "./provider-call.js";
@@ -1266,8 +1266,18 @@ export class TurnWorker {
         }
         continue;
       }
-      if (isForbiddenModelTool(tc.name) || (enforceDecisionRouter() && allowedToolNames && !allowedToolNames.has(tc.name))) {
-        const error = isForbiddenModelTool(tc.name) ? "forbidden_tool" : "tool_not_allowed_by_plan";
+      const planPolicy = allowedToolNames
+        ? evaluateToolPolicy({
+            toolName: tc.name,
+            allowedTools: [...allowedToolNames],
+            lookupManifest: (name) => toolManifestFor(name),
+            enforce: enforceDecisionRouter(),
+          })
+        : { allowed: true };
+      if (isForbiddenModelTool(tc.name) || !planPolicy.allowed) {
+        const error = isForbiddenModelTool(tc.name)
+          ? "forbidden_tool"
+          : planPolicy.reason ?? "tool_not_allowed_by_plan";
         this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error });
         this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "tool.blocked", targetType: "turn", targetId: turn.id, meta: { tool: tc.name, toolCallId: tc.id, reason: error } });
         messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify({ ok: false, error }) });

@@ -7,6 +7,7 @@ import {
 } from "../../../src/runtime/security/capabilities.js";
 import { getSessionDecisionPlan } from "../../../src/runtime/decision/plan-registry.js";
 import { enforceDecisionRouter, isForbiddenModelTool, toolManifestFor } from "@griha/decision-core";
+import { evaluateToolPolicy } from "@griha/core";
 
 /**
  * Gateway layer — the single chokepoint for side-effect tool calls.
@@ -24,13 +25,18 @@ export default function gateway(pi: ExtensionAPI): void {
     }
     const plan = getSessionDecisionPlan(sessionId);
     if (plan && enforceDecisionRouter()) {
-      const manifest = toolManifestFor(event.toolName);
-      if (!manifest) {
-        return { block: true, reason: `tool ${event.toolName} is not registered in decision manifest` };
-      }
-      const allowed = plan.allowedTools.some((name) => name === event.toolName || name === manifest.name || manifest.aliases?.includes(name));
-      if (!allowed) {
-        return { block: true, reason: `tool ${event.toolName} is not allowed by decision plan (${plan.intent.domain}/${plan.intent.action})` };
+      const policy = evaluateToolPolicy({
+        toolName: event.toolName,
+        allowedTools: plan.allowedTools,
+        lookupManifest: (name) => toolManifestFor(name),
+        enforce: true,
+      });
+      if (!policy.allowed) {
+        const reason =
+          policy.reason === "tool_not_in_manifest"
+            ? `tool ${event.toolName} is not registered in decision manifest`
+            : `tool ${event.toolName} is not allowed by decision plan (${plan.intent.domain}/${plan.intent.action})`;
+        return { block: true, reason };
       }
     }
     const scopes = getSessionScopes(sessionId);

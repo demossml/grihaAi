@@ -1112,7 +1112,7 @@ export class TelegramSessionPool {
 
     // Stage 3 unified core rollout: shadow DecisionPlan without provider/tool calls.
     // Opt-in only (GRIHA_TG_CORE=shadow); failures never affect the real turn.
-    if (isCoreShadowEnabled()) {
+    if (isCoreShadowEnabled() && (!chatType || chatType === "private")) {
       try {
         const shadow = buildCoreShadowRecord(
           {
