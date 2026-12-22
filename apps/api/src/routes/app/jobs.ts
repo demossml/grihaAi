@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { hasCapability, type BackgroundJob } from "@griha/secretary-core";
+import { DelegationGuard, hasCapability, MAX_DELEGATION_PROMPT_CHARS, type BackgroundJob } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
@@ -33,21 +33,35 @@ export function createJobRoutes(store: SecretaryStore): Hono {
       if (parsed.data.kind === "subagent") {
         if (!hasCapability(user.role, "jobs.subagent")) throw new AppError(403, "capability_denied");
         if (typeof parsed.data.input?.prompt !== "string") throw new AppError(400, "prompt_required");
-        if (parsed.data.input.prompt.length > 4000) throw new AppError(400, "prompt_too_long");
+        if (parsed.data.input.prompt.length > MAX_DELEGATION_PROMPT_CHARS) throw new AppError(400, "prompt_too_long");
         const active = store
           .listJobs(user.tenantId, user.id, 100)
           .filter((job) => job.kind === "subagent" && (job.status === "queued" || job.status === "running"));
-        if (active.length >= 2) throw new AppError(429, "too_many_subagents");
+        const guard = new DelegationGuard();
+        const activeDecision = guard.canDelegate({ currentDepth: 0, elapsedMs: 0, usedTokens: 0, workerCount: active.length });
+        if (!activeDecision.allowed) {
+          if (activeDecision.reason.startsWith("maxWorkers")) throw new AppError(429, "too_many_subagents");
+        }
       }
       if (parsed.data.parentJobId) {
         const parent = store.getJob(parsed.data.parentJobId);
         if (!parent || parent.tenantId !== user.tenantId || parent.userId !== user.id) throw new AppError(404, "parent_job_not_found");
+        const parentDepth = typeof parent.input.depth === "number" ? parent.input.depth : 0;
+        const depthDecision = new DelegationGuard().canDelegate({ currentDepth: parentDepth, elapsedMs: 0, usedTokens: 0, workerCount: 0 });
+        if (!depthDecision.allowed && depthDecision.reason.startsWith("depth")) {
+          throw new AppError(400, "delegation_depth_exceeded");
+        }
       }
+      const parentJob = parsed.data.parentJobId ? store.getJob(parsed.data.parentJobId) : null;
+      const depth = parentJob ? ((typeof parentJob.input.depth === "number" ? parentJob.input.depth : 0) + 1) : 0;
+      const input = parsed.data.kind === "subagent"
+        ? { ...(parsed.data.input ?? {}), depth, ...(parsed.data.input?.source ? {} : { source: "pwa" }) }
+        : parsed.data.input;
       const job = store.createJob({
         tenantId: user.tenantId,
         userId: user.id,
         kind: parsed.data.kind,
-        ...(parsed.data.input ? { input: parsed.data.input } : {}),
+        ...(input ? { input } : {}),
         ...(parsed.data.availableAt ? { availableAt: parsed.data.availableAt } : {}),
         ...(parsed.data.parentJobId ? { parentJobId: parsed.data.parentJobId } : {}),
       });

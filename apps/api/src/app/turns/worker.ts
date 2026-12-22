@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
+import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, DEFAULT_DELEGATION_LIMITS, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, MAX_DELEGATION_PROMPT_CHARS, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
 import {
   ProviderError,
@@ -726,8 +726,13 @@ export class TurnWorker {
           this.store.finishJob(job.id, "failed", { error: "capability_denied" });
           return;
         }
-        if (prompt.length > 4000) {
+        if (prompt.length > MAX_DELEGATION_PROMPT_CHARS) {
           this.store.finishJob(job.id, "failed", { error: "prompt_too_long" });
+          return;
+        }
+        const depth = typeof job.input.depth === "number" && Number.isFinite(job.input.depth) ? Math.trunc(job.input.depth) : 0;
+        if (depth > DEFAULT_DELEGATION_LIMITS.maxDepth) {
+          this.store.finishJob(job.id, "failed", { error: "delegation_depth_exceeded" });
           return;
         }
         const conversationId = typeof job.input.conversationId === "string" ? job.input.conversationId : undefined;
@@ -774,6 +779,7 @@ export class TurnWorker {
             ],
             maxTokens: subagentMaxTokens,
             signal: controller.signal,
+            timeoutMs: DEFAULT_DELEGATION_LIMITS.timeoutMs,
             attribution: {
               tenantId: job.tenantId,
               userId: job.userId,
