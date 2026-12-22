@@ -25,6 +25,8 @@ describe("Telegram core shadow mode", () => {
     assert.ok(record.action.length > 0);
     assert.ok(record.allowedTools.includes("coffee_sales_sellers"));
     assert.equal(record.requiresTools, true);
+    assert.deepEqual(record.missingAllowedTools, record.allowedTools);
+    assert.equal(record.plannedToolsAvailable, false);
     assert.equal(record.legacy.role, "main");
     assert.equal(record.legacy.initialMaxTokens, 600);
   });

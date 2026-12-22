@@ -32,6 +32,8 @@ export interface CoreShadowRecord {
   maxOutputTokens: number;
   requiresTools: boolean;
   telegramToolsCount: number;
+  missingAllowedTools: string[];
+  plannedToolsAvailable: boolean;
   legacy: CoreShadowLegacyRouting;
 }
 
@@ -49,6 +51,7 @@ export function buildCoreShadowRecord(
   legacy: CoreShadowLegacyRouting,
 ): CoreShadowRecord {
   const skills = discoverSkillsSync();
+  const registry = getPiToolRegistry(input.sessionId);
   const plan = buildDecisionPlan({
     tenantId: input.chatId ?? "default",
     userId: input.userId ?? "anonymous",
@@ -62,6 +65,7 @@ export function buildCoreShadowRecord(
     skillAllowList: skills.map((skill) => skill.name),
     now: new Date().toISOString(),
   });
+  const missingAllowedTools = plan.allowedTools.filter((name) => !registry?.has(name));
   return {
     planId: plan.planId,
     routerVersion: plan.routerVersion,
@@ -75,7 +79,9 @@ export function buildCoreShadowRecord(
     outputFormat: plan.output.format,
     maxOutputTokens: plan.output.maxOutputTokens,
     requiresTools: plan.allowedTools.length > 0,
-    telegramToolsCount: getPiToolRegistry(input.sessionId)?.names().length ?? 0,
+    telegramToolsCount: registry?.names().length ?? 0,
+    missingAllowedTools,
+    plannedToolsAvailable: missingAllowedTools.length === 0,
     legacy,
   };
 }
