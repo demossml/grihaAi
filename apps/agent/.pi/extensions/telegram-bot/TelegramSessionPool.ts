@@ -10,7 +10,7 @@ import {
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 import { getConfigDir, loadConfig } from "@griha/config";
-import { emptyResponseText } from "@griha/secretary-core";
+import { emptyResponseText } from "@griha/core";
 import { getTelegramUsageLedger, recordAssistantMessageUsage, recordEstimatedTurnUsage } from "../../../src/runtime/providers/telegram-usage.js";
 import { applyConfig } from "../../../src/utils/bootstrap/provider-bootstrap.js";
 import { checkCanonicalProviderLimits, loadEffectiveConfig } from "../../../src/utils/bootstrap/provider-config.js";

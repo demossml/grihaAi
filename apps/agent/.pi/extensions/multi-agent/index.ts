@@ -8,7 +8,8 @@ import { createRealSubAgentRunner } from "./RealSubAgentRunner.js";
 import { SqliteRagMemoryService } from "../sqlite-rag-memory/MemoryService.js";
 import { createEmbeddingService } from "../../../src/utils/memory/embeddings.js";
 import { DelegationService, openSecretaryStore } from "@griha/secretary-data";
-import { DEFAULT_DELEGATION_LIMITS, type BackgroundJob } from "@griha/secretary-core";
+import { DEFAULT_DELEGATION_LIMITS } from "@griha/core";
+import type { BackgroundJob } from "@griha/secretary-core";
 import { getSessionContext } from "../user-rules/context.js";
 import type { SearchResult, SubAgentState, SubAgentTask } from "../../../src/types/index.js";
 

@@ -576,7 +576,6 @@ export * from "./time.js";
 export * from "./memory-rules.js";
 export * from "./secret-patterns.js";
 export * from "./app-secrets.js";
-export * from "./delegation.js";
 
 export function detectGrishaAddress(text: string): { addressed: boolean; cleaned: string } {
   const trimmed = text.trim();
@@ -586,4 +585,4 @@ export function detectGrishaAddress(text: string): { addressed: boolean; cleaned
   const cleaned = trimmed.slice(match[0].length).trim();
   return { addressed: true, cleaned: cleaned || trimmed };
 }
-export * from "./turn-policy.js";
+export * from "@griha/core";

@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, DEFAULT_DELEGATION_LIMITS, detectGrishaAddress, emptyResponseText, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, MAX_DELEGATION_PROMPT_CHARS, maxTurnIterations, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
+import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, toolApprovalDecision, type BackgroundJob, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
 import {
   ProviderError,
@@ -11,6 +11,7 @@ import type { ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
 import type { EmbeddingProvider } from "@griha/embeddings";
 import type { ConnectorService } from "../connectors/service.js";
+import { DEFAULT_DELEGATION_LIMITS, emptyResponseText, MAX_DELEGATION_PROMPT_CHARS, maxTurnIterations } from "@griha/core";
 import { enforceDecisionRouter, isForbiddenModelTool } from "@griha/decision-core";
 import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
 import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";

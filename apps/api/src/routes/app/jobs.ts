@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { DelegationGuard, hasCapability, MAX_DELEGATION_PROMPT_CHARS, type BackgroundJob } from "@griha/secretary-core";
+import { hasCapability, type BackgroundJob } from "@griha/secretary-core";
+import { DelegationGuard, MAX_DELEGATION_PROMPT_CHARS } from "@griha/core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";

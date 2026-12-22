@@ -7,9 +7,9 @@ import {
   DEFAULT_DELEGATION_LIMITS,
   DelegationGuard,
   MAX_DELEGATION_PROMPT_CHARS,
-  type BackgroundJob,
   type DelegationLimits,
-} from "@griha/secretary-core";
+} from "@griha/core";
+import type { BackgroundJob } from "@griha/secretary-core";
 import type { SecretaryStore } from "./store.js";
 
 export interface DelegationTaskInput {

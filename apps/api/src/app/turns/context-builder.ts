@@ -1,6 +1,7 @@
-import { allowedToolsForUser, assignmentAppliesToConversation, detectGrishaAddress, formatSavedSecretsForPrompt, maxTurnOutputTokens, type DialogueMode, type Message, type Turn, type User } from "@griha/secretary-core";
+import { allowedToolsForUser, assignmentAppliesToConversation, detectGrishaAddress, formatSavedSecretsForPrompt, type DialogueMode, type Message, type Turn, type User } from "@griha/secretary-core";
 import { SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
 import type { ChatImage, ChatMessage } from "@griha/providers";
+import { maxTurnOutputTokens } from "@griha/core";
 import { buildDecisionPlan, type DecisionPlan } from "@griha/decision-core";
 import { discoverSkillsSync, formatSkillsForPrompt } from "@griha/skills";
 import { readFileSync } from "node:fs";

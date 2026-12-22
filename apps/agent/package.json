@@ -45,7 +45,8 @@
     "@griha/secretary-data": "*",
     "@griha/secretary-core": "*",
     "@griha/http-client": "*",
-    "@griha/decision-core": "*"
+    "@griha/decision-core": "*",
+    "@griha/core": "*"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
