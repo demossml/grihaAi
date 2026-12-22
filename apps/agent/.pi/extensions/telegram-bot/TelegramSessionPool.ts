@@ -10,7 +10,7 @@ import {
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 import { getConfigDir, loadConfig } from "@griha/config";
-import { emptyResponseText } from "@griha/core";
+import { createEvolutionSinkFromEnv, emptyResponseText } from "@griha/core";
 import { getTelegramUsageLedger, recordAssistantMessageUsage, recordEstimatedTurnUsage } from "../../../src/runtime/providers/telegram-usage.js";
 import { applyConfig } from "../../../src/utils/bootstrap/provider-bootstrap.js";
 import { checkCanonicalProviderLimits, loadEffectiveConfig } from "../../../src/utils/bootstrap/provider-config.js";
@@ -96,6 +96,11 @@ import {
   isObsEnabled,
   withSpan,
 } from "@griha/observability";
+
+const evolutionSink = createEvolutionSinkFromEnv({
+  ...process.env,
+  EVOLUTION_SERVICE: "agent",
+});
 
 /**
  * Inline extension for isolated Telegram sub-sessions: registers the provider
@@ -758,6 +763,29 @@ export class TelegramSessionPool {
     const finish = (value: TelegramReply): void => {
       if (settled) return;
       settled = true;
+      if (value.text) {
+        evolutionSink?.emit({
+          event_type: "message_sent",
+          severity: turnOk ? "INFO" : "ERROR",
+          conversation_id: `tg:${chatId ?? "unknown"}`,
+          turn_id: correlationId,
+          message_id: `${correlationId}:assistant`,
+          channel: "telegram",
+          message_role: "assistant",
+          message_text: value.text,
+          error_message: turnOk ? undefined : turnCode,
+        });
+      }
+      evolutionSink?.emit({
+        event_type: "turn_finished",
+        severity: turnOk ? "INFO" : "ERROR",
+        conversation_id: `tg:${chatId ?? "unknown"}`,
+        turn_id: correlationId,
+        channel: "telegram",
+        duration_ms: Date.now() - startedAt,
+        error_message: turnOk ? undefined : turnCode,
+        metadata: { had_reply: Boolean(value.text?.trim()), had_file: Boolean(value.filePath), path_taken: pathTaken },
+      });
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;
@@ -894,6 +922,24 @@ export class TelegramSessionPool {
     onProgress?.("⏳ Обрабатываю запрос…");
 
     logTelegramEvent({ event: "session.prompt.started", ...baseEvent });
+    evolutionSink?.emit({
+      event_type: "message_received",
+      severity: "INFO",
+      conversation_id: `tg:${chatId ?? "unknown"}`,
+      turn_id: correlationId,
+      message_id: messageId !== undefined ? String(messageId) : `${correlationId}:user`,
+      channel: "telegram",
+      message_role: "user",
+      message_text: message,
+    });
+    evolutionSink?.emit({
+      event_type: "turn_started",
+      severity: "INFO",
+      conversation_id: `tg:${chatId ?? "unknown"}`,
+      turn_id: correlationId,
+      channel: "telegram",
+      metadata: { has_image: Boolean(hasImage), has_voice: Boolean(hasVoice), chat_type: chatType },
+    });
 
     // Obs v2: turn.start (тот же correlationId до turn.end).
     // P0: textHash — короткий отпечаток входящего текста (сам текст НЕ логируется).

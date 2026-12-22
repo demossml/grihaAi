@@ -11,7 +11,7 @@ import type { ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
 import type { EmbeddingProvider } from "@griha/embeddings";
 import type { ConnectorService } from "../connectors/service.js";
-import { createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, emptyResponseText, evaluateToolPolicy, MAX_DELEGATION_PROMPT_CHARS, runTurnLoop } from "@griha/core";
+import { createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, emptyResponseText, evaluateToolPolicy, MAX_DELEGATION_PROMPT_CHARS, runTurnLoop, type EvolutionSink } from "@griha/core";
 import { enforceDecisionRouter, isForbiddenModelTool, toolManifestFor } from "@griha/decision-core";
 import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
 import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
@@ -347,6 +347,7 @@ export class TurnWorker {
     private readonly embeddings?: EmbeddingProvider,
     private readonly connectors?: ConnectorService,
     secretVault?: AppSecretVault,
+    private readonly evolution?: EvolutionSink,
   ) {
     this.secretVault = secretVault ?? new AppSecretVault(store);
   }
@@ -1212,9 +1213,26 @@ export class TurnWorker {
       const ok = Boolean(stored && typeof stored === "object" && stored.ok === true);
       const error = stored && typeof stored === "object" && typeof stored.error === "string" ? stored.error : undefined;
       this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest, replayed: true, ...(error ? { error } : {}) });
+      this.evolution?.emit({
+        event_type: ok ? "tool_call_finished" : "tool_call_failed",
+        severity: ok ? "INFO" : "ERROR",
+        conversation_id: turn.conversationId,
+        turn_id: turn.id,
+        tool_name: tc.name,
+        error_message: error,
+        metadata: { tool_call_id: tc.id, replayed: true },
+      });
       return { result: existing.result, ok, replayed: true };
     }
     this.store.appendEvent(turn.id, "tool.started", { id: tc.id, name: tc.name, argsDigest: digest });
+    this.evolution?.emit({
+      event_type: "tool_call_started",
+      severity: "INFO",
+      conversation_id: turn.conversationId,
+      turn_id: turn.id,
+      tool_name: tc.name,
+      metadata: { tool_call_id: tc.id, args_digest: digest },
+    });
     let result: unknown;
     try {
       result = await this.executeTool(turn, tc.name, args);
@@ -1225,6 +1243,15 @@ export class TurnWorker {
     const ok = Boolean(result && typeof result === "object" && "ok" in result && (result as { ok?: unknown }).ok === true);
     const error = !ok && result && typeof result === "object" && typeof (result as { error?: unknown }).error === "string" ? (result as { error: string }).error : undefined;
     this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest, ...(error ? { error } : {}) });
+    this.evolution?.emit({
+      event_type: ok ? "tool_call_finished" : "tool_call_failed",
+      severity: ok ? "INFO" : "ERROR",
+      conversation_id: turn.conversationId,
+      turn_id: turn.id,
+      tool_name: tc.name,
+      error_message: error,
+      metadata: { tool_call_id: tc.id, replayed: false },
+    });
     return { result, ok, replayed: false };
   }
 
@@ -1402,6 +1429,7 @@ export class TurnWorker {
   }
 
   private async executeTurn(turn: Turn): Promise<void> {
+    const startedAt = Date.now();
     const user = this.store.getUser(turn.userId);
     if (!user) {
       this.store.appendEvent(turn.id, "turn.failed", { error: "user_not_found" });
@@ -1458,6 +1486,18 @@ export class TurnWorker {
     const pending = this.store.getPendingTool(turn.id);
     const context = await this.buildContext(turn, user, runtime.config.kind);
     const turnUserMessage = this.currentUserMessage(turn);
+    if (turnUserMessage) {
+      this.evolution?.emit({
+        event_type: "message_received",
+        severity: "INFO",
+        conversation_id: turn.conversationId,
+        turn_id: turn.id,
+        message_id: turnUserMessage.id,
+        channel: "pwa",
+        message_role: "user",
+        message_text: turnUserMessage.content,
+      });
+    }
     let messages: ChatMessage[];
     let selectedToolNames = [...context.selectedToolNames];
     if (pending) {
@@ -1472,8 +1512,9 @@ export class TurnWorker {
       }
     } else {
       messages = context.messages;
+      const modelName = context.messages.some((message) => Boolean(message.images?.length)) ? runtime.config.models.vision ?? (runtime.config.kind === "deepseek" ? "deepseek-flash" : runtime.config.models.main) : runtime.config.models.main;
       this.store.appendEvent(turn.id, "turn.started", {
-        model: context.messages.some((message) => Boolean(message.images?.length)) ? runtime.config.models.vision ?? (runtime.config.kind === "deepseek" ? "deepseek-flash" : runtime.config.models.main) : runtime.config.models.main,
+        model: modelName,
         provider: runtime.config.kind,
         mode: context.mode,
         requestedMode: context.requestedMode,
@@ -1486,6 +1527,16 @@ export class TurnWorker {
           decisionMemoryScopes: context.decisionPlan.memoryPlan.read.map((item) => item.scope),
           decisionApprovalRequired: context.decisionPlan.approval.required,
         } : {}),
+      });
+      this.evolution?.emit({
+        event_type: "turn_started",
+        severity: "INFO",
+        conversation_id: turn.conversationId,
+        turn_id: turn.id,
+        agent_mode: context.mode,
+        provider: runtime.config.kind,
+        model: modelName,
+        metadata: { requested_mode: context.requestedMode, selected_tools: selectedToolNames },
       });
     }
     const selectedTools = PWA_TOOLS.definitionsFor(selectedToolNames);
@@ -1641,6 +1692,15 @@ export class TurnWorker {
           selectedTools: selectedToolNames,
           iterations: iterationsRun,
         });
+        this.evolution?.emit({
+          event_type: "turn_empty_response",
+          severity: "ERROR",
+          conversation_id: turn.conversationId,
+          turn_id: turn.id,
+          agent_mode: context.mode,
+          provider: runtime.config.kind,
+          metadata: { reason, selected_tools: selectedToolNames, iterations: iterationsRun },
+        });
         content = emptyResponseText(hadToolCalls ? "tool_loop_exhausted" : "empty_model_response");
       }
       const saved = this.store.appendMessage({
@@ -1650,6 +1710,16 @@ export class TurnWorker {
         content,
         ...(turnUserMessage ? { replyToMessageId: turnUserMessage.id } : {}),
       });
+      this.evolution?.emit({
+        event_type: "message_sent",
+        severity: "INFO",
+        conversation_id: turn.conversationId,
+        turn_id: turn.id,
+        message_id: saved.id,
+        channel: "pwa",
+        message_role: "assistant",
+        message_text: content,
+      });
       maybeSummarizeDialogue(this.store, turn.conversationId);
       await this.captureMemoryFromTurn(turn, turnUserMessage?.content ?? "", content);
       // R-25: hook the previously dead reindex so memories saved before embeddings existed get indexed.
@@ -1658,6 +1728,18 @@ export class TurnWorker {
       this.store.appendEvent(turn.id, "done", { status: "completed", ...(budgetStopped ? { budgetExceeded: true } : {}) });
       this.store.finishTurn(turn.id, "completed");
       this.recordAssignmentProgress(turn.id, "completed");
+      this.evolution?.emit({
+        event_type: "turn_finished",
+        severity: "INFO",
+        conversation_id: turn.conversationId,
+        turn_id: turn.id,
+        agent_mode: context.mode,
+        provider: runtime.config.kind,
+        duration_ms: Date.now() - startedAt,
+        tokens_in: undefined,
+        tokens_out: undefined,
+        metadata: { status: "completed", budget_stopped: budgetStopped, iterations: iterationsRun, had_tool_calls: hadToolCalls },
+      });
     } catch (error) {
       if (this.store.getTurn(turn.id)?.status === "cancelled") return;
       if (error instanceof ProviderLimitError) {
@@ -1670,6 +1752,25 @@ export class TurnWorker {
       this.store.appendEvent(turn.id, "turn.failed", { error: message });
       this.store.appendEvent(turn.id, "done", { status: "failed", error: message });
       this.store.finishTurn(turn.id, "failed", message);
+      this.evolution?.emit({
+        event_type: "error",
+        severity: "ERROR",
+        conversation_id: turn.conversationId,
+        turn_id: turn.id,
+        provider: runtime.config.kind,
+        error_type: error instanceof ProviderError ? error.errorClass ?? "provider_error" : error instanceof Error ? error.name : "turn_error",
+        error_message: message,
+      });
+      this.evolution?.emit({
+        event_type: "turn_finished",
+        severity: "ERROR",
+        conversation_id: turn.conversationId,
+        turn_id: turn.id,
+        agent_mode: context.mode,
+        provider: runtime.config.kind,
+        duration_ms: Date.now() - startedAt,
+        error_message: message,
+      });
       if (error instanceof ProviderError) {
         this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "turn.failed", targetType: "turn", targetId: turn.id, meta: { errorClass: error.errorClass } });
       }

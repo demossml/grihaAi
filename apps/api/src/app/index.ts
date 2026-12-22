@@ -4,6 +4,7 @@ import { z } from "zod";
 import { ROLE_CAPABILITIES, type User } from "@griha/secretary-core";
 import { estimateCostUsd } from "@griha/providers";
 import { AppSecretVault, createSqliteRepositories, openSecretaryStore, withRepositoryOverrides, type Repositories, type RepositoryOverrides, type SecretaryStore } from "@griha/secretary-data";
+import { createEvolutionSinkFromEnv, type EvolutionSink } from "@griha/core";
 import { createWidgetRepository, type WidgetRepository } from "@griha/widgets";
 import { createSttProviderFromEnv, type SttProvider } from "@griha/stt";
 import { createTtsProviderFromEnv, type TtsProvider } from "@griha/tts";
@@ -60,6 +61,7 @@ export interface SecretaryRuntimeOptions {
   /** R-42: repository overrides (default: SQLite adapter over the store). */
   repositories?: RepositoryOverrides;
   secretVault?: AppSecretVault;
+  evolutionSink?: EvolutionSink;
 }
 
 export interface SecretaryRuntime {
@@ -94,7 +96,19 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   const peerStore = options.peerStore ?? new PeerLinkStore();
   const notifications = new NotificationDispatcher(store, options.notifications ?? {}, now);
   const secretVault = options.secretVault ?? new AppSecretVault(store, config.masterKey);
-  const worker = new TurnWorker(store, providers, now, notifications, embeddings, connectors, secretVault);
+  const evolutionSink =
+    options.evolutionSink ??
+    createEvolutionSinkFromEnv({ ...process.env, EVOLUTION_SERVICE: "api" });
+  const worker = new TurnWorker(
+    store,
+    providers,
+    now,
+    notifications,
+    embeddings,
+    connectors,
+    secretVault,
+    evolutionSink,
+  );
   const widgetRepo = options.widgetRepo ?? createWidgetRepository(undefined, now);
   const routes = new Hono();
   routes.use("*", createRateLimiter());
