@@ -140,6 +140,7 @@ for unit in deploy/griha-ai.service deploy/griha-api.service deploy/grisha-evolu
     systemd-analyze verify "$REPO_ROOT/$unit" >/dev/null 2>&1 || { echo "FAIL: systemd-analyze verify $unit"; exit 1; }
   fi
 done
+grep -q "^Environment=PATH=" "$REPO_ROOT/deploy/grisha-evolution.service" || { echo "FAIL: grisha-evolution.service missing Environment=PATH"; exit 1; }
 grep -q "runtime-api" "$REPO_ROOT/Containerfile" || { echo "FAIL: Containerfile has no API target"; exit 1; }
 grep -q "GRIHA_SECRETARY_PWA" "$REPO_ROOT/deploy/griha-api@.container" || { echo "FAIL: griha-api@.container missing PWA env"; exit 1; }
 echo "scenario 3 OK"

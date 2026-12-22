@@ -6,6 +6,7 @@ After=network.target
 Type=simple
 WorkingDirectory=%h/grihaAi/apps/evolution
 EnvironmentFile=%h/.config/grisha-evolution/evolution.env
+Environment=PATH=%h/.local/bin:%h/.hermes/node/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/usr/bin/env node dist/app/main.js
 Restart=always
 RestartSec=3
