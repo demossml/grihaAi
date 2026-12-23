@@ -34,6 +34,7 @@ describe("turn policy and delegation", () => {
     assert.equal(maxTurnIterations("agent"), 5);
     assert.equal(maxTurnOutputTokens("chat"), 300);
     assert.equal(maxTurnOutputTokens("agent"), 600);
+    assert.equal(maxTurnOutputTokens("agent", { generativeUi: true }), 1600);
     assert.equal(TURN_POLICY.maxEmptyResponseRetries, 2);
     assert.match(emptyResponseText("empty_model_response"), /пустой ответ/);
     assert.match(emptyResponseText("tool_loop_exhausted"), /после вызова инструментов/);

@@ -382,12 +382,18 @@ export function buildDialogueContext(input: {
     totalEstimatedTokens: staticPrefixTokens + history.tokens + summaryTokens + memoryTokens + userMessageTokens + toolSchemaTokens + (assignmentText ? estimateTokens(assignmentText) : 0),
     ...(assignmentText ? { assignmentTokens: estimateTokens(assignmentText) } : {}),
   };
+  const hasGenerativeUi = selectedToolNames.includes("render_ui");
+  const requestedMaxOutput = mode === "chat"
+    ? budget.maxOutputChat
+    : hasGenerativeUi
+      ? Math.max(budget.maxOutputAgent, 1600)
+      : budget.maxOutputAgent;
   return {
     mode,
     requestedMode,
     messages,
     selectedToolNames,
-    maxOutputTokens: Math.min(mode === "chat" ? budget.maxOutputChat : budget.maxOutputAgent, maxTurnOutputTokens(mode)),
+    maxOutputTokens: Math.min(requestedMaxOutput, maxTurnOutputTokens(mode, { generativeUi: hasGenerativeUi })),
     breakdown,
     decisionPlan,
   };

@@ -885,8 +885,12 @@ async function sendMessage(): Promise<void> {
       }),
     });
     state.replyTo = null;
-    state.messages.push({ id: `local-${Date.now()}`, role: "user", content: res.storedText ?? text, createdAt: new Date().toISOString(), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}) });
-    localUserAdded = true;
+    if (getSyncClient()) {
+      await loadMessages();
+    } else {
+      state.messages.push({ id: `local-${Date.now()}`, role: "user", content: res.storedText ?? text, createdAt: new Date().toISOString(), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}) });
+      localUserAdded = true;
+    }
     if (res.aiTriggered === false || !res.turnId) {
       state.sending = false;
       state.turnId = null;
