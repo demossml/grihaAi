@@ -146,6 +146,28 @@ export default function ops(pi: ExtensionAPI): void {
   });
 
   pi.registerTool({
+    name: "render_ui",
+    label: "Telegram rich UI fallback",
+    description:
+      "В Telegram интерактивные графики/таблицы не рендерятся. Верни краткий текстовый вывод и ссылку на PWA-виджет, если URL настроен.",
+    parameters: Type.Object({
+      summary: Type.String({ description: "Краткий текстовый вывод по данным." }),
+      spec: Type.Optional(Type.Any({ description: "Опциональная json-render спека для PWA." })),
+    }),
+    async execute(_id, params): Promise<AgentToolResult<{ result: string }>> {
+      const baseUrl = (process.env.GRIHA_APP_BASE_URL ?? process.env.GRIHA_PUBLIC_URL ?? "").replace(/\/+$/, "");
+      return toolResult({
+        ok: true,
+        channel: "telegram",
+        fallback: "text",
+        summary: params.summary,
+        note: "Интерактивный виджет доступен в PWA; в Telegram используй краткий текст и ссылку.",
+        ...(baseUrl ? { webAppUrl: baseUrl } : {}),
+      });
+    },
+  });
+
+  pi.registerTool({
     name: "knowledge_import",
     label: "Import attachment as knowledge",
     description: "Импортировать полный текст вложения в базу знаний Гриши.",
