@@ -79,7 +79,7 @@ export default function httpClientExtension(pi: ExtensionAPI): void {
                 const user = store.getUserByTelegramId(tctx.userId);
                 if (!user) return undefined;
                 const vault = new AppSecretVault(store, resolveMasterKey());
-                return vault.resolveRef({ tenantId: user.tenantId, userId: user.id, ref, targetHost });
+                return vault.claimForRequest({ tenantId: user.tenantId, userId: user.id, ref, targetHost }).value;
               } catch (error) {
                 if (error instanceof AppSecretError) throw new HttpToolError(error.code, error.message);
                 throw error;

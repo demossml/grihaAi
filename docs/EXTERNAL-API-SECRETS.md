@@ -23,7 +23,10 @@
    `secret:API_APP_67COFFEE_RU`; если хост не указан — `secret:SECRET_<hash>`.
    Если в сообщении указан хост, секрет привязывается к нему: `http_request` не
    отправит его на другой домен.
-4. Агент видит в системном контексте список сохранённых секретов (метаданные,
+4. Если в сообщении есть «одноразовый», «на один запрос», `single-use` или
+   `one-time`, секрет сохраняется с `usageMode=single_use`. По умолчанию —
+   `reusable`.
+5. Агент видит в системном контексте список сохранённых секретов (метаданные,
    без значений) и использует их в `http_request`:
 
 ```json
@@ -45,11 +48,45 @@
 - `http_request` умеет `secret:NAME` в обоих каналах; прежние `env:NAME` и
   `file:/absolute/path` продолжают работать.
 
+## Одноразовые ключи
+
+`usageMode` имеет два значения:
+
+- `reusable` — обычный переиспользуемый секрет;
+- `single_use` — ключ, действующий на один запрос.
+
+Для `single_use` `AppSecretVault.claimForRequest()` атомарно проставляет
+`used_at`; повторный вызов возвращает ошибку `secret_single_use_consumed`.
+`resolveRef()` тоже отказывает по уже израсходованному ключу, но не расходует
+его сам. `http_request` в PWA и Telegram (через extension `http-client`) использует
+`claimForRequest()`; `coffee_sales_sellers`/`coffee_timesheet_*` в PWA — тоже.
+
+Если 6.7 Coffee вернул 401/403 или инструмент вернул `secret_single_use_consumed`,
+модель должна сообщить, что одноразовый ключ уже использован, и попросить новый
+токен — а не утверждать, что ключ «отозван». Для `coffee_sales_sellers` и
+`coffee_timesheet_*` с одноразовым ключом передавайте `storeUuid` (или задайте
+`GRIHA_COFFEE_STORE_UUID`), чтобы не тратить ключ на предварительный `/stores`.
+
 ## Управление
 
-- PWA API: `GET /api/app/secrets` — список метаданных (имя, host, заметка,
-  даты; значения не возвращаются).
+- PWA API: `GET /api/app/secrets` — список метаданных (имя, host, hint,
+  `usageMode`, `usedAt`, `revokedAt`, даты; значения не возвращаются).
+- PWA API: `POST /api/app/secrets` — сохранить/обновить секрет:
+
+```json
+{
+  "name": "API_APP_67COFFEE_RU",
+  "value": "agt_...",
+  "host": "app.67coffee.ru",
+  "hint": "6.7 Coffee agent token",
+  "usageMode": "single_use"
+}
+```
+
 - PWA API: `DELETE /api/app/secrets/:name` — удалить секрет.
+- `POST /api/app/secrets` не возвращает значение токена; ответ содержит только
+  метаданные. Новое значение для существующего `single_use` секрета сбрасывает
+  `used_at`.
 - Аудит: события `secret.saved` / `secret.deleted` в `audit_events` (без
   значения токена).
 

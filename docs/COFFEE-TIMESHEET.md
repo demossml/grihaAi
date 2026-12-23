@@ -63,7 +63,7 @@ curl -s https://app.67coffee.ru/api/agent/v1/stores \
 
 ## Agent tools
 
-Read-only:
+Read-only (в PWA доступны `coffee_timesheet_status`, `coffee_timesheet_get`, `coffee_timesheet_periods`; в Telegram — также остальные инструменты табеля):
 
 - `coffee_timesheet_status` — `/me` + `/stores`
 - `coffee_timesheet_get` — `/timesheet` (month/day/staffId)

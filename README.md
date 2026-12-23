@@ -466,6 +466,8 @@ GRIHA_AGENT_RUNTIME=1 npx tsx --test "tests/unit/**/*.test.ts"  # on — 1127
 | docs/ARCHITECTURE.md | Principles, diagrams, disk layout |
 | docs/TELEGRAM-BOT.md | Telegram pipeline |
 | docs/SECRETARY.md | Secretary mode |
+| docs/SECRETARY-PWA.md | PWA/API, tools, web_access, system prompt |
+| docs/EXTERNAL-API-SECRETS.md | User-provided API secrets and single-use keys |
 | docs/FLASH_ROUTER.md | Routing rules + Flash |
 | docs/GENERATION_POLICY.md | Token budgets |
 | docs/OBSERVABILITY.md | JSONL events |

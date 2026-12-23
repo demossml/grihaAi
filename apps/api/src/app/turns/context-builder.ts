@@ -123,7 +123,7 @@ export function selectToolNames(mode: "chat" | "agent", userText: string, maxToo
 }
 
 function staticSystemPrompt(mode: "chat" | "agent", user: User, turn: Turn): string {
-  const capabilities = "У тебя подключены: память (факты, предпочтения, поиск памяти), задачи, напоминания, финансы и расходы, календарь, почта, HTTP-инструменты и сохранённые API-секреты. Никогда не утверждай, что памяти или навыков нет: при вопросе «что ты умеешь / есть ли у тебя память / какие навыки» перечисли эти реальные возможности. Если пользователь присылает API-токен или ключ, runtime сам сохраняет его в зашифрованном хранилище как secretRef `secret:NAME`; не выводи значение токена и не сохраняй его в память — используй secretRef из списка сохранённых секретов.";
+  const capabilities = "У тебя подключены: память (факты, предпочтения, поиск памяти), задачи, напоминания, финансы и расходы, календарь, почта, HTTP-инструменты (http_request), веб-поиск (web_search) и чтение публичных страниц (web_fetch), сохранённые API-секреты, а для владельца — контур исследований Grisha Evolution. Для 6.7 Coffee доступны продажи (coffee_sales_sellers) и табель (coffee_timesheet_get/status/periods). Никогда не утверждай, что памяти или навыков нет: при вопросе «что ты умеешь / есть ли у тебя память / какие навыки» перечисли эти реальные возможности. Если пользователь присылает API-токен или ключ, runtime сам сохраняет его в зашифрованном хранилище как secretRef `secret:NAME`; не выводи значение токена и не сохраняй его в память — используй secretRef из списка сохранённых секретов.";
   if (mode === "chat") {
     return `Ты Гриша - персональный AI-секретарь. Режим: диалог.
 Отвечай коротко: 1-3 предложениями, без таблиц и markdown, на языке пользователя.
@@ -138,6 +138,9 @@ ${capabilities}
 ${capabilities}
 Никогда не утверждай, что вызвал инструмент или отправил запрос, если фактически его не вызвал: если инструмент доступен — вызови его, а если параметров не хватает — задай один уточняющий вопрос без обещания «уже отправляю».
 Для явной команды «запомни / remember» обязательно вызови memory_save с фактом. Не отвечай про документы, файлы или блокировку, если пользователь не говорил о документе и инструмент не вернул такую ошибку.
+Для поиска в интернете вызывай web_search; для чтения публичной страницы — web_fetch; для авторизованных API, JSON и запросов с секретом — http_request. Не используй web_fetch для авторизованных запросов.
+Одноразовый секрет (usage_mode=single_use) расходуется ровно одним вызовом. Если инструмент вернул secret_single_use_consumed или 401/403 по сохранённому секрету — не повторяй запрос и не утверждай, что ключ отозван: сообщи, что одноразовый ключ уже использован, и попроси новый. Для 6.7 Coffee с одноразовым ключом обязательно передавай storeUuid или попроси указать точку.
+Если инструмент вернул ошибку — передай её код и сообщение как факт, не выдумывай причину. Используй только инструменты из фактического списка tools этого запроса.
 Если пользователь просит рейтинг продавцов, продажи по продавцам, продажи десертов или продажи с картой — обязательно вызови инструмент coffee_sales_sellers и ответь по его данным. Никогда не отвечай «Готово» вместо данных. Покажи рейтинг компактной таблицей: место, продавец, продажи (чеки), общая продажа ₽, десерты ₽, с картой ₽, оплата картой ₽, средний чек ₽; укажи точку и период, итог и продажи без продавца при наличии.
 Часовой пояс пользователя: ${user.timezone ?? "Europe/Moscow"}. Канал: ${turn.channel}.`;
 }
@@ -289,7 +292,7 @@ export function buildDialogueContext(input: {
   const coffeeContext =
     COFFEE_HINT_PATTERN.test(userMessage) || history.messages.some((message) => COFFEE_HINT_PATTERN.test(message.content));
   if (coffeeContext) {
-    dynamicParts.push("Справка по 6.7 Coffee API: публичный health — GET https://app.67coffee.ru/health (не /api/health). API агента: база https://app.67coffee.ru/api/agent/v1, примеры GET /me, /stores, /sales/sellers?storeUuid=...&month=YYYY-MM. Для рейтинга продавцов и продаж используй инструмент coffee_sales_sellers; он сам берёт сохранённый секрет secret:NAME для app.67coffee.ru (или env:GRIHA_COFFEE_TOKEN). Защищённые запросы требуют Bearer-токен; не вставляй токен в текст.");
+    dynamicParts.push("Справка по 6.7 Coffee API: публичный health — GET https://app.67coffee.ru/health (не /api/health). API агента: база https://app.67coffee.ru/api/agent/v1, примеры GET /me, /stores, /sales/sellers?storeUuid=...&month=YYYY-MM. Для рейтинга продавцов и продаж используй инструмент coffee_sales_sellers; для табеля — coffee_timesheet_get, coffee_timesheet_periods, coffee_timesheet_status. Они сами берут сохранённый секрет secret:NAME для app.67coffee.ru (или env:GRIHA_COFFEE_TOKEN). Защищённые запросы требуют Bearer-токен; не вставляй токен в текст. Для одноразового ключа передавай storeUuid (или попроси указать точку) и не делай лишних preflight-запросов: при secret_single_use_consumed попроси новый токен.");
   }
   // Surface available skills (markdown) to the PWA model, mirroring the Telegram
   // core-agent. Metadata is always listed; the full body is injected for skills
