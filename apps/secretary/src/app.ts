@@ -2204,15 +2204,18 @@ function threadAppBarHtml(): string {
       <div class="thread-subtitle">${esc(activeModelLabel())}${group ? ` · ${esc(modeLabel)}` : ""}</div>
     </div>
     ${group ? `<button class="icon-btn" type="button" data-action="cycle-chat-ai-mode" aria-label="Режим Гриши" title="${esc(modeLabel)}">${icon("more")}</button>` : ""}
-    ${state.conversationId ? `<button class="icon-btn" type="button" data-action="share-chat" aria-label="Поделиться" title="Поделиться чатом">${icon("copy")}</button>` : ""}
-    ${state.conversationId ? `<button class="icon-btn" type="button" data-action="chat-menu" aria-label="Меню чата">${icon("more")}</button>` : ""}
-    <button class="icon-btn" type="button" data-action="open-search" aria-label="Поиск">${icon("search")}</button>
-    <button class="icon-btn" type="button" data-action="new-chat" aria-label="Новый чат">${icon("plus")}</button>
-    <button class="icon-btn" type="button" data-action="toggle-theme" aria-label="Тема">${state.theme === "dark" ? icon("sun") : icon("moon")}</button>
-    ${state.chatMenuOpen && state.conversationId ? `<div class="chat-menu" style="position:absolute;right:12px;top:54px;z-index:40;min-width:190px;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:8px;box-shadow:0 8px 24px rgba(0,0,0,.15)">
-      <button class="btn sec" style="width:100%;margin-bottom:6px" type="button" data-action="rename-chat">Переименовать</button>
+    ${state.conversationId ? `<button class="icon-btn thread-share-btn" type="button" data-action="share-chat" aria-label="Поделиться" title="Поделиться чатом">${icon("copy")}</button>` : ""}
+    <button class="icon-btn" type="button" data-action="chat-menu" aria-label="Меню чата">${icon("more")}</button>
+    <button class="icon-btn thread-search-btn" type="button" data-action="open-search" aria-label="Поиск">${icon("search")}</button>
+    <button class="icon-btn thread-new-chat-btn" type="button" data-action="new-chat" aria-label="Новый чат">${icon("plus")}</button>
+    <button class="icon-btn thread-theme-btn" type="button" data-action="toggle-theme" aria-label="Тема">${state.theme === "dark" ? icon("sun") : icon("moon")}</button>
+    ${state.chatMenuOpen ? `<div class="chat-menu" style="position:absolute;right:12px;top:54px;z-index:40;min-width:190px;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:8px;box-shadow:0 8px 24px rgba(0,0,0,.15)">
+      ${state.conversationId ? `<button class="btn sec" style="width:100%;margin-bottom:6px" type="button" data-action="rename-chat">Переименовать</button>
       <button class="btn sec" style="width:100%;margin-bottom:6px" type="button" data-action="toggle-pin-chat">${conv?.pinned ? "Открепить" : "Закрепить"}</button>
-      <button class="btn sec" style="width:100%" type="button" data-action="archive-chat">Архивировать</button>
+      <button class="btn sec" style="width:100%;margin-bottom:6px" type="button" data-action="archive-chat">Архивировать</button>` : ""}
+      <button class="btn sec" style="width:100%;margin-bottom:6px" type="button" data-action="open-search">Поиск</button>
+      <button class="btn sec" style="width:100%;margin-bottom:6px" type="button" data-action="new-chat">Новый чат</button>
+      <button class="btn sec" style="width:100%" type="button" data-action="toggle-theme">Сменить тему</button>
     </div>` : ""}
   </header>`;
 }

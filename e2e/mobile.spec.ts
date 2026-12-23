@@ -29,6 +29,11 @@ for (const viewport of VIEWPORTS) {
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await loginDev(page);
+    await expect(page.locator(".app-inspector")).toBeHidden();
+    const headerBox = await page.locator(".thread-appbar").boundingBox();
+    expect(headerBox?.height ?? 0, `thread header height @ ${viewport.name}px`).toBeLessThan(90);
+    const threadSize = await noHorizontalOverflow(page);
+    expect(threadSize.scrollWidth, `thread @ ${viewport.name}px`).toBeLessThanOrEqual(threadSize.innerWidth + 1);
 
     // Thread mode hides the bottom nav; return to "Ещё" first, then open settings.
     await page.locator('[data-action="chat-back"]').click();
