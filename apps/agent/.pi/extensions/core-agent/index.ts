@@ -14,7 +14,6 @@ import { extractMemoryCandidates } from "@griha/secretary-core";
 import { addSharedMemoryCandidate, recallSharedMemoryPort } from "../../../src/services/memory/SecretaryMemoryBridge.js";
 import { GroupMemoryPort } from "../../../src/services/memory/GroupMemoryPort.js";
 import { getGroupMemoryService } from "../../../src/services/memory/GroupMemoryService.js";
-import { createEmbeddingService } from "../../../src/utils/memory/embeddings.js";
 import { sanitizeForAgent } from "../../../src/utils/security/external-content.js";
 import { runExecuteCode } from "./execute-code.js";
 import { pruneAgentToolResults } from "./tool-result-prune.js";
@@ -196,23 +195,15 @@ export default function coreAgent(pi: ExtensionAPI): void {
       if (candidates.length > 0 && captureMode === "shadow" && !explicitFallback) {
         console.info("[memory.autocapture.shadow]", { count: candidates.length, kinds: candidates.map((item) => item.kind) });
       } else if (candidates.length > 0) {
-        const cfg = loadConfig();
-        const embeddings = createEmbeddingService(cfg);
-        const model = cfg?.embedding?.model ?? "hashing-384";
         for (const candidate of candidates) {
-          void addSharedMemoryCandidate(
-            captureTctx.userId,
-            {
-              text: candidate.text,
-              kind: candidate.kind,
-              confidence: candidate.confidence,
-              scope: candidate.scope,
-              ...(captureTctx.chatId ? { conversationId: captureTctx.chatId } : {}),
-              ...(captureTctx.messageId ? { sourceMessageId: captureTctx.messageId } : {}),
-            },
-            embeddings,
-            model,
-          ).catch(() => null);
+          void addSharedMemoryCandidate(captureTctx.userId, {
+            text: candidate.text,
+            kind: candidate.kind,
+            confidence: candidate.confidence,
+            scope: candidate.scope,
+            ...(captureTctx.chatId ? { conversationId: captureTctx.chatId } : {}),
+            ...(captureTctx.messageId ? { sourceMessageId: captureTctx.messageId } : {}),
+          }).catch(() => null);
         }
       }
     }

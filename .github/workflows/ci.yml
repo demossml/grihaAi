@@ -44,7 +44,6 @@ jobs:
           npm test -w @griha/agent
           npm test -w @griha/tts
           npm test -w @griha/stt
-          npm test -w @griha/embeddings
           npm test -w @griha/observability
           npm test -w @griha/skills
           npm test -w @griha/render-contracts

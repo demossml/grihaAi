@@ -21,7 +21,6 @@
     "@griha/config": "*",
     "@griha/secretary-core": "*",
     "better-sqlite3": "^13.0.3",
-    "sqlite-vec": "^0.1.9",
     "@griha/core": "*"
   },
   "devDependencies": {

@@ -70,7 +70,7 @@ describe("web tool handlers", () => {
       async search() {
         return {
           ok: true,
-          provider: "duckduckgo",
+          provider: "brave",
           query: "coffee",
           count: 1,
           results: [{ title: "Coffee", url: "https://example.com/coffee", snippet: "Fresh beans" }],
@@ -87,7 +87,7 @@ describe("web tool handlers", () => {
       text?: string;
     };
     assert.equal(result.ok, true);
-    assert.equal(result.provider, "duckduckgo");
+    assert.equal(result.provider, "brave");
     assert.match(result.text ?? "", /Coffee/);
     assert.match(result.text ?? "", /external_content source="web-result"/);
     const missing = (await executeWebSearch(search, {})) as { ok: boolean; error?: string };

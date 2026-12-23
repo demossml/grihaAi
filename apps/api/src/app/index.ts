@@ -8,7 +8,6 @@ import { createEvolutionSinkFromEnv, type EvolutionSink } from "@griha/core";
 import { createWidgetRepository, type WidgetRepository } from "@griha/widgets";
 import { createSttProviderFromEnv, type SttProvider } from "@griha/stt";
 import { createTtsProviderFromEnv, type TtsProvider } from "@griha/tts";
-import { createEmbeddingProviderFromEnv, type EmbeddingProvider } from "@griha/embeddings";
 import { createStreamingSttProviderFromEnv, type StreamingSttProvider } from "./voice/live/streaming-stt.js";
 import { resolveSecretaryConfig, type SecretaryAppConfig, type SecretaryConfigOverrides } from "./config.js";
 import { AppError, appErrorResponse } from "./errors.js";
@@ -52,7 +51,6 @@ export interface SecretaryRuntimeOptions {
   stt?: SttProvider;
   tts?: TtsProvider;
   streamingStt?: StreamingSttProvider;
-  embeddings?: EmbeddingProvider;
   connectors?: ConnectorService;
   peerStore?: PeerLinkStore;
   widgetRepo?: WidgetRepository;
@@ -70,7 +68,6 @@ export interface SecretaryRuntime {
   store: SecretaryStore;
   config: SecretaryAppConfig;
   providers: ProviderService;
-  embeddings: EmbeddingProvider;
   connectors: ConnectorService;
   streamingStt?: StreamingSttProvider;
   stt?: SttProvider;
@@ -87,7 +84,6 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   const providers = new ProviderService(store, config, options.fetchImpl);
   const stt = options.stt ?? createSttProviderFromEnv(process.env, options.fetchImpl);
   const tts = options.tts ?? createTtsProviderFromEnv(process.env, options.fetchImpl);
-  const embeddings = options.embeddings ?? createEmbeddingProviderFromEnv(process.env, options.fetchImpl);
   const streamingStt = options.streamingStt ?? createStreamingSttProviderFromEnv(process.env, stt);
   const streamingHealth = streamingStt?.healthCheck?.() ?? { ok: Boolean(streamingStt) };
   const sttHealth = stt?.healthCheck?.() ?? { ok: Boolean(stt) };
@@ -104,7 +100,6 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     providers,
     now,
     notifications,
-    embeddings,
     connectors,
     secretVault,
     evolutionSink,
@@ -134,7 +129,6 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         ...(streamingHealth.ok ? {} : { liveSttError: streamingHealth.detail }),
         ...(stt && !sttHealth.ok ? { serverSttError: sttHealth.detail } : {}),
         ...(tts && !ttsHealth.ok ? { serverTtsError: ttsHealth.detail } : {}),
-        embeddings: Boolean(embeddings),
         connectors: true,
         environments: true,
         finance: true,
@@ -243,7 +237,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     ...(stt ? { stt } : {}),
     ...(tts ? { tts } : {}),
   }));
-  routes.route("/memory", createMemoryRoutes(store, { embeddings }));
+  routes.route("/memory", createMemoryRoutes(store));
   routes.route("/finance", createFinanceRoutes(store));
   routes.route("/search", createSearchRoutes(store, widgetRepo));
   routes.route("/digest", createDigestRoutes(store, now));
@@ -391,7 +385,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
 
   if (config.autoStartWorker) worker.start();
 
-  return { routes, worker, store, config, providers, embeddings, connectors, repositories, secretVault, ...(streamingStt ? { streamingStt } : {}), ...(stt ? { stt } : {}), ...(tts ? { tts } : {}) };
+  return { routes, worker, store, config, providers, connectors, repositories, secretVault, ...(streamingStt ? { streamingStt } : {}), ...(stt ? { stt } : {}), ...(tts ? { tts } : {}) };
 }
 
 export type { User };

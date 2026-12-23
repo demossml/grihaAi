@@ -100,89 +100,82 @@ describe("web fetch service", () => {
 });
 
 describe("web search service", () => {
-  it("falls back to the next provider and caches the result", async () => {
+  it("falls back from Brave to Tavily and caches the result", async () => {
     let braveCalls = 0;
-    let ddgCalls = 0;
+    let tavilyCalls = 0;
     const fetchImpl = (async (input: string | URL | Request) => {
       const url = String(input);
       if (url.includes("api.search.brave.com")) {
         braveCalls += 1;
         return new Response("server error", { status: 500 });
       }
-      if (url.includes("html.duckduckgo.com")) {
-        ddgCalls += 1;
+      if (url.includes("api.tavily.com")) {
+        tavilyCalls += 1;
         return new Response(
-          `<html><body><div class="result"><a class="result__a" href="https://example.com/one">Result One</a><div class="result__snippet">Snippet one</div></div></body></html>`,
-          { status: 200, headers: { "content-type": "text/html" } },
+          JSON.stringify({ results: [{ title: "Result One", url: "https://example.com/one", content: "Snippet one" }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
         );
       }
       return new Response("", { status: 404 });
     }) as typeof fetch;
     let clock = 10_000;
     const service = createWebSearchService(
-      defaultWebToolsConfig({ braveApiKey: "brave-key", searchProvider: "auto", cacheTtlSeconds: 900 }),
+      defaultWebToolsConfig({
+        braveApiKey: "brave-key",
+        tavilyApiKey: "tavily-key",
+        searchProvider: "auto",
+        cacheTtlSeconds: 900,
+      }),
       { fetchImpl, now: () => clock },
     );
     const first = await service.search({ query: "coffee", count: 3 });
     assert.equal(first.ok, true);
     if (!first.ok) return;
-    assert.equal(first.provider, "duckduckgo");
+    assert.equal(first.provider, "tavily");
     assert.equal(first.results[0]?.title, "Result One");
     assert.equal(braveCalls, 1);
+    assert.equal(tavilyCalls, 1);
     const second = await service.search({ query: "coffee", count: 3 });
     assert.equal(second.ok, true);
     if (!second.ok) return;
     assert.equal(second.cached, true);
     assert.equal(braveCalls, 1);
-    assert.equal(ddgCalls, 1);
-    clock += 1;
-    assert.equal(second.provider, "duckduckgo");
+    assert.equal(tavilyCalls, 1);
   });
 
-  it("falls back to DuckDuckGo lite when the html endpoint returns no results", async () => {
-    const calls: string[] = [];
+  it("uses SearXNG when configured", async () => {
     const fetchImpl = (async (input: string | URL | Request) => {
-      const url = String(input);
-      calls.push(url);
-      if (url.includes("html.duckduckgo.com")) {
-        return new Response("<html><body>anomaly challenge</body></html>", { status: 200 });
-      }
-      if (url.includes("lite.duckduckgo.com")) {
-        return new Response(
-          `<html><body><table><tr><td><a class="result-link" href="//duckduckgo.com/l/?uddg=${encodeURIComponent("https://example.com/lite")}">Lite Result</a></td></tr><tr><td class="result-snippet">Lite snippet</td></tr></table></body></html>`,
-          { status: 200, headers: { "content-type": "text/html" } },
-        );
-      }
-      return new Response("", { status: 404 });
+      assert.match(String(input), /searx\.example\/search/);
+      return new Response(
+        JSON.stringify({ results: [{ title: "SearX Result", url: "https://example.com/searx", content: "Snippet" }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
     }) as typeof fetch;
     const service = createWebSearchService(
-      defaultWebToolsConfig({ searchProvider: "duckduckgo" }),
+      defaultWebToolsConfig({ searxngUrl: "https://searx.example", searchProvider: "searxng" }),
       { fetchImpl },
     );
-    const result = await service.search({ query: "test", count: 3 });
+    const result = await service.search({ query: "test", count: 2 });
     assert.equal(result.ok, true);
     if (!result.ok) return;
-    assert.equal(result.provider, "duckduckgo");
-    assert.equal(result.results[0]?.title, "Lite Result");
-    assert.equal(result.results[0]?.url, "https://example.com/lite");
-    assert.equal(calls.some((url) => url.includes("html.duckduckgo.com")), true);
-    assert.equal(calls.some((url) => url.includes("lite.duckduckgo.com")), true);
+    assert.equal(result.provider, "searxng");
+    assert.equal(result.results[0]?.title, "SearX Result");
   });
 
-  it("returns a structured error when DuckDuckGo returns no parseable results", async () => {
-    const fetchImpl = (async () =>
-      new Response("<html><body>no results / block page</body></html>", {
-        status: 200,
-        headers: { "content-type": "text/html" },
-      })) as typeof fetch;
+  it("returns web_search_not_configured when no provider is configured", async () => {
+    let called = false;
+    const fetchImpl = (async () => {
+      called = true;
+      return new Response("", { status: 500 });
+    }) as typeof fetch;
     const service = createWebSearchService(
-      defaultWebToolsConfig({ searchProvider: "duckduckgo" }),
+      defaultWebToolsConfig({ searchProvider: "auto" }),
       { fetchImpl },
     );
     const result = await service.search({ query: "test" });
     assert.equal(result.ok, false);
     if (result.ok) return;
-    assert.equal(result.error, "web_search_failed");
-    assert.match(result.hint ?? "", /DuckDuckGo не вернул результаты/);
+    assert.equal(result.error, "web_search_not_configured");
+    assert.equal(called, false);
   });
 });

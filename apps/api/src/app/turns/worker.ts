@@ -8,7 +8,6 @@ import {
 } from "@griha/providers";
 import type { ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
-import type { EmbeddingProvider } from "@griha/embeddings";
 import type { ConnectorService } from "../connectors/service.js";
 import { createEvolutionClientFromEnv, createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, emptyResponseText, evaluateToolPolicy, MAX_DELEGATION_PROMPT_CHARS, parseEvolutionCommand, runTurnLoop, type EvolutionClient, type EvolutionSink } from "@griha/core";
 import { enforceDecisionRouter, isForbiddenModelTool, toolManifestFor } from "@griha/decision-core";
@@ -141,7 +140,6 @@ export class TurnWorker {
     private readonly providers: ProviderService,
     private readonly now: () => Date = () => new Date(),
     private readonly notifications?: NotificationDispatcher,
-    private readonly embeddings?: EmbeddingProvider,
     private readonly connectors?: ConnectorService,
     secretVault?: AppSecretVault,
     private readonly evolution?: EvolutionSink,
@@ -433,29 +431,6 @@ export class TurnWorker {
     }
   }
 
-  private async indexMissingMemories(turn: Turn): Promise<void> {
-    if (!this.embeddings) return;
-    try {
-      const missing = this.store.listMemoryWithoutEmbedding(turn.tenantId, turn.userId, this.embeddings.model, 20);
-      for (const item of missing) {
-        try {
-          const vector = await this.embeddings.embed(item.text);
-          this.store.saveMemoryEmbedding({
-            memoryId: item.id,
-            tenantId: item.tenantId,
-            userId: item.userId,
-            model: this.embeddings.model,
-            vector,
-          });
-        } catch {
-          // Memory remains searchable lexically; reindex can retry later.
-        }
-      }
-    } catch {
-      // Best-effort background indexing must not fail a completed turn.
-    }
-  }
-
   private async executeJob(job: BackgroundJob): Promise<void> {
     try {
       if (this.store.getJob(job.id)?.status === "cancelled") return;
@@ -698,40 +673,10 @@ export class TurnWorker {
         sourceConversationId: turn.conversationId,
         ...(sourceMessageId ? { sourceMessageId } : {}),
       });
-      if (this.embeddings) {
-        try {
-          const vector = await this.embeddings.embed(item.text);
-          this.store.saveMemoryEmbedding({
-            memoryId: item.id,
-            tenantId: item.tenantId,
-            userId: item.userId,
-            model: this.embeddings.model,
-            vector,
-          });
-        } catch {
-          // Keep lexical search available; worker completion reindexes missing memories.
-        }
-      }
       return { ok: true, memory: item };
     }
     if (name === "memory_search") {
       const query = typeof args.query === "string" ? args.query : undefined;
-      if (query && this.embeddings) {
-        try {
-          const vector = await this.embeddings.embed(query);
-          const hits = await this.store.searchMemoryByVectorAsync({
-            tenantId: turn.tenantId,
-            userId: turn.userId,
-            queryVector: vector,
-            model: this.embeddings.model,
-            limit: 10,
-            minScore: 0.1,
-          });
-          if (hits.length > 0) return { ok: true, items: hits.map((hit) => hit.item) };
-        } catch {
-          // fallback to lexical search
-        }
-      }
       return { ok: true, items: this.store.listMemory(turn.tenantId, turn.userId, query) };
     }
     if (name === "calendar_list") {
@@ -1824,8 +1769,6 @@ export class TurnWorker {
       });
       maybeSummarizeDialogue(this.store, turn.conversationId);
       await this.captureMemoryFromTurn(turn, turnUserMessage?.content ?? "", content);
-      // R-25: hook the previously dead reindex so memories saved before embeddings existed get indexed.
-      void this.indexMissingMemories(turn);
       this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content });
       this.store.appendEvent(turn.id, "done", { status: "completed", ...(budgetStopped ? { budgetExceeded: true } : {}) });
       this.store.finishTurn(turn.id, "completed");

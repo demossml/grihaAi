@@ -22,8 +22,8 @@
 
  6. **Вне первого релиза:** realtime speech-to-speech, native iOS/Android, ACP/coding sandbox.
 
-7. **База данных (принято 2026-12-19).**
-   - **Сейчас:** SQLite + WAL + `sqlite-vec`, без PostgreSQL/Redis.
-   - **SaaS-этап:** PostgreSQL + `pgvector`; Redis только при необходимости для очередей/кэша; S3/MinIO для файлов.
-   - MySQL/MongoDB как основную БД не используем; Qdrant/Chroma/Milvus не добавляем, пока хватает `sqlite-vec`/pgvector.
+7. **База данных (обновлено 2026-12-23).**
+   - **Сейчас:** одна SQLite-база (`secretary.sqlite`) + WAL + FTS5/LIKE; без `sqlite-vec`, embeddings, PostgreSQL/Redis и отдельных векторных БД.
+   - **SaaS-этап:** PostgreSQL; Redis только при необходимости для очередей/кэша; S3/MinIO для файлов.
+   - MySQL/MongoDB как основную БД не используем; Qdrant/Chroma/Milvus/pgvector не добавляем: векторная память не используется.
    - Следующие технические шаги: retention/compaction событий и абстракция репозиториев под будущий PostgreSQL.

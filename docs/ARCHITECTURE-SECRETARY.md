@@ -198,7 +198,7 @@ PWA: MediaRecorder (Opus/WebM)
 
 ### 3.6. Память и контекст
 - Разделение: `global user memory` (предпочтения, профиль), `chat memory` (решения/договорённости), `task/reminder state`, `summary` длинных диалогов.
-- Хранение: SQLite (v1) с FTS5 + `sqlite-vec`; для SaaS - Postgres + pgvector.
+- Хранение: одна SQLite-база (`secretary.sqlite`) с FTS5/LIKE; векторная память не используется.
 - Извлечение: только релевантные фрагменты; обязательные лимиты токенов; периодическая суммаризация.
 - Приватность: per-user/per-tenant фильтрация, удаление/экспорт, аудит доступа.
 

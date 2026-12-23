@@ -1,29 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { openSecretaryStore } from "@griha/secretary-data";
 import { buildDialogueContext, maybeSummarizeDialogue } from "./app/turns/context-builder.js";
-import { resolveSecretaryConfig } from "./app/config.js";
-import { ProviderService } from "./app/providers/service.js";
-import { TurnWorker } from "./app/turns/worker.js";
 
 const OWNER_TG = "777000111";
-
-function sse(events: unknown[]): Response {
-  const encoder = new TextEncoder();
-  const body = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n";
-  return new Response(
-    new ReadableStream({
-      start(controller) {
-        controller.enqueue(encoder.encode(body));
-        controller.close();
-      },
-    }),
-    { status: 200, headers: { "Content-Type": "text/event-stream" } },
-  );
-}
 
 describe("context-builder performance (R-25)", () => {
   it("finds memory with a single query and skips assignment lookups for non-employees", () => {
@@ -86,41 +66,6 @@ describe("context-builder performance (R-25)", () => {
       assert.equal(listMessagesCalls, 0, "no message read when there are no new messages");
     } finally {
       store.close();
-    }
-  });
-
-  it("reindexes memories that have no embedding after a completed turn", async () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-reindex-"));
-    process.env.GRISH_AI_HOME = home;
-    const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
-    try {
-      const owner = store.ensureOwner(OWNER_TG, "Owner");
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 21), voiceDir: path.join(home, "voice") });
-      const providers = new ProviderService(store, config, async () => sse([{ choices: [{ delta: { content: "Ок." } }] }, { usage: { prompt_tokens: 10, completion_tokens: 2 } }]));
-      providers.create(owner, { kind: "deepseek", apiKey: "sk-test" });
-      const embedded: string[] = [];
-      const embeddings = {
-        model: "test-embed",
-        embed: async (text: string) => {
-          embedded.push(text);
-          return [1, 0, 0];
-        },
-      };
-      const worker = new TurnWorker(store, providers, () => new Date(), undefined, embeddings as unknown as ConstructorParameters<typeof TurnWorker>[4], undefined);
-      const memory = store.addMemory({ tenantId: owner.tenantId, userId: owner.id, kind: "fact", text: "Важный факт без эмбеддинга" });
-      assert.ok(store.listMemoryWithoutEmbedding(owner.tenantId, owner.id, "test-embed", 20).some((item) => item.id === memory.id));
-      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "Reindex" });
-      const turn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "reindex-1" }).turn;
-      store.appendMessage({ conversationId: conv.id, turnId: turn.id, role: "user", content: "Привет" });
-      assert.equal(await worker.tick(), true);
-      // indexMissingMemories is fire-and-forget; let it finish.
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      assert.ok(embedded.includes("Важный факт без эмбеддинга"));
-      assert.equal(store.listMemoryWithoutEmbedding(owner.tenantId, owner.id, "test-embed", 20).some((item) => item.id === memory.id), false);
-    } finally {
-      store.close();
-      delete process.env.GRISH_AI_HOME;
-      fs.rmSync(home, { recursive: true, force: true });
     }
   });
 

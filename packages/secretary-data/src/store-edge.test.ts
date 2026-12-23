@@ -434,11 +434,6 @@ describe("SecretaryStore extended behavior", () => {
       assert.equal(store.searchMemoryByWords({ tenantId: owner.tenantId, userId: owner.id, words: ["x"] }).length, 0);
       assert.equal(store.updateMemory(mem.id, owner.tenantId, owner.id, { text: "Tea", importance: 0.9 })?.text, "Tea");
       assert.equal(store.updateMemory(mem.id, "wrong", owner.id, { text: "x" }), null);
-      store.saveMemoryEmbedding({ memoryId: mem.id, tenantId: owner.tenantId, userId: owner.id, model: "m", vector: [1, 0] });
-      const vector = store.searchMemoryByVector({ tenantId: owner.tenantId, userId: owner.id, model: "m", queryVector: [1, 0] });
-      assert.ok(vector.length >= 1);
-      assert.ok(store.vectorIndexStatus().dim > 0);
-      assert.equal(store.listMemoryWithoutEmbedding(owner.tenantId, owner.id, "other-model").length, 1);
       assert.equal(store.deleteMemory(mem.id, owner.tenantId, owner.id), true);
       assert.equal(store.deleteMemory(mem.id, owner.tenantId, owner.id), false);
 

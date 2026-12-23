@@ -18,8 +18,6 @@ export interface MemoryFact {
   createdAt: string;
   updatedAt: string;
   metadata?: Record<string, unknown>;
-  /** Vector embedding produced by the embedding service. */
-  embedding?: number[] | Float32Array | Buffer;
 }
 
 /** Session message for FTS5 cross-session recall */

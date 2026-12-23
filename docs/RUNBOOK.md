@@ -87,5 +87,4 @@ systemctl --user start griha-api@<client> griha@<client>
 curl -fsS http://127.0.0.1:8787/ready
 ```
 
-`/ready` gate for the API: `{"ok":true,"status":"ready"}`. `checks.vectorIndex` reports `sqlite-vec`
-degradation (non-critical: cosine fallback is used).
+`/ready` gate for the API: `{"ok":true,"status":"ready"}`. Память работает в одном SQLite (`secretary.sqlite`) через FTS5/LIKE; vector index и `checks.vectorIndex` удалены.

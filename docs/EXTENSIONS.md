@@ -21,7 +21,7 @@
 
 Доменные типы и TypeBox-схемы для инструментов:
 
-- `MemoryFact` — durable-факт памяти; категории `preference | fact | procedure | insight | user_profile | decision | other`; поле `embedding?: number[] | Float32Array | Buffer`.
+- `MemoryFact` — durable-факт памяти; категории `preference | fact | procedure | insight | user_profile | decision | other`; векторного `embedding` поля нет.
 - `SessionMessage` — сообщение сессии для кросс-сессионного FTS-поиска.
 - `SkillMeta` — метаданные skill (agentskills.io): `name, description, path, version?, tags?, autoCreated?`.
 - `BotConfig` — именованный специализированный бот (Bot Mode).
@@ -77,8 +77,7 @@
 
 ### `src/utils/memory/` — память
 
-- `embeddings.ts`: интерфейс `EmbeddingService` (`embed`, опционально `embedBatch`); `HashingEmbeddingService(dim=384)` — детерминированный «hashing trick» (FNV-1a, бакет, знак, L2-норма). **Плейсхолдер** — точка замены на нейронную модель.
-- `http-embeddings.ts`: `HttpEmbeddingService` — OpenAI-совместимый `POST /embeddings`.
+- Векторные embeddings и HTTP-embeddings удалены; используется только SQLite FTS5/LIKE.
 
 ### `src/utils/learning/` — обучение
 
@@ -184,7 +183,7 @@ Allowlist capabilities для субагентов (untrusted): только `me
 
 #### `MemoryService.ts` — ядро памяти
 
-`SqliteRagMemoryService(embeddingService?)` поверх `better-sqlite3` + FTS5.
+`SqliteRagMemoryService()` поверх `better-sqlite3` + FTS5.
 
 Схема (см. `SCHEMA_SQL`):
 
@@ -195,15 +194,15 @@ Allowlist capabilities для субагентов (untrusted): только `me
 Методы:
 
 - `init(dbPath)` — открывает БД, `journal_mode = WAL`, создаёт схему, `migrate()`.
-- `migrate()` — добавляет колонку `embedding`, если её нет (БД до Phase 4).
-- `addFact(...)` — вставляет факт; если есть `embeddingService`, считает и сохраняет вектор (`BLOB` из `Float32Array`).
-- `search(query, options)` — гибрид: `ftsSearch` (BM25) + `vectorSearch` (косинус) + `reciprocalRankFusion` (k=60). Без `embeddingService` — только FTS.
+- `migrate()` — добавляет только `owner_id`/`chat_scope` для старых БД; embedding-колонки и вектора не используются.
+- `addFact(...)` — вставляет факт и обновляет FTS5-триггеры.
+- `search(query, options)` — только FTS5/LIKE с recency-фактором; векторного поиска нет.
 - `addMessage`, `getSessionMessages`, `searchSessions` — кросс-сессионный поиск сообщений.
-- `listRecentFacts`, `getEmbedding`, `reembedMissing` (пересчитать факты без вектора).
+- `listRecentFacts`.
 - `addInsight`, `searchInsights`, `listRecentInsights` — Shared Insights.
 - `close()`.
 
-Вспомогательные: `buildFtsQuery` (`"токен"*` через `AND`), `escapeLike`, `clampLimit` (1..50, default 10), `cosineSimilarity`, `reciprocalRankFusion`.
+Вспомогательные: `buildFtsQuery` (`"токен"*` через `AND`), `escapeLike`, `clampLimit` (1..50, default 10), `recencyFactor`.
 
 #### `UserProfileService.ts`
 
@@ -220,10 +219,9 @@ Allowlist capabilities для субагентов (untrusted): только `me
 #### `index.ts`
 
 - `DB_PATH = ~/.grish-ai/memory.sqlite`.
-- `getService()` — ленивый синглтон с `HashingEmbeddingService`.
+- `getService()` — ленивый синглтон `SqliteRagMemoryService`.
 - **События**: `session_start` → init; `session_shutdown` → close.
-- **Инструменты**: `memory_add` (с дедупликацией почти точных дублей — обновляет `updated_at` существующей записи), `memory_search` (гибридный RRF с recency-фактором), `memory_delete` (удаление по id).
-- **Команды**: `/memory-reembed`.
+- **Инструменты**: `memory_add` (с дедупликацией почти точных дублей — обновляет `updated_at` существующей записи), `memory_search` (FTS5/LIKE + recency-фактор), `memory_delete` (удаление по id).
 
 ### `multi-agent/`
 
@@ -435,7 +433,7 @@ Allowlist capabilities для субагентов (untrusted): только `me
 - `tests/setup.ts` — `before()` только создаёт `tests/.tmp-db` (без `rm` — см. «мелочи» в ARCHITECTURE). Хелперы `getTestDbPath(name)`, `cleanTestDb(name)`.
 - `tests/unit/*.test.ts` — `node:test` + `assert/strict`:
   - утилиты: `smoke`, `config`, `model-catalog`, `model-router`, `gateway-policy`, `sandbox`, `skill-improver`, `report-schemas`, `report-renderer`;
-  - память: `memory-service`, `vector-memory`, `sqlite-vec`, `http-embeddings`;
+  - память: `memory-service` (FTS5/LIKE); vector-memory/sqlite-vec/http-embeddings удалены;
   - multi-agent: `bot-registry`, `delegation`, `live-steering`, `real-subagent-runner`;
   - cron: `cron`, `cron-real`; обучение: `personal-learning`, `learning-schema`;
   - HTTP-вызовы: `http-vision`, `http-learning`, `telegram-files`;

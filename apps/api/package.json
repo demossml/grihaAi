@@ -27,7 +27,6 @@
     "@griha/web-tools": "*",
     "web-push": "^4.0.0",
     "zod": "^4.5.4",
-    "@griha/embeddings": "*",
     "@griha/skills": "*",
     "@griha/tgcli": "*",
     "pdfjs-dist": "^6.3.289",

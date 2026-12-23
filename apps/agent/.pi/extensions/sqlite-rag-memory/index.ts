@@ -1,4 +1,4 @@
-import { resolveConfigPath, loadConfig } from "@griha/config";
+import { resolveConfigPath } from "@griha/config";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -13,10 +13,9 @@ import {
   type MemorySearchParams,
   type SearchResult,
 } from "../../../src/types/index.js";
-import { createEmbeddingService } from "../../../src/utils/memory/embeddings.js";
 import { detectSecret, secretReason } from "../../../src/utils/security/secret-filter.js";
 import { getSessionContext } from "../user-rules/context.js";
-import { addSharedMemoryWithEmbedding, deleteSharedMemory, searchSharedMemoryHybrid } from "../../../src/services/memory/SecretaryMemoryBridge.js";
+import { addSharedMemory, deleteSharedMemory, searchSharedMemory } from "../../../src/services/memory/SecretaryMemoryBridge.js";
 
 const DB_PATH = resolveConfigPath("memory.sqlite");
 
@@ -24,7 +23,7 @@ let svc: SqliteRagMemoryService | null = null;
 
 async function getService(): Promise<SqliteRagMemoryService> {
   if (!svc) {
-    svc = new SqliteRagMemoryService(createEmbeddingService(loadConfig()));
+    svc = new SqliteRagMemoryService();
     await svc.init(DB_PATH);
   }
   return svc;
@@ -66,18 +65,12 @@ export default function sqliteRagMemory(pi: ExtensionAPI): void {
         };
       }
       if (!chatScope) {
-        const cfg = loadConfig();
-        const sharedId = await addSharedMemoryWithEmbedding(
-          tctx.userId,
-          {
-            text: params.content,
-            category: params.category,
-            ...(tctx.chatId ? { conversationId: tctx.chatId } : {}),
-            ...(tctx.messageId ? { sourceMessageId: tctx.messageId } : {}),
-          },
-          createEmbeddingService(cfg),
-          cfg?.embedding?.model ?? "hashing-384",
-        );
+        const sharedId = addSharedMemory(tctx.userId, {
+          text: params.content,
+          category: params.category,
+          ...(tctx.chatId ? { conversationId: tctx.chatId } : {}),
+          ...(tctx.messageId ? { sourceMessageId: tctx.messageId } : {}),
+        });
         if (sharedId) {
           return { content: [{ type: "text", text: `Stored memory ${sharedId}` }], details: { id: sharedId } };
         }
@@ -114,16 +107,7 @@ export default function sqliteRagMemory(pi: ExtensionAPI): void {
       if (!tctx?.userId) return { content: [{ type: "text", text: "Session identity is required for memory tools." }], details: { results: [] } };
       const chatScope = tctx.chatId && Number(tctx.chatId) < 0 ? tctx.chatId : null;
       // Dual-read merge: secretary.sqlite (shared) + legacy memory.sqlite until migration completes.
-      const cfg = loadConfig();
-      const sharedResults =
-        chatScope === null
-          ? await searchSharedMemoryHybrid(
-              tctx.userId,
-              params.query,
-              createEmbeddingService(cfg),
-              cfg?.embedding?.model ?? "hashing-384",
-            )
-          : [];
+      const sharedResults = chatScope === null ? searchSharedMemory(tctx.userId, params.query) : [];
       const service = await getService();
       const startedAt = Date.now();
       const { results: legacyResults, candidatesCount: legacyCandidates } = await service.searchWithStats(params.query, {
@@ -139,7 +123,7 @@ export default function sqliteRagMemory(pi: ExtensionAPI): void {
         content: item.content,
         category: item.category,
         score: 1,
-        source: "hybrid" as const,
+        source: "fts" as const,
         updatedAt: new Date().toISOString(),
       }));
       const seen = new Set<string>();
@@ -218,17 +202,4 @@ export default function sqliteRagMemory(pi: ExtensionAPI): void {
     },
   });
 
-  pi.registerCommand("memory-reembed", {
-    description: "Re-embed facts that are missing vectors",
-    async handler() {
-      const service = await getService();
-      const count = await service.reembedMissing();
-      pi.sendMessage({
-        customType: "memory-reembed",
-        content: [{ type: "text", text: `Re-embedded ${count} facts.` }],
-        display: true,
-        details: { count },
-      });
-    },
-  });
 }

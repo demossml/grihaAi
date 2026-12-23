@@ -68,14 +68,14 @@ npm run dev -w @griha/api
 ## Голос
 - В браузере, где доступен `SpeechRecognition`/`webkitSpeechRecognition` (Chrome), голосовой ввод идёт через браузерный STT; ответ можно озвучить через `speechSynthesis`.
 - Fallback: запись `MediaRecorder` → `POST /api/app/voice/transcribe` (серверный STT: `@griha/stt` OpenAI-compatible/local/mock; при отсутствии — браузерный Web Speech API). Серверный TTS — через `@griha/tts` (`/api/app/voice/tts`); PWA использует его при `features.serverTts`, иначе `speechSynthesis`. При сбое TTS — fallback на браузер.
-- DeepSeek не предоставляет STT/TTS/embeddings; для серверного голоса нужен локальный или внешний STT/TTS-провайдер. Память работает в гибридном режиме: SQLite LIKE + embeddings/RAG (`sqlite-vec`, offline hashing или OpenAI-compatible `/embeddings`, top-K, изоляция tenant/user, очистка индекса при удалении/изменении текста).
+- DeepSeek не предоставляет STT/TTS; для серверного голоса нужен локальный или внешний STT/TTS-провайдер. Память работает в одном SQLite (`secretary.sqlite`) через FTS5/LIKE и importance/recency-ранжирование; векторной памяти и отдельных embedding-сервисов нет.
 
 ## Инструменты, веб-доступ и системный промпт (обновлено 2026-12-23)
 
 - Единый каталог инструментов — `@griha/tool-catalog` (`packages/tool-catalog/src/index.ts`). Из него собираются OpenAI-схемы, `PWA_TOOL_META`, `ToolRegistry` и `DecisionCore`; отдельные ручные списки больше не являются источником правды.
 - В PWA доступны:
   - `http_request` — авторизованные API, JSON, POST/PUT/PATCH/DELETE;
-  - `web_search` — поиск в интернете (Brave/Tavily/SearXNG/DuckDuckGo fallback);
+  - `web_search` — поиск в интернете через настроенный провайдер (Brave/Tavily/SearXNG);
   - `web_fetch` — чтение публичных страниц (Readability → markdown/text, кэш 15 минут, пагинация `offset`/`maxChars`);
   - `coffee_sales_sellers`, `coffee_timesheet_get`, `coffee_timesheet_periods`, `coffee_timesheet_status`;
   - `tgcli_*` — Telegram CLI (GramJS): подключение аккаунта через диалог (api_id/api_hash/телефон/код/2FA), чаты, сообщения, поиск, отправка с подтверждением; подробно в `docs/TGCLI.md`;
@@ -83,7 +83,7 @@ npm run dev -w @griha/api
   - owner-only `evolution_*` — расследования Grisha Evolution.
 - В режиме `agent` модель получает базовый набор инструментов канала и доменные инструменты; `DecisionCore` больше не отрезает все инструменты из-за ключевого слова. Короткие follow-up («сегодня», «да», «где отчёт», «можешь сделать запрос») наследуют предыдущий план, кроме сообщений про Evolution/контур/ошибки. Сотрудники по-прежнему ограничены активными assignments и allowlist.
 - Лимит схем инструментов в запросе — `GRIHA_DIALOGUE_MAX_TOOLS` (по умолчанию 14, до 20).
-- `web_fetch`/`web_search` включаются флагами `GRIHA_WEB_TOOLS_ENABLED`, `GRIHA_WEB_FETCH_ENABLED`, `GRIHA_WEB_SEARCH_ENABLED`. Провайдер поиска — `GRIHA_WEB_SEARCH_PROVIDER` (`auto|brave|tavily|searxng|duckduckgo`), ключи — `GRIHA_WEB_SEARCH_BRAVE_KEY`, `GRIHA_WEB_SEARCH_TAVILY_KEY`, `GRIHA_WEB_SEARCH_SEARXNG_URL`. Без ключей работает DuckDuckGo fallback.
+- `web_fetch`/`web_search` включаются флагами `GRIHA_WEB_TOOLS_ENABLED`, `GRIHA_WEB_FETCH_ENABLED`, `GRIHA_WEB_SEARCH_ENABLED`. Провайдер поиска - `GRIHA_WEB_SEARCH_PROVIDER` (`auto|brave|tavily|searxng`), ключи - `GRIHA_WEB_SEARCH_BRAVE_KEY`, `GRIHA_WEB_SEARCH_TAVILY_KEY`, `GRIHA_WEB_SEARCH_SEARXNG_URL`. Без настроенного провайдера `web_search` возвращает `web_search_not_configured`.
 - Одноразовые секреты: `usageMode=single_use` расходуется ровно один раз через `claimForRequest`; повторный вызов даёт `secret_single_use_consumed`. См. `docs/EXTERNAL-API-SECRETS.md`.
 - Системный промпт PWA (`apps/api/src/app/turns/context-builder.ts`, `staticSystemPrompt`) и Telegram-политики (`apps/agent/.pi/extensions/core-agent/index.ts`) обновлены: модель знает про `web_search`, `web_fetch`, `http_request`, табель 6.7 Coffee, одноразовые ключи и правило сообщать фактические коды ошибок инструментов. В промпт не попадает значение секрета — только `secret:NAME`.
 - `runTurnLoop` делает один повтор, если модель написала «сейчас проверю/отправлю/сохраню», но не вызвала инструмент; невалидный JSON аргументов возвращает `invalid_tool_arguments`, неизвестный инструмент — `unknown_tool` со списком доступных.

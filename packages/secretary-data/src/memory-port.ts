@@ -32,7 +32,7 @@ export interface MemoryRecord {
 
 export interface MemoryRecallResult {
   records: MemoryRecord[];
-  strategy: "lexical" | "vector";
+  strategy: "lexical";
   totalChars: number;
 }
 
@@ -45,11 +45,6 @@ export interface MemoryRememberInput {
   sourceChannel?: MemoryItem["sourceChannel"];
   sourceConversationId?: string;
   sourceMessageId?: string;
-}
-
-export interface MemoryEmbedder {
-  embed(text: string): Promise<number[]>;
-  model: string;
 }
 
 export interface MemoryPort {
@@ -80,41 +75,18 @@ function toRecord(item: MemoryItem): MemoryRecord {
 /**
  * SQLite-backed MemoryPort over secretary.sqlite.
  *
- * Phase 1 contracts:
+ * Contracts:
  * - tenant/user isolation comes from SecretaryStore queries;
  * - personal recall excludes memories whose source conversation is a group chat;
  * - group recall requires conversationId and only returns that group's memories;
- * - vector recall is optional; lexical recall works without an embedder.
+ * - recall is lexical (SQLite LIKE/importance); no vector store or embeddings.
  */
 export class SqliteSecretaryMemoryPort implements MemoryPort {
   private readonly groupCache = new Map<string, boolean>();
 
-  constructor(
-    private readonly store: SecretaryStore,
-    private readonly embedder?: MemoryEmbedder,
-  ) {}
+  constructor(private readonly store: SecretaryStore) {}
 
   async recall(input: MemoryRecallRequest): Promise<MemoryRecallResult> {
-    if (this.embedder && input.query.trim()) {
-      try {
-        const queryVector = await this.embedder.embed(input.query);
-        const hits = await this.store.searchMemoryByVectorAsync({
-          tenantId: input.scope.tenantId,
-          userId: input.scope.userId,
-          queryVector,
-          model: this.embedder.model,
-          limit: Math.max(4, (input.limit ?? 6) * 2),
-          minScore: 0.15,
-          ...(input.kind ? { kind: input.kind } : {}),
-        });
-        const scoped = hits
-          .filter(({ item }) => this.matchesScope(item, input.scope))
-          .map(({ item, score }) => ({ item, score }));
-        if (scoped.length > 0) return this.finalize(scoped, input, "vector");
-      } catch {
-        // Vector/embedding failure must not break lexical recall.
-      }
-    }
     return this.recallSync(input);
   }
 
@@ -137,7 +109,7 @@ export class SqliteSecretaryMemoryPort implements MemoryPort {
     const scored = candidates
       .filter((item) => this.matchesScope(item, input.scope))
       .map((item) => ({ item, score: item.importance }));
-    return this.finalize(scored, input, "lexical");
+    return this.finalize(scored, input);
   }
 
   async remember(input: MemoryRememberInput): Promise<MemoryItem> {
@@ -189,7 +161,6 @@ export class SqliteSecretaryMemoryPort implements MemoryPort {
   private finalize(
     candidates: ScoredMemory[],
     input: MemoryRecallRequest,
-    strategy: MemoryRecallResult["strategy"],
   ): MemoryRecallResult {
     const limit = Math.min(20, Math.max(1, Math.floor(input.limit ?? 6)));
     const maxChars = Math.min(8000, Math.max(120, Math.floor(input.maxChars ?? 1200)));
@@ -207,6 +178,6 @@ export class SqliteSecretaryMemoryPort implements MemoryPort {
       records.push(toRecord(item));
       totalChars += item.text.length;
     }
-    return { records, strategy, totalChars };
+    return { records, strategy: "lexical", totalChars };
   }
 }

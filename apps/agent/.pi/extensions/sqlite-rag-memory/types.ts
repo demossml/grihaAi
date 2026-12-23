@@ -23,8 +23,6 @@ export interface MemoryService {
     options?: { limit?: number; projectId?: ProjectId; botId?: BotId },
   ): Promise<SearchResult[]>;
   listRecentFacts(limit?: number, projectId?: ProjectId): Promise<MemoryFact[]>;
-  getEmbedding(id: string): Promise<Float32Array | null>;
-  reembedMissing(): Promise<number>;
   addInsight(insight: Omit<SharedInsight, "id" | "createdAt">): Promise<SharedInsight>;
   searchInsights(
     query: string,

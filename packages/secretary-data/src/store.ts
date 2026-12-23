@@ -3,7 +3,6 @@ import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import Database from "better-sqlite3";
 import { hasCapability, ROLE_CAPABILITIES, startOfDayInTimeZone, startOfMonthInTimeZone, type SecretUsageMode } from "@griha/secretary-core";
-import * as sqliteVec from "sqlite-vec";
 import { getConfigDir } from "@griha/config";
 import type {
   AppApproval,
@@ -387,16 +386,6 @@ CREATE TABLE IF NOT EXISTS memory_items (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_memory_user ON memory_items(tenant_id, user_id, status, updated_at DESC);
-CREATE TABLE IF NOT EXISTS memory_embeddings (
-  memory_id TEXT PRIMARY KEY,
-  tenant_id TEXT NOT NULL,
-  user_id TEXT NOT NULL,
-  model TEXT NOT NULL,
-  dim INTEGER NOT NULL,
-  vector_blob BLOB NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_memory_embeddings_user ON memory_embeddings(tenant_id, user_id, model);
 CREATE TABLE IF NOT EXISTS attachments (
  id TEXT PRIMARY KEY,
  tenant_id TEXT NOT NULL,
@@ -1005,16 +994,12 @@ function rowToMemory(row: Record<string, unknown>): MemoryItem {
 export class SecretaryStore {
   readonly db: Database.Database;
   private readonly now: () => Date;
-  private readonly embeddingDim: number;
-  private vecEnabled = false;
   // R-26: in-process event listeners for SSE push (one process; SSE falls back to polling).
   private readonly turnEventListeners = new Map<string, Set<() => void>>();
   private readonly conversationEventListeners = new Map<string, Set<() => void>>();
 
   constructor(dbPath?: string, now?: () => Date) {
     this.now = now ?? (() => new Date());
-    const dimRaw = Number(process.env.GRIHA_EMBEDDINGS_DIM);
-    this.embeddingDim = Number.isInteger(dimRaw) && dimRaw > 0 ? dimRaw : 384;
     const resolved = dbPath ?? process.env.GRISH_AI_SECRETARY_DB ?? path.join(getConfigDir(), "secretary.sqlite");
     if (resolved !== ":memory:") {
       fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o700 });
@@ -1038,22 +1023,6 @@ export class SecretaryStore {
       }
     }
     this.db.exec(SCHEMA);
-    try {
-      sqliteVec.load(this.db);
-      this.db.exec(
-        `CREATE VIRTUAL TABLE IF NOT EXISTS memory_vec USING vec0(
-          memory_id text primary key,
-          embedding float[${this.embeddingDim}],
-          tenant_id text,
-          user_id text,
-          model text
-        )`,
-      );
-      this.vecEnabled = true;
-    } catch {
-      // sqlite-vec is optional; fallback search uses vector_blob + cosine in JS.
-      this.vecEnabled = false;
-    }
     this.ensureColumn("turns", "mode", "TEXT");
     this.ensureColumn("app_secrets", "usage_mode", "TEXT NOT NULL DEFAULT 'reusable'");
     this.ensureColumn("app_secrets", "used_at", "TEXT");
@@ -2800,249 +2769,22 @@ export class SecretaryStore {
   updateMemory(id: string, tenantId: string, userId: string, patch: Partial<Pick<MemoryItem, "text" | "status" | "kind" | "importance" | "confidence">>): MemoryItem | null {
     const cur = this.getMemory(id);
     if (!cur || cur.tenantId !== tenantId || cur.userId !== userId) return null;
-    const nextText = patch.text ?? cur.text;
-    const nextStatus = patch.status ?? cur.status;
     this.db
       .prepare(`UPDATE memory_items SET text = ?, status = ?, kind = ?, importance = ?, confidence = ?, updated_at = ? WHERE id = ?`)
       .run(
-        nextText,
-        nextStatus,
+        patch.text ?? cur.text,
+        patch.status ?? cur.status,
         patch.kind ?? cur.kind,
         patch.importance ?? cur.importance,
         patch.confidence ?? cur.confidence,
         this.nowIso,
         id,
       );
-    if (nextText !== cur.text || nextStatus === "superseded") this.deleteMemoryEmbedding(id);
     return this.getMemory(id);
   }
 
   deleteMemory(id: string, tenantId: string, userId: string): boolean {
-    const deleted = this.db.prepare(`DELETE FROM memory_items WHERE id = ? AND tenant_id = ? AND user_id = ?`).run(id, tenantId, userId).changes > 0;
-    if (deleted) this.deleteMemoryEmbedding(id);
-    return deleted;
-  }
-
-  saveMemoryEmbedding(input: {
-    memoryId: string;
-    tenantId: string;
-    userId: string;
-    model: string;
-    vector: number[];
-  }): void {
-    if (input.vector.length === 0) return;
-    const array = new Float32Array(input.vector);
-    let norm = 0;
-    for (let i = 0; i < array.length; i++) norm += array[i]! * array[i]!;
-    norm = Math.sqrt(norm);
-    if (norm > 0) {
-      for (let i = 0; i < array.length; i++) array[i] = array[i]! / norm;
-    }
-    const blob = Buffer.from(array.buffer);
-    const ts = this.nowIso;
-    this.db
-      .prepare(
-        `INSERT INTO memory_embeddings (memory_id, tenant_id, user_id, model, dim, vector_blob, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(memory_id) DO UPDATE SET model = excluded.model, dim = excluded.dim, vector_blob = excluded.vector_blob, updated_at = excluded.updated_at`,
-      )
-      .run(input.memoryId, input.tenantId, input.userId, input.model, array.length, blob, ts);
-    if (this.vecEnabled && array.length === this.embeddingDim) {
-      try {
-        this.db.prepare(`DELETE FROM memory_vec WHERE memory_id = ?`).run(input.memoryId);
-        this.db
-          .prepare(`INSERT INTO memory_vec (memory_id, embedding, tenant_id, user_id, model) VALUES (?, ?, ?, ?, ?)`)
-          .run(input.memoryId, array, input.tenantId, input.userId, input.model);
-      } catch {
-        // Keep BLOB fallback; vector index refresh is best-effort.
-      }
-    }
-  }
-
-  deleteMemoryEmbedding(memoryId: string): void {
-    if (this.vecEnabled) {
-      try {
-        this.db.prepare(`DELETE FROM memory_vec WHERE memory_id = ?`).run(memoryId);
-      } catch {
-        /* ignore vector index cleanup */
-      }
-    }
-    this.db.prepare(`DELETE FROM memory_embeddings WHERE memory_id = ?`).run(memoryId);
-  }
-
-  private normalizeQueryVector(queryVector: number[]): Float32Array | null {
-    if (queryVector.length === 0) return null;
-    const query = new Float32Array(queryVector);
-    let norm = 0;
-    for (let i = 0; i < query.length; i++) norm += query[i]! * query[i]!;
-    norm = Math.sqrt(norm);
-    if (norm === 0) return null;
-    for (let i = 0; i < query.length; i++) query[i] = query[i]! / norm;
-    return query;
-  }
-
-  /**
-   * Query the sqlite-vec index. Returns null when the index cannot be used
-   * (disabled, dim mismatch, or error) so callers know to run the fallback.
-   * An empty Map means the index answered but found nothing — callers must NOT
-   * scan all vector blobs in that case (R-16).
-   */
-  private searchVecIndex(
-    query: Float32Array,
-    input: { tenantId: string; userId: string; model: string },
-    limit: number,
-    minScore: number,
-  ): Map<string, number> | null {
-    if (!this.vecEnabled || query.length !== this.embeddingDim) return null;
-    const scored = new Map<string, number>();
-    try {
-      const rows = this.db
-        .prepare(
-          `SELECT memory_id, distance FROM memory_vec
-           WHERE embedding MATCH ? AND tenant_id = ? AND user_id = ? AND model = ?
-           ORDER BY distance LIMIT ?`,
-        )
-        .all(query, input.tenantId, input.userId, input.model, limit * 3) as Array<{ memory_id?: unknown; distance?: unknown }>;
-      for (const row of rows) {
-        const id = String(row.memory_id ?? "");
-        const distance = Number(row.distance ?? 0);
-        if (!id || !Number.isFinite(distance)) continue;
-        const score = 1 - (distance * distance) / 2;
-        if (score >= minScore) scored.set(id, score);
-      }
-      return scored;
-    } catch {
-      this.vecEnabled = false;
-      return null;
-    }
-  }
-
-  private fallbackVectorRows(input: { tenantId: string; userId: string; model: string }): Array<{ memory_id?: unknown; vector_blob?: unknown }> {
-    // Bounded: newest embeddings first, never a full-table blob scan (R-16).
-    const rawLimit = Number(process.env.GRIHA_VECTOR_FALLBACK_LIMIT ?? "");
-    const maxRows = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(5000, Math.floor(rawLimit)) : 500;
-    return this.db
-      .prepare(
-        `SELECT e.memory_id, e.vector_blob FROM memory_embeddings e
-         LEFT JOIN memory_items m ON m.id = e.memory_id
-         WHERE e.tenant_id = ? AND e.user_id = ? AND e.model = ?
-         ORDER BY COALESCE(m.updated_at, e.updated_at) DESC LIMIT ?`,
-      )
-      .all(input.tenantId, input.userId, input.model, maxRows) as Array<{ memory_id?: unknown; vector_blob?: unknown }>;
-  }
-
-  private scoreFallbackRows(query: Float32Array, rows: Array<{ memory_id?: unknown; vector_blob?: unknown }>, scored: Map<string, number>, minScore: number): void {
-    for (const row of rows) {
-      const id = String(row.memory_id ?? "");
-      if (!id || !Buffer.isBuffer(row.vector_blob)) continue;
-      const stored = new Float32Array(
-        row.vector_blob.buffer.slice(
-          row.vector_blob.byteOffset,
-          row.vector_blob.byteOffset + row.vector_blob.byteLength,
-        ),
-      );
-      if (stored.length !== query.length) continue;
-      let dot = 0;
-      for (let i = 0; i < query.length; i++) dot += query[i]! * stored[i]!;
-      if (dot >= minScore) scored.set(id, dot);
-    }
-  }
-
-  private vectorResults(scored: Map<string, number>, input: { tenantId: string; userId: string; kind?: MemoryKind }, limit: number): Array<{ item: MemoryItem; score: number }> {
-    const results: Array<{ item: MemoryItem; score: number }> = [];
-    for (const [id, score] of scored) {
-      const item = this.getMemory(id);
-      if (!item) continue;
-      if (item.tenantId !== input.tenantId || item.userId !== input.userId) continue;
-      if (item.status === "superseded") continue;
-      if (input.kind && item.kind !== input.kind) continue;
-      results.push({ item, score });
-    }
-    results.sort((a, b) => b.score - a.score || b.item.importance - a.item.importance);
-    return results.slice(0, limit);
-  }
-
-  searchMemoryByVector(input: {
-    tenantId: string;
-    userId: string;
-    queryVector: number[];
-    model: string;
-    limit?: number;
-    minScore?: number;
-    kind?: MemoryKind;
-  }): Array<{ item: MemoryItem; score: number }> {
-    const query = this.normalizeQueryVector(input.queryVector);
-    if (!query) return [];
-    const limit = Math.min(50, Math.max(1, Math.floor(input.limit ?? 10)));
-    const minScore = input.minScore ?? 0.15;
-    const indexHits = this.searchVecIndex(query, input, limit, minScore);
-    let scored: Map<string, number>;
-    if (indexHits) {
-      // Index is authoritative for this model/dim: an empty result means "no match".
-      scored = indexHits;
-    } else {
-      scored = new Map<string, number>();
-      this.scoreFallbackRows(query, this.fallbackVectorRows(input), scored, minScore);
-    }
-    return this.vectorResults(scored, input, limit);
-  }
-
-  /**
-   * Async variant used by request/tool paths: the cosine fallback (when sqlite-vec
-   * is unavailable) yields to the event loop every 64 vectors (R-16).
-   */
-  async searchMemoryByVectorAsync(input: {
-    tenantId: string;
-    userId: string;
-    queryVector: number[];
-    model: string;
-    limit?: number;
-    minScore?: number;
-    kind?: MemoryKind;
-  }): Promise<Array<{ item: MemoryItem; score: number }>> {
-    const query = this.normalizeQueryVector(input.queryVector);
-    if (!query) return [];
-    const limit = Math.min(50, Math.max(1, Math.floor(input.limit ?? 10)));
-    const minScore = input.minScore ?? 0.15;
-    const indexHits = this.searchVecIndex(query, input, limit, minScore);
-    if (indexHits) return this.vectorResults(indexHits, input, limit);
-    const scored = new Map<string, number>();
-    const rows = this.fallbackVectorRows(input);
-    const batch = 64;
-    for (let i = 0; i < rows.length; i += batch) {
-      this.scoreFallbackRows(query, rows.slice(i, i + batch), scored, minScore);
-      if (i + batch < rows.length) await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    return this.vectorResults(scored, input, limit);
-  }
-
-  /** Diagnostic for /ready and logs: is the sqlite-vec index in sync with stored embeddings? */
-  vectorIndexStatus(): { vecEnabled: boolean; dim: number; driftCount: number } {
-    if (!this.vecEnabled) return { vecEnabled: false, dim: this.embeddingDim, driftCount: 0 };
-    try {
-      const row = this.db
-        .prepare(
-          `SELECT COUNT(*) AS c FROM memory_embeddings e
-           LEFT JOIN memory_vec v ON v.memory_id = e.memory_id
-           WHERE e.dim = ? AND v.memory_id IS NULL`,
-        )
-        .get(this.embeddingDim) as { c?: number } | undefined;
-      return { vecEnabled: true, dim: this.embeddingDim, driftCount: Number(row?.c ?? 0) };
-    } catch {
-      return { vecEnabled: false, dim: this.embeddingDim, driftCount: 0 };
-    }
-  }
-
-  listMemoryWithoutEmbedding(tenantId: string, userId: string, model: string, limit = 20): MemoryItem[] {
-    const rows = this.db
-      .prepare(
-        `SELECT m.* FROM memory_items m
-         LEFT JOIN memory_embeddings e ON e.memory_id = m.id AND e.model = ?
-         WHERE m.tenant_id = ? AND m.user_id = ? AND m.status != 'superseded' AND e.memory_id IS NULL
-         ORDER BY m.updated_at DESC LIMIT ?`,
-      )
-      .all(model, tenantId, userId, Math.max(1, Math.min(100, limit))) as Array<Record<string, unknown>>;
-    return rows.map(rowToMemory);
+    return this.db.prepare(`DELETE FROM memory_items WHERE id = ? AND tenant_id = ? AND user_id = ?`).run(id, tenantId, userId).changes > 0;
   }
 
   // ---------- connectors / oauth ----------

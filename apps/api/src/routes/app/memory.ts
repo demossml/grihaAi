@@ -1,8 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { looksLikeSecretText, type MemoryItem, type MemoryKind } from "@griha/secretary-core";
+import { looksLikeSecretText, type MemoryKind } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
-import type { EmbeddingProvider } from "@griha/embeddings";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 
@@ -19,37 +18,8 @@ const PatchSchema = z.object({
   importance: z.number().min(0).max(1).optional(),
 });
 
-export interface MemoryRoutesOptions {
-  embeddings?: EmbeddingProvider;
-}
-
-export function createMemoryRoutes(store: SecretaryStore, options: MemoryRoutesOptions = {}): Hono {
+export function createMemoryRoutes(store: SecretaryStore): Hono {
   const app = new Hono();
-
-  async function indexMemory(item: MemoryItem): Promise<boolean> {
-    if (!options.embeddings) return false;
-    try {
-      const vector = await options.embeddings.embed(item.text);
-      store.saveMemoryEmbedding({
-        memoryId: item.id,
-        tenantId: item.tenantId,
-        userId: item.userId,
-        model: options.embeddings.model,
-        vector,
-      });
-      return true;
-    } catch (error) {
-      store.appendAudit({
-        tenantId: item.tenantId,
-        userId: item.userId,
-        action: "memory.embedding_failed",
-        targetType: "memory",
-        targetId: item.id,
-        meta: { error: error instanceof Error ? error.name : "embedding_error" },
-      });
-      return false;
-    }
-  }
 
   app.get("/", async (c) => {
     try {
@@ -67,35 +37,7 @@ export function createMemoryRoutes(store: SecretaryStore, options: MemoryRoutesO
           }
         }
       }
-      if (!query || !options.embeddings) {
-        return c.json({ ok: true, items: lexical, retrieval: "lexical" });
-      }
-      try {
-        const queryVector = await options.embeddings.embed(query);
-        const vectorHits = await store.searchMemoryByVectorAsync({
-          tenantId: user.tenantId,
-          userId: user.id,
-          queryVector,
-          model: options.embeddings.model,
-          limit: 20,
-          minScore: 0.15,
-          ...(kind ? { kind } : {}),
-        });
-        if (vectorHits.length === 0) return c.json({ ok: true, items: lexical, retrieval: "lexical" });
-        const merged = new Map<string, { item: MemoryItem; score: number }>();
-        for (const hit of vectorHits) merged.set(hit.item.id, { item: hit.item, score: hit.score });
-        for (const item of lexical) {
-          const existing = merged.get(item.id);
-          if (!existing || 0.5 > existing.score) merged.set(item.id, { item, score: existing?.score ?? 0.5 });
-        }
-        const items = [...merged.values()]
-          .sort((a, b) => b.score - a.score || b.item.importance - a.item.importance)
-          .slice(0, 20)
-          .map((entry) => entry.item);
-        return c.json({ ok: true, items, retrieval: "hybrid" });
-      } catch {
-        return c.json({ ok: true, items: lexical, retrieval: "lexical" });
-      }
+      return c.json({ ok: true, items: lexical, retrieval: "lexical" });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -163,8 +105,7 @@ export function createMemoryRoutes(store: SecretaryStore, options: MemoryRoutesO
         sourceChannel: "pwa",
       });
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "memory.add", targetType: "memory", targetId: item.id });
-      const indexed = await indexMemory(item);
-      return c.json({ ok: true, item, indexed });
+      return c.json({ ok: true, item });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -185,9 +126,6 @@ export function createMemoryRoutes(store: SecretaryStore, options: MemoryRoutesO
       if (!ownerId) throw new AppError(404, "memory_not_found");
       const item = store.updateMemory(c.req.param("id"), user.tenantId, ownerId, parsed.data);
       if (!item) throw new AppError(404, "memory_not_found");
-      if ((parsed.data.text || parsed.data.status === "superseded") && item.status !== "superseded") {
-        await indexMemory(item);
-      }
       return c.json({ ok: true, item });
     } catch (error) {
       return appErrorResponse(error);
@@ -205,28 +143,6 @@ export function createMemoryRoutes(store: SecretaryStore, options: MemoryRoutesO
       if (!ok) throw new AppError(404, "memory_not_found");
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "memory.delete", targetType: "memory", targetId: c.req.param("id") });
       return c.json({ ok: true });
-    } catch (error) {
-      return appErrorResponse(error);
-    }
-  });
-
-  app.post("/reindex", async (c) => {
-    try {
-      const user = appUser(c);
-      if (!options.embeddings) throw new AppError(503, "embeddings_not_configured");
-      const items = store.listMemory(user.tenantId, user.id);
-      let indexed = 0;
-      for (const item of items) {
-        if (await indexMemory(item)) indexed += 1;
-      }
-      store.appendAudit({
-        tenantId: user.tenantId,
-        userId: user.id,
-        action: "memory.reindex",
-        targetType: "memory",
-        meta: { total: items.length, indexed },
-      });
-      return c.json({ ok: true, total: items.length, indexed });
     } catch (error) {
       return appErrorResponse(error);
     }

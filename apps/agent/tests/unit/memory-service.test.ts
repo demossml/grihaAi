@@ -4,9 +4,7 @@ import {
   DEFAULT_RECENCY_HALF_LIFE_MS,
   SqliteRagMemoryService,
   recencyFactor,
-  reciprocalRankFusion,
 } from "../../.pi/extensions/sqlite-rag-memory/MemoryService.js";
-import type { SearchResult } from "../../src/types/index.js";
 import { cleanTestDb, getTestDbPath } from "../setup.js";
 
 const DB = "memory-service.sqlite";
@@ -111,35 +109,8 @@ describe("MemoryService", () => {
   });
 });
 
-describe("reciprocalRankFusion recency", () => {
-  const make = (id: string, updatedAt: string): SearchResult => ({
-    id,
-    content: id,
-    score: 0,
-    source: "fts",
-    updatedAt,
-  });
-
-  it("newer fact ranks above an equally relevant older fact", () => {
-    const now = Date.now();
-    const newer = make("new", new Date(now).toISOString());
-    const older = make("old", new Date(now - 90 * 24 * 60 * 60 * 1000).toISOString());
-
-    const fused = reciprocalRankFusion([newer], [older], 2);
-    assert.equal(fused.length, 2);
-    assert.equal(fused[0].id, "new");
-    assert.ok(fused[0].score > fused[1].score);
-  });
-
-  it("without updatedAt scores stay equal (no recency applied)", () => {
-    const a: SearchResult = { id: "a", content: "a", score: 0, source: "fts" };
-    const b: SearchResult = { id: "b", content: "b", score: 0, source: "fts" };
-    const fused = reciprocalRankFusion([a], [b], 2);
-    assert.equal(fused.length, 2);
-    assert.equal(fused[0].score, fused[1].score);
-  });
-
-  it("recencyFactor is 1 for fresh facts and bounded ≥0.5 for old ones", () => {
+describe("recencyFactor", () => {
+  it("is 1 for fresh facts and bounded ≥0.5 for old ones", () => {
     const now = Date.now();
     assert.equal(recencyFactor(new Date(now).toISOString(), now, DEFAULT_RECENCY_HALF_LIFE_MS), 1);
     const ancient = recencyFactor(

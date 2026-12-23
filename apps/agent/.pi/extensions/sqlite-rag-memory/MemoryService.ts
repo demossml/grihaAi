@@ -1,5 +1,4 @@
 import Database from "better-sqlite3";
-import * as sqliteVec from "sqlite-vec";
 import { randomUUID } from "node:crypto";
 import type {
   MemoryFact,
@@ -11,7 +10,6 @@ import type {
   SharedInsight,
 } from "../../../src/types/index.js";
 import type { MemoryService } from "./types.js";
-import type { EmbeddingService } from "../../../src/utils/memory/embeddings.js";
 import { isAgentRuntimeEnabled } from "../../../src/runtime/index.js";
 import { memoryWriteNeedsApproval } from "../../../src/runtime/security/index.js";
 import { scanDecision } from "../../../src/runtime/memory/index.js";
@@ -29,7 +27,6 @@ interface FactRow {
   created_at: string;
   updated_at: string;
   metadata: string | null;
-  embedding: Buffer | null;
 }
 
 /** W2: отображение категорий Griha на MemoryType §10. */
@@ -94,8 +91,7 @@ CREATE TABLE IF NOT EXISTS facts (
   chat_scope TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  metadata TEXT,
-  embedding BLOB
+  metadata TEXT
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(content, content='facts', content_rowid='rowid');
@@ -198,10 +194,8 @@ function normalizeText(text: string): string {
 export const DEFAULT_RECENCY_HALF_LIFE_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
- * Recency multiplier for RRF scores: 1.0 for brand-new facts, approaching 0.5
- * as facts age (exponential decay with the configured half-life). The factor
- * never drops below 0.5 on purpose — recency only breaks ties in favour of
- * fresher facts, it does not bury old ones.
+ * Recency multiplier for lexical scores: 1.0 for brand-new facts, approaching 0.5
+ * as facts age (exponential decay with the configured half-life).
  */
 export function recencyFactor(updatedAt: string | undefined, nowMs: number, halfLifeMs: number): number {
   if (!updatedAt) return 1;
@@ -210,59 +204,10 @@ export function recencyFactor(updatedAt: string | undefined, nowMs: number, half
   return 0.5 + 0.5 * Math.pow(0.5, ageMs / halfLifeMs);
 }
 
-function cosineSimilarity(a: Float32Array, b: Float32Array): number {
-  let dot = 0;
-  let na = 0;
-  let nb = 0;
-  for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i];
-    na += a[i] * a[i];
-    nb += b[i] * b[i];
-  }
-  if (na === 0 || nb === 0) return 0;
-  return dot / (Math.sqrt(na) * Math.sqrt(nb));
-}
-
-export function reciprocalRankFusion(
-  vector: SearchResult[],
-  fts: SearchResult[],
-  limit: number,
-  k = 60,
-  recencyHalfLifeMs = DEFAULT_RECENCY_HALF_LIFE_MS,
-): SearchResult[] {
-  const fused = new Map<string, { result: SearchResult; score: number; sources: Set<string> }>();
-  const add = (list: SearchResult[], source: "vector" | "fts") => {
-    list.forEach((r, i) => {
-      const entry = fused.get(r.id) ?? { result: r, score: 0, sources: new Set<string>() };
-      entry.score += 1 / (k + i + 1);
-      entry.sources.add(source);
-      fused.set(r.id, entry);
-    });
-  };
-  add(vector, "vector");
-  add(fts, "fts");
-  const nowMs = Date.now();
-  return [...fused.values()]
-    // Recency: при прочих равных более свежий факт должен быть выше.
-    .map((e) => ({ ...e, score: e.score * recencyFactor(e.result.updatedAt, nowMs, recencyHalfLifeMs) }))
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit)
-    .map((e) => ({
-      ...e.result,
-      score: e.score,
-      source: e.sources.size > 1 ? "hybrid" : ([...e.sources][0] as SearchResult["source"]),
-    }));
-}
-
 export class SqliteRagMemoryService implements MemoryService {
   private db: Database.Database | null = null;
-  private vecLoaded = false;
 
-  constructor(
-    private readonly embeddingService?: EmbeddingService,
-    private readonly env: NodeJS.ProcessEnv = process.env,
-  ) {}
-
+  constructor(private readonly env: NodeJS.ProcessEnv = process.env) {}
   private requireDb(): Database.Database {
     if (!this.db) throw new Error("MemoryService not initialized — call init(dbPath) first");
     return this.db;
@@ -272,12 +217,6 @@ export class SqliteRagMemoryService implements MemoryService {
     if (this.db) this.db.close();
     this.db = new Database(dbPath);
     this.db.pragma("journal_mode = WAL");
-    try {
-      sqliteVec.load(this.db);
-      this.vecLoaded = true;
-    } catch {
-      this.vecLoaded = false;
-    }
     this.db.exec(SCHEMA_SQL);
     this.migrate();
   }
@@ -286,9 +225,6 @@ export class SqliteRagMemoryService implements MemoryService {
   private migrate(): void {
     const db = this.requireDb();
     const columns = db.prepare(`PRAGMA table_info(facts)`).all() as Array<{ name: string }>;
-    if (!columns.some((c) => c.name === "embedding")) {
-      db.exec(`ALTER TABLE facts ADD COLUMN embedding BLOB`);
-    }
     if (!columns.some((c) => c.name === "owner_id")) {
       db.exec(`ALTER TABLE facts ADD COLUMN owner_id TEXT`);
     }
@@ -335,13 +271,6 @@ export class SqliteRagMemoryService implements MemoryService {
 
     const now = new Date().toISOString();
     const id = randomUUID();
-
-    let embedding: Buffer | null = null;
-    if (this.embeddingService) {
-      const vector = await this.embeddingService.embed(fact.content);
-      embedding = Buffer.from(new Float32Array(vector).buffer);
-    }
-
     const row: FactRow = {
       id,
       content: fact.content,
@@ -354,11 +283,10 @@ export class SqliteRagMemoryService implements MemoryService {
       created_at: now,
       updated_at: now,
       metadata: fact.metadata != null ? JSON.stringify(fact.metadata) : null,
-      embedding,
     };
     db.prepare(
-      `INSERT INTO facts (id, content, category, project_id, agent_id, bot_id, owner_id, chat_scope, created_at, updated_at, metadata, embedding)
-       VALUES (@id, @content, @category, @project_id, @agent_id, @bot_id, @owner_id, @chat_scope, @created_at, @updated_at, @metadata, @embedding)`,
+      `INSERT INTO facts (id, content, category, project_id, agent_id, bot_id, owner_id, chat_scope, created_at, updated_at, metadata)
+       VALUES (@id, @content, @category, @project_id, @agent_id, @bot_id, @owner_id, @chat_scope, @created_at, @updated_at, @metadata)`,
     ).run(row);
     return this.rowToFact(row);
   }
@@ -423,15 +351,15 @@ export class SqliteRagMemoryService implements MemoryService {
   ): Promise<{ results: SearchResult[]; candidatesCount: number }> {
     const limit = clampLimit(options.limit);
     const ftsHits = this.ftsSearch(query, options, limit * 2);
-
-    if (!this.embeddingService) {
-      return { results: ftsHits.slice(0, limit), candidatesCount: ftsHits.length };
-    }
-
-    const queryEmbedding = await this.embeddingService.embed(query);
-    const vectorHits = this.vectorSearch(queryEmbedding, options, limit * 2);
-    const results = reciprocalRankFusion(vectorHits, ftsHits, limit);
-    return { results, candidatesCount: ftsHits.length + vectorHits.length };
+    const nowMs = Date.now();
+    const results = ftsHits
+      .map((item) => ({
+        ...item,
+        score: item.score * recencyFactor(item.updatedAt, nowMs, DEFAULT_RECENCY_HALF_LIFE_MS),
+      }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit);
+    return { results, candidatesCount: ftsHits.length };
   }
 
   private ftsSearch(
@@ -508,110 +436,6 @@ export class SqliteRagMemoryService implements MemoryService {
         botId: r.bot_id ?? undefined,
       },
     }));
-  }
-
-  private vectorSearch(
-    embedding: number[],
-    options: { projectId?: ProjectId; category?: string; botId?: BotId; ownerId?: string; chatScope?: string | null },
-    limit: number,
-  ): SearchResult[] {
-    const db = this.requireDb();
-    const queryVec = new Float32Array(embedding);
-
-    const filters: string[] = ["embedding IS NOT NULL"];
-    const params: unknown[] = [];
-    if (options.projectId) {
-      filters.push("project_id = ?");
-      params.push(options.projectId);
-    }
-    if (options.category) {
-      filters.push("category = ?");
-      params.push(options.category);
-    }
-    if (options.botId) {
-      filters.push("bot_id = ?");
-      params.push(options.botId);
-    }
-    if (options.ownerId) {
-      filters.push("owner_id = ?");
-      params.push(options.ownerId);
-    }
-    if (options.chatScope !== undefined) {
-      if (options.chatScope === null) filters.push("chat_scope IS NULL");
-      else {
-        filters.push("(chat_scope IS NULL OR chat_scope = ?)");
-        params.push(options.chatScope);
-      }
-    }
-
-    if (this.vecLoaded) {
-      const query = Buffer.from(queryVec.buffer);
-      const rows = db
-        .prepare(
-          `SELECT id, content, category, project_id, bot_id, updated_at, vec_distance_cosine(embedding, ?) AS distance
-           FROM facts WHERE ${filters.join(" AND ")}
-           ORDER BY distance ASC LIMIT ?`,
-        )
-        .all(query, ...params, limit) as Array<{
-        id: string;
-        content: string;
-        category: string;
-        project_id: string | null;
-        bot_id: string | null;
-        updated_at: string;
-        distance: number;
-      }>;
-      return rows.map((r) => ({
-        id: r.id,
-        content: r.content,
-        score: 1 - r.distance,
-        source: "vector" as const,
-        updatedAt: r.updated_at,
-        metadata: {
-          category: r.category,
-          projectId: r.project_id ?? undefined,
-          botId: r.bot_id ?? undefined,
-        },
-      }));
-    }
-
-    // Fallback: manual cosine when the sqlite-vec extension is unavailable.
-    const rows = db
-      .prepare(
-        `SELECT id, content, category, project_id, bot_id, updated_at, embedding FROM facts WHERE ${filters.join(" AND ")}`,
-      )
-      .all(...params) as Array<{
-      id: string;
-      content: string;
-      category: string;
-      project_id: string | null;
-      bot_id: string | null;
-      updated_at: string;
-      embedding: Buffer;
-    }>;
-
-    return rows
-      .map((r) => {
-        const vec = new Float32Array(
-          r.embedding.buffer,
-          r.embedding.byteOffset,
-          r.embedding.byteLength / 4,
-        );
-        return {
-          id: r.id,
-          content: r.content,
-          score: cosineSimilarity(queryVec, vec),
-          source: "vector" as const,
-          updatedAt: r.updated_at,
-          metadata: {
-            category: r.category,
-            projectId: r.project_id ?? undefined,
-            botId: r.bot_id ?? undefined,
-          },
-        };
-      })
-      .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
   }
 
   async addMessage(msg: Omit<SessionMessage, "id" | "createdAt">): Promise<SessionMessage> {
@@ -734,31 +558,6 @@ export class SqliteRagMemoryService implements MemoryService {
     return rows.map((r) => this.rowToFact(r));
   }
 
-  async getEmbedding(id: string): Promise<Float32Array | null> {
-    const db = this.requireDb();
-    const row = db.prepare(`SELECT embedding FROM facts WHERE id = ?`).get(id) as
-      | { embedding: Buffer | null }
-      | undefined;
-    if (!row?.embedding) return null;
-    return new Float32Array(row.embedding.buffer, row.embedding.byteOffset, row.embedding.byteLength / 4);
-  }
-
-  async reembedMissing(): Promise<number> {
-    if (!this.embeddingService) return 0;
-    const db = this.requireDb();
-    const rows = db
-      .prepare(`SELECT id, content FROM facts WHERE embedding IS NULL`)
-      .all() as Array<{ id: string; content: string }>;
-    const update = db.prepare(`UPDATE facts SET embedding = ? WHERE id = ?`);
-    let count = 0;
-    for (const r of rows) {
-      const vector = await this.embeddingService.embed(r.content);
-      update.run(Buffer.from(new Float32Array(vector).buffer), r.id);
-      count++;
-    }
-    return count;
-  }
-
   async addInsight(insight: Omit<SharedInsight, "id" | "createdAt">): Promise<SharedInsight> {
     const db = this.requireDb();
     const now = new Date().toISOString();
@@ -865,7 +664,6 @@ export class SqliteRagMemoryService implements MemoryService {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       metadata: row.metadata != null ? (JSON.parse(row.metadata) as Record<string, unknown>) : undefined,
-      embedding: row.embedding ?? undefined,
     };
   }
 

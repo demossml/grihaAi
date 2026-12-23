@@ -4,7 +4,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Hono } from "hono";
-import { HashingEmbeddingProvider } from "@griha/embeddings";
 import { openSecretaryStore } from "@griha/secretary-data";
 import { createSecretaryRuntime, type SecretaryRuntime } from "./app/index.js";
 
@@ -17,7 +16,6 @@ let cookie = "";
 
 interface MemoryBody {
   item: { id: string; text: string };
-  indexed?: boolean;
 }
 
 function isMemoryBody(value: unknown): value is MemoryBody {
@@ -66,9 +64,8 @@ async function authed(pathname: string, init: RequestInit = {}): Promise<Respons
 }
 
 before(async () => {
-  home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-memory-rag-"));
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-memory-api-"));
   process.env.GRISH_AI_HOME = home;
-  process.env.GRIHA_EMBEDDINGS_DIM = "384";
   const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
   runtime = createSecretaryRuntime({
     store,
@@ -78,7 +75,6 @@ before(async () => {
       ownerTelegramId: OWNER,
       masterKey: MASTER,
     },
-    embeddings: new HashingEmbeddingProvider(384),
   });
   app = new Hono();
   app.route("/api/app", runtime.routes);
@@ -94,11 +90,10 @@ before(async () => {
 after(() => {
   runtime.store.close();
   fs.rmSync(home, { recursive: true, force: true });
-  delete process.env.GRIHA_EMBEDDINGS_DIM;
 });
 
-describe("memory RAG API", () => {
-  it("embeds new memories and uses hybrid semantic search", async () => {
+describe("memory API", () => {
+  it("stores memories and searches them lexically in SQLite", async () => {
     for (const text of ["Пользователь любит кофе по утрам", "Квантовая механика и интегралы"]) {
       const created = await authed("/api/app/memory", {
         method: "POST",
@@ -108,13 +103,12 @@ describe("memory RAG API", () => {
       assert.equal(created.status, 200);
       const body: unknown = await created.json();
       assert.ok(isMemoryBody(body));
-      assert.equal(body.indexed, true);
     }
     const search = await authed(`/api/app/memory?query=${encodeURIComponent("кофе")}`);
     assert.equal(search.status, 200);
     const body: unknown = await search.json();
     assert.ok(isMemoryListBody(body));
-    assert.equal(body.retrieval, "hybrid");
+    assert.equal(body.retrieval, "lexical");
     assert.ok(body.items.length > 0);
     assert.match(body.items[0]?.text ?? "", /кофе/);
   });
@@ -154,7 +148,7 @@ describe("memory RAG API", () => {
     assert.match(body.source?.excerpt ?? "", /люблю кофе/);
   });
 
-  it("rejects secrets on create and patch, and supports reindex", async () => {
+  it("rejects secrets on create and patch and has no vector reindex endpoint", async () => {
     const secret = await authed("/api/app/memory", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -178,6 +172,6 @@ describe("memory RAG API", () => {
     });
     assert.equal(patch.status, 400);
     const reindex = await authed("/api/app/memory/reindex", { method: "POST", body: "{}" });
-    assert.equal(reindex.status, 200);
+    assert.equal(reindex.status, 404);
   });
 });

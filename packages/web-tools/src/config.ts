@@ -1,4 +1,4 @@
-export type WebSearchProviderId = "auto" | "brave" | "tavily" | "searxng" | "duckduckgo";
+export type WebSearchProviderId = "auto" | "brave" | "tavily" | "searxng";
 
 export interface WebToolsConfig {
   enabled: boolean;
@@ -23,7 +23,7 @@ function numberFromEnv(env: NodeJS.ProcessEnv, key: string, fallback: number, mi
 export function loadWebToolsConfig(env: NodeJS.ProcessEnv = process.env): WebToolsConfig {
   const providerRaw = (env.GRIHA_WEB_SEARCH_PROVIDER ?? "auto").trim().toLowerCase();
   const searchProvider: WebSearchProviderId =
-    providerRaw === "brave" || providerRaw === "tavily" || providerRaw === "searxng" || providerRaw === "duckduckgo"
+    providerRaw === "brave" || providerRaw === "tavily" || providerRaw === "searxng"
       ? providerRaw
       : "auto";
   return {

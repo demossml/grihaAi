@@ -292,7 +292,7 @@ PWA push-to-talk → Web Speech API (или MediaRecorder + /voice/transcribe)
 | Домен/HTTPS | BLOCKED | `mini.67coffee.ru` → `griha-api`, TLS, DNS/Caddy; инженер |
 | Реальный DeepSeek | PARTIAL | API-ключ; live latency/usage; ключ через PWA/env |
 | STT/TTS | PARTIAL | Web Speech/MediaRecorder fallback; серверные адаптеры готовы, провайдер/локальные модели не подключены |
-| Embeddings/RAG | PARTIAL | локальные эмбеддинги (`@griha/embeddings`) + `sqlite-vec` + bounded cosine fallback (R-16); live-качество/1000-векторный бенч — на инженере |
+| Embeddings/RAG | REMOVED | векторная память удалена: память в одном SQLite (`secretary.sqlite`) через FTS5/LIKE + importance/recency; `@griha/embeddings`, `sqlite-vec`, `memory_embeddings` не используются |
 | Web Push | PARTIAL | subscriptions/VAPID endpoint/Service Worker + sender `web-push` (R-28); нужны VAPID-ключи (`GRIHA_VAPID_PUBLIC_KEY/PRIVATE_KEY`) |
 | Уведомления/напоминания | PARTIAL | dispatch (Telegram + Web Push, per-channel retry, таймауты, fan-out участникам чата) реализован; нужны bot token/VAPID на сервере |
 | Календарь/почта/CRM | NOT IMPLEMENTED | OAuth-провайдеры/коннекторы (есть Noop providers) |
@@ -457,7 +457,7 @@ PWA push-to-talk → Web Speech API (или MediaRecorder + /voice/transcribe)
 | API | Hono 4 + `@hono/node-server` | `apps/api` |
 | Telegram | grammy 1.46, long polling, proxy `https-proxy-agent` | `apps/agent` |
 | Agent runtime | `@earendil-works/pi-*` 1.10.0, extensions | `apps/agent/.pi/extensions` |
-| БД | SQLite (`better-sqlite3`), WAL, FTS/`sqlite-vec` в зависимостях | `packages/secretary-data`, legacy DB |
+| БД | SQLite (`better-sqlite3`), WAL, FTS5/LIKE; без `sqlite-vec` | `packages/secretary-data`, legacy DB |
 | Валидация | Zod 4 | API/маршруты/схемы |
 | Tool schemas | TypeBox 1.3 | pi extensions |
 | Провайдеры | OpenAI-compatible/DeepSeek HTTP API, SSE | `packages/providers`, `runtime/providers` |
@@ -584,7 +584,7 @@ SSE headers: `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: n
 | `GRIHA_TTS_PROVIDER=mock/local/openai_compatible`, `GRIHA_TTS_BASE_URL`, `GRIHA_TTS_API_KEY`, `GRIHA_TTS_MODEL`, `GRIHA_TTS_VOICE`, `GRIHA_TTS_TIMEOUT_MS`, `GRIHA_PIPER_BIN`, `GRIHA_PIPER_MODEL`, `GRIHA_PIPER_TIMEOUT_MS` | Серверный TTS: локальный Piper (WAV), OpenAI-compatible `/audio/speech` или mock; PWA использует серверный TTS при наличии и падает на `speechSynthesis` |
 | `GRIHA_OPEN_REGISTRATION=1` | Открытая регистрация через бота `/register`; по умолчанию только приглашения `/register КОД` |
 | `GRIHA_RETENTION_TURN_EVENTS_DAYS`, `GRIHA_RETENTION_AUDIT_DAYS`, `GRIHA_RETENTION_USAGE_DAYS`, `GRIHA_RETENTION_JOBS_DAYS`, `GRIHA_RETENTION_NOTIFICATIONS_DAYS` | Retention/compaction старых событий, аудита, usage, jobs и уведомлений (default 30/90/180/30/30 дней) |
-| `GRIHA_EMBEDDINGS_PROVIDER=openai_compatible`, `GRIHA_EMBEDDINGS_BASE_URL`, `GRIHA_EMBEDDINGS_API_KEY`, `GRIHA_EMBEDDINGS_MODEL`, `GRIHA_EMBEDDINGS_DIM`, `GRIHA_EMBEDDINGS_TIMEOUT_MS` | Embeddings для RAG памяти; по умолчанию offline hashing 384-dim + sqlite-vec; OpenAI-compatible `/embeddings` при наличии base URL |
+| *(удалено)* `GRIHA_EMBEDDINGS_*` | Не используются: векторная память удалена, память работает через SQLite FTS5/LIKE |
 | `GRIHA_VAPID_PUBLIC_KEY/PRIVATE_KEY`, `GRIHA_VAPID_SUBJECT` | VAPID для Web Push; `NotificationDispatcher` отправляет push в сохранённые подписки |
 | `GRIHA_GOOGLE_CLIENT_ID`, `GRIHA_GOOGLE_CLIENT_SECRET`, `GRIHA_OAUTH_REDIRECT_BASE`, `GRIHA_OAUTH_MOCK=1` | OAuth-коннекторы календаря/почты (Google Calendar/Gmail) и mock-коннектор для dev/тестов |
 | `GRIHA_MINI_APP_URL`, `GRIHA_MINI_APP_SHORT_NAME`, `GRIHA_BOT_USERNAME` | Ссылки Mini App/виджеты/`/pult`; Main Mini App в BotFather |

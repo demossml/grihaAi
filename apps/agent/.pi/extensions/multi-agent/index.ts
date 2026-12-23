@@ -1,12 +1,11 @@
 import path from "node:path";
-import { resolveConfigPath, loadConfig } from "@griha/config";
+import { resolveConfigPath } from "@griha/config";
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { BotRegistry } from "./BotRegistry.js";
 import { SubAgentManager, type SubAgentRunner, type SubAgentResult } from "./SubAgentManager.js";
 import { createRealSubAgentRunner } from "./RealSubAgentRunner.js";
 import { SqliteRagMemoryService } from "../sqlite-rag-memory/MemoryService.js";
-import { createEmbeddingService } from "../../../src/utils/memory/embeddings.js";
 import { DelegationService, openSecretaryStore } from "@griha/secretary-data";
 import { DEFAULT_DELEGATION_LIMITS } from "@griha/core";
 import type { BackgroundJob } from "@griha/secretary-core";
@@ -94,9 +93,7 @@ let manager: SubAgentManager | null = null;
 
 async function getMemory(): Promise<SqliteRagMemoryService> {
   if (!memory) {
-    // Same embedding config as the sqlite-rag-memory extension — real HTTP
-    // embeddings when cfg.embedding is set, hashing fallback otherwise.
-    memory = new SqliteRagMemoryService(createEmbeddingService(loadConfig()));
+    memory = new SqliteRagMemoryService();
     await memory.init(MEMORY_DB_PATH);
   }
   return memory;

@@ -36,7 +36,6 @@ interface MetaInfo {
     continuousVoice?: boolean;
     realtimeVoice?: boolean;
     liveStt?: boolean;
-    embeddings?: boolean;
     connectors?: boolean;
     environments?: boolean;
     mcp?: boolean;
