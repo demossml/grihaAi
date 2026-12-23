@@ -45,6 +45,17 @@ describe("generative UI catalog", () => {
     assert.equal(badChart.ok, false);
   });
 
+  it("normalizes omitted children and direct props", () => {
+    const result = validateUiSpec({
+      root: "root",
+      elements: {
+        root: { type: "Stack", gap: "sm", children: "title" },
+        title: { type: "Heading", text: "Отчёт", children: [] },
+      },
+    });
+    assert.equal(result.ok, true, result.errors.join("; "));
+  });
+
   it("rejects oversized specs", () => {
     const huge = { root: "t", elements: { t: { type: "Text", props: { text: "x".repeat(90_000) }, children: [] } } };
     assert.equal(validateUiSpec(huge).ok, false);

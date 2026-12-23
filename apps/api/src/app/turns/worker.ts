@@ -814,7 +814,8 @@ export class TurnWorker {
       return { ok: true, reminder };
     }
     if (name === "render_ui") {
-      const validation = validateUiSpec(args.spec);
+      const rawSpec = args.spec ?? (args.root !== undefined && args.elements !== undefined ? args : undefined);
+      const validation = validateUiSpec(rawSpec);
       if (!validation.ok) {
         return { ok: false, error: "ui_spec_invalid", errors: validation.errors };
       }

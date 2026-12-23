@@ -166,10 +166,43 @@ export interface UiValidationResult {
   errors: string[];
 }
 
+function normalizeElement(element: unknown): unknown {
+  if (!element || typeof element !== "object" || Array.isArray(element)) return element;
+  const record = element as Record<string, unknown>;
+  const { type, children, props, ...rest } = record;
+  const normalizedChildren =
+    children === undefined
+      ? []
+      : typeof children === "string"
+        ? [children]
+        : Array.isArray(children)
+          ? children.filter((child): child is string => typeof child === "string")
+          : [];
+  const normalizedProps =
+    props && typeof props === "object" && !Array.isArray(props)
+      ? props
+      : Object.keys(rest).length > 0
+        ? rest
+        : {};
+  return { type, props: normalizedProps, children: normalizedChildren };
+}
+
+function normalizeUiSpec(input: unknown): unknown {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return input;
+  const record = input as Record<string, unknown>;
+  const elements = record.elements;
+  if (!elements || typeof elements !== "object" || Array.isArray(elements)) return input;
+  const normalizedElements = Object.fromEntries(
+    Object.entries(elements as Record<string, unknown>).map(([id, element]) => [id, normalizeElement(element)]),
+  );
+  return { ...record, elements: normalizedElements };
+}
+
 export function validateUiSpec(input: unknown): UiValidationResult {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     return { ok: false, errors: ["ui_spec_must_be_object"] };
   }
+  const normalized = normalizeUiSpec(input);
   let size = 0;
   try {
     size = JSON.stringify(input).length;
@@ -177,14 +210,14 @@ export function validateUiSpec(input: unknown): UiValidationResult {
     return { ok: false, errors: ["ui_spec_not_json"] };
   }
   if (size > 80_000) return { ok: false, errors: ["ui_spec_too_large"] };
-  const result = grihaUiCatalog.validate(input);
+  const result = grihaUiCatalog.validate(normalized);
   if (!result.success) {
     return {
       ok: false,
       errors: (result.error?.issues ?? []).slice(0, 20).map((issue) => `${issue.path.join(".") || "spec"}: ${issue.message}`),
     };
   }
-  const raw = input as { root?: unknown; elements?: Record<string, { type?: unknown; props?: unknown; children?: unknown }> };
+  const raw = normalized as { root?: unknown; elements?: Record<string, { type?: unknown; props?: unknown; children?: unknown }> };
   if (typeof raw.root !== "string" || !raw.elements || typeof raw.elements !== "object") {
     return { ok: false, errors: ["ui_spec_root_or_elements_invalid"] };
   }
