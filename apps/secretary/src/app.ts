@@ -10,7 +10,7 @@ const API_BASE = (() => {
   return "/api/app";
 })();
 
-type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "host" | "more" | "settings";
+type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "host" | "devices" | "workflows" | "more" | "settings";
 
 interface AppUser {
   id: string;
@@ -220,6 +220,8 @@ interface AppState {
   connectorResult: { title: string; lines: string[] } | null;
   environments: EnvironmentSummary[];
   mcpTools: McpToolSummary[];
+  devices: Array<{ id: string; name: string; platform?: string; scopes: string[]; createdAt: string; revokedAt?: string }>;
+  devicesPairCode: string | null;
   skills: SkillSummary[];
   financeSummary: FinanceCurrencySummary[];
   financeMixed: boolean;
@@ -299,6 +301,8 @@ const state: AppState = {
   connectorResult: null,
   environments: [],
   mcpTools: [],
+  devices: [],
+  devicesPairCode: null,
   skills: [],
   financeSummary: [],
   financeMixed: false,
@@ -619,6 +623,8 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "search") await loadSearch();
     else if (state.screen === "digest") await loadDigest();
     else if (state.screen === "host") await loadHost();
+    else if (state.screen === "devices") await loadDevices();
+    else if (state.screen === "workflows") await loadWorkflows();
   } catch (error) {
     handleError(error);
   }
@@ -2138,6 +2144,8 @@ function screenTitle(): string {
     search: "Поиск",
     digest: "Сводка дня",
     host: "Доступ к машине",
+    devices: "Устройства",
+    workflows: "Workflows",
     more: "Ещё",
     settings: "Настройки",
   };
@@ -2803,6 +2811,32 @@ function digestHtml(): string {
   <div class="section-title">Последние чаты</div><div class="card">${conversations}</div>`;
 }
 
+async function loadDevices(): Promise<void> {
+  const res = await apiFetch<{ devices: typeof state.devices }>("/devices");
+  state.devices = res.devices;
+}
+
+async function loadWorkflows(): Promise<void> {
+  const res = await apiFetch<{ workflows: typeof workflowRuns }>("/workflows");
+  workflowRuns = res.workflows;
+}
+
+function devicesHtml(): string {
+  const rows = state.devices.length
+    ? state.devices.map((device) => `<div class="provider-item"><div class="row between"><b>${esc(device.name)}</b><span class="chip ${device.revokedAt ? "warn" : "ok"}">${device.revokedAt ? "revoked" : "active"}</span></div><div class="tiny">${esc(device.platform ?? "device")} · ${esc(device.scopes.join(", "))} · ${esc(fmtDate(device.createdAt))}</div>${device.revokedAt ? "" : `<div class="row-actions"><button class="btn small sec" data-action="device-revoke" data-id="${esc(device.id)}">Отозвать</button></div>`}</div>`).join("")
+    : `<div class="empty"><div class="tiny">Устройств пока нет</div></div>`;
+  return `<div class="section-title">Устройства</div>
+    <div class="card"><button class="btn" data-action="device-pair-create">Создать code для нового устройства</button>${state.devicesPairCode ? `<div class="tiny" style="margin-top:10px">Pair code:</div><div style="font-size:20px;font-weight:600;letter-spacing:2px">${esc(state.devicesPairCode)}</div>` : ""}</div>
+    <div class="card">${rows}</div>`;
+}
+
+function workflowsHtml(): string {
+  const rows = workflowRuns.length
+    ? workflowRuns.map((item) => `<div class="provider-item"><div class="row between"><b>${esc(item.name)}</b><span class="chip ${item.status === "completed" ? "ok" : item.status === "failed" ? "warn" : ""}">${esc(item.status)}</span></div><div class="tiny">${esc(item.id)} · ${esc(fmtDate(item.createdAt))}</div>${item.currentStep ? `<div class="tiny">Шаг: ${esc(item.currentStep)}</div>` : ""}${item.errorMessage ? `<div class="tiny">${esc(item.errorMessage)}</div>` : ""}${item.status === "queued" || item.status === "running" ? `<div class="row-actions"><button class="btn small sec" data-action="workflow-cancel" data-id="${esc(item.id)}">Отменить</button></div>` : ""}</div>`).join("")
+    : `<div class="empty"><div class="tiny">Workflow пока не запускались</div></div>`;
+  return `<div class="section-title">Workflows</div><div class="card">${rows}</div>`;
+}
+
 async function loadHost(): Promise<void> {
   const [ops, proposals, workflows] = await Promise.all([
     apiFetch<{ operations: typeof hostOperations }>("/host/operations"),
@@ -2843,6 +2877,8 @@ function moreHtml(): string {
       ${button("integrations", 'data-action="go-screen" data-screen="connectors"', "Коннекторы (календарь/почта)")}
       ${button("remote.control", 'data-action="go-screen" data-screen="environments"', "Окружения и MCP")}
       ${button("chat", 'data-action="go-screen" data-screen="skills"', "Скиллы")}
+      ${button("chat", 'data-action="go-screen" data-screen="workflows"', "Workflows")}
+      ${button("chat", 'data-action="go-screen" data-screen="devices"', "Устройства и pairing")}
       ${state.me?.user.role === "owner" ? button("chat", 'data-action="go-screen" data-screen="host"', "Доступ к машине / self-changes") : ""}
       ${button("remote.control", 'data-action="go-screen" data-screen="members"', "Участники и права")}
       ${button("assignments.read", 'data-action="go-screen" data-screen="assignments"', "Поручения сотрудникам")}
@@ -3225,6 +3261,8 @@ function screenBodyHtml(): string {
     case "search": return searchHtml();
   case "digest": return digestHtml();
   case "host": return hostHtml();
+  case "devices": return devicesHtml();
+  case "workflows": return workflowsHtml();
   case "settings": return settingsHtml();
     case "more": return moreHtml();
   }
@@ -3298,6 +3336,22 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         toast("Отменено");
         await loadJobs();
         render();
+        return;
+      }
+      case "device-pair-create": {
+        const res = await apiFetch<{ code: string }>("/auth/pair/create", { method: "POST", body: "{}" });
+        state.devicesPairCode = res.code;
+        await loadDevices();
+        render();
+        return;
+      }
+      case "device-revoke": {
+        const id = el.dataset.id;
+        if (!id) return;
+        await apiFetch(`/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
+        await loadDevices();
+        render();
+        toast("Устройство отозвано");
         return;
       }
       case "workflow-cancel": {
