@@ -201,6 +201,25 @@ describe("runTurnLoop", () => {
     assert.equal(waiting.waiting, true);
     assert.equal(waiting.hadToolCalls, true);
 
+    let repeatedBatches = 0;
+    const repeated = await runTurnLoop({
+      mode: "agent",
+      maxOutputTokens: 100,
+      maxIterations: 4,
+      hasTools: true,
+      messages: messages(),
+      isCancelled: () => false,
+      applySteering: () => 0,
+      callProvider: async () => ({ text: "", toolCalls: [{ id: "same", name: "tool", arguments: "{\"x\":1}" }] }),
+      processToolBatch: async () => {
+        repeatedBatches += 1;
+        return "continue";
+      },
+    });
+    assert.equal(repeatedBatches, 2);
+    assert.equal(repeated.budgetStopped, false);
+    assert.equal(repeated.hadToolCalls, true);
+
     const budget = await runTurnLoop({
       mode: "agent",
       maxOutputTokens: 100,

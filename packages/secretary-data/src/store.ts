@@ -70,6 +70,10 @@ CREATE TABLE IF NOT EXISTS pair_codes (
   code_hash TEXT NOT NULL,
   expires_at TEXT NOT NULL,
   used_at TEXT,
+  device_id TEXT,
+  scopes_json TEXT,
+  device_name TEXT,
+  platform TEXT,
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS invites (
@@ -122,6 +126,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_id TEXT NOT NULL REFERENCES users(id),
   tenant_id TEXT NOT NULL REFERENCES tenants(id),
   expires_at TEXT NOT NULL,
+  device_id TEXT,
+  scopes_json TEXT,
   created_at TEXT NOT NULL,
   last_seen_at TEXT
 );
@@ -209,6 +215,7 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
   output_json TEXT,
   current_step TEXT,
   error_message TEXT,
+  wait_until TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   completed_at TEXT
@@ -237,6 +244,21 @@ CREATE TABLE IF NOT EXISTS workflow_signals (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_workflow_signals_run ON workflow_signals(run_id, created_at);
+CREATE TABLE IF NOT EXISTS workflow_schedules (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  conversation_id TEXT,
+  name TEXT NOT NULL,
+  input_json TEXT NOT NULL DEFAULT '{}',
+  interval_ms INTEGER NOT NULL,
+  next_run_at TEXT NOT NULL,
+  last_run_at TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_schedules_due ON workflow_schedules(enabled, next_run_at);
 CREATE TABLE IF NOT EXISTS conversations (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -286,6 +308,7 @@ CREATE TABLE IF NOT EXISTS turns (
   user_id TEXT NOT NULL,
   tenant_id TEXT NOT NULL,
   channel TEXT NOT NULL,
+  session_id TEXT,
   status TEXT NOT NULL,
   idempotency_key TEXT NOT NULL,
   model_config_id TEXT,
@@ -725,6 +748,17 @@ function parseJson<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
+function buildFtsQuery(input: string): string | null {
+  const tokens = input
+    .trim()
+    .split(/[^\p{L}\p{N}_]+/u)
+    .map((token) => token.trim())
+    .filter((token) => token.length >= 2)
+    .slice(0, 8);
+  if (tokens.length === 0) return null;
+  return tokens.map((token) => `"${token.replace(/"/g, '""')}"`).join(" OR ");
+}
+
 function rowToJob(row: Record<string, unknown>): BackgroundJob {
   const kind = row.kind === "reminder_dispatch" || row.kind === "digest" || row.kind === "subagent" ? row.kind : "noop";
   const status = row.status === "running" || row.status === "completed" || row.status === "failed" || row.status === "cancelled" ? row.status : "queued";
@@ -843,6 +877,7 @@ function rowToTurn(row: Record<string, unknown>): Turn {
     userId: String(row.user_id),
     tenantId: String(row.tenant_id),
     channel: row.channel as Channel,
+    ...(row.session_id ? { sessionId: String(row.session_id) } : {}),
     ...(row.mode === "chat" || row.mode === "agent" || row.mode === "auto" ? { mode: row.mode } : {}),
     status: row.status as TurnStatus,
     idempotencyKey: String(row.idempotency_key),
@@ -1137,6 +1172,7 @@ function rowToMemory(row: Record<string, unknown>): MemoryItem {
 
 export class SecretaryStore {
   readonly db: Database.Database;
+  private ftsEnabled = false;
   private readonly now: () => Date;
   // R-26: in-process event listeners for SSE push (one process; SSE falls back to polling).
   private readonly turnEventListeners = new Map<string, Set<() => void>>();
@@ -1167,7 +1203,24 @@ export class SecretaryStore {
       }
     }
     this.db.exec(SCHEMA);
+    try {
+      this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(memory_id UNINDEXED, text)`);
+      this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(knowledge_id UNINDEXED, name, description, tags, content)`);
+      this.ftsEnabled = true;
+      this.db.exec(`INSERT INTO memory_fts(memory_id, text) SELECT id, text FROM memory_items WHERE id NOT IN (SELECT memory_id FROM memory_fts)`);
+      this.db.exec(`INSERT INTO knowledge_fts(knowledge_id, name, description, tags, content) SELECT id, name, COALESCE(description, ''), tags_json, content FROM knowledge_documents WHERE id NOT IN (SELECT knowledge_id FROM knowledge_fts)`);
+    } catch {
+      this.ftsEnabled = false;
+    }
     this.ensureColumn("turns", "mode", "TEXT");
+    this.ensureColumn("turns", "session_id", "TEXT");
+    this.ensureColumn("workflow_runs", "wait_until", "TEXT");
+    this.ensureColumn("sessions", "device_id", "TEXT");
+    this.ensureColumn("sessions", "scopes_json", "TEXT");
+    this.ensureColumn("pair_codes", "device_id", "TEXT");
+    this.ensureColumn("pair_codes", "scopes_json", "TEXT");
+    this.ensureColumn("pair_codes", "device_name", "TEXT");
+    this.ensureColumn("pair_codes", "platform", "TEXT");
     this.ensureColumn("app_secrets", "usage_mode", "TEXT NOT NULL DEFAULT 'reusable'");
     this.ensureColumn("app_secrets", "used_at", "TEXT");
     this.ensureColumn("app_secrets", "revoked_at", "TEXT");
@@ -1440,19 +1493,36 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }
 
   // ---------- auth ----------
-  createPairCode(userId: string, ttlMs = 5 * 60_000): { code: string; expiresAt: string } {
+  createPairCode(
+    userId: string,
+    ttlMs = 5 * 60_000,
+    options: { deviceId?: string; scopes?: string[]; deviceName?: string; platform?: string } = {},
+  ): { code: string; expiresAt: string } {
     const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     const bytes = randomBytes(8);
     let code = "";
     for (let i = 0; i < 8; i++) code += alphabet[bytes[i]! % alphabet.length];
     const expiresAt = new Date(this.now().getTime() + ttlMs).toISOString();
     this.db
-      .prepare(`INSERT INTO pair_codes (id, user_id, code_hash, expires_at, used_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)`)
-      .run(shortId("pc"), userId, hash(code), expiresAt, this.nowIso);
+      .prepare(
+        `INSERT INTO pair_codes (id, user_id, code_hash, expires_at, used_at, device_id, scopes_json, device_name, platform, created_at)
+         VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        shortId("pc"),
+        userId,
+        hash(code),
+        expiresAt,
+        options.deviceId ?? null,
+        options.scopes ? JSON.stringify(options.scopes) : null,
+        options.deviceName ?? null,
+        options.platform ?? null,
+        this.nowIso,
+      );
     return { code, expiresAt };
   }
 
-  claimPairCode(code: string): User | null {
+  claimPairCodeRecord(code: string): { user: User; deviceId?: string; scopes?: string[]; deviceName?: string; platform?: string } | null {
     const h = hash(code.trim().toUpperCase());
     const row = this.db
       .prepare(`SELECT * FROM pair_codes WHERE code_hash = ? AND used_at IS NULL`)
@@ -1463,19 +1533,73 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       .prepare(`UPDATE pair_codes SET used_at = ? WHERE id = ? AND used_at IS NULL`)
       .run(this.nowIso, String(row.id));
     if (info.changes === 0) return null;
-    return this.getUser(String(row.user_id));
+    const user = this.getUser(String(row.user_id));
+    if (!user) return null;
+    return {
+      user,
+      ...(row.device_id ? { deviceId: String(row.device_id) } : {}),
+      ...(row.scopes_json ? { scopes: parseJson<string[]>(row.scopes_json as string, []) } : {}),
+      ...(row.device_name ? { deviceName: String(row.device_name) } : {}),
+      ...(row.platform ? { platform: String(row.platform) } : {}),
+    };
   }
 
-  createSession(userId: string, ttlMs = 30 * 86_400_000): { token: string; session: AuthSession; expiresAt: string } {
+  claimPairCode(code: string): User | null {
+    return this.claimPairCodeRecord(code)?.user ?? null;
+  }
+
+  createSession(
+    userId: string,
+    ttlMs = 30 * 86_400_000,
+    options: { deviceId?: string; scopes?: string[] } = {},
+  ): { token: string; session: AuthSession; expiresAt: string } {
     const user = this.getUser(userId);
     if (!user) throw new Error("user not found");
     const token = randomBytes(32).toString("base64url");
     const expiresAt = new Date(this.now().getTime() + ttlMs).toISOString();
     const id = shortId("ses");
     this.db
-      .prepare(`INSERT INTO sessions (id, token_hash, user_id, tenant_id, expires_at, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, hash(token), user.id, user.tenantId, expiresAt, this.nowIso, this.nowIso);
-    return { token, expiresAt, session: { id, userId: user.id, tenantId: user.tenantId, expiresAt, createdAt: this.nowIso } };
+      .prepare(`INSERT INTO sessions (id, token_hash, user_id, tenant_id, expires_at, device_id, scopes_json, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(
+        id,
+        hash(token),
+        user.id,
+        user.tenantId,
+        expiresAt,
+        options.deviceId ?? null,
+        options.scopes ? JSON.stringify(options.scopes) : null,
+        this.nowIso,
+        this.nowIso,
+      );
+    return {
+      token,
+      expiresAt,
+      session: {
+        id,
+        userId: user.id,
+        tenantId: user.tenantId,
+        expiresAt,
+        createdAt: this.nowIso,
+        ...(options.deviceId ? { deviceId: options.deviceId } : {}),
+        ...(options.scopes ? { scopes: [...options.scopes] } : {}),
+      },
+    };
+  }
+
+  getSessionScopesById(sessionId: string): string[] | null {
+    const row = this.db
+      .prepare(`SELECT s.scopes_json, s.device_id, s.tenant_id, s.user_id FROM sessions s WHERE s.id = ?`)
+      .get(sessionId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    if (row.device_id) {
+      const device = this.db
+        .prepare(`SELECT scopes_json, revoked_at FROM client_devices WHERE id = ? AND tenant_id = ? AND user_id = ?`)
+        .get(String(row.device_id), String(row.tenant_id), String(row.user_id)) as Record<string, unknown> | undefined;
+      if (!device || device.revoked_at) return [];
+      if (row.scopes_json) return parseJson<string[]>(row.scopes_json as string, []);
+      return parseJson<string[]>(device.scopes_json as string, ["read"]);
+    }
+    return row.scopes_json ? parseJson<string[]>(row.scopes_json as string, []) : null;
   }
 
   getSession(token: string): { user: User; session: AuthSession } | null {
@@ -1487,6 +1611,27 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     if (Date.parse(String(row.session_expires_at)) <= this.now().getTime()) return null;
     const user = this.getUser(String(row.session_user_id));
     if (!user) return null;
+    if (row.device_id) {
+      const device = this.db
+        .prepare(`SELECT scopes_json, revoked_at FROM client_devices WHERE id = ? AND tenant_id = ? AND user_id = ?`)
+        .get(String(row.device_id), user.tenantId, user.id) as Record<string, unknown> | undefined;
+      if (!device || device.revoked_at) return null;
+      const scopes = row.scopes_json
+        ? parseJson<string[]>(row.scopes_json as string, [])
+        : parseJson<string[]>(device.scopes_json as string, ["read"]);
+      return {
+        user,
+        session: {
+          id: String(row.session_id),
+          userId: user.id,
+          tenantId: String(row.session_tenant_id),
+          expiresAt: String(row.session_expires_at),
+          createdAt: String(row.session_created_at),
+          deviceId: String(row.device_id),
+          scopes,
+        },
+      };
+    }
     return {
       user,
       session: {
@@ -1495,6 +1640,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         tenantId: String(row.session_tenant_id),
         expiresAt: String(row.session_expires_at),
         createdAt: String(row.session_created_at),
+        ...(row.scopes_json ? { scopes: parseJson<string[]>(row.scopes_json as string, []) } : {}),
       },
     };
   }
@@ -1752,8 +1898,13 @@ this.ensureColumn("messages", "ui_json", "TEXT");
 
   claimRunnableWorkflowRuns(limit = 5): Array<Record<string, unknown>> {
     const rows = this.db
-      .prepare(`SELECT * FROM workflow_runs WHERE status IN ('queued', 'running') ORDER BY created_at ASC LIMIT ?`)
-      .all(Math.max(1, Math.min(20, limit))) as Array<Record<string, unknown>>;
+      .prepare(
+        `SELECT * FROM workflow_runs
+         WHERE status IN ('queued', 'running', 'waiting_input')
+            OR (status = 'waiting_delay' AND (wait_until IS NULL OR wait_until <= ?))
+         ORDER BY created_at ASC LIMIT ?`,
+      )
+      .all(this.nowIso, Math.max(1, Math.min(20, limit))) as Array<Record<string, unknown>>;
     return rows;
   }
 
@@ -1765,6 +1916,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       state?: Record<string, unknown>;
       output?: Record<string, unknown> | null;
       errorMessage?: string | null;
+      waitUntil?: string | null;
       completedAt?: string | null;
     },
   ): void {
@@ -1772,7 +1924,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     if (!current) return;
     this.db
       .prepare(
-        `UPDATE workflow_runs SET status = ?, current_step = ?, state_json = ?, output_json = ?, error_message = ?, updated_at = ?, completed_at = ? WHERE id = ?`,
+        `UPDATE workflow_runs SET status = ?, current_step = ?, state_json = ?, output_json = ?, error_message = ?, wait_until = ?, updated_at = ?, completed_at = ? WHERE id = ?`,
       )
       .run(
         patch.status ?? String(current.status),
@@ -1780,6 +1932,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         patch.state === undefined ? String(current.state_json ?? "{}") : JSON.stringify(patch.state),
         patch.output === undefined ? (current.output_json ?? null) : patch.output === null ? null : JSON.stringify(patch.output),
         patch.errorMessage === undefined ? (current.error_message ?? null) : patch.errorMessage,
+        patch.waitUntil === undefined ? (current.wait_until ?? null) : patch.waitUntil,
         this.nowIso,
         patch.completedAt === undefined ? (current.completed_at ?? null) : patch.completedAt,
         id,
@@ -1815,6 +1968,58 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     if (!row) return null;
     this.db.prepare(`UPDATE workflow_signals SET consumed_at = ? WHERE id = ?`).run(this.nowIso, String(row.id));
     return parseJson<Record<string, unknown>>(row.payload_json as string, {});
+  }
+
+  createWorkflowSchedule(input: {
+    tenantId: string;
+    userId: string;
+    conversationId?: string;
+    name: string;
+    input?: Record<string, unknown>;
+    intervalMs: number;
+    nextRunAt?: string;
+  }): { id: string; nextRunAt: string } {
+    const id = shortId("wfs");
+    const intervalMs = Math.max(60_000, Math.min(30 * 86_400_000, Math.floor(input.intervalMs)));
+    const nextRunAt = input.nextRunAt ?? new Date(this.now().getTime() + intervalMs).toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO workflow_schedules (id, tenant_id, user_id, conversation_id, name, input_json, interval_ms, next_run_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, input.tenantId, input.userId, input.conversationId ?? null, input.name, JSON.stringify(input.input ?? {}), intervalMs, nextRunAt, this.nowIso, this.nowIso);
+    return { id, nextRunAt };
+  }
+
+  listWorkflowSchedules(tenantId: string, userId: string): Array<Record<string, unknown>> {
+    return this.db
+      .prepare(`SELECT * FROM workflow_schedules WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 100`)
+      .all(tenantId, userId) as Array<Record<string, unknown>>;
+  }
+
+  dispatchDueWorkflowSchedules(limit = 20): number {
+    const rows = this.db
+      .prepare(`SELECT * FROM workflow_schedules WHERE enabled = 1 AND next_run_at <= ? ORDER BY next_run_at ASC LIMIT ?`)
+      .all(this.nowIso, Math.max(1, Math.min(50, limit))) as Array<Record<string, unknown>>;
+    let dispatched = 0;
+    for (const row of rows) {
+      const intervalMs = Number(row.interval_ms ?? 0);
+      const next = new Date(this.now().getTime() + Math.max(60_000, intervalMs)).toISOString();
+      const updated = this.db
+        .prepare(`UPDATE workflow_schedules SET last_run_at = ?, next_run_at = ?, updated_at = ? WHERE id = ? AND enabled = 1 AND next_run_at <= ?`)
+        .run(this.nowIso, next, this.nowIso, String(row.id), this.nowIso);
+      if (updated.changes === 0) continue;
+      const input = parseJson<Record<string, unknown>>(row.input_json as string, {});
+      this.createWorkflowRun({
+        tenantId: String(row.tenant_id),
+        userId: String(row.user_id),
+        ...(row.conversation_id ? { conversationId: String(row.conversation_id) } : {}),
+        name: String(row.name),
+        input,
+      });
+      dispatched += 1;
+    }
+    return dispatched;
   }
 
   listWorkflowSteps(runId: string): Array<Record<string, unknown>> {
@@ -2227,7 +2432,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }
 
   // ---------- turns/events ----------
-  createTurn(input: { conversationId: string; userId: string; tenantId: string; channel: Channel; idempotencyKey: string; modelConfigId?: string; mode?: DialogueMode }): { turn: Turn; created: boolean } {
+  createTurn(input: { conversationId: string; userId: string; tenantId: string; channel: Channel; idempotencyKey: string; sessionId?: string; modelConfigId?: string; mode?: DialogueMode }): { turn: Turn; created: boolean } {
     const existing = this.db
       .prepare(`SELECT * FROM turns WHERE conversation_id = ? AND idempotency_key = ?`)
       .get(input.conversationId, input.idempotencyKey) as Record<string, unknown> | undefined;
@@ -2235,10 +2440,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const id = shortId("t");
     this.db
       .prepare(
-        `INSERT INTO turns (id, conversation_id, user_id, tenant_id, channel, status, idempotency_key, model_config_id, mode, attempts, created_at)
-         VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, 0, ?)`,
+        `INSERT INTO turns (id, conversation_id, user_id, tenant_id, channel, session_id, status, idempotency_key, model_config_id, mode, attempts, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, 0, ?)`,
       )
-      .run(id, input.conversationId, input.userId, input.tenantId, input.channel, input.idempotencyKey, input.modelConfigId ?? null, input.mode ?? "auto", this.nowIso);
+      .run(id, input.conversationId, input.userId, input.tenantId, input.channel, input.sessionId ?? null, input.idempotencyKey, input.modelConfigId ?? null, input.mode ?? "auto", this.nowIso);
     return { turn: this.getTurn(id)!, created: true };
   }
 
@@ -3153,6 +3358,37 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     sourceConversationId?: string;
     sourceMessageId?: string;
   }): MemoryItem {
+    const normalized = input.text.trim();
+    if (!normalized) throw new Error("memory_text_required");
+    const existing = this.db
+      .prepare(
+        `SELECT * FROM memory_items
+         WHERE tenant_id = ? AND user_id = ? AND status != 'superseded'
+           AND LOWER(TRIM(text)) = LOWER(TRIM(?))
+         ORDER BY importance DESC, updated_at DESC LIMIT 1`,
+      )
+      .get(input.tenantId, input.userId, normalized) as Record<string, unknown> | undefined;
+    if (existing) {
+      const current = rowToMemory(existing);
+      this.db
+        .prepare(
+          `UPDATE memory_items SET importance = ?, confidence = ?,
+             source_channel = COALESCE(?, source_channel),
+             source_conversation_id = COALESCE(?, source_conversation_id),
+             source_message_id = COALESCE(?, source_message_id),
+             updated_at = ? WHERE id = ?`,
+        )
+        .run(
+          Math.max(current.importance, input.importance ?? 0.5),
+          Math.max(current.confidence, input.confidence ?? 1),
+          input.sourceChannel ?? null,
+          input.sourceConversationId ?? null,
+          input.sourceMessageId ?? null,
+          this.nowIso,
+          current.id,
+        );
+      return this.getMemory(current.id)!;
+    }
     const id = shortId("mem");
     const ts = this.nowIso;
     this.db
@@ -3165,7 +3401,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         input.tenantId,
         input.userId,
         input.kind,
-        input.text,
+        normalized,
         input.status ?? "active",
         input.confidence ?? 1,
         input.importance ?? 0.5,
@@ -3175,6 +3411,13 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         ts,
         ts,
       );
+    if (this.ftsEnabled) {
+      try {
+        this.db.prepare(`INSERT INTO memory_fts(memory_id, text) VALUES (?, ?)`).run(id, input.text);
+      } catch {
+        // FTS is an optimization; lexical fallback remains available.
+      }
+    }
     return this.getMemory(id)!;
   }
 
@@ -3187,6 +3430,21 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const q = (query ?? "").trim();
     let rows: Array<Record<string, unknown>>;
     if (q) {
+      const ftsQuery = this.ftsEnabled ? buildFtsQuery(q) : null;
+      if (ftsQuery) {
+        try {
+          rows = (kind
+            ? this.db
+                .prepare(`SELECT m.* FROM memory_items m JOIN memory_fts f ON f.memory_id = m.id WHERE m.tenant_id = ? AND m.user_id = ? AND m.status != 'superseded' AND m.kind = ? AND memory_fts MATCH ? ORDER BY m.importance DESC, m.updated_at DESC LIMIT 50`)
+                .all(tenantId, userId, kind, ftsQuery)
+            : this.db
+                .prepare(`SELECT m.* FROM memory_items m JOIN memory_fts f ON f.memory_id = m.id WHERE m.tenant_id = ? AND m.user_id = ? AND m.status != 'superseded' AND memory_fts MATCH ? ORDER BY m.importance DESC, m.updated_at DESC LIMIT 50`)
+                .all(tenantId, userId, ftsQuery)) as Array<Record<string, unknown>>;
+          if (rows.length > 0) return rows.map(rowToMemory);
+        } catch {
+          // fall through to LIKE
+        }
+      }
       const like = `%${q.replace(/[%_]/g, (m) => `\\${m}`)}%`;
       rows = (kind
         ? this.db
@@ -3215,6 +3473,24 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const words = input.words.map((w) => w.trim()).filter((w) => w.length >= 2).slice(0, 8);
     if (words.length === 0) return [];
     const limit = Math.min(50, Math.max(1, Math.floor(input.limit ?? 10)));
+    const ftsQuery = this.ftsEnabled ? words.map((word) => `"${word.replace(/"/g, '""')}"`).join(" OR ") : null;
+    if (ftsQuery) {
+      try {
+        const ftsParams: unknown[] = [input.tenantId, input.userId];
+        if (input.kind) ftsParams.push(input.kind);
+        ftsParams.push(ftsQuery, limit);
+        const ftsRows = this.db
+          .prepare(
+            `SELECT m.* FROM memory_items m JOIN memory_fts f ON f.memory_id = m.id
+             WHERE m.tenant_id = ? AND m.user_id = ? AND m.status != 'superseded'${input.kind ? " AND m.kind = ?" : ""}
+               AND memory_fts MATCH ? ORDER BY m.importance DESC, m.updated_at DESC LIMIT ?`,
+          )
+          .all(...ftsParams) as Array<Record<string, unknown>>;
+        if (ftsRows.length > 0) return ftsRows.map(rowToMemory);
+      } catch {
+        // fall through to LIKE
+      }
+    }
     const params: unknown[] = [input.tenantId, input.userId];
     if (input.kind) params.push(input.kind);
     const clauses = words.map((word) => {
@@ -3262,11 +3538,27 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         this.nowIso,
         id,
       );
+    if (this.ftsEnabled) {
+      try {
+        this.db.prepare(`DELETE FROM memory_fts WHERE memory_id = ?`).run(id);
+        this.db.prepare(`INSERT INTO memory_fts(memory_id, text) VALUES (?, ?)`).run(id, patch.text ?? cur.text);
+      } catch {
+        // ignore FTS sync failures
+      }
+    }
     return this.getMemory(id);
   }
 
   deleteMemory(id: string, tenantId: string, userId: string): boolean {
-    return this.db.prepare(`DELETE FROM memory_items WHERE id = ? AND tenant_id = ? AND user_id = ?`).run(id, tenantId, userId).changes > 0;
+    const deleted = this.db.prepare(`DELETE FROM memory_items WHERE id = ? AND tenant_id = ? AND user_id = ?`).run(id, tenantId, userId).changes > 0;
+    if (deleted && this.ftsEnabled) {
+      try {
+        this.db.prepare(`DELETE FROM memory_fts WHERE memory_id = ?`).run(id);
+      } catch {
+        // ignore FTS sync failures
+      }
+    }
+    return deleted;
   }
 
   // ---------- knowledge documents ----------
@@ -3290,6 +3582,14 @@ this.ensureColumn("messages", "ui_json", "TEXT");
           `UPDATE knowledge_documents SET description = ?, tags_json = ?, content = ?, source = ?, updated_at = ? WHERE id = ?`,
         )
         .run(input.description ?? null, tags, input.content, input.source ?? null, ts, String(existing.id));
+      if (this.ftsEnabled) {
+        try {
+          this.db.prepare(`DELETE FROM knowledge_fts WHERE knowledge_id = ?`).run(String(existing.id));
+          this.db.prepare(`INSERT INTO knowledge_fts(knowledge_id, name, description, tags, content) VALUES (?, ?, ?, ?, ?)`).run(String(existing.id), input.name, input.description ?? "", tags, input.content);
+        } catch {
+          // FTS is an optimization.
+        }
+      }
       return rowToKnowledge(
         this.db.prepare(`SELECT * FROM knowledge_documents WHERE id = ?`).get(String(existing.id)) as Record<string, unknown>,
       );
@@ -3301,6 +3601,13 @@ this.ensureColumn("messages", "ui_json", "TEXT");
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(id, input.tenantId, input.userId, input.name, input.description ?? null, tags, input.content, input.source ?? null, ts, ts);
+    if (this.ftsEnabled) {
+      try {
+        this.db.prepare(`INSERT INTO knowledge_fts(knowledge_id, name, description, tags, content) VALUES (?, ?, ?, ?, ?)`).run(id, input.name, input.description ?? "", tags, input.content);
+      } catch {
+        // FTS is an optimization.
+      }
+    }
     return rowToKnowledge(
       this.db.prepare(`SELECT * FROM knowledge_documents WHERE id = ?`).get(id) as Record<string, unknown>,
     );
@@ -3323,6 +3630,21 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   searchKnowledge(tenantId: string, userId: string, query: string, limit = 20): KnowledgeDocument[] {
     const q = query.trim();
     if (!q) return this.listKnowledge(tenantId, userId).slice(0, Math.max(1, Math.min(50, limit)));
+    const ftsQuery = this.ftsEnabled ? buildFtsQuery(q) : null;
+    if (ftsQuery) {
+      try {
+        const ftsRows = this.db
+          .prepare(
+            `SELECT k.* FROM knowledge_documents k JOIN knowledge_fts f ON f.knowledge_id = k.id
+             WHERE k.tenant_id = ? AND k.user_id = ? AND knowledge_fts MATCH ?
+             ORDER BY k.updated_at DESC LIMIT ?`,
+          )
+          .all(tenantId, userId, ftsQuery, Math.max(1, Math.min(50, limit))) as Array<Record<string, unknown>>;
+        if (ftsRows.length > 0) return ftsRows.map(rowToKnowledge);
+      } catch {
+        // fall through to LIKE
+      }
+    }
     const escaped = q.replace(/[%_\\]/g, (m) => `\\${m}`);
     const like = `%${escaped}%`;
     const rows = this.db
@@ -3336,11 +3658,18 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }
 
   deleteKnowledge(id: string, tenantId: string, userId: string): boolean {
-    return (
+    const deleted =
       this.db
         .prepare(`DELETE FROM knowledge_documents WHERE id = ? AND tenant_id = ? AND user_id = ?`)
-        .run(id, tenantId, userId).changes > 0
-    );
+        .run(id, tenantId, userId).changes > 0;
+    if (deleted && this.ftsEnabled) {
+      try {
+        this.db.prepare(`DELETE FROM knowledge_fts WHERE knowledge_id = ?`).run(id);
+      } catch {
+        // ignore FTS sync failures
+      }
+    }
+    return deleted;
   }
 
   // ---------- connectors / oauth ----------

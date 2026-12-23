@@ -382,7 +382,9 @@ export function buildDialogueContext(input: {
     totalEstimatedTokens: staticPrefixTokens + history.tokens + summaryTokens + memoryTokens + userMessageTokens + toolSchemaTokens + (assignmentText ? estimateTokens(assignmentText) : 0),
     ...(assignmentText ? { assignmentTokens: estimateTokens(assignmentText) } : {}),
   };
-  const hasGenerativeUi = selectedToolNames.includes("render_ui");
+  const hasGenerativeUi =
+    selectedToolNames.includes("render_ui") &&
+    /(график|таблиц|дашборд|виджет|покажи|сравни|результат|отч[её]т|kpi|chart|table|dashboard|report)/i.test(userText);
   const requestedMaxOutput = mode === "chat"
     ? budget.maxOutputChat
     : hasGenerativeUi

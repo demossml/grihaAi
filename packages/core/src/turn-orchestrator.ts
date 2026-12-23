@@ -73,6 +73,7 @@ export async function runTurnLoop<M extends TurnLoopMessage>(
   let iterationsRun = 0;
   let hadToolCalls = false;
   let budgetStopped = false;
+  const toolCallCounts = new Map<string, number>();
 
   for (let iteration = 0; iteration < maxIterations; iteration++) {
     iterationsRun += 1;
@@ -133,6 +134,33 @@ export async function runTurnLoop<M extends TurnLoopMessage>(
       continue;
     }
 
+    const repeated = call.toolCalls.filter((toolCall) => {
+      const key = `${toolCall.name}:${toolCall.arguments}`;
+      return (toolCallCounts.get(key) ?? 0) >= 2;
+    });
+    if (repeated.length > 0) {
+      messages.push({
+        role: "assistant",
+        content: text,
+        tool_calls: call.toolCalls.map((toolCall) => ({
+          id: toolCall.id,
+          type: "function",
+          function: { name: toolCall.name, arguments: toolCall.arguments },
+        })),
+      } as M);
+      for (const toolCall of call.toolCalls) {
+        messages.push({
+          role: "tool",
+          tool_call_id: toolCall.id,
+          content: JSON.stringify({ ok: false, error: "repeated_tool_call_blocked", message: "The same tool call failed repeatedly; change arguments, use another tool, or answer honestly." }),
+        } as unknown as M);
+      }
+      continue;
+    }
+    for (const toolCall of call.toolCalls) {
+      const key = `${toolCall.name}:${toolCall.arguments}`;
+      toolCallCounts.set(key, (toolCallCounts.get(key) ?? 0) + 1);
+    }
     hadToolCalls = true;
     messages.push({
       role: "assistant",

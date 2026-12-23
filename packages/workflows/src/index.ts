@@ -12,8 +12,10 @@ export type WorkflowStepStatus = "queued" | "running" | "done" | "failed";
 
 export interface WorkflowStepDefinition {
   id: string;
-  kind: "tool" | "wait_signal";
+  kind: "tool" | "wait_signal" | "delay" | "approval";
   tool?: string;
+  delayMs?: number;
+  approvalAction?: string;
   /** For wait_signal: signal name that resumes the workflow. */
   signal?: string;
   /** Static args; string values like "$input.month" are resolved from run input. */
@@ -40,9 +42,11 @@ export interface WorkflowState {
 
 export interface ResolvedWorkflowStep {
   id: string;
-  kind: "tool" | "wait_signal";
+  kind: "tool" | "wait_signal" | "delay" | "approval";
   tool?: string;
   signal?: string;
+  delayMs?: number;
+  approvalAction?: string;
   args: Record<string, unknown>;
   saveAs?: string;
   retry?: number;
@@ -104,6 +108,24 @@ export const WORKFLOW_DEFINITIONS: readonly WorkflowDefinition[] = [
     description: "Получить список текущих задач.",
     steps: [{ id: "tasks", kind: "tool", tool: "task_list", args: { status: "$input.status" }, saveAs: "tasks" }],
   },
+  {
+    name: "task_overview_confirm",
+    title: "Обзор задач с подтверждением",
+    description: "Получить список задач, дождаться подтверждения владельца и завершить workflow.",
+    steps: [
+      { id: "tasks", kind: "tool", tool: "task_list", args: { status: "$input.status" }, saveAs: "tasks" },
+      { id: "approve", kind: "approval", approvalAction: "workflow:task_overview_confirm" },
+    ],
+  },
+  {
+    name: "self_reflection",
+    title: "Разбор ошибок с подтверждением",
+    description: "Собрать открытые ошибки Evolution, дождаться подтверждения владельца и вернуть результат для разбора.",
+    steps: [
+      { id: "errors", kind: "tool", tool: "evolution_list_errors", args: { limit: "$input.limit" }, saveAs: "errors" },
+      { id: "approve", kind: "approval", approvalAction: "workflow:self_reflection" },
+    ],
+  },
 ];
 
 export function getWorkflowDefinition(name: string): WorkflowDefinition | undefined {
@@ -132,6 +154,8 @@ export function resolveWorkflowSteps(definition: WorkflowDefinition, input: Work
     kind: step.kind,
     ...(step.tool ? { tool: step.tool } : {}),
     ...(step.signal ? { signal: step.signal } : {}),
+    ...(step.delayMs !== undefined ? { delayMs: Math.min(86_400_000, Math.max(1, Math.floor(step.delayMs))) } : {}),
+    ...(step.approvalAction ? { approvalAction: step.approvalAction } : {}),
     args: (resolveValue(step.args ?? {}, input) as Record<string, unknown>) ?? {},
     ...(step.saveAs ? { saveAs: step.saveAs } : {}),
     ...(step.retry ? { retry: Math.min(5, Math.max(1, Math.floor(step.retry))) } : {}),

@@ -68,6 +68,7 @@ export interface TurnRepository {
     tenantId: string;
     channel: Turn["channel"];
     idempotencyKey: string;
+    sessionId?: string;
     mode?: Turn["mode"];
   }): { turn: Turn; created: boolean };
   get(id: string): Turn | null;

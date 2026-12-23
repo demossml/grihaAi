@@ -23,6 +23,9 @@ import {
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 200;
 const AUTH_TTL_MS = 10 * 60_000;
+const SEND_PACING_MS = 700;
+const lastSendAt = new Map<string, number>();
+const floodBlockedUntil = new Map<string, number>();
 
 class TgCliError extends Error {
   readonly code: string;
@@ -655,6 +658,23 @@ export function createTgCliService(options: CreateTgCliServiceOptions): TgCliSer
       const message = asString(input.message);
       if (!chat) throw new TgCliError("validation_error", "Параметр chat обязателен");
       if (!message.trim()) throw new TgCliError("validation_error", "Параметр message обязателен");
+      const pacingKey = `${store.get(TGCLI_SECRET_API_ID) ?? ""}:${(store.get(TGCLI_SECRET_SESSION) ?? "").slice(0, 24)}`;
+      const blockedUntil = floodBlockedUntil.get(pacingKey) ?? 0;
+      if (blockedUntil > Date.now()) {
+        return {
+          ok: false,
+          error: "tgcli_flood_wait",
+          message: `Telegram попросил подождать ещё ${Math.ceil((blockedUntil - Date.now()) / 1000)} сек.`,
+          hint: "Повтори отправку позже; не спамь одинаковыми сообщениями.",
+        };
+      }
+      const paceWait = Math.max(0, SEND_PACING_MS - (Date.now() - (lastSendAt.get(pacingKey) ?? 0)));
+      if (paceWait > 0) {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        setTimeout(resolve, paceWait + Math.floor(Math.random() * 250));
+        await promise;
+      }
+      lastSendAt.set(pacingKey, Date.now());
       const result = await withAuthorized(async (client) => {
         const entity = await client.getEntity(chat);
         const sent = await client.sendMessage(entity, { message });
@@ -667,6 +687,12 @@ export function createTgCliService(options: CreateTgCliServiceOptions): TgCliSer
       });
       return { ok: true, ...result };
     } catch (error) {
+      const rpc = rpcErrorCode(error);
+      if (rpc?.startsWith("FLOOD_WAIT")) {
+        const seconds = Number(rpc.slice("FLOOD_WAIT_".length));
+        const pacingKey = `${store.get(TGCLI_SECRET_API_ID) ?? ""}:${(store.get(TGCLI_SECRET_SESSION) ?? "").slice(0, 24)}`;
+        if (Number.isFinite(seconds) && seconds > 0) floodBlockedUntil.set(pacingKey, Date.now() + seconds * 1000);
+      }
       return errorResult(error, "tgcli_send_failed");
     }
   }

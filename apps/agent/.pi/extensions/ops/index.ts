@@ -8,6 +8,7 @@ import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-
 import { getConfigDir } from "@griha/config";
 import { openSecretaryStore, type SecretaryStore } from "@griha/secretary-data";
 import type { User } from "@griha/secretary-core";
+import { resolveHostPath as resolvePolicyHostPath, sanitizeHostEnv } from "@griha/core";
 import { getWorkflowDefinition, WORKFLOW_DEFINITIONS } from "@griha/workflows";
 import { ApprovalService } from "../approval-gate/ApprovalService.js";
 import { getSessionContext } from "../user-rules/context.js";
@@ -83,10 +84,7 @@ function consumeApproval(
 }
 
 function resolveHostPath(value: unknown): string {
-  const raw = typeof value === "string" ? value.trim() : "";
-  if (!raw) throw new Error("path_required");
-  if (raw === "~" || raw.startsWith("~/")) return path.join(process.env.HOME ?? "/root", raw.slice(2));
-  return path.resolve(raw);
+  return resolvePolicyHostPath(value);
 }
 
 export default function ops(pi: ExtensionAPI): void {
@@ -139,6 +137,45 @@ export default function ops(pi: ExtensionAPI): void {
           await withUser(ctx, async (store, user) => {
             const document = store.getKnowledge(params.id, user.tenantId, user.id);
             return document ? { ok: true, document } : { ok: false, error: "knowledge_not_found" };
+          }),
+        );
+      } catch (error) {
+        return toolFailure(error);
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "knowledge_import",
+    label: "Import attachment as knowledge",
+    description: "Импортировать полный текст вложения в базу знаний Гриши.",
+    parameters: Type.Object({
+      attachmentId: Type.String(),
+      name: Type.String(),
+      description: Type.Optional(Type.String()),
+      tags: Type.Optional(Type.Array(Type.String())),
+    }),
+    async execute(_id, params, _signal, _update, ctx): Promise<AgentToolResult<{ result: string }>> {
+      try {
+        return toolResult(
+          await withUser(ctx, async (store, user) => {
+            const name = params.name.trim();
+            if (!name) return { ok: false, error: "knowledge_name_required" };
+            const record = store.getAttachment(params.attachmentId);
+            if (!record || record.tenantId !== user.tenantId || record.userId !== user.id) {
+              return { ok: false, error: "attachment_not_found" };
+            }
+            if (!record.textContent) return { ok: false, error: "attachment_has_no_text" };
+            const document = store.saveKnowledge({
+              tenantId: user.tenantId,
+              userId: user.id,
+              name,
+              ...(params.description ? { description: params.description } : {}),
+              ...(params.tags ? { tags: params.tags } : {}),
+              content: record.textContent,
+              source: record.name,
+            });
+            return { ok: true, document };
           }),
         );
       } catch (error) {
@@ -429,6 +466,7 @@ export default function ops(pi: ExtensionAPI): void {
                 timeout: timeoutMs,
                 maxBuffer: 1_048_576,
                 shell: false,
+                env: sanitizeHostEnv(),
               });
               store.finishHostOperation(operation.id, { status: "done", exitCode: 0 });
               store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "host.exec", targetType: "host", targetId: resolvedCwd });
@@ -482,7 +520,7 @@ export default function ops(pi: ExtensionAPI): void {
               riskLevel: "high",
             });
             try {
-              const result = await execFileAsync(argv[0]!, argv.slice(1), { cwd: resolvedCwd, timeout: 300_000, maxBuffer: 1_048_576, shell: false });
+              const result = await execFileAsync(argv[0]!, argv.slice(1), { cwd: resolvedCwd, timeout: 300_000, maxBuffer: 1_048_576, shell: false, env: sanitizeHostEnv() });
               store.finishHostOperation(operation.id, { status: "done", exitCode: 0 });
               store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "host.install_package", targetType: "host", targetId: params.packageName.trim() });
               return { ok: true, operationId: operation.id, stdout: String(result.stdout).slice(0, 100_000), stderr: String(result.stderr).slice(0, 20_000) };
@@ -568,7 +606,17 @@ export default function ops(pi: ExtensionAPI): void {
           const status = String(proposal.status);
           if (apply && status !== "proposed") return { ok: false, error: "proposal_not_pending", status };
           if (!apply && status !== "applied") return { ok: false, error: "proposal_not_applied", status };
+          const resolvedWorktreePath = resolveHostPath(worktreePath);
           const diffPath = resolveHostPath(diffPathRaw);
+          try {
+            const head = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: resolvedWorktreePath, timeout: 30_000, maxBuffer: 1_048_576, shell: false, env: sanitizeHostEnv() });
+            const actualBase = String(head.stdout ?? "").trim();
+            if (typeof proposal.base_sha === "string" && proposal.base_sha && actualBase !== proposal.base_sha) {
+              return { ok: false, error: "base_sha_mismatch", expected: proposal.base_sha, actual: actualBase };
+            }
+          } catch (error) {
+            return { ok: false, error: "git_base_check_failed", message: error instanceof Error ? error.message : String(error) };
+          }
           const diffText = fs.readFileSync(diffPath, "utf8");
           const actualHash = createHash("sha256").update(diffText).digest("hex");
           if (typeof proposal.diff_hash !== "string" || proposal.diff_hash !== actualHash) {
@@ -578,8 +626,8 @@ export default function ops(pi: ExtensionAPI): void {
             tenantId: user.tenantId,
             userId: user.id,
             kind: apply ? "self_apply" : "self_rollback",
-            command: { proposalId: params.proposalId, worktreePath, diffPath },
-            cwd: worktreePath,
+            command: { proposalId: params.proposalId, worktreePath: resolvedWorktreePath, diffPath },
+            cwd: resolvedWorktreePath,
             riskLevel: "high",
           });
           try {
@@ -588,6 +636,7 @@ export default function ops(pi: ExtensionAPI): void {
               timeout: 120_000,
               maxBuffer: 1_048_576,
               shell: false,
+              env: sanitizeHostEnv(),
             });
             store.updateSelfChangeProposal(params.proposalId, user.tenantId, user.id, {
               status: apply ? "applied" : "rolled_back",

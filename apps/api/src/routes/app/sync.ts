@@ -172,6 +172,7 @@ export function createSyncRoutes(
         userId: user.id,
         tenantId: user.tenantId,
         channel: conv.channel,
+        sessionId: c.get("appSession")?.id,
         idempotencyKey: command.idempotencyKey,
       });
       if (created.created) {

@@ -7,3 +7,4 @@ export * from "./tool-policy.js";
 export * from "./evolution-sink.js";
 export * from "./evolution-client.js";
 export * from "./evolution-trigger.js";
+export * from "./host-policy.js";

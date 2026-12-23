@@ -245,6 +245,7 @@ export function createChatRoutes(
         userId: user.id,
         tenantId: user.tenantId,
         channel: conv.channel,
+        sessionId: c.get("appSession")?.id,
         idempotencyKey,
         ...(dialogueMode ? { mode: dialogueMode } : {}),
       });
@@ -559,6 +560,7 @@ export function createChatRoutes(
         userId: user.id,
         tenantId: user.tenantId,
         channel: conv.channel,
+        sessionId: c.get("appSession")?.id,
         idempotencyKey: `regen-${crypto.randomUUID()}`,
         ...(parsed.data.dialogueMode ? { mode: parsed.data.dialogueMode } : {}),
       });

@@ -13,7 +13,7 @@ import {
 import type { ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
 import type { ConnectorService } from "../connectors/service.js";
-import { createEvolutionClientFromEnv, createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, emptyResponseText, evaluateToolPolicy, MAX_DELEGATION_PROMPT_CHARS, parseEvolutionCommand, runTurnLoop, type EvolutionClient, type EvolutionSink } from "@griha/core";
+import { createEvolutionClientFromEnv, createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, emptyResponseText, evaluateToolPolicy, MAX_DELEGATION_PROMPT_CHARS, parseEvolutionCommand, requiredHostScope, resolveHostPath as resolvePolicyHostPath, sanitizeHostEnv, scopeAllowsHostTool, runTurnLoop, type EvolutionClient, type EvolutionSink } from "@griha/core";
 import { enforceDecisionRouter, isForbiddenModelTool, toolManifestFor } from "@griha/decision-core";
 import { TOOL_CATALOG } from "@griha/tool-catalog";
 import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
@@ -221,6 +221,7 @@ export class TurnWorker {
       this.store.requeueStaleTurns();
       this.store.requeueStaleJobs();
       this.expireApprovalsInTick();
+      const scheduledWorkflows = this.store.dispatchDueWorkflowSchedules();
       const workflowProcessed = await this.processWorkflowRuns();
       // R-15: claim first, run up to K turn slots concurrently, then do housekeeping.
       const concurrency = this.concurrency();
@@ -251,6 +252,7 @@ export class TurnWorker {
       }
       return Boolean(
         workflowProcessed ||
+        scheduledWorkflows > 0 ||
         notificationResult &&
           (notificationResult.delivered > 0 ||
             notificationResult.partial > 0 ||
@@ -282,6 +284,7 @@ export class TurnWorker {
       output: row.output_json ? this.parseWorkflowJson(row.output_json) : null,
       currentStep: row.current_step ?? null,
       errorMessage: row.error_message ?? null,
+      waitUntil: row.wait_until ?? null,
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
       completedAt: row.completed_at ?? null,
@@ -325,6 +328,66 @@ export class TurnWorker {
       let waiting = false;
       while (index < steps.length) {
         const step = steps[index]!;
+        if (step.kind === "delay") {
+          const delayKey = `_delayUntil_${step.id}`;
+          const delayUntil = typeof state[delayKey] === "string" ? state[delayKey] : "";
+          if (!delayUntil) {
+            const next = new Date(this.now().getTime() + (step.delayMs ?? 1000)).toISOString();
+            state[delayKey] = next;
+            this.store.updateWorkflowRun(id, { status: "waiting_delay", currentStep: step.id, state, waitUntil: next });
+            waiting = true;
+            break;
+          }
+          if (Date.parse(delayUntil) > this.now().getTime()) {
+            this.store.updateWorkflowRun(id, { status: "waiting_delay", currentStep: step.id, state, waitUntil: delayUntil });
+            waiting = true;
+            break;
+          }
+          delete state[delayKey];
+          const stepId = this.store.addWorkflowStep({ runId: id, name: step.id, tool: "delay", input: { delayMs: step.delayMs ?? 1000 } });
+          this.store.finishWorkflowStep(stepId, { status: "done", output: { waitedUntil: delayUntil } });
+          index += 1;
+          state._stepIndex = index;
+          this.store.updateWorkflowRun(id, { status: "running", currentStep: steps[index]?.id ?? null, state, waitUntil: null });
+          continue;
+        }
+        if (step.kind === "approval") {
+          const approvalKey = `_approvalId_${step.id}`;
+          const approvalId = typeof state[approvalKey] === "string" ? state[approvalKey] : "";
+          if (!approvalId) {
+            const approval = this.store.createApproval({
+              tenantId,
+              userId,
+              ...(storedTurn?.conversationId ? { conversationId: storedTurn.conversationId } : {}),
+              toolName: step.approvalAction ?? `workflow:${definition.name}`,
+              actionHash: actionHash({ workflow: id, step: step.id, args: step.args }),
+              argsRedacted: { workflow: definition.name, step: step.id, args: step.args },
+              risk: "high",
+            });
+            state[approvalKey] = approval.id;
+            this.store.updateWorkflowRun(id, { status: "waiting_input", currentStep: step.id, state, waitUntil: null });
+            waiting = true;
+            break;
+          }
+          const approval = this.store.getApproval(approvalId);
+          if (!approval || approval.status === "pending") {
+            this.store.updateWorkflowRun(id, { status: "waiting_input", currentStep: step.id, state, waitUntil: null });
+            waiting = true;
+            break;
+          }
+          if (approval.status !== "approved" || !this.store.consumeApproval(approvalId)) {
+            this.store.updateWorkflowRun(id, { status: "failed", currentStep: step.id, state, errorMessage: approval.status === "rejected" ? "approval_rejected" : "approval_not_approved", completedAt: this.now().toISOString() });
+            failed = true;
+            break;
+          }
+          delete state[approvalKey];
+          const stepId = this.store.addWorkflowStep({ runId: id, name: step.id, tool: "approval", input: { approvalId } });
+          this.store.finishWorkflowStep(stepId, { status: "done", output: { approvalId } });
+          index += 1;
+          state._stepIndex = index;
+          this.store.updateWorkflowRun(id, { status: "running", currentStep: steps[index]?.id ?? null, state, waitUntil: null });
+          continue;
+        }
         if (step.kind === "wait_signal") {
           const signalName = step.signal ?? step.id;
           const signal = this.store.consumeWorkflowSignal(id, signalName);
@@ -886,12 +949,21 @@ export class TurnWorker {
       if (name === "knowledge_search") {
         const query = typeof args.query === "string" ? args.query : "";
         const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? args.limit : 20;
-        return { ok: true, documents: this.store.searchKnowledge(turn.tenantId, turn.userId, query, limit) };
+        return {
+          ok: true,
+          documents: this.store.searchKnowledge(turn.tenantId, turn.userId, query, limit).map((document) => ({
+            ...document,
+            content: sanitizeForAgent(document.content.slice(0, 2000), "document").text,
+            contentTruncated: document.content.length > 2000,
+          })),
+        };
       }
       if (name === "knowledge_read") {
         const id = typeof args.id === "string" ? args.id : "";
         const document = this.store.getKnowledge(id, turn.tenantId, turn.userId);
-        return document ? { ok: true, document } : { ok: false, error: "knowledge_not_found" };
+        if (!document) return { ok: false, error: "knowledge_not_found" };
+        const safe = sanitizeForAgent(document.content, "document");
+        return { ok: true, document: { ...document, content: safe.text, blockedBySecurity: safe.blocked } };
       }
       if (name === "knowledge_delete") {
         const id = typeof args.id === "string" ? args.id : "";
@@ -945,12 +1017,11 @@ export class TurnWorker {
   }
   if (name.startsWith("host_")) {
     if (user?.role !== "owner") return { ok: false, error: "owner_only" };
-    const resolveHostPath = (value: unknown): string => {
-      const raw = typeof value === "string" ? value.trim() : "";
-      if (!raw) throw new Error("path_required");
-      if (raw === "~" || raw.startsWith("~/")) return path.join(process.env.HOME ?? "/root", raw.slice(2));
-      return path.resolve(raw);
-    };
+    const sessionScopes = turn.sessionId ? this.store.getSessionScopesById(turn.sessionId) : null;
+    if (!scopeAllowsHostTool(sessionScopes ?? undefined, name)) {
+      return { ok: false, error: "scope_denied", requiredScope: requiredHostScope(name), scopes: sessionScopes ?? [] };
+    }
+    const resolveHostPath = (value: unknown): string => resolvePolicyHostPath(value);
     if (name === "host_self_propose") {
       const title = typeof args.title === "string" ? args.title.trim() : "";
       const goal = typeof args.goal === "string" ? args.goal.trim() : "";
@@ -965,6 +1036,22 @@ export class TurnWorker {
       if (!/^[a-f0-9]{64}$/i.test(diffHash)) {
         return { ok: false, error: "diff_hash_invalid", message: "diffHash must be a SHA-256 hex digest" };
       }
+      const rawWorktreePath = typeof args.worktreePath === "string" ? args.worktreePath.trim() : "";
+      let worktreePath = rawWorktreePath ? resolveHostPath(rawWorktreePath) : path.join(process.cwd(), ".state", "self-change", branch.replace(/[^a-zA-Z0-9._-]/g, "_"));
+      if (!rawWorktreePath && !fs.existsSync(worktreePath)) {
+        try {
+          fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
+          await execFileAsync("git", ["worktree", "add", "-b", branch, worktreePath, baseSha], {
+            cwd: process.cwd(),
+            timeout: 60_000,
+            maxBuffer: 1_048_576,
+            shell: false,
+            env: sanitizeHostEnv(),
+          });
+        } catch (error) {
+          return { ok: false, error: "worktree_create_failed", message: error instanceof Error ? error.message : String(error) };
+        }
+      }
       const proposal = this.store.createSelfChangeProposal({
         tenantId: turn.tenantId,
         userId: turn.userId,
@@ -973,7 +1060,7 @@ export class TurnWorker {
         ...(typeof args.evolutionInvestigationId === "string" ? { evolutionInvestigationId: args.evolutionInvestigationId } : {}),
         baseSha,
         branch,
-        ...(typeof args.worktreePath === "string" ? { worktreePath: args.worktreePath } : {}),
+        worktreePath,
         diffHash,
         diffPath,
         ...(Array.isArray(args.commands) ? { commands: args.commands } : {}),
@@ -987,14 +1074,24 @@ export class TurnWorker {
       const proposalId = typeof args.proposalId === "string" ? args.proposalId : "";
       const proposal = this.store.getSelfChangeProposal(proposalId, turn.tenantId, turn.userId);
       if (!proposal) return { ok: false, error: "proposal_not_found" };
-      const worktreePath = typeof proposal.worktree_path === "string" ? proposal.worktree_path : "";
+      const worktreePathRaw = typeof proposal.worktree_path === "string" ? proposal.worktree_path : "";
       const diffPathRaw = typeof proposal.diff_path === "string" ? proposal.diff_path : "";
-      if (!worktreePath || !diffPathRaw) return { ok: false, error: "proposal_paths_missing" };
+      if (!worktreePathRaw || !diffPathRaw) return { ok: false, error: "proposal_paths_missing" };
+      const worktreePath = resolveHostPath(worktreePathRaw);
       const diffPath = resolveHostPath(diffPathRaw);
       const isApply = name === "host_self_apply";
       const currentStatus = String(proposal.status);
       if (isApply && currentStatus !== "proposed") return { ok: false, error: "proposal_not_pending", status: currentStatus };
       if (!isApply && currentStatus !== "applied") return { ok: false, error: "proposal_not_applied", status: currentStatus };
+      try {
+        const head = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: worktreePath, timeout: 30_000, maxBuffer: 1_048_576, shell: false, env: sanitizeHostEnv() });
+        const actualBase = String(head.stdout ?? "").trim();
+        if (typeof proposal.base_sha === "string" && proposal.base_sha && actualBase !== proposal.base_sha) {
+          return { ok: false, error: "base_sha_mismatch", expected: proposal.base_sha, actual: actualBase };
+        }
+      } catch (error) {
+        return { ok: false, error: "git_base_check_failed", message: error instanceof Error ? error.message : String(error) };
+      }
       let diffText = "";
       try {
         diffText = fs.readFileSync(diffPath, "utf8");
@@ -1019,6 +1116,7 @@ export class TurnWorker {
           timeout: 120_000,
           maxBuffer: 1_048_576,
           shell: false,
+          env: sanitizeHostEnv(),
         });
         if (isApply) {
           let tests: unknown[] = [];
@@ -1036,9 +1134,9 @@ export class TurnWorker {
                 : [];
             if (argv.length === 0) continue;
             try {
-              await execFileAsync(argv[0]!, argv.slice(1), { cwd: worktreePath, timeout: 600_000, maxBuffer: 2_048_576, shell: false });
+              await execFileAsync(argv[0]!, argv.slice(1), { cwd: worktreePath, timeout: 600_000, maxBuffer: 2_048_576, shell: false, env: sanitizeHostEnv() });
             } catch (testError) {
-              await execFileAsync("git", ["apply", "-R", "--whitespace=nowarn", diffPath], { cwd: worktreePath, timeout: 120_000, maxBuffer: 1_048_576, shell: false }).catch(() => undefined);
+              await execFileAsync("git", ["apply", "-R", "--whitespace=nowarn", diffPath], { cwd: worktreePath, timeout: 120_000, maxBuffer: 1_048_576, shell: false, env: sanitizeHostEnv() }).catch(() => undefined);
               const message = testError instanceof Error ? testError.message : String(testError);
               this.store.updateSelfChangeProposal(proposalId, turn.tenantId, turn.userId, { status: "rolled_back", rollbackSha: "diff-reversed", completedAt: this.now().toISOString() });
               this.store.finishHostOperation(operation.id, { status: "failed", errorMessage: `tests_failed:${message}` });
@@ -1099,7 +1197,12 @@ export class TurnWorker {
           for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
             if (matches.length >= limit) break;
             if (entry.name === "node_modules" || entry.name === ".git") continue;
-            const full = path.join(dir, entry.name);
+            let full: string;
+            try {
+              full = resolveHostPath(path.join(dir, entry.name));
+            } catch {
+              continue;
+            }
             if (entry.isDirectory()) {
               walk(full, depth + 1);
               continue;
@@ -1165,7 +1268,7 @@ export class TurnWorker {
           })()
         : (Array.isArray(args.argv) ? args.argv.filter((part): part is string => typeof part === "string") : []);
       if (argvInput.length === 0) return { ok: false, error: "argv_required" };
-      const cwd = args.cwd === undefined ? process.cwd() : resolveHostPath(args.cwd);
+      const cwd = resolveHostPath(args.cwd === undefined ? process.cwd() : args.cwd);
       const timeoutMs = typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) ? Math.min(600_000, Math.max(1_000, Math.floor(args.timeoutMs))) : 120_000;
       const operation = this.store.createHostOperation({
         tenantId: turn.tenantId,
@@ -1180,7 +1283,7 @@ export class TurnWorker {
           cwd,
           timeout: timeoutMs,
           maxBuffer: 1_048_576,
-          env: process.env,
+          env: sanitizeHostEnv(),
           shell: false,
         });
         this.store.finishHostOperation(operation.id, { status: "done", exitCode: 0 });

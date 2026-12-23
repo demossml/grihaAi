@@ -133,6 +133,7 @@ export interface Turn {
   userId: string;
   tenantId: string;
   channel: Channel;
+  sessionId?: string;
   mode?: DialogueMode;
   status: TurnStatus;
   idempotencyKey: string;
@@ -472,6 +473,8 @@ export interface AuthSession {
   tenantId: string;
   expiresAt: string;
   createdAt: string;
+  deviceId?: string;
+  scopes?: string[];
 }
 
 export const ROLE_CAPABILITIES: Record<Role, string[]> = {

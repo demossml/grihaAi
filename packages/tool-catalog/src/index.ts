@@ -357,7 +357,7 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
     {
       type: "object",
       properties: {
-        name: { type: "string", enum: ["coffee_sales_report", "knowledge_brief", "task_overview"] },
+        name: { type: "string", enum: ["coffee_sales_report", "knowledge_brief", "knowledge_brief_confirm", "task_overview", "task_overview_confirm", "self_reflection"] },
         input: { type: "object", additionalProperties: true },
       },
       required: ["name"],

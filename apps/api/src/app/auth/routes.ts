@@ -63,12 +63,27 @@ export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConf
       const body = await c.req.json().catch(() => ({}));
       const parsed = z.object({ code: z.string().min(4).max(32) }).safeParse(body);
       if (!parsed.success) throw new AppError(400, "validation_error");
-      const user = store.claimPairCode(parsed.data.code);
-      if (!user) throw new AppError(400, "pairing_invalid");
-      const session = store.createSession(user.id);
+      const claim = store.claimPairCodeRecord(parsed.data.code);
+      if (!claim) throw new AppError(400, "pairing_invalid");
+      const user = claim.user;
+      const session = store.createSession(user.id, undefined, {
+        ...(claim.deviceId ? { deviceId: claim.deviceId } : {}),
+        ...(claim.scopes ? { scopes: claim.scopes } : {}),
+      });
       setSessionCookie(c, session.token, session.expiresAt);
-      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "auth.pair.claim" });
-      return c.json({ ok: true, user, expiresAt: session.expiresAt });
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "auth.pair.claim",
+        ...(claim.deviceId ? { targetType: "device", targetId: claim.deviceId } : {}),
+      });
+      return c.json({
+        ok: true,
+        user,
+        expiresAt: session.expiresAt,
+        ...(claim.deviceId ? { deviceId: claim.deviceId } : {}),
+        ...(claim.scopes ? { scopes: claim.scopes } : {}),
+      });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -96,16 +111,59 @@ export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConf
     }
   });
 
-  app.post("/pair/create", (c) => {
+  app.post("/pair/create", async (c) => {
     const token = getCookie(c, APP_SESSION_COOKIE);
     const found = token ? store.getSession(token) : null;
     if (!found) return c.json({ ok: false, error: "app_auth_required" }, 401);
     if (found.user.role !== "owner" && found.user.role !== "admin") {
       return c.json({ ok: false, error: "forbidden" }, 403);
     }
-    const pair = store.createPairCode(found.user.id);
-    store.appendAudit({ tenantId: found.user.tenantId, userId: found.user.id, action: "auth.pair.create" });
-    return c.json({ ok: true, code: pair.code, expiresAt: pair.expiresAt });
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = z
+      .object({
+        deviceId: z.string().min(1).max(120).optional(),
+        deviceName: z.string().trim().min(1).max(120).optional(),
+        platform: z.enum(["ios", "android", "web", "desktop", "other"]).optional(),
+        scopes: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
+      })
+      .safeParse(body);
+    if (!parsed.success) return c.json({ ok: false, error: "validation_error" }, 400);
+    let deviceId = parsed.data.deviceId;
+    let scopes = parsed.data.scopes;
+    if (deviceId) {
+      const existing = store.listClientDevices(found.user.tenantId, found.user.id).find((device) => device.id === deviceId && !device.revokedAt);
+      if (!existing) return c.json({ ok: false, error: "device_not_found" }, 404);
+      scopes = existing.scopes;
+    } else if (parsed.data.scopes || parsed.data.deviceName || parsed.data.platform) {
+      const device = store.createClientDevice({
+        tenantId: found.user.tenantId,
+        userId: found.user.id,
+        name: parsed.data.deviceName ?? `Paired ${parsed.data.platform ?? "device"}`,
+        ...(parsed.data.platform ? { platform: parsed.data.platform } : {}),
+        ...(parsed.data.scopes ? { scopes: parsed.data.scopes } : {}),
+      });
+      deviceId = device.id;
+      scopes = device.scopes;
+    }
+    const pair = store.createPairCode(found.user.id, undefined, {
+      ...(deviceId ? { deviceId } : {}),
+      ...(scopes ? { scopes } : {}),
+      ...(parsed.data.deviceName ? { deviceName: parsed.data.deviceName } : {}),
+      ...(parsed.data.platform ? { platform: parsed.data.platform } : {}),
+    });
+    store.appendAudit({
+      tenantId: found.user.tenantId,
+      userId: found.user.id,
+      action: "auth.pair.create",
+      ...(deviceId ? { targetType: "device", targetId: deviceId } : {}),
+    });
+    return c.json({
+      ok: true,
+      code: pair.code,
+      expiresAt: pair.expiresAt,
+      ...(deviceId ? { deviceId } : {}),
+      ...(scopes ? { scopes } : {}),
+    });
   });
 
   app.post("/pair/request", async (c) => {

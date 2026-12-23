@@ -103,6 +103,27 @@ const READ_ONLY_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
  * chat request (new conversation, message, reminder, steer/cancel, members,
  * settings, attachments) is rejected regardless of the conversation role.
  */
+export function sessionScopeAllowsRequest(method: string, fullPath: string, scopes: readonly string[] | undefined): boolean {
+  if (!scopes || scopes.length === 0 || scopes.includes("*")) return true;
+  const path = normalizeAppPath(fullPath);
+  const read = READ_ONLY_METHODS.has(method.toUpperCase());
+  if (path === "/me" || path.startsWith("/auth/")) return true;
+  if (path.startsWith("/host")) {
+    if (read) return scopes.includes("host:read");
+    return scopes.includes("host:write") || scopes.includes("host:exec") || scopes.includes("host:install") || scopes.includes("host:self_update");
+  }
+  if (path.startsWith("/devices")) {
+    return read ? scopes.includes("read") || scopes.includes("remote.control") : scopes.includes("write") || scopes.includes("remote.control");
+  }
+  if (path.startsWith("/knowledge") || path.startsWith("/memory")) {
+    return read ? scopes.includes("read") || scopes.includes("memory:read") : scopes.includes("write") || scopes.includes("memory:write");
+  }
+  if (path.startsWith("/chat") || path.startsWith("/sync") || path.startsWith("/workflows")) {
+    return read ? scopes.includes("read") || scopes.includes("chat:read") : scopes.includes("write") || scopes.includes("chat:write");
+  }
+  return read ? scopes.includes("read") : scopes.includes("write") || scopes.includes("chat:write");
+}
+
 export function viewerWriteBlocked(method: string, fullPath: string): boolean {
   if (READ_ONLY_METHODS.has(method.toUpperCase())) return false;
   return requiredCapabilityForRequest(method, fullPath) === "chat";
@@ -131,6 +152,18 @@ export function requireAppCapability(store: SecretaryStore): MiddlewareHandler {
       user = appUser(c);
     } catch {
       return c.json({ ok: false, error: "app_auth_required" }, 401);
+    }
+    const session = c.get("appSession");
+    if (session?.scopes && !sessionScopeAllowsRequest(c.req.method, c.req.path, session.scopes)) {
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "device.scope_denied",
+        targetType: "route",
+        targetId: normalizeAppPath(c.req.path),
+        meta: { method: c.req.method, scopes: session.scopes },
+      });
+      return c.json({ ok: false, error: "scope_denied", details: { scopes: session.scopes } }, 403);
     }
     const capability = requiredCapabilityForRequest(c.req.method, c.req.path);
     if (capability && !store.hasUserCapability(user, capability)) {

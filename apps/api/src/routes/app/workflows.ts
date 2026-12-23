@@ -24,6 +24,7 @@ function runView(row: Record<string, unknown>): Record<string, unknown> {
     output: row.output_json ? parseJson(row.output_json) : null,
     currentStep: row.current_step ?? null,
     errorMessage: row.error_message ?? null,
+    waitUntil: row.wait_until ?? null,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     completedAt: row.completed_at ?? null,
@@ -43,6 +44,15 @@ export function createWorkflowRoutes(store: SecretaryStore): Hono {
       const user = appUser(c);
       const limit = Math.min(100, Math.max(1, Number(c.req.query("limit") ?? "20") || 20));
       return c.json({ ok: true, workflows: store.listWorkflowRuns(user.tenantId, user.id, limit).map(runView) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/schedules", (c) => {
+    try {
+      const user = appUser(c);
+      return c.json({ ok: true, schedules: store.listWorkflowSchedules(user.tenantId, user.id) });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -69,6 +79,31 @@ export function createWorkflowRoutes(store: SecretaryStore): Hono {
       if (["completed", "failed", "cancelled"].includes(String(run.status))) throw new AppError(409, "workflow_already_finished");
       store.updateWorkflowRun(id, { status: "cancelled", completedAt: new Date().toISOString() });
       return c.json({ ok: true, id, status: "cancelled" });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/schedules", async (c) => {
+    try {
+      const user = appUser(c);
+      const parsed = z
+        .object({
+          name: z.string().trim().min(1).max(120),
+          intervalMs: z.number().int().min(60_000).max(30 * 86_400_000),
+          input: z.record(z.string(), z.unknown()).optional(),
+        })
+        .safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const schedule = store.createWorkflowSchedule({
+        tenantId: user.tenantId,
+        userId: user.id,
+        name: parsed.data.name,
+        intervalMs: parsed.data.intervalMs,
+        ...(parsed.data.input ? { input: parsed.data.input } : {}),
+      });
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "workflow.schedule", targetType: "workflow_schedule", targetId: schedule.id });
+      return c.json({ ok: true, schedule }, 201);
     } catch (error) {
       return appErrorResponse(error);
     }

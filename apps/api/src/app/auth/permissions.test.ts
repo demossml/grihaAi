@@ -4,6 +4,7 @@ import {
   capabilityDenied,
   normalizeAppPath,
   requiredCapabilityForRequest,
+  sessionScopeAllowsRequest,
   viewerWriteBlocked,
 } from "./permissions.js";
 import type { SecretaryStore } from "@griha/secretary-data";
@@ -85,6 +86,20 @@ describe("app route capabilities", () => {
     assert.equal(requiredCapabilityForRequest("DELETE", "/api/app/push/subscriptions/s1"), "notifications.manage");
     assert.equal(requiredCapabilityForRequest("GET", "/api/app/dev"), "system.dev");
     assert.equal(requiredCapabilityForRequest("GET", "/api/app/unknown"), null);
+  });
+
+  it("enforces device session scopes by route family", () => {
+    assert.equal(sessionScopeAllowsRequest("GET", "/api/app/knowledge", ["read"]), true);
+    assert.equal(sessionScopeAllowsRequest("POST", "/api/app/knowledge", ["read"]), false);
+    assert.equal(sessionScopeAllowsRequest("POST", "/api/app/knowledge", ["memory:write"]), true);
+    assert.equal(sessionScopeAllowsRequest("POST", "/api/app/chat/1/messages", ["read"]), false);
+    assert.equal(sessionScopeAllowsRequest("POST", "/api/app/chat/1/messages", ["chat:write"]), true);
+    assert.equal(sessionScopeAllowsRequest("GET", "/api/app/host/operations", ["read"]), false);
+    assert.equal(sessionScopeAllowsRequest("GET", "/api/app/host/operations", ["host:read"]), true);
+    assert.equal(sessionScopeAllowsRequest("POST", "/api/app/host/proposals", ["host:read"]), false);
+    assert.equal(sessionScopeAllowsRequest("POST", "/api/app/host/proposals", ["host:write"]), true);
+    assert.equal(sessionScopeAllowsRequest("GET", "/api/app/me", ["read"]), true);
+    assert.equal(sessionScopeAllowsRequest("POST", "/api/app/devices", ["remote.control"]), true);
   });
 
   it("blocks viewer writes to chat routes only and audits denials", () => {
