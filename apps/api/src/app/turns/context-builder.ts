@@ -89,6 +89,7 @@ const ACTION_PATTERN =
 const FOLLOW_UP_ACTION_PATTERN =
   /(?:^\s*(?:ну\s+)?(?:давай|запроси|запросить|отправ(?:ь|ил|ить|лять|ляй)|сделай|сделать|повтори|продолж(?:и|ать)|проверь|покаж(?:и|и\s+ещё)|ещё\s+раз|еще\s+раз)(?:\s|$))|(?:можешь\s+(?:сделать|отправить|запросить|проверить)|почему\s+(?:не\s+отвечаешь|так\s+долго|молчишь|нет\s+ответа)|(?:где|а\s+где)\s+(?:[а-яё]+\s+){0,2}(?:отч[её]т|запрос|результат|ответ|данные)|(?:что|как)\s+там(?:\s+с\s+расследован[а-яё]*)?|ты\s+тут|где\s+ты|расследовани[еяю]|результат|статус|(?:^|\s)сам(?:\s|$))/i;
 const SMALL_TALK_PATTERN = /^(?:как\s+дела|как\s+ты|что\s+нового|привет|здравствуй|спасибо|благодарю|пока)[\s!?.]*$/i;
+const TGCLI_FOLLOW_UP_PATTERN = /^\s*(?:код\s+)?\d{4,8}\s*$|^\s*(?:пароль|password|2fa)\s*/i;
 
 export function resolveDialogueMode(requested: DialogueMode | undefined, userText: string): "chat" | "agent" {
   const mode = requested ?? "auto";
@@ -123,7 +124,7 @@ export function selectToolNames(mode: "chat" | "agent", userText: string, maxToo
 }
 
 function staticSystemPrompt(mode: "chat" | "agent", user: User, turn: Turn): string {
-  const capabilities = "У тебя подключены: память (факты, предпочтения, поиск памяти), задачи, напоминания, финансы и расходы, календарь, почта, HTTP-инструменты (http_request), веб-поиск (web_search) и чтение публичных страниц (web_fetch), сохранённые API-секреты, а для владельца — контур исследований Grisha Evolution. Для 6.7 Coffee доступны продажи (coffee_sales_sellers) и табель (coffee_timesheet_get/status/periods). Никогда не утверждай, что памяти или навыков нет: при вопросе «что ты умеешь / есть ли у тебя память / какие навыки» перечисли эти реальные возможности. Если пользователь присылает API-токен или ключ, runtime сам сохраняет его в зашифрованном хранилище как secretRef `secret:NAME`; не выводи значение токена и не сохраняй его в память — используй secretRef из списка сохранённых секретов.";
+  const capabilities = "У тебя подключены: память (факты, предпочтения, поиск памяти), задачи, напоминания, финансы и расходы, календарь, почта, HTTP-инструменты (http_request), веб-поиск (web_search) и чтение публичных страниц (web_fetch), Telegram CLI (tgcli: подключение пользовательского Telegram-аккаунта через api_id/api_hash/телефон/код/2FA, чаты, сообщения, поиск, отправка), сохранённые API-секреты, а для владельца — контур исследований Grisha Evolution. Для 6.7 Coffee доступны продажи (coffee_sales_sellers) и табель (coffee_timesheet_get/status/periods). Никогда не утверждай, что памяти или навыков нет: при вопросе «что ты умеешь / есть ли у тебя память / какие навыки» перечисли эти реальные возможности. Если пользователь присылает API-токен или ключ, runtime сам сохраняет его в зашифрованном хранилище как secretRef `secret:NAME`; не выводи значение токена и не сохраняй его в память — используй secretRef из списка сохранённых секретов.";
   if (mode === "chat") {
     return `Ты Гриша - персональный AI-секретарь. Режим: диалог.
 Отвечай коротко: 1-3 предложениями, без таблиц и markdown, на языке пользователя.
@@ -141,6 +142,7 @@ ${capabilities}
 Для поиска в интернете вызывай web_search; для чтения публичной страницы — web_fetch; для авторизованных API, JSON и запросов с секретом — http_request. Не используй web_fetch для авторизованных запросов.
 Одноразовый секрет (usage_mode=single_use) расходуется ровно одним вызовом. Если инструмент вернул secret_single_use_consumed или 401/403 по сохранённому секрету — не повторяй запрос и не утверждай, что ключ отозван: сообщи, что одноразовый ключ уже использован, и попроси новый. Для 6.7 Coffee с одноразовым ключом обязательно передавай storeUuid или попроси указать точку.
 Если инструмент вернул ошибку — передай её код и сообщение как факт, не выдумывай причину. Используй только инструменты из фактического списка tools этого запроса.
+Telegram CLI (tgcli) настраивается только через диалог: никогда не проси пользователя открывать терминал или вводить команды. Для подключения вызови tgcli_status, затем tgcli_auth_start с api_id, api_hash (если api_hash сохранён как секрет — передай secret:NAME) и номером телефона; когда пользователь пришлёт код — tgcli_auth_code; если вернулся password_required — попроси пароль 2FA и вызови tgcli_auth_password. После state=authorized используй tgcli_chats, tgcli_messages, tgcli_search, tgcli_send; отправка требует подтверждения. api_id/api_hash можно получить на my.telegram.org — попроси пользователя сделать это один раз в браузере и прислать данные в чат.
 Если пользователь просит рейтинг продавцов, продажи по продавцам, продажи десертов или продажи с картой — обязательно вызови инструмент coffee_sales_sellers и ответь по его данным. Никогда не отвечай «Готово» вместо данных. Покажи рейтинг компактной таблицей: место, продавец, продажи (чеки), общая продажа ₽, десерты ₽, с картой ₽, оплата картой ₽, средний чек ₽; укажи точку и период, итог и продажи без продавца при наличии.
 Часовой пояс пользователя: ${user.timezone ?? "Europe/Moscow"}. Канал: ${turn.channel}.`;
 }
@@ -201,7 +203,7 @@ export function buildDialogueContext(input: {
     mode: requestedMode,
     text: userMessage,
     role: user.role,
-    availableTools: ["task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "web_fetch", "web_search", "expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status", "coffee_sales_sellers", "coffee_timesheet_get", "coffee_timesheet_periods", "coffee_timesheet_status", ...(user.role === "owner" ? ["evolution_start_investigation", "evolution_get_investigation", "evolution_get_report", "evolution_list_errors", "evolution_logs_query", "evolution_logs_sql"] : [])],
+    availableTools: ["task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "web_fetch", "web_search", "tgcli_status", "tgcli_auth_start", "tgcli_auth_code", "tgcli_auth_password", "tgcli_logout", "tgcli_chats", "tgcli_messages", "tgcli_search", "tgcli_send", "expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status", "coffee_sales_sellers", "coffee_timesheet_get", "coffee_timesheet_periods", "coffee_timesheet_status", ...(user.role === "owner" ? ["evolution_start_investigation", "evolution_get_investigation", "evolution_get_report", "evolution_list_errors", "evolution_logs_query", "evolution_logs_sql"] : [])],
     isGroupChat,
     disabledSkills,
     timezone: user.timezone,
@@ -219,7 +221,11 @@ export function buildDialogueContext(input: {
     trimmedUserMessage.length <= 80 &&
     trimmedUserMessage.split(/\s+/).length <= 4 &&
     !SMALL_TALK_PATTERN.test(trimmedUserMessage);
-  const isFollowUp = FOLLOW_UP_ACTION_PATTERN.test(trimmedUserMessage) || isShortClarificationAnswer;
+  const previousHasTgcli = Boolean(previousPlan?.allowedTools.some((name) => name.startsWith("tgcli_")));
+  const isFollowUp =
+    FOLLOW_UP_ACTION_PATTERN.test(trimmedUserMessage) ||
+    isShortClarificationAnswer ||
+    (previousHasTgcli && TGCLI_FOLLOW_UP_PATTERN.test(trimmedUserMessage));
   const evolutionIntent = /(контур|контр|конр|исследовательск|ошибк|расследован)/i.test(trimmedUserMessage);
   const decisionPlan =
     requestedMode === "auto" && rawDecisionPlan.allowedTools.length === 0 && previousPlan && isFollowUp && !evolutionIntent
@@ -282,7 +288,7 @@ export function buildDialogueContext(input: {
     ? `Активные поручения сотрудника (работай строго в их рамках):\n${activeAssignments.map((a) => `- ${a.title}: ${clampText(a.instructions, 500)} (разрешённые инструменты: ${a.allowedTools.join(", ") || "нет"})`).join("\n")}`
     : "";
   const dynamicParts: string[] = [];
-  const savedSecrets = isGroupChat ? [] : store.listAppSecrets(turn.tenantId, turn.userId);
+  const savedSecrets = isGroupChat ? [] : store.listAppSecrets(turn.tenantId, turn.userId).filter((secret) => !secret.name.startsWith("TGCLI_"));
   if (savedSecrets.length > 0) {
     dynamicParts.push(formatSavedSecretsForPrompt(savedSecrets));
   }

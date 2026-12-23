@@ -22,6 +22,14 @@ describe("tool catalog", () => {
       "http_request",
       "web_fetch",
       "web_search",
+      "tgcli_status",
+      "tgcli_auth_start",
+      "tgcli_auth_code",
+      "tgcli_auth_password",
+      "tgcli_chats",
+      "tgcli_messages",
+      "tgcli_search",
+      "tgcli_send",
       "coffee_sales_sellers",
       "coffee_timesheet_get",
       "coffee_timesheet_periods",
@@ -45,5 +53,7 @@ describe("tool catalog", () => {
     }
     assert.equal(getToolCatalogEntry("evolution_start_investigation")?.ownerOnly, true);
     assert.equal(getToolCatalogEntry("invoice_set_status")?.requiresApproval, true);
+    assert.equal(getToolCatalogEntry("tgcli_send")?.requiresApproval, true);
+    assert.equal(getToolCatalogEntry("tgcli_chats")?.risk, "low");
   });
 });

@@ -169,6 +169,106 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
     { domain: "web", toolset: "web", risk: "low", write: false, channels: [...PWA], availability: ["http_skill", "web_tools"] },
   ),
   tool(
+    "tgcli_status",
+    "Проверить состояние Telegram CLI (tgcli): настроен ли api_id/api_hash, пройдена ли авторизация, ожидается ли код или пароль 2FA.",
+    { type: "object", properties: {} },
+    { domain: "tgcli", toolset: "tgcli", risk: "low", write: false, channels: [...PWA], availability: ["always"] },
+  ),
+  tool(
+    "tgcli_auth_start",
+    "Начать подключение Telegram CLI: принять api_id, api_hash и номер телефона, отправить код подтверждения в Telegram. api_hash может быть строкой или ссылкой secret:NAME.",
+    {
+      type: "object",
+      properties: {
+        apiId: { type: "number", description: "api_id приложения Telegram (my.telegram.org)." },
+        apiHash: { type: "string", description: "api_hash или secret:NAME сохранённого секрета." },
+        apiHashSecretRef: { type: "string", description: "Альтернатива apiHash: secret:NAME." },
+        phoneNumber: { type: "string", description: "Номер в международном формате, например +79991234567." },
+      },
+      required: ["apiId", "phoneNumber"],
+    },
+    { domain: "tgcli", toolset: "tgcli", risk: "medium", write: true, channels: [...PWA], availability: ["always"] },
+  ),
+  tool(
+    "tgcli_auth_code",
+    "Завершить вход Telegram CLI кодом из Telegram; при включённом 2FA вернёт password_required.",
+    {
+      type: "object",
+      properties: { code: { type: "string", description: "Код подтверждения из Telegram." } },
+      required: ["code"],
+    },
+    { domain: "tgcli", toolset: "tgcli", risk: "medium", write: true, channels: [...PWA], availability: ["always"] },
+  ),
+  tool(
+    "tgcli_auth_password",
+    "Ввести пароль 2FA для входа Telegram CLI. Пароль не сохраняется; при необходимости передай secret:NAME.",
+    {
+      type: "object",
+      properties: { password: { type: "string", description: "Пароль 2FA или secret:NAME." } },
+      required: ["password"],
+    },
+    { domain: "tgcli", toolset: "tgcli", risk: "medium", write: true, channels: [...PWA], availability: ["always"] },
+  ),
+  tool(
+    "tgcli_logout",
+    "Отключить Telegram CLI: удалить сохранённую сессию (api_id/api_hash остаются).",
+    { type: "object", properties: {} },
+    { domain: "tgcli", toolset: "tgcli", risk: "medium", write: true, channels: [...PWA], availability: ["always"] },
+  ),
+  tool(
+    "tgcli_chats",
+    "Показать список диалогов Telegram CLI с количеством непрочитанных.",
+    {
+      type: "object",
+      properties: {
+        archived: { type: "boolean", description: "Включить архивные чаты." },
+        limit: { type: "number", minimum: 1, maximum: 200 },
+      },
+    },
+    { domain: "tgcli", toolset: "tgcli", risk: "low", write: false, channels: [...PWA], availability: ["always"] },
+  ),
+  tool(
+    "tgcli_messages",
+    "Прочитать последние сообщения из чата Telegram CLI.",
+    {
+      type: "object",
+      properties: {
+        chat: { type: "string", description: "@username, телефон или числовой ID чата." },
+        limit: { type: "number", minimum: 1, maximum: 200 },
+      },
+      required: ["chat"],
+    },
+    { domain: "tgcli", toolset: "tgcli", risk: "low", write: false, channels: [...PWA], availability: ["always"] },
+  ),
+  tool(
+    "tgcli_search",
+    "Искать сообщения в Telegram CLI по чату или глобально.",
+    {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        chat: { type: "string", description: "Ограничить поиск одним чатом." },
+        global: { type: "boolean", description: "Искать по всем чатам (по умолчанию, если chat не указан)." },
+        limit: { type: "number", minimum: 1, maximum: 200 },
+      },
+      required: ["query"],
+    },
+    { domain: "tgcli", toolset: "tgcli", risk: "low", write: false, channels: [...PWA], availability: ["always"] },
+  ),
+  tool(
+    "tgcli_send",
+    "Отправить сообщение от имени пользователя в Telegram CLI. Требует подтверждения.",
+    {
+      type: "object",
+      properties: {
+        chat: { type: "string", description: "@username, телефон или числовой ID чата." },
+        message: { type: "string" },
+      },
+      required: ["chat", "message"],
+    },
+    { domain: "tgcli", toolset: "tgcli", risk: "high", write: true, requiresApproval: true, channels: [...PWA], availability: ["always"] },
+  ),
+  tool(
     "coffee_sales_sellers",
     "Рейтинг продавцов 6.7 Coffee за месяц: общая продажа, количество продаж, средний чек, продажа десертов, продажа с картой лояльности, оплата банковской картой. Используй для запросов «рейтинг продавцов», «продажи по продавцам», «продажа десертов», «продажа с картой».",
     {

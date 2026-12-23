@@ -113,4 +113,53 @@ describe("PWA follow-up tool inheritance", () => {
       store.close();
     }
   });
+
+  it("routes Telegram CLI setup and code follow-up through PWA context", () => {
+    const store = openSecretaryStore(":memory:");
+    try {
+      const owner = store.ensureOwner(OWNER, "Owner");
+      const conv = store.createConversation({
+        tenantId: owner.tenantId,
+        userId: owner.id,
+        channel: "pwa",
+        title: "TGCLI setup",
+      });
+      const turn = (key: string) =>
+        store.createTurn({
+          conversationId: conv.id,
+          userId: owner.id,
+          tenantId: owner.tenantId,
+          channel: "pwa",
+          idempotencyKey: key,
+        }).turn;
+
+      const first = buildDialogueContext({
+        store,
+        turn: turn("tgcli-1"),
+        user: owner,
+        userMessage: "Гриша, подключи Telegram CLI",
+        requestedMode: "auto",
+      });
+      assert.equal(first.mode, "agent");
+      assert.ok(first.selectedToolNames.includes("tgcli_auth_start"));
+      assert.ok(first.selectedToolNames.includes("tgcli_status"));
+
+      store.appendMessage({
+        conversationId: conv.id,
+        role: "assistant",
+        content: "Код отправлен в Telegram. Пришли код в чат?",
+      });
+      const code = buildDialogueContext({
+        store,
+        turn: turn("tgcli-2"),
+        user: owner,
+        userMessage: "12345",
+        requestedMode: "auto",
+      });
+      assert.equal(code.mode, "agent");
+      assert.ok(code.selectedToolNames.includes("tgcli_auth_code"));
+    } finally {
+      store.close();
+    }
+  });
 });

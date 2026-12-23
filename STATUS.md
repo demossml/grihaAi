@@ -2,6 +2,7 @@
 
 ## Current
 
+- Telegram CLI (2026-12-23): интеграция tgcli/GramJS через диалог с Гришей: `tgcli_status/auth_start/auth_code/auth_password/logout/chats/messages/search/send`, шифрованное хранение api_id/api_hash/session в `app_secrets`, PWA worker и Telegram-расширение, approval для отправки; см. `docs/TGCLI.md`.
 - Tools hardening (2026-12-23): единый `@griha/tool-catalog`, `web_fetch`/`web_search` (Readability/SSRF/cache), PWA `coffee_timesheet_*`, одноразовые секреты (`usage_mode=single_use`, `claimForRequest`), обещанные tool-call повторы, sanitized-лог аргументов инструментов, ошибки провайдера с `causeCode`, Evolution `GROUP_COLUMNS.error_message`. Обновлены системные промпты и docs/SECRETARY-PWA.md / docs/EXTERNAL-API-SECRETS.md.
 - Griha 3.0 foundation: durable orchestration (`GRIHA_ORCHESTRATION`), provider adapters, durable learning pipeline v2 (`GRIHA_LEARNING_PIPELINE`), golden eval (`npm run eval -w @griha/agent`), capability scopes + approval action binding, pre-update SQLite snapshots/restore, `/api` control-plane endpoints, Containerfile + Quadlet template (see docs/ORCHESTRATION.md).
 - Griha 3.0 quality wave: EffectWorker leases/heartbeat/start-stop/steer/event cursor; environment identity + pairing/scoped tokens + SSE events + MCP JSON-RPC; offline model manifest + durable quota/usage; live approved-proposal processor + regression rollback; approval consume-once; update trial/startup rollback; Control plane reads real SQLite state + `/api/usage`.

@@ -16,7 +16,7 @@ export function createSecretRoutes(store: SecretaryStore, options: SecretRoutesO
   app.get("/", (c) => {
     try {
       const user = appUser(c);
-      return c.json({ ok: true, secrets: vault.list(user.tenantId, user.id) });
+      return c.json({ ok: true, secrets: vault.list(user.tenantId, user.id).filter((secret) => !secret.name.startsWith("TGCLI_")) });
     } catch (error) {
       return appErrorResponse(error);
     }

@@ -132,6 +132,29 @@ describe("AgentDecisionCore", () => {
     assert.ok(web.allowedTools.includes("web_fetch"));
   });
 
+  it("routes Telegram CLI requests to tgcli tools", () => {
+    const available = [
+      "tgcli_status", "tgcli_auth_start", "tgcli_auth_code", "tgcli_auth_password",
+      "tgcli_logout", "tgcli_chats", "tgcli_messages", "tgcli_search", "tgcli_send",
+      "http_request", "web_fetch", "web_search",
+    ];
+    const start = buildDecisionPlan(input("Подключи Telegram CLI", { channel: "pwa", availableTools: available }));
+    assert.equal(start.intent.domain, "tgcli");
+    assert.equal(start.intent.action, "tgcli.auth.start");
+    assert.ok(start.allowedTools.includes("tgcli_auth_start"));
+    assert.ok(start.allowedTools.includes("tgcli_status"));
+
+    const chats = buildDecisionPlan(input("покажи мои чаты в телеграм", { channel: "pwa", availableTools: available }));
+    assert.equal(chats.intent.domain, "tgcli");
+    assert.equal(chats.intent.action, "tgcli.chats");
+    assert.ok(chats.allowedTools.includes("tgcli_chats"));
+
+    const send = buildDecisionPlan(input("отправь сообщение в телеграм другу", { channel: "pwa", availableTools: available }));
+    assert.equal(send.intent.domain, "tgcli");
+    assert.equal(send.intent.action, "tgcli.send");
+    assert.equal(send.approval.required, true);
+  });
+
   it("routes error-transfer requests to Evolution tools", () => {
     const transfer = buildDecisionPlan(input("Какие ошибки у тебя произошли передай их в исследовательский контур"));
     assert.equal(transfer.intent.domain, "evolution");

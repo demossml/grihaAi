@@ -46,6 +46,7 @@ import crmExtension from "../crm/index.js";
 import travelExtension from "../travel/index.js";
 import connector from "../connector/index.js";
 import coffeeTimesheet from "../coffee-timesheet/index.js";
+import tgcli from "../tgcli/index.js";
 import telegramFileSend from "../telegram-file-send/index.js";
 import telegramWidgetSend from "../telegram-widget-send/index.js";
 import telegramMiniAppTool from "../telegram-mini-app/index.js";
@@ -145,6 +146,7 @@ const SUB_SESSION_EXTENSIONS: ExtensionFactory[] = [
   travelExtension,
   connector,
   coffeeTimesheet,
+  tgcli,
   telegramFileSend,
   telegramWidgetSend,
   telegramMiniAppTool,

@@ -29,6 +29,7 @@
     "@griha/report-data": "*",
     "@griha/shared-types": "*",
     "@griha/skills": "*",
+    "@griha/tgcli": "*",
     "@griha/stt": "*",
     "@griha/widgets": "*",
     "@json-render/core": "^0.20.0",

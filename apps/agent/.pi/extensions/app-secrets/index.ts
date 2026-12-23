@@ -51,7 +51,7 @@ export default function appSecrets(pi: ExtensionAPI): void {
     try {
       const user = store.getUserByTelegramId(tctx.userId);
       if (!user) return;
-      const secrets = store.listAppSecrets(user.tenantId, user.id);
+      const secrets = store.listAppSecrets(user.tenantId, user.id).filter((secret) => !secret.name.startsWith("TGCLI_"));
       if (secrets.length === 0) return;
       return { systemPrompt: `${event.systemPrompt}\n\n${formatSavedSecretsForPrompt(secrets)}` };
     } finally {

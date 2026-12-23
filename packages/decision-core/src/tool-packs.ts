@@ -52,6 +52,7 @@ export const BASE_AGENT_TOOLS: Record<"pwa" | "telegram" | "cli" | "cron", strin
 
 export const TOOL_PACKS: readonly ToolPack[] = [
   { id: "evolution.investigate", domains: ["evolution"], actions: ["*"], tools: ["evolution_start_investigation", "evolution_get_investigation", "evolution_get_report", "evolution_list_errors", "evolution_logs_query", "evolution_logs_sql"] },
+  { id: "tgcli.all", domains: ["tgcli"], actions: ["*"], tools: ["tgcli_status", "tgcli_auth_start", "tgcli_auth_code", "tgcli_auth_password", "tgcli_logout", "tgcli_chats", "tgcli_messages", "tgcli_search", "tgcli_send"] },
   { id: "finance.expense.record", domains: ["finance"], actions: ["expense.record"], tools: ["expense_add"] },
   { id: "finance.expense.summary", domains: ["finance"], actions: ["expense.summary"], tools: ["finance_summary", "expense_list"] },
   { id: "finance.invoice.create", domains: ["finance"], actions: ["invoice.create"], tools: ["invoice_add"] },

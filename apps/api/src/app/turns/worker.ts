@@ -15,6 +15,7 @@ import { enforceDecisionRouter, isForbiddenModelTool, toolManifestFor } from "@g
 import { TOOL_CATALOG } from "@griha/tool-catalog";
 import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
 import { createWebFetchService, createWebSearchService, loadWebToolsConfig } from "@griha/web-tools";
+import { createTgCliService, createTgCliVaultStore } from "@griha/tgcli";
 import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
 import { estimateInputTokens, runProviderCall, ProviderLimitError } from "./provider-call.js";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection } from "../security/prompt-guard.js";
@@ -99,7 +100,7 @@ function numberEnv(name: string, fallback: number): number {
 function redactToolArgs(args: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(args)) {
-    if (/key|token|password|secret/i.test(key)) out[key] = "[redacted]";
+    if (/key|token|password|secret|hash/i.test(key)) out[key] = "[redacted]";
     else if (typeof value === "string") out[key] = value.length > 200 ? `${value.slice(0, 200)}…` : value;
     else if (typeof value === "number" || typeof value === "boolean" || value === null) out[key] = value;
   }
@@ -595,6 +596,53 @@ export class TurnWorker {
   private async executeTool(turn: Turn, name: string, args: Record<string, unknown>): Promise<unknown> {
     const conversation = this.store.getConversation(turn.conversationId);
     const user = this.store.getUser(turn.userId);
+    if (name.startsWith("tgcli_")) {
+      if (conversation?.kind === "group") {
+        return { ok: false, error: "tgcli_private_chat_only", message: "Telegram CLI доступен только в личном чате" };
+      }
+      const tgcliStore = createTgCliVaultStore(this.secretVault, turn.tenantId, turn.userId);
+      const tgcli = createTgCliService({ store: tgcliStore });
+      if (name === "tgcli_status") return tgcli.status();
+      if (name === "tgcli_logout") return tgcli.logout();
+      if (name === "tgcli_auth_start") {
+        const apiId = typeof args.apiId === "number" || typeof args.apiId === "string" ? args.apiId : 0;
+        return tgcli.authStart({
+          apiId,
+          ...(typeof args.apiHash === "string" ? { apiHash: args.apiHash } : {}),
+          ...(typeof args.apiHashSecretRef === "string" ? { apiHashSecretRef: args.apiHashSecretRef } : {}),
+          phoneNumber: typeof args.phoneNumber === "string" ? args.phoneNumber : "",
+        });
+      }
+      if (name === "tgcli_auth_code") return tgcli.authCode({ code: typeof args.code === "string" ? args.code : "" });
+      if (name === "tgcli_auth_password") return tgcli.authPassword({ password: typeof args.password === "string" ? args.password : "" });
+      if (name === "tgcli_chats") {
+        return tgcli.chats({
+          ...(typeof args.archived === "boolean" ? { archived: args.archived } : {}),
+          ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+        });
+      }
+      if (name === "tgcli_messages") {
+        return tgcli.messages({
+          chat: typeof args.chat === "string" ? args.chat : "",
+          ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+        });
+      }
+      if (name === "tgcli_search") {
+        return tgcli.search({
+          query: typeof args.query === "string" ? args.query : "",
+          ...(typeof args.chat === "string" ? { chat: args.chat } : {}),
+          ...(typeof args.global === "boolean" ? { global: args.global } : {}),
+          ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+        });
+      }
+      if (name === "tgcli_send") {
+        return tgcli.send({
+          chat: typeof args.chat === "string" ? args.chat : "",
+          message: typeof args.message === "string" ? args.message : "",
+        });
+      }
+      return { ok: false, error: "unknown_tool" };
+    }
     if (name === "task_create") {
       const title = typeof args.title === "string" ? args.title.trim() : "";
       if (!title) return { ok: false, error: "title_required" };

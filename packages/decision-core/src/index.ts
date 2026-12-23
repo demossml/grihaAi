@@ -13,7 +13,8 @@ export type Domain =
   | "web"
   | "admin"
   | "group"
-  | "evolution";
+  | "evolution"
+  | "tgcli";
 
 export type MemoryScope =
   | "session"
@@ -211,6 +212,12 @@ export const DEFAULT_SKILLS: SkillDescriptor[] = [
     domains: ["web", "finance"],
   },
   {
+    id: "tgcli",
+    description: "Telegram CLI (GramJS): подключение и работа с пользовательским аккаунтом Telegram по api_id/api_hash",
+    triggers: ["tgcli", "telegram cli", "gramjs", "api_hash", "api_id", "мой телеграм", "чаты telegram", "2fa"],
+    domains: ["tgcli"],
+  },
+  {
     id: "approval-thresholds",
     description: "Политики и подтверждения",
     triggers: ["политик", "подтвержд", "approval", "доступ", "роль", "приглас"],
@@ -268,6 +275,15 @@ export const DEFAULT_TOOL_MANIFEST: ToolManifestEntry[] = [
   { channels: ["telegram"], name: "cleaning_check", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram"], name: "cleaning_retention", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram"], name: "cleaning_summary", domain: "chat", toolset: "legacy", risk: "low", scopes: ["tools:legacy"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "tgcli_status", domain: "tgcli", toolset: "tgcli", risk: "low", scopes: ["tgcli:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "tgcli_auth_start", domain: "tgcli", toolset: "tgcli", risk: "medium", scopes: ["tgcli:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "tgcli_auth_code", domain: "tgcli", toolset: "tgcli", risk: "medium", scopes: ["tgcli:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "tgcli_auth_password", domain: "tgcli", toolset: "tgcli", risk: "medium", scopes: ["tgcli:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "tgcli_logout", domain: "tgcli", toolset: "tgcli", risk: "medium", scopes: ["tgcli:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "tgcli_chats", domain: "tgcli", toolset: "tgcli", risk: "low", scopes: ["tgcli:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "tgcli_messages", domain: "tgcli", toolset: "tgcli", risk: "low", scopes: ["tgcli:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "tgcli_search", domain: "tgcli", toolset: "tgcli", risk: "low", scopes: ["tgcli:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "tgcli_send", domain: "tgcli", toolset: "tgcli", risk: "high", scopes: ["tgcli:write"], requiresApproval: true, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "coffee_sales_sellers", domain: "finance", toolset: "finance", risk: "low", scopes: ["finance:read"], requiresApproval: false, ownerScope: "chat" },
   { channels: ["telegram", "pwa"], name: "evolution_start_investigation", domain: "evolution", toolset: "evolution", risk: "medium", scopes: ["evolution:write"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "evolution_get_investigation", domain: "evolution", toolset: "evolution", risk: "low", scopes: ["evolution:read"], requiresApproval: false, ownerScope: "personal" },
@@ -388,11 +404,13 @@ const APPROVAL_ACTIONS: ReadonlySet<string> = new Set([
   "policy.set",
   "admin.approve",
   "memory.delete",
+  "tgcli.send",
 ]);
 
  const DOMAIN_RULES: Array<{ domain: Domain; pattern: RegExp; weight: number }> = [
   { domain: "evolution", pattern: /(контур|контр|конр|исследовательск[а-яё]*\s+контур|подними\s+контур|поднять\s+контур|исследуй|расследуй|расследовани[еяю]|ты\s+ошиб(?:ся|лась|лись|ался|алась|ались)|ты\s+неправ|неправильн[а-яё]*\s+ответ|ответ\s+неверн|проверь\s+ошибк|проверь\s+логи|последн[а-яё]*\s+\d+\s+сообщен|(?:переда(?:й|йте|ть|вать)|отправ(?:ь|ьте|ить|лять)|сообщ(?:и|ите|ить))[^.!?]{0,80}ошибк|какие\s+ошибк|что\s+за\s+ошибк|ошибк[а-яё]*\s+(?:у\s+тебя|произошл|были|есть))/i, weight: 10 },
   { domain: "admin", pattern: /(политик|approval|подтвержд|доступ|роль|приглас|бюджет).*?(настро|измен|установ|выдай|созда|открой)|(настро|измен|установ|выдай|созда|открой).*?(политик|approval|подтвержд|доступ|роль|приглас)|^(?:\/approve|\/policy)/i, weight: 8 },
+  { domain: "tgcli", pattern: /(?:\btgcli\b|tg[-_ ]?cli\b|telegram[-_ ]?cli\b|gramjs|gram\.js|userbot|мой\s+телеграм|моего\s+телеграм|телеграм\s+аккаунт|телеграм\s+клиент|api[_\s-]?id\b|api[_\s-]?hash\b|код\s+подтверждени[а-яё]*|двухфактор|пароль\s+2fa|\b2fa\b|список\s+чатов|мои\s+чаты|чаты\s+(?:в\s+)?телеграм|найти\s+в\s+телеграм|прочитай\s+чат|отправ[ьи][^.!?]{0,80}(?:в\s+телеграм|от\s+меня|через\s+(?:мой\s+)?аккаунт))/i, weight: 14 },
   { domain: "web", pattern: /(https?:\/\/|app\.67coffee|67coffee|\bapi\b|сайт|веб|curl|web[-_ ]?(?:fetch|search)|поиск(?:ать)?\s+в\s+интернете|поищ(?:и|ите)\s+в\s+интернете|найди\s+в\s+интернете|открой\s+сайт|страниц|http[- ]?запрос|внешн[а-я]*\s+(?:api|сайт|ip)|сводк[а-я]*\s+по\s+кофейн|кофейн[а-я]*\s+сводк|\bsecret:[A-Z][A-Z0-9_]+|секрет\s+сохран[её]н|(?:токен|token|api[_-]?ключ|секрет)\s+для\s+[a-z0-9._-]+|подключ[а-я]*\s+(?:к\s+)?(?:api|сайт|веб|сервис|внешн)|\bбэк(?:енд)?\b|\bbackend\b|\bhealth(?:[- ]?check)?\b|доступ[а-я]*\s+(?:к\s+)?(?:бэк|backend|сервер|api|нашему)|(?:сдела(?:й|ть)|отправ(?:ь|ить|ил|лять)|выполни(?:ть)?|повтори(?:ть)?|запроси(?:ть)?|можешь\s+(?:сделать|отправить))\s+(?:[а-яё]+\s+){0,2}запрос)/i, weight: 7 },
   { domain: "finance", pattern: /(расход|потрат|бюджет|счет|счёт|invoice|оплат|заплат|финанс|выручк|продаж|баланс|чек|квитанц|касс)/i, weight: 6 },
   { domain: "memory", pattern: /(запомн|запомнить|remember|что\s+ты\s+(?:обо\s+мне\s+)?помн|что\s+помн|забудь|из\s+памяти|предпочтени|заметк|(?:запиши|сохрани|добавь)\s+(?:себе\s+)?в\s+контекст|в\s+контекст)/i, weight: 6 },
@@ -407,6 +425,17 @@ const APPROVAL_ACTIONS: ReadonlySet<string> = new Set([
 
 const DOMAIN_ACTIONS: Record<Domain, Array<{ pattern: RegExp; action: string; weight: number }>> = {
   chat: [],
+  tgcli: [
+    { pattern: /(отключ|logout|выйти|разлогин)/i, action: "tgcli.logout", weight: 12 },
+    { pattern: /(код|code)/i, action: "tgcli.auth.code", weight: 12 },
+    { pattern: /(пароль|password|2fa|двухфактор)/i, action: "tgcli.auth.password", weight: 12 },
+    { pattern: /(подключ|настро|auth|api[_\s-]?id|api[_\s-]?hash|телефон|номер)/i, action: "tgcli.auth.start", weight: 12 },
+    { pattern: /(список\s+чатов|мои\s+чаты|чаты|диалог)/i, action: "tgcli.chats", weight: 10 },
+    { pattern: /(поиск|найди|найти|search)/i, action: "tgcli.search", weight: 10 },
+    { pattern: /(отправ|напиши|send)/i, action: "tgcli.send", weight: 11 },
+    { pattern: /(сообщен|прочитай|переписк|истори|messages)/i, action: "tgcli.messages", weight: 10 },
+    { pattern: /./i, action: "tgcli.status", weight: 1 },
+  ],
   evolution: [
     { pattern: /ты\s+ошиб|ты\s+неправ|неправильн|ответ\s+неверн|ошиб(?:ся|лась|ался|алась)/i, action: "evolution.feedback", weight: 12 },
     { pattern: /последн[а-яё]*\s+\d+\s+сообщен|last_messages/i, action: "evolution.messages", weight: 10 },
@@ -624,7 +653,7 @@ function buildMemoryPlan(domain: Domain, action: string, input: DecisionInput): 
   const shouldReadDialogue = (input.historyCount ?? 0) > 12;
   if (shouldReadDialogue) read.push({ scope: "dialogue", limit: 1, strategy: "structured", required: false });
   if (domain === "chat") read.push({ scope: "personal", query: input.text, limit: 3, strategy: "hybrid", required: false });
-  const needsPersonal = domain === "memory" || domain === "task" || domain === "reminder" || domain === "finance" || domain === "calendar" || domain === "crm" || domain === "travel" || domain === "documents";
+  const needsPersonal = domain === "memory" || domain === "task" || domain === "reminder" || domain === "finance" || domain === "calendar" || domain === "crm" || domain === "travel" || domain === "documents" || domain === "tgcli";
   if (needsPersonal) read.push({ scope: "personal", query: input.text, limit: 5, strategy: "hybrid", required: false });
   if (input.isGroupChat && (domain === "group" || domain === "memory" || domain === "reminder" || domain === "task" || input.chatId)) {
     read.push({ scope: "group", query: input.text, limit: 5, strategy: "hybrid", required: false });

@@ -29,6 +29,7 @@
     "zod": "^4.5.4",
     "@griha/embeddings": "*",
     "@griha/skills": "*",
+    "@griha/tgcli": "*",
     "pdfjs-dist": "^6.3.289",
     "ws": "^8.23.4",
     "@griha/decision-core": "*",

@@ -78,6 +78,7 @@ npm run dev -w @griha/api
   - `web_search` — поиск в интернете (Brave/Tavily/SearXNG/DuckDuckGo fallback);
   - `web_fetch` — чтение публичных страниц (Readability → markdown/text, кэш 15 минут, пагинация `offset`/`maxChars`);
   - `coffee_sales_sellers`, `coffee_timesheet_get`, `coffee_timesheet_periods`, `coffee_timesheet_status`;
+  - `tgcli_*` — Telegram CLI (GramJS): подключение аккаунта через диалог (api_id/api_hash/телефон/код/2FA), чаты, сообщения, поиск, отправка с подтверждением; подробно в `docs/TGCLI.md`;
   - память, задачи, напоминания, финансы, календарь, почта;
   - owner-only `evolution_*` — расследования Grisha Evolution.
 - В режиме `agent` модель получает базовый набор инструментов канала и доменные инструменты; `DecisionCore` больше не отрезает все инструменты из-за ключевого слова. Короткие follow-up («сегодня», «да», «где отчёт», «можешь сделать запрос») наследуют предыдущий план, кроме сообщений про Evolution/контур/ошибки. Сотрудники по-прежнему ограничены активными assignments и allowlist.

@@ -32,6 +32,7 @@ jobs:
           npm test -w @griha/http-client
           npm test -w @griha/tool-catalog
           npm test -w @griha/web-tools
+          npm test -w @griha/tgcli
           npm test -w @griha/core
           npm test -w @griha/decision-core
           npm test -w @griha/mcp-http
