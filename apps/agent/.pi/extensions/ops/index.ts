@@ -1,10 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getConfigDir } from "@griha/config";
 import { openSecretaryStore, type SecretaryStore } from "@griha/secretary-data";
 import type { User } from "@griha/secretary-core";
+import { getWorkflowDefinition, WORKFLOW_DEFINITIONS } from "@griha/workflows";
+import { ApprovalService } from "../approval-gate/ApprovalService.js";
 import { getSessionContext } from "../user-rules/context.js";
+
+const execFileAsync = promisify(execFile);
+const APPROVALS_DB = path.join(getConfigDir(), "approvals.sqlite");
 
 function toolResult(result: unknown): AgentToolResult<{ result: string }> {
   const text = JSON.stringify(result);
@@ -39,6 +47,38 @@ async function withUser(
   } finally {
     store.close();
   }
+}
+
+function consumeApproval(
+  approvalId: string | undefined,
+  action: string,
+  args: Record<string, unknown>,
+  target: string,
+): AgentToolResult<{ result: string }> | null {
+  if (!approvalId) {
+    return toolResult({
+      ok: false,
+      code: "APPROVAL_REQUIRED",
+      message:
+        `Сначала вызови approval_required(action='${action}', arguments=${JSON.stringify(args)}, target='${target}'), ` +
+        "дождись одобрения пользователя и повтори с approvalId.",
+    });
+  }
+  const approvals = new ApprovalService(APPROVALS_DB);
+  approvals.init();
+  try {
+    const check = approvals.consumeAction(approvalId, { action, args, target });
+    if (!check.ok) {
+      return toolResult({
+        ok: false,
+        error: "host_approval_invalid",
+        message: `Approval не подтверждён: ${check.code ?? "UNKNOWN"}`,
+      });
+    }
+  } finally {
+    approvals.close();
+  }
+  return null;
 }
 
 function resolveHostPath(value: unknown): string {
@@ -162,6 +202,35 @@ export default function ops(pi: ExtensionAPI): void {
   });
 
   pi.registerTool({
+    name: "workflow_start",
+    label: "Start workflow",
+    description: `Запустить встроенный workflow: ${WORKFLOW_DEFINITIONS.map((item) => item.name).join(", ")}.`,
+    parameters: Type.Object({
+      name: Type.String({ description: "Имя workflow." }),
+      input: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "Параметры workflow." })),
+    }),
+    async execute(_id, params, _signal, _update, ctx): Promise<AgentToolResult<{ result: string }>> {
+      try {
+        return toolResult(
+          await withUser(ctx, async (store, user) => {
+            const definition = getWorkflowDefinition(params.name);
+            if (!definition) return { ok: false, error: "workflow_unknown", available: WORKFLOW_DEFINITIONS.map((item) => item.name) };
+            const run = store.createWorkflowRun({
+              tenantId: user.tenantId,
+              userId: user.id,
+              name: definition.name,
+              input: params.input ?? {},
+            });
+            return { ok: true, runId: run.id, status: run.status, workflow: definition.name };
+          }),
+        );
+      } catch (error) {
+        return toolFailure(error);
+      }
+    },
+  });
+
+  pi.registerTool({
     name: "workflow_list",
     label: "List workflows",
     description: "Показать последние workflow-запуски Гриши.",
@@ -262,6 +331,166 @@ export default function ops(pi: ExtensionAPI): void {
             const maxChars = typeof params.maxChars === "number" && Number.isFinite(params.maxChars) ? Math.min(1_000_000, Math.max(1, Math.floor(params.maxChars))) : 50_000;
             const content = fs.readFileSync(file, "utf8");
             return { ok: true, path: file, content: content.slice(0, maxChars), truncated: content.length > maxChars, sizeBytes: Buffer.byteLength(content) };
+          }),
+        );
+      } catch (error) {
+        return toolFailure(error);
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "host_write_file",
+    label: "Host write file",
+    description:
+      "Создать или изменить файл на машине Гриши. Требует approval_required(action='host_write_file', arguments={path,content,mode}, target=path) и approvalId.",
+    parameters: Type.Object({
+      path: Type.String(),
+      content: Type.String(),
+      mode: Type.Optional(Type.Union([Type.Literal("overwrite"), Type.Literal("append"), Type.Literal("create_only")])),
+      approvalId: Type.Optional(Type.String()),
+    }),
+    async execute(_id, params, _signal, _update, ctx): Promise<AgentToolResult<{ result: string }>> {
+      try {
+        const mode = params.mode ?? "overwrite";
+        const args = { path: params.path, content: params.content, mode };
+        const denied = consumeApproval(params.approvalId, "host_write_file", args, params.path);
+        if (denied) return denied;
+        return toolResult(
+          await withUser(ctx, async (store, user) => {
+            if (user.role !== "owner") return { ok: false, error: "owner_only" };
+            const target = resolveHostPath(params.path);
+            const operation = store.createHostOperation({
+              tenantId: user.tenantId,
+              userId: user.id,
+              kind: "write_file",
+              command: { path: target, mode, bytes: Buffer.byteLength(params.content) },
+              cwd: path.dirname(target),
+              riskLevel: "high",
+            });
+            try {
+              fs.mkdirSync(path.dirname(target), { recursive: true });
+              if (mode === "create_only" && fs.existsSync(target)) {
+                store.finishHostOperation(operation.id, { status: "failed", errorMessage: "file_exists" });
+                return { ok: false, error: "file_exists" };
+              }
+              if (mode === "append") fs.appendFileSync(target, params.content, "utf8");
+              else fs.writeFileSync(target, params.content, "utf8");
+              store.finishHostOperation(operation.id, { status: "done", exitCode: 0 });
+              store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "host.write_file", targetType: "host", targetId: target });
+              return { ok: true, path: target, mode, bytes: Buffer.byteLength(params.content), operationId: operation.id };
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              store.finishHostOperation(operation.id, { status: "failed", errorMessage: message });
+              return { ok: false, error: "host_write_failed", message };
+            }
+          }),
+        );
+      } catch (error) {
+        return toolFailure(error);
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "host_exec",
+    label: "Host exec",
+    description:
+      "Выполнить команду на машине Гриши без shell (argv). Требует approval_required(action='host_exec', arguments={argv,cwd}, target=cwd) и approvalId.",
+    parameters: Type.Object({
+      argv: Type.Array(Type.String(), { minItems: 1 }),
+      cwd: Type.Optional(Type.String()),
+      timeoutMs: Type.Optional(Type.Number()),
+      approvalId: Type.Optional(Type.String()),
+    }),
+    async execute(_id, params, _signal, _update, ctx): Promise<AgentToolResult<{ result: string }>> {
+      try {
+        const cwd = params.cwd ?? process.cwd();
+        const args = { argv: params.argv, cwd };
+        const denied = consumeApproval(params.approvalId, "host_exec", args, cwd);
+        if (denied) return denied;
+        return toolResult(
+          await withUser(ctx, async (store, user) => {
+            if (user.role !== "owner") return { ok: false, error: "owner_only" };
+            const timeoutMs = typeof params.timeoutMs === "number" && Number.isFinite(params.timeoutMs) ? Math.min(600_000, Math.max(1_000, Math.floor(params.timeoutMs))) : 120_000;
+            const resolvedCwd = resolveHostPath(cwd);
+            const operation = store.createHostOperation({
+              tenantId: user.tenantId,
+              userId: user.id,
+              kind: "exec",
+              command: { argv: params.argv },
+              cwd: resolvedCwd,
+              riskLevel: "high",
+            });
+            try {
+              const result = await execFileAsync(params.argv[0]!, params.argv.slice(1), {
+                cwd: resolvedCwd,
+                timeout: timeoutMs,
+                maxBuffer: 1_048_576,
+                shell: false,
+              });
+              store.finishHostOperation(operation.id, { status: "done", exitCode: 0 });
+              store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "host.exec", targetType: "host", targetId: resolvedCwd });
+              return { ok: true, operationId: operation.id, exitCode: 0, stdout: String(result.stdout).slice(0, 100_000), stderr: String(result.stderr).slice(0, 20_000) };
+            } catch (error) {
+              const record = error as { code?: number | string; stdout?: string; stderr?: string; message?: string };
+              const message = record.message ?? String(error);
+              const exitCode = typeof record.code === "number" ? record.code : undefined;
+              store.finishHostOperation(operation.id, { status: "failed", ...(exitCode !== undefined ? { exitCode } : {}), errorMessage: message });
+              return { ok: false, error: "host_exec_failed", message, ...(exitCode !== undefined ? { exitCode } : {}), ...(record.stdout ? { stdout: String(record.stdout).slice(0, 100_000) } : {}), ...(record.stderr ? { stderr: String(record.stderr).slice(0, 20_000) } : {}) };
+            }
+          }),
+        );
+      } catch (error) {
+        return toolFailure(error);
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "host_install_package",
+    label: "Host install package",
+    description:
+      "Установить npm/pnpm-пакет в workspace. Требует approval_required(action='host_install_package', arguments={manager,packageName,dev,cwd}, target=cwd) и approvalId.",
+    parameters: Type.Object({
+      manager: Type.Union([Type.Literal("npm"), Type.Literal("pnpm")]),
+      packageName: Type.String(),
+      dev: Type.Optional(Type.Boolean()),
+      cwd: Type.String(),
+      approvalId: Type.Optional(Type.String()),
+    }),
+    async execute(_id, params, _signal, _update, ctx): Promise<AgentToolResult<{ result: string }>> {
+      try {
+        const args = { manager: params.manager, packageName: params.packageName, dev: params.dev ?? false, cwd: params.cwd };
+        const denied = consumeApproval(params.approvalId, "host_install_package", args, params.cwd);
+        if (denied) return denied;
+        return toolResult(
+          await withUser(ctx, async (store, user) => {
+            if (user.role !== "owner") return { ok: false, error: "owner_only" };
+            if (!/^[@a-zA-Z0-9._/-]+$/.test(params.packageName.trim())) return { ok: false, error: "package_name_invalid" };
+            const resolvedCwd = resolveHostPath(params.cwd);
+            const argv = params.manager === "pnpm"
+              ? ["pnpm", "add", ...(params.dev ? ["-D"] : []), params.packageName.trim()]
+              : ["npm", "install", ...(params.dev ? ["--save-dev"] : []), params.packageName.trim()];
+            const operation = store.createHostOperation({
+              tenantId: user.tenantId,
+              userId: user.id,
+              kind: "install_package",
+              command: { argv },
+              cwd: resolvedCwd,
+              riskLevel: "high",
+            });
+            try {
+              const result = await execFileAsync(argv[0]!, argv.slice(1), { cwd: resolvedCwd, timeout: 300_000, maxBuffer: 1_048_576, shell: false });
+              store.finishHostOperation(operation.id, { status: "done", exitCode: 0 });
+              store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "host.install_package", targetType: "host", targetId: params.packageName.trim() });
+              return { ok: true, operationId: operation.id, stdout: String(result.stdout).slice(0, 100_000), stderr: String(result.stderr).slice(0, 20_000) };
+            } catch (error) {
+              const record = error as { code?: number | string; stdout?: string; stderr?: string; message?: string };
+              const message = record.message ?? String(error);
+              store.finishHostOperation(operation.id, { status: "failed", errorMessage: message });
+              return { ok: false, error: "host_install_failed", message, ...(record.stdout ? { stdout: String(record.stdout).slice(0, 100_000) } : {}), ...(record.stderr ? { stderr: String(record.stderr).slice(0, 20_000) } : {}) };
+            }
           }),
         );
       } catch (error) {

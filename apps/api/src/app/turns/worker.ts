@@ -303,12 +303,18 @@ export class TurnWorker {
       const state = this.parseWorkflowJson(raw.state_json);
       const steps = resolveWorkflowSteps(definition, input);
       const turnId = typeof raw.turn_id === "string" ? raw.turn_id : undefined;
-      const turn = turnId ? this.store.getTurn(turnId) : undefined;
-      if (!turn) {
-        this.store.updateWorkflowRun(id, { status: "failed", errorMessage: "workflow_turn_missing", completedAt: this.now().toISOString() });
-        processed = true;
-        continue;
-      }
+      const storedTurn = turnId ? this.store.getTurn(turnId) : undefined;
+      const turn: Turn = storedTurn ?? {
+        id: `wf_${id}`,
+        conversationId: typeof raw.conversation_id === "string" ? raw.conversation_id : `wf_${id}`,
+        userId,
+        tenantId,
+        channel: "pwa",
+        status: "running",
+        idempotencyKey: `workflow:${id}`,
+        attempts: 0,
+        createdAt: String(raw.created_at),
+      };
       let index = Number(state._stepIndex ?? 0);
       if (!Number.isFinite(index) || index < 0) index = 0;
       this.store.updateWorkflowRun(id, { status: "running", currentStep: steps[index]?.id ?? null });

@@ -30,6 +30,7 @@
     "@griha/shared-types": "*",
     "@griha/skills": "*",
     "@griha/tgcli": "*",
+    "@griha/workflows": "*",
     "@griha/stt": "*",
     "@griha/widgets": "*",
     "@json-render/core": "^0.20.0",
