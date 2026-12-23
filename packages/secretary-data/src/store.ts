@@ -139,6 +139,62 @@ CREATE TABLE IF NOT EXISTS client_devices (
   revoked_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_client_devices_user ON client_devices(tenant_id, user_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS host_workspaces (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  path TEXT NOT NULL,
+  repo_url TEXT,
+  base_sha TEXT,
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_host_workspaces_user ON host_workspaces(tenant_id, user_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS host_operations (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  workspace_id TEXT,
+  kind TEXT NOT NULL,
+  command_json TEXT NOT NULL,
+  cwd TEXT,
+  risk_level TEXT NOT NULL,
+  approval_id TEXT,
+  status TEXT NOT NULL,
+  exit_code INTEGER,
+  output_path TEXT,
+  error_message TEXT,
+  created_at TEXT NOT NULL,
+  started_at TEXT,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_host_operations_user ON host_operations(tenant_id, user_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS self_change_proposals (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  goal TEXT NOT NULL,
+  evolution_investigation_id TEXT,
+  base_sha TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  worktree_path TEXT,
+  diff_hash TEXT NOT NULL,
+  diff_path TEXT NOT NULL,
+  commands_json TEXT NOT NULL DEFAULT '[]',
+  tests_json TEXT NOT NULL DEFAULT '[]',
+  package_changes_json TEXT,
+  risk_level TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'proposed',
+  approval_id TEXT,
+  applied_commit_sha TEXT,
+  rollback_sha TEXT,
+  created_at TEXT NOT NULL,
+  applied_at TEXT,
+  completed_at TEXT
+);
 CREATE TABLE IF NOT EXISTS conversations (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -1471,6 +1527,131 @@ export class SecretaryStore {
       createdAt: String(row.created_at),
       ...(row.last_seen_at ? { lastSeenAt: String(row.last_seen_at) } : {}),
       ...(row.revoked_at ? { revokedAt: String(row.revoked_at) } : {}),
+    }));
+  }
+
+  createHostOperation(input: {
+    tenantId: string;
+    userId: string;
+    workspaceId?: string;
+    kind: string;
+    command: Record<string, unknown>;
+    cwd?: string;
+    riskLevel: "low" | "medium" | "high";
+    status?: string;
+    approvalId?: string;
+  }): { id: string; status: string } {
+    const id = shortId("hop");
+    this.db
+      .prepare(
+        `INSERT INTO host_operations (id, tenant_id, user_id, workspace_id, kind, command_json, cwd, risk_level, approval_id, status, created_at, started_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.tenantId,
+        input.userId,
+        input.workspaceId ?? null,
+        input.kind,
+        JSON.stringify(input.command),
+        input.cwd ?? null,
+        input.riskLevel,
+        input.approvalId ?? null,
+        input.status ?? "running",
+        this.nowIso,
+        this.nowIso,
+      );
+    return { id, status: input.status ?? "running" };
+  }
+
+  finishHostOperation(id: string, result: { status: "done" | "failed"; exitCode?: number; errorMessage?: string }): void {
+    this.db
+      .prepare(`UPDATE host_operations SET status = ?, exit_code = ?, error_message = ?, finished_at = ? WHERE id = ?`)
+      .run(result.status, result.exitCode ?? null, result.errorMessage ?? null, this.nowIso, id);
+  }
+
+  createSelfChangeProposal(input: {
+    tenantId: string;
+    userId: string;
+    title: string;
+    goal: string;
+    evolutionInvestigationId?: string;
+    baseSha: string;
+    branch: string;
+    worktreePath?: string;
+    diffHash: string;
+    diffPath: string;
+    commands?: unknown[];
+    tests?: unknown[];
+    packageChanges?: unknown;
+    riskLevel: "low" | "medium" | "high";
+  }): { id: string; status: string } {
+    const id = shortId("scp");
+    this.db
+      .prepare(
+        `INSERT INTO self_change_proposals (id, tenant_id, user_id, title, goal, evolution_investigation_id, base_sha, branch, worktree_path, diff_hash, diff_path, commands_json, tests_json, package_changes_json, risk_level, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?)`,
+      )
+      .run(
+        id,
+        input.tenantId,
+        input.userId,
+        input.title,
+        input.goal,
+        input.evolutionInvestigationId ?? null,
+        input.baseSha,
+        input.branch,
+        input.worktreePath ?? null,
+        input.diffHash,
+        input.diffPath,
+        JSON.stringify(input.commands ?? []),
+        JSON.stringify(input.tests ?? []),
+        input.packageChanges === undefined ? null : JSON.stringify(input.packageChanges),
+        input.riskLevel,
+        this.nowIso,
+      );
+    return { id, status: "proposed" };
+  }
+
+  listSelfChangeProposals(tenantId: string, userId: string, limit = 50): Array<{ id: string; title: string; goal: string; status: string; riskLevel: string; baseSha: string; branch: string; evolutionInvestigationId?: string; createdAt: string }> {
+    const rows = this.db
+      .prepare(`SELECT * FROM self_change_proposals WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ?`)
+      .all(tenantId, userId, Math.max(1, Math.min(200, limit))) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      title: String(row.title),
+      goal: String(row.goal),
+      status: String(row.status),
+      riskLevel: String(row.risk_level),
+      baseSha: String(row.base_sha),
+      branch: String(row.branch),
+      ...(row.evolution_investigation_id ? { evolutionInvestigationId: String(row.evolution_investigation_id) } : {}),
+      createdAt: String(row.created_at),
+    }));
+  }
+
+  getSelfChangeProposal(id: string, tenantId: string, userId: string): Record<string, unknown> | null {
+    const row = this.db
+      .prepare(`SELECT * FROM self_change_proposals WHERE id = ? AND tenant_id = ? AND user_id = ?`)
+      .get(id, tenantId, userId) as Record<string, unknown> | undefined;
+    return row ?? null;
+  }
+
+  listHostOperations(tenantId: string, userId: string, limit = 50): Array<{ id: string; kind: string; command: Record<string, unknown>; cwd?: string; riskLevel: string; status: string; exitCode?: number; errorMessage?: string; createdAt: string; finishedAt?: string }> {
+    const rows = this.db
+      .prepare(`SELECT * FROM host_operations WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ?`)
+      .all(tenantId, userId, Math.max(1, Math.min(200, limit))) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      kind: String(row.kind),
+      command: parseJson<Record<string, unknown>>(row.command_json as string, {}),
+      ...(row.cwd ? { cwd: String(row.cwd) } : {}),
+      riskLevel: String(row.risk_level),
+      status: String(row.status),
+      ...(row.exit_code !== null && row.exit_code !== undefined ? { exitCode: Number(row.exit_code) } : {}),
+      ...(row.error_message ? { errorMessage: String(row.error_message) } : {}),
+      createdAt: String(row.created_at),
+      ...(row.finished_at ? { finishedAt: String(row.finished_at) } : {}),
     }));
   }
 

@@ -21,6 +21,8 @@ import { createChatRoutes } from "../routes/app/chat.js";
 import { createSyncRoutes } from "../routes/app/sync.js";
 import { createKnowledgeRoutes } from "../routes/app/knowledge.js";
 import { createDeviceRoutes } from "../routes/app/devices.js";
+import { createAppMcpRoutes } from "../routes/app/mcp.js";
+import { createHostRoutes } from "../routes/app/host.js";
 import { createVoiceRoutes } from "../routes/app/voice.js";
 import { createMemoryRoutes } from "../routes/app/memory.js";
 import { createSearchRoutes } from "../routes/app/search.js";
@@ -236,6 +238,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/sync", createSyncRoutes(store, repositories, { secretVault }));
   routes.route("/knowledge", createKnowledgeRoutes(store));
   routes.route("/devices", createDeviceRoutes(store));
+  routes.route("/app-mcp", createAppMcpRoutes(store));
+  routes.route("/host", createHostRoutes(store));
   routes.route("/voice", createVoiceRoutes({
     store,
     config,

@@ -2,6 +2,7 @@
  * Гриша-Секретарь PWA (vanilla TypeScript + shadcn-style CSS).
  * Chat, voice input, tasks/reminders, memory, BYOK providers, widgets, settings.
  */
+import type { ConversationSnapshot, GrihaSyncClient, JoinEvent, SyncTransport } from "@griha/client-runtime";
 
 const API_BASE = (() => {
   const p = location.pathname;
@@ -9,7 +10,7 @@ const API_BASE = (() => {
   return "/api/app";
 })();
 
-type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "more" | "settings";
+type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "host" | "more" | "settings";
 
 interface AppUser {
   id: string;
@@ -375,6 +376,105 @@ async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> 
   return data as T;
 }
 
+let syncClient: GrihaSyncClient | null = null;
+let syncConversationId: string | null = null;
+let hostOperations: Array<{ id: string; kind: string; status: string; riskLevel: string; createdAt: string; cwd?: string; errorMessage?: string }> = [];
+let hostProposals: Array<{ id: string; title: string; goal: string; status: string; riskLevel: string; createdAt: string; branch: string }> = [];
+const SYNC_EVENT_TYPES = ["message.created", "message.delta", "message.completed", "turn.started", "turn.finished"];
+
+function createSyncTransport(): SyncTransport {
+  return {
+    snapshot: async (conversationId) => {
+      const res = await apiFetch<{ snapshot: ConversationSnapshot }>(`/sync/snapshot/${encodeURIComponent(conversationId)}`);
+      return res.snapshot;
+    },
+    stream: (conversationId, cursor, onEvent, signal) => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        if (typeof EventSource === "undefined") {
+          resolve();
+          return promise;
+        }
+        const es = new EventSource(`${API_BASE}/sync/stream/${encodeURIComponent(conversationId)}?afterSeq=${cursor?.seq ?? 0}`);
+        let closed = false;
+        const close = (): void => {
+          if (closed) return;
+          closed = true;
+          es.close();
+          signal?.removeEventListener("abort", close);
+          resolve();
+        };
+        const listener = (event: Event): void => {
+          const message = event as MessageEvent;
+          let data: Record<string, unknown> = {};
+          try {
+            const parsed: unknown = JSON.parse(message.data);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed as Record<string, unknown>;
+          } catch {
+            return;
+          }
+          const seq = Number(message.lastEventId || data.seq || 0);
+          if (!Number.isFinite(seq) || seq <= 0) return;
+          const rawPayload = data.payload;
+          const payload = rawPayload && typeof rawPayload === "object" && !Array.isArray(rawPayload) ? (rawPayload as Record<string, unknown>) : {};
+          const joinEvent: JoinEvent = {
+            conversationId,
+            seq,
+            type: event.type,
+            payload,
+            createdAt: typeof data.createdAt === "string" ? data.createdAt : new Date().toISOString(),
+            eventLogId: conversationId,
+          };
+          onEvent(joinEvent);
+        };
+        for (const type of SYNC_EVENT_TYPES) es.addEventListener(type, listener);
+        signal?.addEventListener("abort", close, { once: true });
+        if (signal?.aborted) close();
+        return promise;
+      },
+    sendMessage: async (input) =>
+      apiFetch<{ turnId?: string; idempotent?: boolean }>("/sync/commands", {
+        method: "POST",
+        body: JSON.stringify({
+          idempotencyKey: input.idempotencyKey,
+          type: "send_message",
+          conversationId: input.conversationId,
+          text: input.text,
+        }),
+      }),
+    cancelTurn: async (turnId) => {
+      if (!state.conversationId) return;
+      await apiFetch("/sync/commands", {
+        method: "POST",
+        body: JSON.stringify({
+          idempotencyKey: `cancel:${turnId}:${Date.now()}`,
+          type: "cancel_turn",
+          conversationId: state.conversationId,
+          turnId,
+        }),
+      });
+    },
+  };
+}
+
+function getSyncClient(): GrihaSyncClient | null {
+  if (typeof GrihaRuntime === "undefined") return null;
+  if (!syncClient) {
+    syncClient = new GrihaRuntime.GrihaSyncClient({
+      environmentId: location.origin,
+      transport: createSyncTransport(),
+      cache: new GrihaRuntime.StorageClientCache(localStorage),
+      onMessages: (messages, activeTurn) => {
+        if (!state.conversationId) return;
+        state.messages = messages as unknown as ChatMessage[];
+        if (activeTurn) state.turnId = activeTurn.id;
+        render();
+        if (state.chatPinnedToBottom) scrollThreadToBottom(false);
+      },
+    });
+  }
+  return syncClient;
+}
+
 function toast(text: string, kind: Toast["kind"] = "ok"): void {
   state.toast = { text, kind };
   render();
@@ -517,6 +617,7 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "assignments") await loadAssignments();
     else if (state.screen === "search") await loadSearch();
     else if (state.screen === "digest") await loadDigest();
+    else if (state.screen === "host") await loadHost();
   } catch (error) {
     handleError(error);
   }
@@ -536,11 +637,30 @@ async function loadChat(): Promise<void> {
 }
 
 async function loadMessages(): Promise<void> {
-  if (!state.conversationId) {
+  const conversationId = state.conversationId;
+  if (!conversationId) {
     state.messages = [];
     return;
   }
-  const res = await apiFetch<{ messages: ChatMessage[] }>(`/chat/${encodeURIComponent(state.conversationId)}/messages?limit=100`);
+  const sync = getSyncClient();
+  if (sync) {
+    try {
+      const snapshot = await sync.openConversation(conversationId);
+      if (state.conversationId !== conversationId) return;
+      state.messages = snapshot.messages as ChatMessage[];
+      if (snapshot.activeTurn) state.turnId = snapshot.activeTurn.id;
+      return;
+    } catch (error) {
+      const cached = sync.getCachedSnapshot(conversationId);
+      if (cached) {
+        state.messages = cached.messages as ChatMessage[];
+        if (cached.activeTurn) state.turnId = cached.activeTurn.id;
+        return;
+      }
+      throw error;
+    }
+  }
+  const res = await apiFetch<{ messages: ChatMessage[] }>(`/chat/${encodeURIComponent(conversationId)}/messages?limit=100`);
   state.messages = res.messages;
 }
 
@@ -552,6 +672,18 @@ function subscribeConversation(conversationId: string | null): void {
   if (state.conversationEvents) {
     state.conversationEvents.close();
     state.conversationEvents = null;
+  }
+  const sync = getSyncClient();
+  if (sync) {
+    if (syncConversationId && syncConversationId !== conversationId) sync.unsubscribe(syncConversationId);
+    if (!conversationId) {
+      if (syncConversationId) sync.unsubscribe(syncConversationId);
+      syncConversationId = null;
+      return;
+    }
+    syncConversationId = conversationId;
+    sync.subscribe(conversationId);
+    return;
   }
   if (!conversationId) return;
   const es = new EventSource(`${API_BASE}/chat/${encodeURIComponent(conversationId)}/events`);
@@ -1960,6 +2092,25 @@ function navButtonsHtml(): string {
     .join("");
 }
 
+function inspectorHtml(): string {
+  const conversation = state.conversations.find((item) => item.id === state.conversationId);
+  const approvalCount = state.approvals.filter((item) => item.status === "pending").length;
+  return `<aside class="app-inspector" aria-label="Инспектор">
+    <div class="inspector-section"><div class="section-title">Контекст</div>
+      <div class="tiny">${conversation?.title ? esc(conversation.title) : "Текущий диалог"}</div>
+      <div class="tiny">Сообщений: ${state.messages.length}</div>
+      <div class="tiny">Режим: ${esc(state.dialogueMode)}</div>
+    </div>
+    <div class="inspector-section"><div class="section-title">Активность</div>
+      <div class="tiny">${state.sending ? "Гриша отвечает..." : state.turnId ? `Turn: ${esc(state.turnId.slice(0, 16))}...` : "Ожидание"}</div>
+      <div class="tiny">Ожидают подтверждения: ${approvalCount}</div>
+    </div>
+    <div class="inspector-section"><div class="section-title">Быстрые действия</div>
+      <div class="btn-row"><button class="btn small sec" data-action="open-search">Поиск</button><button class="btn small sec" data-action="nav" data-screen="approvals">Подтверждения</button></div>
+    </div>
+  </aside>`;
+}
+
 function sidebarHtml(): string {
   return `<aside class="app-sidebar" aria-label="Навигация">
     <div class="sidebar-brand"><span class="sidebar-mark">✦</span><div><b>Гриша</b><small>${esc(state.meta?.version ?? "secretary")}</small></div></div>
@@ -1985,6 +2136,7 @@ function screenTitle(): string {
     assignments: "Поручения сотрудникам",
     search: "Поиск",
     digest: "Сводка дня",
+    host: "Доступ к машине",
     more: "Ещё",
     settings: "Настройки",
   };
@@ -2282,6 +2434,7 @@ function renderThread(app: HTMLElement): void {
       ${state.booting ? "" : threadComposerHtml()}
       ${state.toast ? `<div class="toast ${state.toast.kind === "error" ? "error" : ""}"><span>${esc(state.toast.text)}</span></div>` : ""}
     </div>
+    ${inspectorHtml()}
   </div>`;
   afterThreadRender();
 }
@@ -2649,6 +2802,25 @@ function digestHtml(): string {
   <div class="section-title">Последние чаты</div><div class="card">${conversations}</div>`;
 }
 
+async function loadHost(): Promise<void> {
+  const [ops, proposals] = await Promise.all([
+    apiFetch<{ operations: typeof hostOperations }>("/host/operations"),
+    apiFetch<{ proposals: typeof hostProposals }>("/host/proposals"),
+  ]);
+  hostOperations = ops.operations;
+  hostProposals = proposals.proposals;
+}
+
+function hostHtml(): string {
+  const proposals = hostProposals.length
+    ? hostProposals.map((item) => `<div class="provider-item"><div class="row between"><b>${esc(item.title)}</b><span class="chip ${item.status === "proposed" ? "warn" : "ok"}">${esc(item.status)}</span></div><div class="tiny">${esc(item.goal)}</div><div class="tiny">${esc(item.branch)} · риск ${esc(item.riskLevel)} · ${esc(fmtDate(item.createdAt))}</div></div>`).join("")
+    : `<div class="empty"><div class="tiny">Предложений изменений пока нет</div></div>`;
+  const operations = hostOperations.length
+    ? hostOperations.slice(0, 30).map((item) => `<div class="provider-item"><div class="row between"><b>${esc(item.kind)}</b><span class="chip ${item.status === "failed" ? "warn" : "ok"}">${esc(item.status)}</span></div><div class="tiny">${esc(item.cwd ?? "")} · риск ${esc(item.riskLevel)} · ${esc(fmtDate(item.createdAt))}</div>${item.errorMessage ? `<div class="tiny">${esc(item.errorMessage)}</div>` : ""}</div>`).join("")
+    : `<div class="empty"><div class="tiny">Операций на машине пока нет</div></div>`;
+  return `<div class="section-title">Self-changes</div><div class="card">${proposals}</div><div class="section-title">Операции на машине</div><div class="card">${operations}</div>`;
+}
+
 function moreHtml(): string {
   // R-33: hide sections the role cannot use.
   const button = (capability: string | undefined, attrs: string, label: string): string =>
@@ -2665,6 +2837,7 @@ function moreHtml(): string {
       ${button("integrations", 'data-action="go-screen" data-screen="connectors"', "Коннекторы (календарь/почта)")}
       ${button("remote.control", 'data-action="go-screen" data-screen="environments"', "Окружения и MCP")}
       ${button("chat", 'data-action="go-screen" data-screen="skills"', "Скиллы")}
+      ${state.me?.user.role === "owner" ? button("chat", 'data-action="go-screen" data-screen="host"', "Доступ к машине / self-changes") : ""}
       ${button("remote.control", 'data-action="go-screen" data-screen="members"', "Участники и права")}
       ${button("assignments.read", 'data-action="go-screen" data-screen="assignments"', "Поручения сотрудникам")}
       ${button("chat", 'data-action="new-shared-chat"', "Создать общий чат")}
@@ -3044,8 +3217,9 @@ function screenBodyHtml(): string {
     case "members": return membersHtml();
     case "assignments": return assignmentsHtml();
     case "search": return searchHtml();
-    case "digest": return digestHtml();
-    case "settings": return settingsHtml();
+  case "digest": return digestHtml();
+  case "host": return hostHtml();
+  case "settings": return settingsHtml();
     case "more": return moreHtml();
   }
 }

@@ -123,6 +123,28 @@ describe("sync routes", () => {
     assert.equal(revoked.status, 200);
   });
 
+  it("exposes app MCP tools for knowledge", async () => {
+    const saved = await authed("/api/app/knowledge", {
+      method: "POST",
+      body: JSON.stringify({ name: "mcp-guide", tags: ["mcp"], content: "MCP knowledge content" }),
+    });
+    assert.equal(saved.status, 201);
+    const listed = await authed("/api/app/app-mcp", {
+      method: "POST",
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    assert.equal(listed.status, 200);
+    const listedBody = (await listed.json()) as { result: { tools: Array<{ name: string }> } };
+    assert.ok(listedBody.result.tools.some((tool) => tool.name === "griha_knowledge_search"));
+    const called = await authed("/api/app/app-mcp", {
+      method: "POST",
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "griha_knowledge_search", arguments: { query: "mcp" } } }),
+    });
+    assert.equal(called.status, 200);
+    const calledBody = (await called.json()) as { result: { structuredContent: { documents: Array<{ name: string }> } } };
+    assert.equal(calledBody.result.structuredContent.documents[0]?.name, "mcp-guide");
+  });
+
   it("stores and searches knowledge documents", async () => {
     const saved = await authed("/api/app/knowledge", {
       method: "POST",

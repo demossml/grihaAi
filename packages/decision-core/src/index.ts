@@ -14,8 +14,9 @@ export type Domain =
   | "admin"
   | "group"
  | "evolution"
- | "tgcli"
- | "knowledge";
+  | "tgcli"
+  | "knowledge"
+  | "host";
 
 export type MemoryScope =
   | "session"
@@ -291,6 +292,14 @@ export const DEFAULT_TOOL_MANIFEST: ToolManifestEntry[] = [
   { channels: ["pwa"], name: "knowledge_search", domain: "knowledge", toolset: "knowledge", risk: "low", scopes: ["memory.read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["pwa"], name: "knowledge_read", domain: "knowledge", toolset: "knowledge", risk: "low", scopes: ["memory.read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["pwa"], name: "knowledge_delete", domain: "knowledge", toolset: "knowledge", risk: "low", scopes: ["memory.write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["pwa"], name: "host_list_dir", domain: "host", toolset: "host", risk: "low", scopes: ["host:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["pwa"], name: "host_read_file", domain: "host", toolset: "host", risk: "low", scopes: ["host:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["pwa"], name: "host_search_files", domain: "host", toolset: "host", risk: "low", scopes: ["host:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["pwa"], name: "host_write_file", domain: "host", toolset: "host", risk: "high", scopes: ["host:write"], requiresApproval: true, ownerScope: "personal" },
+  { channels: ["pwa"], name: "host_exec", domain: "host", toolset: "host", risk: "high", scopes: ["host:exec"], requiresApproval: true, ownerScope: "personal" },
+  { channels: ["pwa"], name: "host_install_package", domain: "host", toolset: "host", risk: "high", scopes: ["host:write"], requiresApproval: true, ownerScope: "personal" },
+  { channels: ["pwa"], name: "host_self_propose", domain: "host", toolset: "host", risk: "medium", scopes: ["host:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["pwa"], name: "host_operations_list", domain: "host", toolset: "host", risk: "low", scopes: ["host:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "coffee_sales_sellers", domain: "finance", toolset: "finance", risk: "low", scopes: ["finance:read"], requiresApproval: false, ownerScope: "chat" },
   { channels: ["telegram", "pwa"], name: "evolution_start_investigation", domain: "evolution", toolset: "evolution", risk: "medium", scopes: ["evolution:write"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "evolution_get_investigation", domain: "evolution", toolset: "evolution", risk: "low", scopes: ["evolution:read"], requiresApproval: false, ownerScope: "personal" },
@@ -418,6 +427,7 @@ const APPROVAL_ACTIONS: ReadonlySet<string> = new Set([
   { domain: "evolution", pattern: /(контур|контр|конр|исследовательск[а-яё]*\s+контур|подними\s+контур|поднять\s+контур|исследуй|расследуй|расследовани[еяю]|ты\s+ошиб(?:ся|лась|лись|ался|алась|ались)|ты\s+неправ|неправильн[а-яё]*\s+ответ|ответ\s+неверн|проверь\s+ошибк|проверь\s+логи|последн[а-яё]*\s+\d+\s+сообщен|(?:переда(?:й|йте|ть|вать)|отправ(?:ь|ьте|ить|лять)|сообщ(?:и|ите|ить))[^.!?]{0,80}ошибк|какие\s+ошибк|что\s+за\s+ошибк|ошибк[а-яё]*\s+(?:у\s+тебя|произошл|были|есть))/i, weight: 10 },
   { domain: "admin", pattern: /(политик|approval|подтвержд|доступ|роль|приглас|бюджет).*?(настро|измен|установ|выдай|созда|открой)|(настро|измен|установ|выдай|созда|открой).*?(политик|approval|подтвержд|доступ|роль|приглас)|^(?:\/approve|\/policy)/i, weight: 8 },
   { domain: "tgcli", pattern: /(?:\btgcli\b|tg[-_ ]?cli\b|telegram[-_ ]?(?:cli|сервис|клиент|аккаунт)|gramjs|gram\.js|userbot|мой\s+телеграм|моего\s+телеграм|телеграм[-_ ]?(?:аккаунт|клиент|сервис)|подключ[а-яё]*\s+(?:мой\s+)?(?:telegram|телеграм)|api[_\s-]?id\b|api[_\s-]?hash\b|код\s+подтверждени[а-яё]*|двухфактор|пароль\s+2fa|\b2fa\b|список\s+чатов|мои\s+чаты|чаты\s+(?:в\s+)?телеграм|найти\s+в\s+телеграм|прочитай\s+чат|отправ[ьи][^.!?]{0,80}(?:в\s+телеграм|от\s+меня|через\s+(?:мой\s+)?аккаунт))/i, weight: 14 },
+  { domain: "host", pattern: /(?:host_|на\s+машине|на\s+компьютере|выполни\s+команду|запусти\s+команду|установи\s+пакет|npm\s+install|pnpm\s+add|измени\s+файл|создай\s+файл|исправь\s+свой\s+код|измени\s+себя|поправь\s+себя|прочитай\s+файл\s+на\s+машине|покажи\s+файлы\s+в|self[- ]?mod)/i, weight: 12 },
   { domain: "web", pattern: /(https?:\/\/|app\.67coffee|67coffee|\bapi\b|сайт|веб|curl|web[-_ ]?(?:fetch|search)|поиск(?:ать)?\s+в\s+интернете|поищ(?:и|ите)\s+в\s+интернете|найди\s+в\s+интернете|открой\s+сайт|страниц|http[- ]?запрос|внешн[а-я]*\s+(?:api|сайт|ip)|сводк[а-я]*\s+по\s+кофейн|кофейн[а-я]*\s+сводк|\bsecret:[A-Z][A-Z0-9_]+|секрет\s+сохран[её]н|(?:токен|token|api[_-]?ключ|секрет)\s+для\s+[a-z0-9._-]+|подключ[а-я]*\s+(?:к\s+)?(?:api|сайт|веб|сервис|внешн)|\bбэк(?:енд)?\b|\bbackend\b|\bhealth(?:[- ]?check)?\b|доступ[а-я]*\s+(?:к\s+)?(?:бэк|backend|сервер|api|нашему)|(?:сдела(?:й|ть)|отправ(?:ь|ить|ил|лять)|выполни(?:ть)?|повтори(?:ть)?|запроси(?:ть)?|можешь\s+(?:сделать|отправить))\s+(?:[а-яё]+\s+){0,2}запрос)/i, weight: 7 },
   { domain: "finance", pattern: /(расход|потрат|бюджет|счет|счёт|invoice|оплат|заплат|финанс|выручк|продаж|баланс|чек|квитанц|касс)/i, weight: 6 },
   { domain: "knowledge", pattern: /(база\s+знаний|knowledge|инструкц[а-яё]*|документ\s+знаний|сохрани\s+(?:этот\s+)?файл\s+как\s+инструкц|сохрани\s+как\s+инструкц)/i, weight: 8 },
@@ -456,6 +466,13 @@ const DOMAIN_ACTIONS: Record<Domain, Array<{ pattern: RegExp; action: string; we
     { pattern: /(созда|выстав|добав|нов[а-я]*\s+сч[её]т)/i, action: "invoice.create", weight: 8 },
     { pattern: /(сколько|покаж|список|сводк|итог|отч[её]т|статистик|бюджет)/i, action: "expense.summary", weight: 9 },
     { pattern: /(запиш|добав|сохран|внес|потрат|расход)/i, action: "expense.record", weight: 8 },
+  ],
+  host: [
+    { pattern: /(установи|install|добавь).*(пакет|зависимост)|npm\s+install|pnpm\s+add/i, action: "host.install", weight: 12 },
+    { pattern: /(выполни|запусти)\s+команду|host_exec|терминал/i, action: "host.exec", weight: 12 },
+    { pattern: /(создай|измени|запиши|перезапиши)\s+файл|host_write_file/i, action: "host.write", weight: 12 },
+    { pattern: /(покажи|прочитай|найди).*(файл|папк|директор)|host_(?:read|list|search)/i, action: "host.read", weight: 10 },
+    { pattern: /./i, action: "host.read", weight: 1 },
   ],
   knowledge: [
     { pattern: /(сохрани|добавь|загрузи).*(инструкц|документ|файл|знани)|knowledge_save/i, action: "knowledge.write", weight: 12 },

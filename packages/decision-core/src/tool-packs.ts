@@ -60,6 +60,7 @@ export const TOOL_PACKS: readonly ToolPack[] = [
   { id: "knowledge.write", domains: ["knowledge"], actions: ["knowledge.write"], tools: ["knowledge_save", "knowledge_import"] },
   { id: "knowledge.read", domains: ["knowledge"], actions: ["knowledge.read"], tools: ["knowledge_list", "knowledge_search", "knowledge_read"] },
   { id: "knowledge.delete", domains: ["knowledge"], actions: ["knowledge.delete"], tools: ["knowledge_delete"] },
+  { id: "host.all", domains: ["host"], actions: ["*"], tools: ["host_list_dir", "host_read_file", "host_search_files", "host_write_file", "host_exec", "host_install_package", "host_self_propose", "host_operations_list"] },
   { id: "memory.write", domains: ["memory"], actions: ["memory.write"], tools: ["memory_save"] },
   { id: "memory.read", domains: ["memory"], actions: ["memory.read"], tools: ["memory_search"] },
   { id: "memory.delete", domains: ["memory"], actions: ["memory.delete"], tools: ["memory_delete"] },

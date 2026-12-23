@@ -339,6 +339,111 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
     { domain: "memory", toolset: "knowledge", risk: "low", write: true, channels: ["pwa"], availability: ["always"] },
   ),
   tool(
+    "host_list_dir",
+    "Показать файлы/папки на машине, где установлен Гриша (owner-only, полный доступ к компьютеру).",
+    {
+      type: "object",
+      properties: { path: { type: "string", description: "Абсолютный путь или ~/..." } },
+      required: ["path"],
+    },
+    { domain: "host", toolset: "host", risk: "low", write: false, ownerOnly: true, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
+    "host_read_file",
+    "Прочитать файл на машине Гриши (owner-only).",
+    {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        maxChars: { type: "number", description: "Лимит символов (по умолчанию 50000)." },
+      },
+      required: ["path"],
+    },
+    { domain: "host", toolset: "host", risk: "low", write: false, ownerOnly: true, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
+    "host_search_files",
+    "Найти файлы по имени или содержимому в директории на машине Гриши (owner-only, ограниченный обход).",
+    {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        query: { type: "string" },
+        limit: { type: "number" },
+      },
+      required: ["path", "query"],
+    },
+    { domain: "host", toolset: "host", risk: "low", write: false, ownerOnly: true, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
+    "host_write_file",
+    "Создать или изменить файл на машине Гриши. Требует подтверждения owner.",
+    {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        content: { type: "string" },
+        mode: { type: "string", enum: ["overwrite", "append", "create_only"] },
+      },
+      required: ["path", "content"],
+    },
+    { domain: "host", toolset: "host", risk: "high", write: true, requiresApproval: true, ownerOnly: true, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
+    "host_exec",
+    "Выполнить команду на машине Гриши без shell (argv-массив). Требует подтверждения owner.",
+    {
+      type: "object",
+      properties: {
+        argv: { type: "array", items: { type: "string" }, minItems: 1 },
+        cwd: { type: "string" },
+        timeoutMs: { type: "number" },
+      },
+      required: ["argv"],
+    },
+    { domain: "host", toolset: "host", risk: "high", write: true, requiresApproval: true, ownerOnly: true, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
+    "host_install_package",
+    "Установить npm/pnpm-пакет в workspace. Требует подтверждения owner.",
+    {
+      type: "object",
+      properties: {
+        manager: { type: "string", enum: ["npm", "pnpm"] },
+        packageName: { type: "string" },
+        dev: { type: "boolean" },
+        cwd: { type: "string" },
+      },
+      required: ["manager", "packageName", "cwd"],
+    },
+    { domain: "host", toolset: "host", risk: "high", write: true, requiresApproval: true, ownerOnly: true, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
+    "host_self_propose",
+    "Записать предложение изменения кода Гриши (без применения). Используй после анализа или исследования Evolution; применение только через owner approval и host_write_file/host_exec.",
+    {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        goal: { type: "string" },
+        baseSha: { type: "string" },
+        branch: { type: "string" },
+        diffHash: { type: "string" },
+        diffPath: { type: "string" },
+        evolutionInvestigationId: { type: "string" },
+        riskLevel: { type: "string", enum: ["low", "medium", "high"] },
+      },
+      required: ["title", "goal", "baseSha", "branch", "diffHash", "diffPath", "riskLevel"],
+    },
+    { domain: "host", toolset: "host", risk: "medium", write: true, ownerOnly: true, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
+    "host_operations_list",
+    "Показать последние операции на машине Гриши (owner-only).",
+    { type: "object", properties: { limit: { type: "number" } } },
+    { domain: "host", toolset: "host", risk: "low", write: false, ownerOnly: true, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
     "coffee_sales_sellers",
     "Рейтинг продавцов 6.7 Coffee за месяц: общая продажа, количество продаж, средний чек, продажа десертов, продажа с картой лояльности, оплата банковской картой. Используй для запросов «рейтинг продавцов», «продажи по продавцам», «продажа десертов», «продажа с картой».",
     {

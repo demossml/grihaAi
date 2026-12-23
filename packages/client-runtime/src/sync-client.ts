@@ -159,7 +159,21 @@ export class GrihaSyncClient {
 export function applyConversationEvent(messages: ChatMessage[], event: JoinEvent): ChatMessage[] {
   const payload = event.payload;
   if (event.type === "message.created") {
-    const message = payload.message as ChatMessage | undefined;
+    const nested = payload.message as ChatMessage | undefined;
+    const messageId = typeof payload.messageId === "string" ? payload.messageId : undefined;
+    const content = typeof payload.content === "string" ? payload.content : undefined;
+    const flat: ChatMessage | undefined =
+      messageId && content !== undefined
+        ? {
+            id: messageId,
+            role: typeof payload.role === "string" ? payload.role : "assistant",
+            content,
+            createdAt: typeof payload.createdAt === "string" ? payload.createdAt : event.createdAt,
+            ...(typeof payload.kind === "string" ? { kind: payload.kind } : {}),
+            ...(typeof payload.authorId === "string" ? { authorId: payload.authorId } : {}),
+          }
+        : undefined;
+    const message = nested ?? flat;
     if (!message || messages.some((item) => item.id === message.id)) return messages;
     return [...messages, message].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }

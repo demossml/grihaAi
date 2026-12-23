@@ -76,3 +76,43 @@ describe("PWA worker tgcli tools", () => {
     }
   });
 });
+
+describe("PWA worker host tools", () => {
+  it("requires owner approval before host_exec", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-host-worker-"));
+    const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
+    try {
+      const owner = store.ensureOwner("777000223", "Owner");
+      const config = resolveSecretaryConfig({
+        enabled: true,
+        devMode: true,
+        ownerTelegramId: owner.telegramId,
+        masterKey: Buffer.alloc(32, 6),
+        voiceDir: path.join(home, "voice"),
+      });
+      let calls = 0;
+      const fetchImpl: typeof fetch = async () => {
+        calls += 1;
+        if (calls === 1) {
+          return sse([{ choices: [{ delta: { tool_calls: [{ index: 0, id: "call_host_1", function: { name: "host_exec", arguments: JSON.stringify({ argv: ["node", "-e", "console.log('ok')"] }) } }] } }] }]);
+        }
+        return sse([{ choices: [{ delta: { content: "Жду подтверждения." } }] }, { usage: { prompt_tokens: 10, completion_tokens: 4 } }]);
+      };
+      const providers = new ProviderService(store, config, fetchImpl);
+      providers.create(owner, { kind: "deepseek", apiKey: "sk-test", models: { main: "deepseek-chat" } });
+      const worker = new TurnWorker(store, providers);
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "Host" });
+      const turn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", mode: "agent", idempotencyKey: "host-exec-1" }).turn;
+      store.appendMessage({ conversationId: conv.id, turnId: turn.id, role: "user", content: "Выполни команду на машине: node -e console.log('ok')" });
+      assert.equal(await worker.tick(), true);
+      assert.equal(store.getTurn(turn.id)?.status, "waiting_approval");
+      const approvals = store.listApprovals(owner.tenantId, owner.id, "pending");
+      assert.equal(approvals.length, 1);
+      assert.equal(approvals[0]?.toolName, "host_exec");
+      assert.equal(store.listHostOperations(owner.tenantId, owner.id).length, 0);
+    } finally {
+      store.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});

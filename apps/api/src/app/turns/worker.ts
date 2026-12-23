@@ -1,4 +1,7 @@
 import fs from "node:fs";
+import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, toolApprovalDecision, type BackgroundJob, type Conversation, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
 import {
@@ -15,12 +18,24 @@ import { TOOL_CATALOG } from "@griha/tool-catalog";
 import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
 import { createWebFetchService, createWebSearchService, loadWebToolsConfig } from "@griha/web-tools";
 import { createTgCliService, createTgCliVaultStore } from "@griha/tgcli";
+
 import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
 import { estimateInputTokens, runProviderCall, ProviderLimitError } from "./provider-call.js";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection } from "../security/prompt-guard.js";
 import { executeWebFetch, executeWebSearch } from "../tools/web-tools.js";
 
 const PWA_TOOLS = createPwaToolRegistry(TOOL_CATALOG);
+const execFileAsync = promisify(execFile);
+
+function storeAuditHost(store: SecretaryStore, turn: Turn, action: string, targetId: string): void {
+  store.appendAudit({
+    tenantId: turn.tenantId,
+    userId: turn.userId,
+    action,
+    targetType: "host",
+    targetId,
+  });
+}
 
 function normalizeCoffeeStores(payload: unknown): Array<{ uuid: string; name: string }> {
   const root = payload && typeof payload === "object" && !Array.isArray(payload) ? (payload as Record<string, unknown>) : null;
@@ -734,7 +749,189 @@ export class TurnWorker {
         const deleted = this.store.deleteKnowledge(id, turn.tenantId, turn.userId);
         return deleted ? { ok: true, deleted: true } : { ok: false, error: "knowledge_not_found" };
       }
-    if (name === "calendar_list") {
+    if (name.startsWith("host_")) {
+    if (user?.role !== "owner") return { ok: false, error: "owner_only" };
+    const resolveHostPath = (value: unknown): string => {
+      const raw = typeof value === "string" ? value.trim() : "";
+      if (!raw) throw new Error("path_required");
+      if (raw === "~" || raw.startsWith("~/")) return path.join(process.env.HOME ?? "/root", raw.slice(2));
+      return path.resolve(raw);
+    };
+    if (name === "host_self_propose") {
+      const title = typeof args.title === "string" ? args.title.trim() : "";
+      const goal = typeof args.goal === "string" ? args.goal.trim() : "";
+      const baseSha = typeof args.baseSha === "string" ? args.baseSha.trim() : "";
+      const branch = typeof args.branch === "string" ? args.branch.trim() : "";
+      const diffHash = typeof args.diffHash === "string" ? args.diffHash.trim() : "";
+      const diffPath = typeof args.diffPath === "string" ? args.diffPath.trim() : "";
+      const riskLevel = args.riskLevel === "low" || args.riskLevel === "medium" || args.riskLevel === "high" ? args.riskLevel : "high";
+      if (!title || !goal || !baseSha || !branch || !diffHash || !diffPath) {
+        return { ok: false, error: "proposal_fields_required" };
+      }
+      const proposal = this.store.createSelfChangeProposal({
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        title,
+        goal,
+        ...(typeof args.evolutionInvestigationId === "string" ? { evolutionInvestigationId: args.evolutionInvestigationId } : {}),
+        baseSha,
+        branch,
+        diffHash,
+        diffPath,
+        riskLevel,
+      });
+      return { ok: true, proposal };
+    }
+    if (name === "host_operations_list") {
+      const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.min(200, Math.max(1, Math.floor(args.limit))) : 50;
+      return { ok: true, operations: this.store.listHostOperations(turn.tenantId, turn.userId, limit) };
+    }
+    if (name === "host_list_dir") {
+      try {
+        const dir = resolveHostPath(args.path);
+        const entries = fs.readdirSync(dir, { withFileTypes: true }).slice(0, 500).map((entry) => ({
+          name: entry.name,
+          path: path.join(dir, entry.name),
+          kind: entry.isDirectory() ? "dir" : entry.isFile() ? "file" : "other",
+        }));
+        return { ok: true, path: dir, entries, truncated: entries.length >= 500 };
+      } catch (error) {
+        return { ok: false, error: "host_list_failed", message: error instanceof Error ? error.message : String(error) };
+      }
+    }
+    if (name === "host_read_file") {
+      try {
+        const file = resolveHostPath(args.path);
+        const maxChars = typeof args.maxChars === "number" && Number.isFinite(args.maxChars) ? Math.min(1_000_000, Math.max(1, Math.floor(args.maxChars))) : 50_000;
+        const content = fs.readFileSync(file, "utf8");
+        return { ok: true, path: file, content: content.slice(0, maxChars), truncated: content.length > maxChars, sizeBytes: Buffer.byteLength(content) };
+      } catch (error) {
+        return { ok: false, error: "host_read_failed", message: error instanceof Error ? error.message : String(error) };
+      }
+    }
+    if (name === "host_search_files") {
+      try {
+        const root = resolveHostPath(args.path);
+        const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
+        if (!query) return { ok: false, error: "query_required" };
+        const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.min(100, Math.max(1, Math.floor(args.limit))) : 30;
+        const matches: Array<{ path: string; kind: "name" | "content"; snippet?: string }> = [];
+        const walk = (dir: string, depth: number): void => {
+          if (matches.length >= limit || depth > 3) return;
+          for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            if (matches.length >= limit) break;
+            if (entry.name === "node_modules" || entry.name === ".git") continue;
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+              walk(full, depth + 1);
+              continue;
+            }
+            if (entry.name.toLowerCase().includes(query)) {
+              matches.push({ path: full, kind: "name" });
+              continue;
+            }
+            try {
+              const stat = fs.statSync(full);
+              if (stat.size > 500_000) continue;
+              const text = fs.readFileSync(full, "utf8");
+              const index = text.toLowerCase().indexOf(query);
+              if (index >= 0) matches.push({ path: full, kind: "content", snippet: text.slice(Math.max(0, index - 80), index + query.length + 120) });
+            } catch {
+              // binary/unreadable files are skipped
+            }
+          }
+        };
+        walk(root, 0);
+        return { ok: true, path: root, query, matches, truncated: matches.length >= limit };
+      } catch (error) {
+        return { ok: false, error: "host_search_failed", message: error instanceof Error ? error.message : String(error) };
+      }
+    }
+    if (name === "host_write_file") {
+      const target = resolveHostPath(args.path);
+      const content = typeof args.content === "string" ? args.content : "";
+      const mode = args.mode === "append" || args.mode === "create_only" ? args.mode : "overwrite";
+      const operation = this.store.createHostOperation({
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        kind: "write_file",
+        command: { path: target, mode, bytes: Buffer.byteLength(content) },
+        cwd: path.dirname(target),
+        riskLevel: "high",
+      });
+      try {
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        if (mode === "create_only" && fs.existsSync(target)) {
+          this.store.finishHostOperation(operation.id, { status: "failed", errorMessage: "file_exists" });
+          return { ok: false, error: "file_exists" };
+        }
+        if (mode === "append") fs.appendFileSync(target, content, "utf8");
+        else fs.writeFileSync(target, content, "utf8");
+        this.store.finishHostOperation(operation.id, { status: "done", exitCode: 0 });
+        storeAuditHost(this.store, turn, "host.write_file", target);
+        return { ok: true, path: target, mode, bytes: Buffer.byteLength(content), operationId: operation.id };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.store.finishHostOperation(operation.id, { status: "failed", errorMessage: message });
+        return { ok: false, error: "host_write_failed", message };
+      }
+    }
+    if (name === "host_exec" || name === "host_install_package") {
+      const argvInput = name === "host_install_package"
+        ? (() => {
+            const manager = args.manager === "pnpm" ? "pnpm" : "npm";
+            const packageName = typeof args.packageName === "string" ? args.packageName.trim() : "";
+            if (!packageName || !/^[@a-zA-Z0-9._/-]+$/.test(packageName)) throw new Error("package_name_invalid");
+            if (manager === "pnpm") return ["pnpm", "add", ...(args.dev === true ? ["-D"] : []), packageName];
+            return ["npm", "install", ...(args.dev === true ? ["--save-dev"] : []), packageName];
+          })()
+        : (Array.isArray(args.argv) ? args.argv.filter((part): part is string => typeof part === "string") : []);
+      if (argvInput.length === 0) return { ok: false, error: "argv_required" };
+      const cwd = args.cwd === undefined ? process.cwd() : resolveHostPath(args.cwd);
+      const timeoutMs = typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) ? Math.min(600_000, Math.max(1_000, Math.floor(args.timeoutMs))) : 120_000;
+      const operation = this.store.createHostOperation({
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        kind: name === "host_exec" ? "exec" : "install_package",
+        command: { argv: argvInput },
+        cwd,
+        riskLevel: "high",
+      });
+      try {
+        const result = await execFileAsync(argvInput[0]!, argvInput.slice(1), {
+          cwd,
+          timeout: timeoutMs,
+          maxBuffer: 1_048_576,
+          env: process.env,
+          shell: false,
+        });
+        this.store.finishHostOperation(operation.id, { status: "done", exitCode: 0 });
+        storeAuditHost(this.store, turn, name === "host_exec" ? "host.exec" : "host.install_package", cwd);
+        return {
+          ok: true,
+          operationId: operation.id,
+          exitCode: 0,
+          stdout: String(result.stdout ?? "").slice(0, 100_000),
+          stderr: String(result.stderr ?? "").slice(0, 20_000),
+        };
+      } catch (error) {
+        const record = error as { code?: number | string; stdout?: string; stderr?: string; message?: string };
+        const message = record.message ?? String(error);
+        const exitCode = typeof record.code === "number" ? record.code : undefined;
+        this.store.finishHostOperation(operation.id, { status: "failed", ...(exitCode !== undefined ? { exitCode } : {}), errorMessage: message });
+        return {
+          ok: false,
+          error: name === "host_exec" ? "host_exec_failed" : "host_install_failed",
+          message,
+          ...(exitCode !== undefined ? { exitCode } : {}),
+          ...(record.stdout ? { stdout: String(record.stdout).slice(0, 100_000) } : {}),
+          ...(record.stderr ? { stderr: String(record.stderr).slice(0, 20_000) } : {}),
+        };
+      }
+    }
+    return { ok: false, error: "unknown_tool" };
+  }
+  if (name === "calendar_list") {
       if (!this.connectors) return { ok: false, error: "connector_not_configured" };
       const user = this.store.getUser(turn.userId);
       if (!user) return { ok: false, error: "user_not_found" };
