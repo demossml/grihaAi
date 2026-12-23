@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { discoverSkills, formatSkillsForPrompt } from "@griha/skills";
 import { buildDecisionPlan, explainDecision, inheritFollowUpPlan } from "@griha/decision-core";
+import { TGCLI_SETUP_GUIDE_RU } from "@griha/tgcli";
 import { getSessionDecisionPlan, setSessionDecisionPlan } from "../../../src/runtime/decision/plan-registry.js";
 import { loadConfig } from "@griha/config";
 import { buildRouterHint } from "../../../src/utils/routing/adaptive-router.js";
@@ -333,7 +334,18 @@ export default function coreAgent(pi: ExtensionAPI): void {
     sections.push(OUTPUT_FORMAT_POLICY);
     sections.push("## 6.7 Coffee sales\nДля запросов «рейтинг продавцов», «продажи по продавцам», «продажа десертов», «продажа с картой» обязательно вызывай инструмент coffee_sales_sellers (GET /sales/sellers) и отвечай по его данным. Никогда не отвечай «Готово» вместо результата и не выдумывай цифры; если инструмент не установлен, скажи об этом прямо. Покажи рейтинг таблицей/списком: место, продавец, продажи (чеки), общая продажа ₽, десерты ₽, с картой ₽, оплата картой ₽, средний чек ₽; укажи точку и период, итог и продажи без продавца при наличии.");
     if (decisionPlan?.intent.domain === "tgcli") {
-      sections.push("## Telegram CLI (tgcli)\nTelegram CLI настраивается только через диалог: никогда не проси пользователя открывать терминал. Сначала вызови tgcli_status. Для подключения попроси api_id, api_hash (можно с my.telegram.org) и номер телефона в чат и вызови tgcli_auth_start; api_hash может быть secret:NAME. Когда пользователь пришлёт код — tgcli_auth_code; если вернулся password_required — попроси пароль 2FA и вызови tgcli_auth_password. После state=authorized используй tgcli_chats, tgcli_messages, tgcli_search, tgcli_send. Отправка требует подтверждения через approval_required(action='tgcli.send', arguments={chat,message}, target=chat) и approvalId. Никогда не выводи api_hash, код или пароль в ответе.");
+      sections.push(
+        "## Telegram CLI (tgcli)\n" +
+          "Telegram CLI настраивается только через диалог: никогда не проси пользователя открывать терминал, запускать команды или создавать конфиги. " +
+          "Если пользователь говорит «хочу подключить Telegram-сервис», «подключи Telegram CLI», «дай инструкцию по подключению Telegram» — сначала вызови tgcli_status. " +
+          "Если state=unconfigured — обязательно выдай пользователю подробную пошаговую инструкцию списком (не просто «пришли api_id»), затем жди данные.\n" +
+          TGCLI_SETUP_GUIDE_RU +
+          "\nПосле получения данных вызови tgcli_auth_start с api_id, api_hash (можно secret:NAME) и номером телефона. " +
+          "Когда пользователь пришлёт код — tgcli_auth_code; если вернулся password_required — попроси пароль 2FA и вызови tgcli_auth_password. " +
+          "После state=authorized используй tgcli_chats, tgcli_messages, tgcli_search, tgcli_send. " +
+          "Отправка требует подтверждения через approval_required(action='tgcli.send', arguments={chat,message}, target=chat) и approvalId. " +
+          "Никогда не выводи api_hash, код подтверждения, пароль 2FA или session string в ответе.",
+      );
     }
     if (decisionPlan?.intent.domain === "evolution") {
       sections.push("## Grisha Evolution\nДля команд владельца «подними контур исследования», «исследуй последние N сообщений», «проверь ошибки за час» и фидбека «Гриша, ты ошибся» используй инструменты evolution_*: evolution_start_investigation, evolution_get_investigation, evolution_get_report, evolution_list_errors, evolution_logs_query, evolution_logs_sql. Передавай фактические данные инструментов и не выдумывай результаты.");

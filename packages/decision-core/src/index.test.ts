@@ -144,6 +144,11 @@ describe("AgentDecisionCore", () => {
     assert.ok(start.allowedTools.includes("tgcli_auth_start"));
     assert.ok(start.allowedTools.includes("tgcli_status"));
 
+    const service = buildDecisionPlan(input("Гриша я хочу подключить Telegram-сервис", { channel: "pwa", availableTools: available }));
+    assert.equal(service.intent.domain, "tgcli");
+    assert.equal(service.intent.action, "tgcli.auth.start");
+    assert.ok(service.allowedTools.includes("tgcli_status"));
+
     const chats = buildDecisionPlan(input("покажи мои чаты в телеграм", { channel: "pwa", availableTools: available }));
     assert.equal(chats.intent.domain, "tgcli");
     assert.equal(chats.intent.action, "tgcli.chats");

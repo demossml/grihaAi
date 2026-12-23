@@ -1,5 +1,6 @@
 import { Api, TelegramClient } from "telegram";
 import { StringSession } from "telegram/sessions/index.js";
+import { TGCLI_SETUP_GUIDE_RU } from "./guide.js";
 import {
   TGCLI_SECRET_API_HASH,
   TGCLI_SECRET_API_ID,
@@ -380,7 +381,8 @@ export function createTgCliService(options: CreateTgCliServiceOptions): TgCliSer
           configured: Boolean(credentials),
           authorized: false,
           state: "unconfigured",
-          hint: "Скажи Грише «подключи Telegram CLI» — он попросит api_id, api_hash и телефон прямо в чате.",
+          hint: "Telegram CLI не подключён. Покажи пользователю пошаговую инструкцию ниже и попроси прислать api_id, api_hash и телефон в чат.",
+          setupGuide: TGCLI_SETUP_GUIDE_RU,
         };
       }
       const client = clientFactory({ ...credentials, session });

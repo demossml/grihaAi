@@ -111,6 +111,7 @@ describe("tgcli service", () => {
     const initial = await service.status();
     assert.equal(initial.ok, true);
     assert.equal(initial.state, "unconfigured");
+    assert.ok(JSON.stringify(initial).includes("my.telegram.org"));
 
     const started = await service.authStart({
       apiId: 12345,

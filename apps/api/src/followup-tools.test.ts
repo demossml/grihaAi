@@ -143,6 +143,10 @@ describe("PWA follow-up tool inheritance", () => {
       assert.equal(first.mode, "agent");
       assert.ok(first.selectedToolNames.includes("tgcli_auth_start"));
       assert.ok(first.selectedToolNames.includes("tgcli_status"));
+      const systemText = first.messages.filter((message) => message.role === "system").map((message) => message.content).join("\n");
+      assert.ok(systemText.includes("my.telegram.org"), "system prompt contains setup instructions");
+      assert.ok(systemText.includes("API development tools"), "system prompt contains API development tools step");
+      assert.ok(systemText.includes("терминал"), "system prompt forbids terminal instructions");
 
       store.appendMessage({
         conversationId: conv.id,

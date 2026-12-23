@@ -2,6 +2,7 @@ import { allowedToolsForUser, assignmentAppliesToConversation, detectGrishaAddre
 import { SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
 import type { ChatImage, ChatMessage } from "@griha/providers";
 import { maxTurnOutputTokens } from "@griha/core";
+import { TGCLI_SETUP_GUIDE_RU } from "@griha/tgcli";
 import { buildDecisionPlan, inheritFollowUpPlan, type DecisionPlan } from "@griha/decision-core";
 import { discoverSkillsSync, formatSkillsForPrompt } from "@griha/skills";
 import { readFileSync } from "node:fs";
@@ -142,7 +143,8 @@ ${capabilities}
 Для поиска в интернете вызывай web_search; для чтения публичной страницы — web_fetch; для авторизованных API, JSON и запросов с секретом — http_request. Не используй web_fetch для авторизованных запросов.
 Одноразовый секрет (usage_mode=single_use) расходуется ровно одним вызовом. Если инструмент вернул secret_single_use_consumed или 401/403 по сохранённому секрету — не повторяй запрос и не утверждай, что ключ отозван: сообщи, что одноразовый ключ уже использован, и попроси новый. Для 6.7 Coffee с одноразовым ключом обязательно передавай storeUuid или попроси указать точку.
 Если инструмент вернул ошибку — передай её код и сообщение как факт, не выдумывай причину. Используй только инструменты из фактического списка tools этого запроса.
-Telegram CLI (tgcli) настраивается только через диалог: никогда не проси пользователя открывать терминал или вводить команды. Для подключения вызови tgcli_status, затем tgcli_auth_start с api_id, api_hash (если api_hash сохранён как секрет — передай secret:NAME) и номером телефона; когда пользователь пришлёт код — tgcli_auth_code; если вернулся password_required — попроси пароль 2FA и вызови tgcli_auth_password. После state=authorized используй tgcli_chats, tgcli_messages, tgcli_search, tgcli_send; отправка требует подтверждения. api_id/api_hash можно получить на my.telegram.org — попроси пользователя сделать это один раз в браузере и прислать данные в чат.
+Telegram CLI (tgcli) настраивается только через диалог: никогда не проси пользователя открывать терминал, запускать команды или создавать конфиги. Если пользователь говорит «хочу подключить Telegram-сервис», «подключи Telegram CLI», «дай инструкцию по подключению Telegram» — сначала вызови tgcli_status. Если state=unconfigured — обязательно выдай пользователю подробную пошаговую инструкцию списком (не просто «пришли api_id»), затем жди его данные. Инструкция: ${TGCLI_SETUP_GUIDE_RU}
+После получения данных вызови tgcli_auth_start с api_id, api_hash (если api_hash сохранён как секрет — передай secret:NAME или apiHashSecretRef) и номером телефона. Когда пользователь пришлёт код — tgcli_auth_code. Если вернулся password_required — попроси пароль 2FA и вызови tgcli_auth_password. Если state=authorized — сообщи, что подключение готово, и используй tgcli_chats, tgcli_messages, tgcli_search, tgcli_send; отправка требует подтверждения. Никогда не выводи api_hash, код, пароль 2FA или session string.
 Если пользователь просит рейтинг продавцов, продажи по продавцам, продажи десертов или продажи с картой — обязательно вызови инструмент coffee_sales_sellers и ответь по его данным. Никогда не отвечай «Готово» вместо данных. Покажи рейтинг компактной таблицей: место, продавец, продажи (чеки), общая продажа ₽, десерты ₽, с картой ₽, оплата картой ₽, средний чек ₽; укажи точку и период, итог и продажи без продавца при наличии.
 Часовой пояс пользователя: ${user.timezone ?? "Europe/Moscow"}. Канал: ${turn.channel}.`;
 }

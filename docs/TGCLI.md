@@ -21,14 +21,18 @@
 Подключи Telegram CLI
 ```
 
-Гриша вызовет `tgcli_status`, затем попросит один раз получить `api_id` и `api_hash` в
-[my.telegram.org](https://my.telegram.org) → API development tools и прислать их вместе с
-номером телефона в чат. После этого:
+Гриша вызовет `tgcli_status` и выдаст пошаговую инструкцию. Единственный шаг вне чата —
+получить `api_id` и `api_hash` в браузере:
 
-1. Гриша вызывает `tgcli_auth_start({ apiId, apiHash, phoneNumber })` и просит код из Telegram.
-2. Ты присылаешь код — Гриша вызывает `tgcli_auth_code({ code })`.
-3. Если включён 2FA — Гриша попросит пароль и вызовет `tgcli_auth_password({ password })`.
-4. После `state=authorized` можно просить:
+1. Открой `https://my.telegram.org` (терминал, конфиги и `tg auth` не нужны).
+2. Войди по номеру телефона и коду из Telegram.
+3. Открой «API development tools».
+4. Если приложения ещё нет — создай его: название и short name любые (например `griha`), Platform можно оставить Desktop, URL можно не заполнять.
+5. Скопируй `api_id` и `api_hash`.
+6. Пришли в этот чат одним сообщением: `api_id: ...`, `api_hash: ...`, `телефон: +79991234567`. `api_hash` сохранится зашифрованно.
+7. Гриша вызовет `tgcli_auth_start({ apiId, apiHash, phoneNumber })`, Telegram отправит код — пришли код в чат.
+8. Если включён 2FA — пришли пароль 2FA в чат; он не сохраняется.
+9. После `state=authorized` можно просить:
 
 ```text
 Покажи мои чаты в Telegram
