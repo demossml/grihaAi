@@ -380,6 +380,7 @@ let syncClient: GrihaSyncClient | null = null;
 let syncConversationId: string | null = null;
 let hostOperations: Array<{ id: string; kind: string; status: string; riskLevel: string; createdAt: string; cwd?: string; errorMessage?: string }> = [];
 let hostProposals: Array<{ id: string; title: string; goal: string; status: string; riskLevel: string; createdAt: string; branch: string }> = [];
+let workflowRuns: Array<{ id: string; name: string; status: string; currentStep?: string | null; errorMessage?: string | null; createdAt: string; completedAt?: string | null }> = [];
 const SYNC_EVENT_TYPES = ["message.created", "message.delta", "message.completed", "turn.started", "turn.finished"];
 
 function createSyncTransport(): SyncTransport {
@@ -2803,12 +2804,14 @@ function digestHtml(): string {
 }
 
 async function loadHost(): Promise<void> {
-  const [ops, proposals] = await Promise.all([
+  const [ops, proposals, workflows] = await Promise.all([
     apiFetch<{ operations: typeof hostOperations }>("/host/operations"),
     apiFetch<{ proposals: typeof hostProposals }>("/host/proposals"),
+    apiFetch<{ workflows: typeof workflowRuns }>("/workflows"),
   ]);
   hostOperations = ops.operations;
   hostProposals = proposals.proposals;
+  workflowRuns = workflows.workflows;
 }
 
 function hostHtml(): string {
@@ -2818,7 +2821,10 @@ function hostHtml(): string {
   const operations = hostOperations.length
     ? hostOperations.slice(0, 30).map((item) => `<div class="provider-item"><div class="row between"><b>${esc(item.kind)}</b><span class="chip ${item.status === "failed" ? "warn" : "ok"}">${esc(item.status)}</span></div><div class="tiny">${esc(item.cwd ?? "")} · риск ${esc(item.riskLevel)} · ${esc(fmtDate(item.createdAt))}</div>${item.errorMessage ? `<div class="tiny">${esc(item.errorMessage)}</div>` : ""}</div>`).join("")
     : `<div class="empty"><div class="tiny">Операций на машине пока нет</div></div>`;
-  return `<div class="section-title">Self-changes</div><div class="card">${proposals}</div><div class="section-title">Операции на машине</div><div class="card">${operations}</div>`;
+  const workflows = workflowRuns.length
+    ? workflowRuns.slice(0, 30).map((item) => `<div class="provider-item"><div class="row between"><b>${esc(item.name)}</b><span class="chip ${item.status === "completed" ? "ok" : item.status === "failed" ? "warn" : ""}">${esc(item.status)}</span></div><div class="tiny">${esc(item.id)} · ${esc(fmtDate(item.createdAt))}</div>${item.currentStep ? `<div class="tiny">Шаг: ${esc(item.currentStep)}</div>` : ""}${item.errorMessage ? `<div class="tiny">${esc(item.errorMessage)}</div>` : ""}${item.status === "queued" || item.status === "running" ? `<div class="row-actions"><button class="btn small sec" data-action="workflow-cancel" data-id="${esc(item.id)}">Отменить</button></div>` : ""}</div>`).join("")
+    : `<div class="empty"><div class="tiny">Workflow пока не запускались</div></div>`;
+  return `<div class="section-title">Workflows</div><div class="card">${workflows}</div><div class="section-title">Self-changes</div><div class="card">${proposals}</div><div class="section-title">Операции на машине</div><div class="card">${operations}</div>`;
 }
 
 function moreHtml(): string {
@@ -3292,6 +3298,15 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         toast("Отменено");
         await loadJobs();
         render();
+        return;
+      }
+      case "workflow-cancel": {
+        const id = el.dataset.id;
+        if (!id) return;
+        await apiFetch(`/workflows/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" });
+        await loadHost();
+        render();
+        toast("Workflow отменён");
         return;
       }
       case "connector-connect": {
