@@ -27,6 +27,21 @@ const TOOLS = [
     description: "List recent owner host operations (owner only).",
     inputSchema: { type: "object", properties: { limit: { type: "number" } } },
   },
+  {
+    name: "griha_tasks_list",
+    description: "List user tasks, optional status filter.",
+    inputSchema: { type: "object", properties: { status: { type: "string" } } },
+  },
+  {
+    name: "griha_memory_search",
+    description: "Search user memory lexically.",
+    inputSchema: { type: "object", properties: { query: { type: "string" }, kind: { type: "string" } } },
+  },
+  {
+    name: "griha_workflow_list",
+    description: "List recent workflow runs.",
+    inputSchema: { type: "object", properties: { limit: { type: "number" } } },
+  },
 ];
 
 export function createAppMcpRoutes(store: SecretaryStore): Hono {
@@ -68,6 +83,20 @@ export function createAppMcpRoutes(store: SecretaryStore): Hono {
         if (user.role !== "owner") throw new AppError(403, "owner_only");
         const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.min(200, Math.max(1, Math.floor(args.limit))) : 50;
         result = { operations: store.listHostOperations(user.tenantId, user.id, limit) };
+      } else if (name === "griha_tasks_list") {
+        result = { tasks: store.listTasks(user.tenantId, user.id, typeof args.status === "string" ? args.status : undefined) };
+      } else if (name === "griha_memory_search") {
+        result = {
+          items: store.listMemory(
+            user.tenantId,
+            user.id,
+            typeof args.query === "string" ? args.query : undefined,
+            args.kind === "preference" || args.kind === "fact" || args.kind === "decision" || args.kind === "task_context" || args.kind === "contact" || args.kind === "summary" || args.kind === "lesson" ? args.kind : undefined,
+          ),
+        };
+      } else if (name === "griha_workflow_list") {
+        const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.min(100, Math.max(1, Math.floor(args.limit))) : 20;
+        result = { workflows: store.listWorkflowRuns(user.tenantId, user.id, limit) };
       } else {
         throw new AppError(400, "unknown_tool");
       }

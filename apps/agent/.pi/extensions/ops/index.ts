@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -497,6 +498,129 @@ export default function ops(pi: ExtensionAPI): void {
         return toolFailure(error);
       }
     },
+  });
+
+  pi.registerTool({
+    name: "host_self_propose",
+    label: "Propose self change",
+    description: "Создать self-change proposal без применения (owner-only).",
+    parameters: Type.Object({
+      title: Type.String(),
+      goal: Type.String(),
+      baseSha: Type.String(),
+      branch: Type.String(),
+      diffHash: Type.String(),
+      diffPath: Type.String(),
+      worktreePath: Type.Optional(Type.String()),
+      evolutionInvestigationId: Type.Optional(Type.String()),
+      tests: Type.Optional(Type.Array(Type.Unknown())),
+      riskLevel: Type.Union([Type.Literal("low"), Type.Literal("medium"), Type.Literal("high")]),
+    }),
+    async execute(_id, params, _signal, _update, ctx): Promise<AgentToolResult<{ result: string }>> {
+      try {
+        return toolResult(
+          await withUser(ctx, async (store, user) => {
+            if (user.role !== "owner") return { ok: false, error: "owner_only" };
+            const proposal = store.createSelfChangeProposal({
+              tenantId: user.tenantId,
+              userId: user.id,
+              title: params.title,
+              goal: params.goal,
+              baseSha: params.baseSha,
+              branch: params.branch,
+              diffHash: params.diffHash,
+              diffPath: params.diffPath,
+              ...(params.worktreePath ? { worktreePath: params.worktreePath } : {}),
+              ...(params.evolutionInvestigationId ? { evolutionInvestigationId: params.evolutionInvestigationId } : {}),
+              ...(params.tests ? { tests: params.tests } : {}),
+              riskLevel: params.riskLevel,
+            });
+            return { ok: true, proposal };
+          }),
+        );
+      } catch (error) {
+        return toolFailure(error);
+      }
+    },
+  });
+
+  const selfChangeAction = (apply: boolean) => async (
+    _id: string,
+    params: { proposalId: string; approvalId?: string },
+    _signal: unknown,
+    _update: unknown,
+    ctx: ExtensionContext,
+  ): Promise<AgentToolResult<{ result: string }>> => {
+    try {
+      const action = apply ? "host_self_apply" : "host_self_rollback";
+      const args = { proposalId: params.proposalId };
+      const denied = consumeApproval(params.approvalId, action, args, params.proposalId);
+      if (denied) return denied;
+      return toolResult(
+        await withUser(ctx, async (store, user) => {
+          if (user.role !== "owner") return { ok: false, error: "owner_only" };
+          const proposal = store.getSelfChangeProposal(params.proposalId, user.tenantId, user.id);
+          if (!proposal) return { ok: false, error: "proposal_not_found" };
+          const worktreePath = typeof proposal.worktree_path === "string" ? proposal.worktree_path : "";
+          const diffPathRaw = typeof proposal.diff_path === "string" ? proposal.diff_path : "";
+          if (!worktreePath || !diffPathRaw) return { ok: false, error: "proposal_paths_missing" };
+          const status = String(proposal.status);
+          if (apply && status !== "proposed") return { ok: false, error: "proposal_not_pending", status };
+          if (!apply && status !== "applied") return { ok: false, error: "proposal_not_applied", status };
+          const diffPath = resolveHostPath(diffPathRaw);
+          const diffText = fs.readFileSync(diffPath, "utf8");
+          const actualHash = createHash("sha256").update(diffText).digest("hex");
+          if (typeof proposal.diff_hash === "string" && proposal.diff_hash.length === 64 && proposal.diff_hash !== actualHash) {
+            return { ok: false, error: "diff_hash_mismatch", expected: proposal.diff_hash, actual: actualHash };
+          }
+          const operation = store.createHostOperation({
+            tenantId: user.tenantId,
+            userId: user.id,
+            kind: apply ? "self_apply" : "self_rollback",
+            command: { proposalId: params.proposalId, worktreePath, diffPath },
+            cwd: worktreePath,
+            riskLevel: "high",
+          });
+          try {
+            await execFileAsync("git", ["apply", ...(apply ? [] : ["-R"]), "--whitespace=nowarn", diffPath], {
+              cwd: worktreePath,
+              timeout: 120_000,
+              maxBuffer: 1_048_576,
+              shell: false,
+            });
+            store.updateSelfChangeProposal(params.proposalId, user.tenantId, user.id, {
+              status: apply ? "applied" : "rolled_back",
+              completedAt: new Date().toISOString(),
+            });
+            store.finishHostOperation(operation.id, { status: "done", exitCode: 0 });
+            store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: apply ? "host.self_change.apply" : "host.self_change.rollback", targetType: "self_change", targetId: params.proposalId });
+            return { ok: true, proposalId: params.proposalId, status: apply ? "applied" : "rolled_back", operationId: operation.id };
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            store.finishHostOperation(operation.id, { status: "failed", errorMessage: message });
+            return { ok: false, error: apply ? "self_apply_failed" : "self_rollback_failed", message };
+          }
+        }),
+      );
+    } catch (error) {
+      return toolFailure(error);
+    }
+  };
+
+  pi.registerTool({
+    name: "host_self_apply",
+    label: "Apply self change",
+    description: "Применить self-change proposal через git apply. Требует approval_required(action='host_self_apply', arguments={proposalId}, target=proposalId) и approvalId.",
+    parameters: Type.Object({ proposalId: Type.String(), approvalId: Type.Optional(Type.String()) }),
+    execute: selfChangeAction(true) as never,
+  });
+
+  pi.registerTool({
+    name: "host_self_rollback",
+    label: "Rollback self change",
+    description: "Откатить self-change proposal через git apply -R. Требует approval_required(action='host_self_rollback', arguments={proposalId}, target=proposalId) и approvalId.",
+    parameters: Type.Object({ proposalId: Type.String(), approvalId: Type.Optional(Type.String()) }),
+    execute: selfChangeAction(false) as never,
   });
 
   pi.registerTool({

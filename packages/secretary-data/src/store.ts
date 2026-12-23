@@ -1805,6 +1805,15 @@ export class SecretaryStore {
       );
   }
 
+  consumeWorkflowSignal(runId: string, name: string): Record<string, unknown> | null {
+    const row = this.db
+      .prepare(`SELECT * FROM workflow_signals WHERE run_id = ? AND name = ? AND consumed_at IS NULL ORDER BY created_at ASC LIMIT 1`)
+      .get(runId, name) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    this.db.prepare(`UPDATE workflow_signals SET consumed_at = ? WHERE id = ?`).run(this.nowIso, String(row.id));
+    return parseJson<Record<string, unknown>>(row.payload_json as string, {});
+  }
+
   listWorkflowSteps(runId: string): Array<Record<string, unknown>> {
     return this.db
       .prepare(`SELECT * FROM workflow_steps WHERE run_id = ? ORDER BY started_at ASC`)

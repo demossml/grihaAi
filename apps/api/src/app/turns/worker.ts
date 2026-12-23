@@ -322,14 +322,40 @@ export class TurnWorker {
       let failed = false;
       while (index < steps.length) {
         const step = steps[index]!;
-        if (!isSafeWorkflowTool(step.tool)) {
-          this.store.updateWorkflowRun(id, { status: "failed", currentStep: step.id, errorMessage: `workflow_tool_not_allowed:${step.tool}`, completedAt: this.now().toISOString() });
+        if (step.kind === "wait_signal") {
+          const signalName = step.signal ?? step.id;
+          const signal = this.store.consumeWorkflowSignal(id, signalName);
+          if (!signal) {
+            this.store.updateWorkflowRun(id, { status: "waiting_signal", currentStep: step.id, state });
+            return processed;
+          }
+          const stepId = this.store.addWorkflowStep({ runId: id, name: step.id, tool: `signal:${signalName}`, input: { signal: signalName } });
+          this.store.finishWorkflowStep(stepId, { status: "done", output: signal });
+          if (step.saveAs) state[step.saveAs] = signal;
+          index += 1;
+          state._stepIndex = index;
+          this.store.updateWorkflowRun(id, { status: "running", currentStep: steps[index]?.id ?? null, state });
+          continue;
+        }
+        if (!step.tool || !isSafeWorkflowTool(step.tool)) {
+          this.store.updateWorkflowRun(id, { status: "failed", currentStep: step.id, errorMessage: `workflow_tool_not_allowed:${step.tool ?? "missing"}`, completedAt: this.now().toISOString() });
           failed = true;
           break;
         }
         const stepId = this.store.addWorkflowStep({ runId: id, name: step.id, tool: step.tool, input: step.args });
-        const result = await this.executeTool(turn, step.tool, step.args);
-        const resultRecord = result && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>) : {};
+        let result: unknown = undefined;
+        let resultRecord: Record<string, unknown> = {};
+        const attempts = 1 + (step.retry ?? 0);
+        for (let attempt = 1; attempt <= attempts; attempt += 1) {
+          result = await this.executeTool(turn, step.tool, step.args);
+          resultRecord = result && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>) : {};
+          if (resultRecord.ok !== false) break;
+          if (attempt < attempts) {
+            const { promise, resolve } = Promise.withResolvers<void>();
+            setTimeout(resolve, 100 * attempt);
+            await promise;
+          }
+        }
         if (resultRecord.ok === false) {
           const error = typeof resultRecord.error === "string" ? resultRecord.error : "workflow_step_failed";
           this.store.finishWorkflowStep(stepId, { status: "failed", output: result, errorMessage: error });
@@ -346,12 +372,20 @@ export class TurnWorker {
       if (!failed) {
         const completedAt = this.now().toISOString();
         this.store.updateWorkflowRun(id, { status: "completed", currentStep: null, state, output: state, completedAt });
-        if (turn?.conversationId) {
-          this.store.appendConversationEvent(turn.conversationId, "message.created", {
+        if (storedTurn?.conversationId) {
+          const messageContent = `Workflow ${definition.name} завершён: ${JSON.stringify(state).slice(0, 2000)}`;
+          this.store.appendMessage({
+            conversationId: storedTurn.conversationId,
+            turnId: storedTurn.id,
+            role: "assistant",
+            kind: "system",
+            content: messageContent,
+          });
+          this.store.appendConversationEvent(storedTurn.conversationId, "message.created", {
             messageId: `wf_${id}`,
             role: "assistant",
             kind: "system",
-            content: `Workflow ${definition.name} завершён.`,
+            content: messageContent,
           });
         }
       }
@@ -894,6 +928,7 @@ export class TurnWorker {
     const signalName = typeof args.signal === "string" && args.signal.trim() ? args.signal.trim() : "signal";
     const payload = args.payload && typeof args.payload === "object" && !Array.isArray(args.payload) ? (args.payload as Record<string, unknown>) : {};
     const signalId = this.store.addWorkflowSignal(runId, signalName, payload);
+    if (String(run.status) === "waiting_signal") this.store.updateWorkflowRun(runId, { status: "queued" });
     return { ok: true, signalId, runId, signal: signalName };
   }
   if (name.startsWith("host_")) {
@@ -923,8 +958,12 @@ export class TurnWorker {
         ...(typeof args.evolutionInvestigationId === "string" ? { evolutionInvestigationId: args.evolutionInvestigationId } : {}),
         baseSha,
         branch,
+        ...(typeof args.worktreePath === "string" ? { worktreePath: args.worktreePath } : {}),
         diffHash,
         diffPath,
+        ...(Array.isArray(args.commands) ? { commands: args.commands } : {}),
+        ...(Array.isArray(args.tests) ? { tests: args.tests } : {}),
+        ...(args.packageChanges !== undefined ? { packageChanges: args.packageChanges } : {}),
         riskLevel,
       });
       return { ok: true, proposal };
@@ -966,6 +1005,32 @@ export class TurnWorker {
           maxBuffer: 1_048_576,
           shell: false,
         });
+        if (isApply) {
+          let tests: unknown[] = [];
+          try {
+            const parsedTests: unknown = JSON.parse(String(proposal.tests_json ?? "[]"));
+            if (Array.isArray(parsedTests)) tests = parsedTests;
+          } catch {
+            tests = [];
+          }
+          for (const testSpec of tests) {
+            const argv = Array.isArray(testSpec)
+              ? testSpec.filter((part): part is string => typeof part === "string")
+              : typeof testSpec === "string"
+                ? testSpec.trim().split(/\s+/)
+                : [];
+            if (argv.length === 0) continue;
+            try {
+              await execFileAsync(argv[0]!, argv.slice(1), { cwd: worktreePath, timeout: 600_000, maxBuffer: 2_048_576, shell: false });
+            } catch (testError) {
+              await execFileAsync("git", ["apply", "-R", "--whitespace=nowarn", diffPath], { cwd: worktreePath, timeout: 120_000, maxBuffer: 1_048_576, shell: false }).catch(() => undefined);
+              const message = testError instanceof Error ? testError.message : String(testError);
+              this.store.updateSelfChangeProposal(proposalId, turn.tenantId, turn.userId, { status: "rolled_back", rollbackSha: "diff-reversed", completedAt: this.now().toISOString() });
+              this.store.finishHostOperation(operation.id, { status: "failed", errorMessage: `tests_failed:${message}` });
+              return { ok: false, error: "self_apply_tests_failed", message, rolledBack: true, operationId: operation.id };
+            }
+          }
+        }
         this.store.updateSelfChangeProposal(proposalId, turn.tenantId, turn.userId, {
           status: isApply ? "applied" : "rolled_back",
           ...(isApply ? {} : { rollbackSha: "diff-reversed" }),

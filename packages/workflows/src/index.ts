@@ -12,11 +12,14 @@ export type WorkflowStepStatus = "queued" | "running" | "done" | "failed";
 
 export interface WorkflowStepDefinition {
   id: string;
-  kind: "tool";
-  tool: string;
+  kind: "tool" | "wait_signal";
+  tool?: string;
+  /** For wait_signal: signal name that resumes the workflow. */
+  signal?: string;
   /** Static args; string values like "$input.month" are resolved from run input. */
   args?: Record<string, unknown>;
   saveAs?: string;
+  retry?: number;
 }
 
 export interface WorkflowDefinition {
@@ -37,9 +40,12 @@ export interface WorkflowState {
 
 export interface ResolvedWorkflowStep {
   id: string;
-  tool: string;
+  kind: "tool" | "wait_signal";
+  tool?: string;
+  signal?: string;
   args: Record<string, unknown>;
   saveAs?: string;
+  retry?: number;
 }
 
 /**
@@ -77,6 +83,22 @@ export const WORKFLOW_DEFINITIONS: readonly WorkflowDefinition[] = [
     ],
   },
   {
+    name: "knowledge_brief_confirm",
+    title: "Поиск по знаниям с подтверждением",
+    description: "Найти документы, дождаться сигнала confirm и вернуть результат.",
+    steps: [
+      {
+        id: "search",
+        kind: "tool",
+        tool: "knowledge_search",
+        args: { query: "$input.query", limit: "$input.limit" },
+        saveAs: "knowledge",
+        retry: 1,
+      },
+      { id: "confirm", kind: "wait_signal", signal: "confirm" },
+    ],
+  },
+  {
     name: "task_overview",
     title: "Обзор задач",
     description: "Получить список текущих задач.",
@@ -107,9 +129,12 @@ function resolveValue(value: unknown, input: WorkflowRunInput): unknown {
 export function resolveWorkflowSteps(definition: WorkflowDefinition, input: WorkflowRunInput): ResolvedWorkflowStep[] {
   return definition.steps.map((step) => ({
     id: step.id,
-    tool: step.tool,
+    kind: step.kind,
+    ...(step.tool ? { tool: step.tool } : {}),
+    ...(step.signal ? { signal: step.signal } : {}),
     args: (resolveValue(step.args ?? {}, input) as Record<string, unknown>) ?? {},
     ...(step.saveAs ? { saveAs: step.saveAs } : {}),
+    ...(step.retry ? { retry: Math.min(5, Math.max(1, Math.floor(step.retry))) } : {}),
   }));
 }
 

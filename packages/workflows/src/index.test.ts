@@ -16,7 +16,9 @@ describe("workflow definitions", () => {
     for (const name of ["coffee_sales_report", "knowledge_brief", "task_overview"]) {
       const definition = getWorkflowDefinition(name);
       assert.ok(definition);
-      for (const step of definition.steps) assert.equal(isSafeWorkflowTool(step.tool), true, step.tool);
+      for (const step of definition.steps) {
+        if (step.kind === "tool") assert.equal(isSafeWorkflowTool(step.tool ?? ""), true, step.tool);
+      }
     }
     assert.equal(isSafeWorkflowTool("host_exec"), false);
   });

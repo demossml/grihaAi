@@ -148,3 +148,26 @@ describe("PWA worker workflows", () => {
     }
   });
 });
+
+describe("PWA worker workflow signals", () => {
+  it("pauses at wait_signal and resumes after signal", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-wf-signal-"));
+    const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
+    try {
+      const owner = store.ensureOwner("777000225", "Owner");
+      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 8), voiceDir: path.join(home, "voice") });
+      const providers = new ProviderService(store, config, async () => sse([]));
+      const worker = new TurnWorker(store, providers);
+      const run = store.createWorkflowRun({ tenantId: owner.tenantId, userId: owner.id, name: "knowledge_brief_confirm", input: { query: "test" } });
+      await worker.tick();
+      assert.equal(store.getWorkflowRun(run.id, owner.tenantId, owner.id)?.status, "waiting_signal");
+      store.addWorkflowSignal(run.id, "confirm", { ok: true });
+      store.updateWorkflowRun(run.id, { status: "queued" });
+      await worker.tick();
+      assert.equal(store.getWorkflowRun(run.id, owner.tenantId, owner.id)?.status, "completed");
+    } finally {
+      store.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
