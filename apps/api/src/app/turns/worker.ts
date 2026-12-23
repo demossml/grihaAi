@@ -343,7 +343,7 @@ export class TurnWorker {
       if (record?.textContent) {
         // R-30: attachment text is untrusted data — scanned and wrapped in an external_content boundary.
         const safe = sanitizeForAgent(record.textContent.slice(0, 2000), "document");
-        attachmentParts.push(`[Вложение ${escapeExternalTags(name)}]\n${safe.text}`);
+        attachmentParts.push(`[Вложение ${escapeExternalTags(name)} (id: ${attachment.id})]\n${safe.text}`);
         continue;
       }
       if (record && (record.kind === "image" || record.mime.startsWith("image/"))) {
@@ -678,6 +678,27 @@ export class TurnWorker {
       if (name === "memory_search") {
         const query = typeof args.query === "string" ? args.query : undefined;
         return { ok: true, items: this.store.listMemory(turn.tenantId, turn.userId, query) };
+      }
+      if (name === "knowledge_import") {
+        const attachmentId = typeof args.attachmentId === "string" ? args.attachmentId : "";
+        const docName = typeof args.name === "string" ? args.name.trim() : "";
+        if (!attachmentId || !docName) return { ok: false, error: "attachment_id_and_name_required" };
+        const record = this.store.getAttachment(attachmentId);
+        if (!record || record.tenantId !== turn.tenantId || record.userId !== turn.userId) {
+          return { ok: false, error: "attachment_not_found" };
+        }
+        if (!record.textContent) return { ok: false, error: "attachment_has_no_text" };
+        const tags = Array.isArray(args.tags) ? args.tags.filter((tag): tag is string => typeof tag === "string") : undefined;
+        const document = this.store.saveKnowledge({
+          tenantId: turn.tenantId,
+          userId: turn.userId,
+          name: docName,
+          ...(typeof args.description === "string" ? { description: args.description } : {}),
+          ...(tags ? { tags } : {}),
+          content: record.textContent,
+          source: record.name,
+        });
+        return { ok: true, document };
       }
       if (name === "knowledge_save") {
         const docName = typeof args.name === "string" ? args.name.trim() : "";

@@ -269,6 +269,21 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
     { domain: "tgcli", toolset: "tgcli", risk: "high", write: true, requiresApproval: true, channels: [...PWA], availability: ["always"] },
   ),
   tool(
+    "knowledge_import",
+    "Импортировать полный текст загруженного вложения в базу знаний Гриши (не обрезает файл до 2000 символов).",
+    {
+      type: "object",
+      properties: {
+        attachmentId: { type: "string" },
+        name: { type: "string" },
+        description: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+      },
+      required: ["attachmentId", "name"],
+    },
+    { domain: "knowledge", toolset: "knowledge", risk: "low", write: true, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
     "knowledge_save",
     "Сохранить или обновить документ-инструкцию в базе знаний Гриши (без хардкода в системный промпт).",
     {

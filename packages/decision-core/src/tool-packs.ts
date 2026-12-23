@@ -57,7 +57,7 @@ export const TOOL_PACKS: readonly ToolPack[] = [
   { id: "finance.expense.summary", domains: ["finance"], actions: ["expense.summary"], tools: ["finance_summary", "expense_list"] },
   { id: "finance.invoice.create", domains: ["finance"], actions: ["invoice.create"], tools: ["invoice_add"] },
   { id: "finance.invoice.pay", domains: ["finance"], actions: ["invoice.pay"], tools: ["invoice_set_status", "invoice_list"] },
-  { id: "knowledge.write", domains: ["knowledge"], actions: ["knowledge.write"], tools: ["knowledge_save"] },
+  { id: "knowledge.write", domains: ["knowledge"], actions: ["knowledge.write"], tools: ["knowledge_save", "knowledge_import"] },
   { id: "knowledge.read", domains: ["knowledge"], actions: ["knowledge.read"], tools: ["knowledge_list", "knowledge_search", "knowledge_read"] },
   { id: "knowledge.delete", domains: ["knowledge"], actions: ["knowledge.delete"], tools: ["knowledge_delete"] },
   { id: "memory.write", domains: ["memory"], actions: ["memory.write"], tools: ["memory_save"] },

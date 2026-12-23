@@ -285,6 +285,7 @@ export const DEFAULT_TOOL_MANIFEST: ToolManifestEntry[] = [
   { channels: ["telegram", "pwa"], name: "tgcli_messages", domain: "tgcli", toolset: "tgcli", risk: "low", scopes: ["tgcli:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "tgcli_search", domain: "tgcli", toolset: "tgcli", risk: "low", scopes: ["tgcli:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "tgcli_send", domain: "tgcli", toolset: "tgcli", risk: "high", scopes: ["tgcli:write"], requiresApproval: true, ownerScope: "personal" },
+  { channels: ["pwa"], name: "knowledge_import", domain: "knowledge", toolset: "knowledge", risk: "low", scopes: ["memory.write"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["pwa"], name: "knowledge_save", domain: "knowledge", toolset: "knowledge", risk: "low", scopes: ["memory.write"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["pwa"], name: "knowledge_list", domain: "knowledge", toolset: "knowledge", risk: "low", scopes: ["memory.read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["pwa"], name: "knowledge_search", domain: "knowledge", toolset: "knowledge", risk: "low", scopes: ["memory.read"], requiresApproval: false, ownerScope: "personal" },

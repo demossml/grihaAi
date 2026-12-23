@@ -29,7 +29,7 @@ async function extractText(mime: string, name: string, data: Buffer): Promise<st
   const textLike = mime.startsWith("text/") || mime === "application/json" || mime === "text/csv" || /\.(txt|md|markdown|csv|json|log)$/i.test(name);
   if (textLike) {
     const text = data.toString("utf8").replace(/\u0000/g, "").trim();
-    return text ? text.slice(0, 8000) : undefined;
+    return text ? text.slice(0, 500_000) : undefined;
   }
   if (mime.includes("pdf") || /\.pdf$/i.test(name)) {
     try {
@@ -44,7 +44,7 @@ async function extractText(mime: string, name: string, data: Buffer): Promise<st
           parts.push(content.items.map((item) => ("str" in item ? String(item.str) : "")).join(" "));
         }
         const text = parts.join("\n").trim();
-        return text ? text.slice(0, 8000) : undefined;
+        return text ? text.slice(0, 500_000) : undefined;
       } finally {
         await task.destroy();
       }
