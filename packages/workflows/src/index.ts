@@ -12,10 +12,12 @@ export type WorkflowStepStatus = "queued" | "running" | "done" | "failed";
 
 export interface WorkflowStepDefinition {
   id: string;
-  kind: "tool" | "wait_signal" | "delay" | "approval";
+  kind: "tool" | "wait_signal" | "delay" | "approval" | "branch";
   tool?: string;
   delayMs?: number;
   approvalAction?: string;
+  /** For branch: why/condition; false skips the next step. */
+  when?: string;
   /** For wait_signal: signal name that resumes the workflow. */
   signal?: string;
   /** Static args; string values like "$input.month" are resolved from run input. */
@@ -42,11 +44,12 @@ export interface WorkflowState {
 
 export interface ResolvedWorkflowStep {
   id: string;
-  kind: "tool" | "wait_signal" | "delay" | "approval";
+  kind: "tool" | "wait_signal" | "delay" | "approval" | "branch";
   tool?: string;
   signal?: string;
   delayMs?: number;
   approvalAction?: string;
+  when?: string;
   args: Record<string, unknown>;
   saveAs?: string;
   retry?: number;
@@ -156,6 +159,7 @@ export function resolveWorkflowSteps(definition: WorkflowDefinition, input: Work
     ...(step.signal ? { signal: step.signal } : {}),
     ...(step.delayMs !== undefined ? { delayMs: Math.min(86_400_000, Math.max(1, Math.floor(step.delayMs))) } : {}),
     ...(step.approvalAction ? { approvalAction: step.approvalAction } : {}),
+    ...(step.when ? { when: step.when } : {}),
     args: (resolveValue(step.args ?? {}, input) as Record<string, unknown>) ?? {},
     ...(step.saveAs ? { saveAs: step.saveAs } : {}),
     ...(step.retry ? { retry: Math.min(5, Math.max(1, Math.floor(step.retry))) } : {}),

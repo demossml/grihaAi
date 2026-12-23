@@ -351,6 +351,21 @@ export class TurnWorker {
           this.store.updateWorkflowRun(id, { status: "running", currentStep: steps[index]?.id ?? null, state, waitUntil: null });
           continue;
         }
+        if (step.kind === "branch") {
+          const rawWhen = step.when ?? "true";
+          const condition =
+            rawWhen === "false"
+              ? false
+              : rawWhen.startsWith("$state.")
+                ? Boolean(state[rawWhen.slice("$state.".length)])
+                : Boolean(rawWhen);
+          const stepId = this.store.addWorkflowStep({ runId: id, name: step.id, tool: "branch", input: { when: rawWhen, condition } });
+          this.store.finishWorkflowStep(stepId, { status: "done", output: { condition } });
+          index += condition ? 1 : 2;
+          state._stepIndex = index;
+          this.store.updateWorkflowRun(id, { status: "running", currentStep: steps[index]?.id ?? null, state, waitUntil: null });
+          continue;
+        }
         if (step.kind === "approval") {
           const approvalKey = `_approvalId_${step.id}`;
           const approvalId = typeof state[approvalKey] === "string" ? state[approvalKey] : "";
