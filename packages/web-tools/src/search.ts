@@ -131,41 +131,91 @@ export function createWebSearchService(
     },
   };
 
+  const duckDuckGoHeaders = {
+    Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+    Referer: "https://duckduckgo.com/",
+  };
+
+  const parseDuckDuckGoResults = (html: string, count: number): WebSearchHit[] => {
+    const { document } = parseHTML(html);
+    // linkedom's querySelectorAll returns unknown nodes in its published types.
+    type ResultNode = {
+      getAttribute(name: string): string | null;
+      textContent?: string | null;
+      closest(selector: string): { querySelector(selector: string): { textContent?: string | null } | null } | null;
+    };
+    const selectors = [
+      ".result__a",
+      "a.result-link",
+      'a[href*="uddg="]',
+    ];
+    const links: ResultNode[] = [];
+    const seenNodes = new Set<unknown>();
+    for (const selector of selectors) {
+      for (const node of Array.from(document.querySelectorAll(selector))) {
+        if (seenNodes.has(node)) continue;
+        seenNodes.add(node);
+        links.push(node as unknown as ResultNode);
+      }
+    }
+    const hits: WebSearchHit[] = [];
+    const seenUrls = new Set<string>();
+    for (const link of links) {
+      if (hits.length >= count) break;
+      const href = link.getAttribute("href") ?? "";
+      const title = link.textContent?.trim() ?? "";
+      if (!title || !href) continue;
+      let url = href;
+      try {
+        const parsed = new URL(href, "https://duckduckgo.com");
+        const uddg = parsed.searchParams.get("uddg");
+        url = uddg ?? parsed.toString();
+        if (!/^https?:\/\//i.test(url)) continue;
+      } catch {
+        continue;
+      }
+      if (seenUrls.has(url)) continue;
+      seenUrls.add(url);
+      const row = link.closest(".result") ?? link.closest("tr");
+      const snippet =
+        row?.querySelector(".result__snippet")?.textContent?.trim() ??
+        row?.querySelector(".result-snippet")?.textContent?.trim();
+      hits.push({
+        title: decodeEntities(title),
+        url,
+        ...(snippet ? { snippet: decodeEntities(snippet) } : {}),
+      });
+    }
+    return hits;
+  };
+
   const duckduckgo: WebSearchProvider = {
     id: "duckduckgo",
     async search({ query, count }) {
-      const params = new URLSearchParams({ q: query });
-      const res = await fetchWithTimeout(fetchImpl, `https://html.duckduckgo.com/html/?${params.toString()}`, {
-        headers: { Accept: "text/html", "User-Agent": "Mozilla/5.0 (compatible; GrihaBot/1.0)" },
-      });
-      if (!res.ok) throw new Error(`duckduckgo_http_${res.status}`);
-      const html = await res.text();
-      const { document } = parseHTML(html);
-      const hits: WebSearchHit[] = [];
-      // linkedom's querySelectorAll returns unknown nodes in its published types.
-      type ResultLink = {
-        getAttribute(name: string): string | null;
-        textContent?: string | null;
-        closest(selector: string): { querySelector(selector: string): { textContent?: string | null } | null } | null;
-      };
-      const links = Array.from(document.querySelectorAll(".result__a")) as unknown as ResultLink[];
-      for (const link of links.slice(0, count)) {
-        const href = link.getAttribute("href") ?? "";
-        const title = link.textContent?.trim() ?? "";
-        if (!title || !href) continue;
-        let url = href;
+      const params = new URLSearchParams({ q: query, kl: "ru-ru" });
+      const endpoints = [
+        `https://html.duckduckgo.com/html/?${params.toString()}`,
+        `https://lite.duckduckgo.com/lite/?${params.toString()}`,
+      ];
+      let lastError = "duckduckgo_empty";
+      for (const url of endpoints) {
         try {
-          const parsed = new URL(href, "https://duckduckgo.com");
-          const uddg = parsed.searchParams.get("uddg");
-          url = uddg ? decodeURIComponent(uddg) : parsed.toString();
-        } catch {
-          // keep raw href
+          const res = await fetchWithTimeout(fetchImpl, url, { headers: duckDuckGoHeaders });
+          if (!res.ok) {
+            lastError = `duckduckgo_http_${res.status}`;
+            continue;
+          }
+          const html = await res.text();
+          const hits = parseDuckDuckGoResults(html, count);
+          if (hits.length > 0) return hits;
+          lastError = "duckduckgo_empty";
+        } catch (error) {
+          lastError = error instanceof Error ? error.message : "duckduckgo_failed";
         }
-        const row = link.closest(".result");
-        const snippet = row?.querySelector(".result__snippet")?.textContent?.trim();
-        hits.push({ title: decodeEntities(title), url, ...(snippet ? { snippet: decodeEntities(snippet) } : {}) });
       }
-      return hits;
+      throw new Error(lastError);
     },
   };
 
@@ -232,7 +282,10 @@ export function createWebSearchService(
       }
       return webToolError("web_search_failed", "Все провайдеры поиска недоступны", {
         retryable: true,
-        hint: lastError,
+        hint:
+          chain.length === 1 && chain[0]?.id === "duckduckgo"
+            ? `${lastError}. DuckDuckGo не вернул результаты; настройте GRIHA_WEB_SEARCH_BRAVE_KEY, GRIHA_WEB_SEARCH_TAVILY_KEY или GRIHA_WEB_SEARCH_SEARXNG_URL.`
+            : lastError,
       });
     },
   };

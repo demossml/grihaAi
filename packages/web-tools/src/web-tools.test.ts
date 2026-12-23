@@ -138,4 +138,51 @@ describe("web search service", () => {
     clock += 1;
     assert.equal(second.provider, "duckduckgo");
   });
+
+  it("falls back to DuckDuckGo lite when the html endpoint returns no results", async () => {
+    const calls: string[] = [];
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes("html.duckduckgo.com")) {
+        return new Response("<html><body>anomaly challenge</body></html>", { status: 200 });
+      }
+      if (url.includes("lite.duckduckgo.com")) {
+        return new Response(
+          `<html><body><table><tr><td><a class="result-link" href="//duckduckgo.com/l/?uddg=${encodeURIComponent("https://example.com/lite")}">Lite Result</a></td></tr><tr><td class="result-snippet">Lite snippet</td></tr></table></body></html>`,
+          { status: 200, headers: { "content-type": "text/html" } },
+        );
+      }
+      return new Response("", { status: 404 });
+    }) as typeof fetch;
+    const service = createWebSearchService(
+      defaultWebToolsConfig({ searchProvider: "duckduckgo" }),
+      { fetchImpl },
+    );
+    const result = await service.search({ query: "test", count: 3 });
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(result.provider, "duckduckgo");
+    assert.equal(result.results[0]?.title, "Lite Result");
+    assert.equal(result.results[0]?.url, "https://example.com/lite");
+    assert.equal(calls.some((url) => url.includes("html.duckduckgo.com")), true);
+    assert.equal(calls.some((url) => url.includes("lite.duckduckgo.com")), true);
+  });
+
+  it("returns a structured error when DuckDuckGo returns no parseable results", async () => {
+    const fetchImpl = (async () =>
+      new Response("<html><body>no results / block page</body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      })) as typeof fetch;
+    const service = createWebSearchService(
+      defaultWebToolsConfig({ searchProvider: "duckduckgo" }),
+      { fetchImpl },
+    );
+    const result = await service.search({ query: "test" });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.error, "web_search_failed");
+    assert.match(result.hint ?? "", /DuckDuckGo не вернул результаты/);
+  });
 });
