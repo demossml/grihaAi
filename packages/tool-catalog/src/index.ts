@@ -269,6 +269,19 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
     { domain: "tgcli", toolset: "tgcli", risk: "high", write: true, requiresApproval: true, channels: [...PWA], availability: ["always"] },
   ),
   tool(
+    "render_ui",
+    "Показать в чате интерактивный виджет (график, таблицу, KPI-дашборд) вместо длинного текста. Спека json-render: {root, elements:{id:{type,props,children}}} с компонентами Stack, Card, Heading, Text, Callout, MetricGrid, DataTable, LineChart, BarChart, PieChart. Данные бери из инструментов, не выдумывай; HTML/JS не передавай.",
+    {
+      type: "object",
+      properties: {
+        spec: { type: "object", description: "json-render spec: {root, elements:{id:{type,props,children}}}" },
+        summary: { type: "string", description: "Короткая подпись к виджету." },
+      },
+      required: ["spec"],
+    },
+    { domain: "chat", toolset: "generative-ui", risk: "low", write: false, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
     "knowledge_import",
     "Импортировать полный текст загруженного вложения в базу знаний Гриши (не обрезает файл до 2000 символов).",
     {

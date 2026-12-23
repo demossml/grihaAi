@@ -259,14 +259,15 @@ CREATE TABLE IF NOT EXISTS conversation_members (
 CREATE INDEX IF NOT EXISTS idx_conv_members_user ON conversation_members(tenant_id, user_id);
 CREATE INDEX IF NOT EXISTS idx_conv_user ON conversations(tenant_id, user_id, updated_at DESC);
 CREATE TABLE IF NOT EXISTS messages (
-  id TEXT PRIMARY KEY,
-  conversation_id TEXT NOT NULL,
-  turn_id TEXT,
-  role TEXT NOT NULL,
-  author_id TEXT,
-  content TEXT NOT NULL,
-  attachments_json TEXT,
-  created_at TEXT NOT NULL
+id TEXT PRIMARY KEY,
+conversation_id TEXT NOT NULL,
+turn_id TEXT,
+role TEXT NOT NULL,
+author_id TEXT,
+content TEXT NOT NULL,
+attachments_json TEXT,
+ui_json TEXT,
+created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conversation_id, created_at);
 CREATE TABLE IF NOT EXISTS conversation_events (
@@ -818,6 +819,7 @@ function rowToMessage(row: Record<string, unknown>): Message {
     ...(Number(row.addressed_to_ai ?? 0) !== 0 ? { addressedToAi: true } : {}),
     ...(row.reply_to_message_id ? { replyToMessageId: String(row.reply_to_message_id) } : {}),
     ...(row.attachments_json ? { attachments: parseJson(row.attachments_json as string, []) } : {}),
+    ...(row.ui_json ? { ui: parseJson(row.ui_json as string, undefined) } : {}),
     createdAt: String(row.created_at),
   };
 }
@@ -1170,6 +1172,7 @@ export class SecretaryStore {
     this.ensureColumn("app_secrets", "used_at", "TEXT");
     this.ensureColumn("app_secrets", "revoked_at", "TEXT");
     this.ensureColumn("memory_items", "source_message_id", "TEXT");
+this.ensureColumn("messages", "ui_json", "TEXT");
     this.ensureColumn("provider_usage", "mode", "TEXT");
     this.ensureColumn("provider_usage", "cache_hit_tokens", "INTEGER");
     this.ensureColumn("provider_usage", "context_tokens", "INTEGER");
@@ -2084,6 +2087,7 @@ export class SecretaryStore {
     addressedToAi?: boolean;
     replyToMessageId?: string;
     attachments?: Message["attachments"];
+    ui?: Message["ui"];
     /** R-28: idempotent append (e.g. reminder messages) — a duplicate key returns the existing row. */
     idempotencyKey?: string;
   }): Message {
@@ -2096,7 +2100,7 @@ export class SecretaryStore {
     const id = shortId("m");
     this.db
       .prepare(
-        `INSERT INTO messages (id, conversation_id, turn_id, role, kind, author_id, content, addressed_to_ai, reply_to_message_id, attachments_json, idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO messages (id, conversation_id, turn_id, role, kind, author_id, content, addressed_to_ai, reply_to_message_id, attachments_json, ui_json, idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -2109,6 +2113,7 @@ export class SecretaryStore {
         input.addressedToAi ? 1 : 0,
         input.replyToMessageId ?? null,
         input.attachments ? JSON.stringify(input.attachments) : null,
+        input.ui === undefined ? null : JSON.stringify(input.ui),
         input.idempotencyKey ?? null,
         this.nowIso,
       );
@@ -2119,9 +2124,10 @@ export class SecretaryStore {
       messageId: message.id,
       role: message.role,
       kind: message.kind,
-      authorId: message.authorId,
-      content: message.content,
-    });
+            authorId: message.authorId,
+            content: message.content,
+            ...(message.ui !== undefined ? { ui: message.ui } : {}),
+        });
     return message;
   }
 

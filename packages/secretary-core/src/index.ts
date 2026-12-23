@@ -106,6 +106,8 @@ export interface Message {
   addressedToAi?: boolean;
   replyToMessageId?: string;
   attachments?: Array<{ id: string; kind: string; mime?: string; url?: string; name?: string; sizeBytes?: number }>;
+  /** Serializable in-chat generative UI spec (validated server-side). */
+  ui?: unknown;
   createdAt: string;
 }
 

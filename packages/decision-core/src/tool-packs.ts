@@ -21,6 +21,7 @@ export const BASE_AGENT_TOOLS: Record<"pwa" | "telegram" | "cli" | "cron", strin
   pwa: [
     "http_request",
     "web_fetch",
+    "render_ui",
     "web_search",
     "memory_save",
     "memory_search",

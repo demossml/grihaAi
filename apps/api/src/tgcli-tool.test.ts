@@ -177,3 +177,47 @@ describe("PWA worker workflow signals", () => {
     }
   });
 });
+
+describe("PWA worker generative UI", () => {
+  it("validates render_ui spec and attaches it to the assistant message", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-ui-worker-"));
+    const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
+    try {
+      const owner = store.ensureOwner("777000226", "Owner");
+      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 9), voiceDir: path.join(home, "voice") });
+      const spec = {
+        root: "dashboard",
+        elements: {
+          dashboard: { type: "Stack", props: { gap: "md" }, children: ["metrics"] },
+          metrics: { type: "MetricGrid", props: { items: [{ label: "Выручка", value: "100 ₽" }] }, children: [] },
+        },
+      };
+      let calls = 0;
+      const fetchImpl: typeof fetch = async (_input, init) => {
+        calls += 1;
+        if (calls === 1) {
+          const body = JSON.parse(String(init?.body ?? "{}")) as { tools?: Array<{ function: { name: string } }> };
+          assert.ok(body.tools?.some((tool) => tool.function.name === "render_ui"), "render_ui schema must be sent to provider");
+          return sse([{ choices: [{ delta: { tool_calls: [{ index: 0, id: "call_ui_1", function: { name: "render_ui", arguments: JSON.stringify({ spec }) } }] } }] }]);
+        }
+        return sse([{ choices: [{ delta: { content: "Вот результаты." } }] }, { usage: { prompt_tokens: 20, completion_tokens: 8 } }]);
+      };
+      const providers = new ProviderService(store, config, fetchImpl);
+      providers.create(owner, { kind: "deepseek", apiKey: "sk-test", models: { main: "deepseek-chat" } });
+      const worker = new TurnWorker(store, providers);
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "UI" });
+      const turn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", mode: "agent", idempotencyKey: "ui-tool-1" }).turn;
+      store.appendMessage({ conversationId: conv.id, turnId: turn.id, role: "user", content: "Покажи результаты по сегодня" });
+      assert.equal(await worker.tick(), true);
+      assert.equal(store.getTurn(turn.id)?.status, "completed");
+      const assistant = store.listMessages(conv.id).find((message) => message.role === "assistant" && message.content === "Вот результаты.");
+      assert.ok(assistant, "assistant message saved");
+      assert.deepEqual(assistant?.ui, spec);
+      const created = store.listConversationEvents(conv.id, 0, 100).filter((event) => event.type === "message.created");
+      assert.ok(created.some((event) => event.payload.ui !== undefined));
+    } finally {
+      store.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});

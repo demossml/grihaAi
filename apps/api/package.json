@@ -28,6 +28,7 @@
     "web-push": "^4.0.0",
     "zod": "^4.5.4",
     "@griha/skills": "*",
+    "@griha/generative-ui": "*",
     "@griha/tgcli": "*",
     "@griha/workflows": "*",
     "pdfjs-dist": "^6.3.289",

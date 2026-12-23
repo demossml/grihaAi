@@ -19,6 +19,7 @@ import { TOOL_CATALOG } from "@griha/tool-catalog";
 import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
 import { createWebFetchService, createWebSearchService, loadWebToolsConfig } from "@griha/web-tools";
 import { createTgCliService, createTgCliVaultStore } from "@griha/tgcli";
+import { validateUiSpec } from "@griha/generative-ui";
 import { getWorkflowDefinition, isSafeWorkflowTool, resolveWorkflowSteps, WORKFLOW_DEFINITIONS } from "@griha/workflows";
 
 import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
@@ -151,6 +152,7 @@ export class TurnWorker {
   private readonly evolutionClient: EvolutionClient | undefined = createEvolutionClientFromEnv();
   private lastCleanupAt = 0;
   private readonly secretVault: AppSecretVault;
+  private readonly pendingUi = new Map<string, unknown>();
 
   constructor(
     private readonly store: SecretaryStore,
@@ -810,6 +812,14 @@ export class TurnWorker {
         nextRunAt: at,
       });
       return { ok: true, reminder };
+    }
+    if (name === "render_ui") {
+      const validation = validateUiSpec(args.spec);
+      if (!validation.ok) {
+        return { ok: false, error: "ui_spec_invalid", errors: validation.errors };
+      }
+      this.pendingUi.set(turn.id, validation.spec);
+      return { ok: true, rendered: true };
     }
     if (name === "memory_save") {
       const text = typeof args.text === "string" ? args.text.trim() : "";
@@ -2269,12 +2279,16 @@ export class TurnWorker {
         });
         content = emptyResponseText(hadToolCalls ? "tool_loop_exhausted" : "empty_model_response");
       }
+      const pendingUi = this.pendingUi.get(turn.id);
+      this.pendingUi.delete(turn.id);
+      if (!trimmedFinal && pendingUi) content = "Виджет готов.";
       const saved = this.store.appendMessage({
         conversationId: turn.conversationId,
         turnId: turn.id,
         role: "assistant",
         content,
         ...(turnUserMessage ? { replyToMessageId: turnUserMessage.id } : {}),
+        ...(pendingUi !== undefined ? { ui: pendingUi } : {}),
       });
       this.evolution?.emit({
         event_type: "message_sent",
@@ -2288,7 +2302,7 @@ export class TurnWorker {
       });
       maybeSummarizeDialogue(this.store, turn.conversationId);
       await this.captureMemoryFromTurn(turn, turnUserMessage?.content ?? "", content);
-      this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content });
+      this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content, ...(pendingUi !== undefined ? { ui: pendingUi } : {}) });
       this.store.appendEvent(turn.id, "done", { status: "completed", ...(budgetStopped ? { budgetExceeded: true } : {}) });
       this.store.finishTurn(turn.id, "completed");
       this.recordAssignmentProgress(turn.id, "completed");

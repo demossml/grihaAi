@@ -22,6 +22,7 @@ export interface ChatMessage {
   authorId?: string;
   authorName?: string;
   attachments?: ChatAttachment[];
+  ui?: unknown;
 }
 
 export interface TurnSummary {

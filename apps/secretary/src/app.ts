@@ -76,6 +76,7 @@ interface ChatMessage {
   addressedToAi?: boolean;
   replyToMessageId?: string;
   attachments?: AttachmentMeta[];
+  ui?: unknown;
 }
 interface SkillSummary { name: string; description: string; version?: string; tags?: string[]; commands?: string[]; autoCreated?: boolean; enabled?: boolean; }
 interface FinanceCurrencySummary { currency: string; total: number; totalMinor: number; count: number; byCategory: Record<string, number>; }
@@ -2289,7 +2290,8 @@ function threadTimelineHtml(): string {
       const quote = m.replyToMessageId
         ? `<div class="reply-quote">↪ ${esc(quoted ? quoted.content.slice(0, 120) : "сообщение")}</div>`
         : "";
-      return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content">${authorLabel}${quote}${m.content ? esc(m.content) : ""}${attachments ? `<div class="msg-attachments">${attachments}</div>` : ""}</div>
+      const widget = m.ui ? `<div class="griha-ui-mount" data-griha-ui="${esc(JSON.stringify(m.ui))}"></div>` : "";
+      return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content">${authorLabel}${quote}${m.content ? esc(m.content) : ""}${widget}${attachments ? `<div class="msg-attachments">${attachments}</div>` : ""}</div>
         <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${role === "user" ? `<button type="button" data-action="reply" data-index="${idx}" aria-label="Ответить">↪</button>` : ""}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === state.messages.length - 1 && !state.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">↻</button>` : ""}` : ""}</span></div></div>`;
     })
     .join("");
@@ -2431,6 +2433,7 @@ function afterThreadRender(): void {
   }
   updateComposerControlsDOM();
   updateThreadScrollButton();
+  window.GrihaWidgets?.mountAll();
 }
 
 function renderThread(app: HTMLElement): void {

@@ -3,6 +3,7 @@ import { SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary
 import type { ChatImage, ChatMessage } from "@griha/providers";
 import { maxTurnOutputTokens } from "@griha/core";
 import { TGCLI_SETUP_GUIDE_RU } from "@griha/tgcli";
+import { UI_SYSTEM_RULE } from "@griha/generative-ui";
 import { buildDecisionPlan, inheritFollowUpPlan, type DecisionPlan } from "@griha/decision-core";
 import { discoverSkillsSync, formatSkillsForPrompt } from "@griha/skills";
 import { readFileSync } from "node:fs";
@@ -143,6 +144,7 @@ ${capabilities}
 Для поиска в интернете вызывай web_search; для чтения публичной страницы — web_fetch; для авторизованных API, JSON и запросов с секретом — http_request. Не используй web_fetch для авторизованных запросов.
 Одноразовый секрет (usage_mode=single_use) расходуется ровно одним вызовом. Если инструмент вернул secret_single_use_consumed или 401/403 по сохранённому секрету — не повторяй запрос и не утверждай, что ключ отозван: сообщи, что одноразовый ключ уже использован, и попроси новый. Для 6.7 Coffee с одноразовым ключом обязательно передавай storeUuid или попроси указать точку.
 Если инструмент вернул ошибку — передай её код и сообщение как факт, не выдумывай причину. Используй только инструменты из фактического списка tools этого запроса.
+${UI_SYSTEM_RULE}
 Telegram CLI (tgcli) настраивается только через диалог: никогда не проси пользователя открывать терминал, запускать команды или создавать конфиги. Если пользователь говорит «хочу подключить Telegram-сервис», «подключи Telegram CLI», «дай инструкцию по подключению Telegram» — сначала вызови tgcli_status. Если state=unconfigured — обязательно выдай пользователю подробную пошаговую инструкцию списком (не просто «пришли api_id»), затем жди его данные. Инструкция: ${TGCLI_SETUP_GUIDE_RU}
 После получения данных вызови tgcli_auth_start с api_id, api_hash (если api_hash сохранён как секрет — передай secret:NAME или apiHashSecretRef) и номером телефона. Когда пользователь пришлёт код — tgcli_auth_code. Если вернулся password_required — попроси пароль 2FA и вызови tgcli_auth_password. Если state=authorized — сообщи, что подключение готово, и используй tgcli_chats, tgcli_messages, tgcli_search, tgcli_send; отправка требует подтверждения. Никогда не выводи api_hash, код, пароль 2FA или session string.
 Если пользователь просит рейтинг продавцов, продажи по продавцам, продажи десертов или продажи с картой — обязательно вызови инструмент coffee_sales_sellers и ответь по его данным. Никогда не отвечай «Готово» вместо данных. Покажи рейтинг компактной таблицей: место, продавец, продажи (чеки), общая продажа ₽, десерты ₽, с картой ₽, оплата картой ₽, средний чек ₽; укажи точку и период, итог и продажи без продавца при наличии.
@@ -205,7 +207,7 @@ export function buildDialogueContext(input: {
     mode: requestedMode,
     text: userMessage,
     role: user.role,
-    availableTools: ["task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "web_fetch", "web_search",       "tgcli_status", "tgcli_auth_start", "tgcli_auth_code", "tgcli_auth_password", "tgcli_logout", "tgcli_chats", "tgcli_messages", "tgcli_search", "tgcli_send",
+    availableTools: ["task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "web_fetch", "web_search", "render_ui",       "tgcli_status", "tgcli_auth_start", "tgcli_auth_code", "tgcli_auth_password", "tgcli_logout", "tgcli_chats", "tgcli_messages", "tgcli_search", "tgcli_send",
       "knowledge_import", "knowledge_save", "knowledge_list", "knowledge_search", "knowledge_read", "knowledge_delete", "expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status", "coffee_sales_sellers", "coffee_timesheet_get", "coffee_timesheet_periods", "coffee_timesheet_status", ...(user.role === "owner" ? ["evolution_start_investigation", "evolution_get_investigation", "evolution_get_report", "evolution_list_errors", "evolution_logs_query", "evolution_logs_sql", "host_list_dir", "host_read_file", "host_search_files", "host_write_file", "host_exec", "host_install_package", "host_self_propose", "host_self_apply", "host_self_rollback", "host_operations_list", "workflow_start", "workflow_status", "workflow_list", "workflow_cancel", "workflow_signal"] : [])],
     isGroupChat,
     disabledSkills,

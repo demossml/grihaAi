@@ -171,6 +171,7 @@ export function applyConversationEvent(messages: ChatMessage[], event: JoinEvent
             createdAt: typeof payload.createdAt === "string" ? payload.createdAt : event.createdAt,
             ...(typeof payload.kind === "string" ? { kind: payload.kind } : {}),
             ...(typeof payload.authorId === "string" ? { authorId: payload.authorId } : {}),
+            ...(payload.ui !== undefined ? { ui: payload.ui } : {}),
           }
         : undefined;
     const message = nested ?? flat;

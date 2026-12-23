@@ -469,6 +469,7 @@ GRIHA_AGENT_RUNTIME=1 npx tsx --test "tests/unit/**/*.test.ts"  # on — 1127
 | docs/SECRETARY-PWA.md | PWA/API, tools, web_access, system prompt |
 | docs/EXTERNAL-API-SECRETS.md | User-provided API secrets and single-use keys |
 | docs/TGCLI.md | Telegram CLI (GramJS) chat-only setup and tools |
+| docs/GENERATIVE-UI.md | In-chat generative UI (json-render catalog, charts/tables) |
 | docs/FLASH_ROUTER.md | Routing rules + Flash |
 | docs/GENERATION_POLICY.md | Token budgets |
 | docs/OBSERVABILITY.md | JSONL events |

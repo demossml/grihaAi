@@ -648,3 +648,48 @@ input:focus, select:focus, textarea:focus, .search:focus { border-color: var(--r
 .calendar-event-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .calendar-event-hours, .calendar-event-sub { color: var(--muted-foreground); font-size: 9.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .calendar-more { font-size: 9.5px; color: var(--muted-foreground); }
+
+/* ---------- In-chat generative widgets ---------- */
+.griha-ui-mount { margin-top: 10px; width: 100%; }
+.griha-ui-mount.mounted { display: block; }
+.ui-stack { display: flex; flex-direction: column; gap: 10px; }
+.ui-stack.gap-sm { gap: 6px; }
+.ui-stack.gap-lg { gap: 16px; }
+.ui-card { border: 1px solid var(--border); border-radius: 12px; padding: 12px; background: var(--card); display: flex; flex-direction: column; gap: 8px; }
+.ui-section { display: flex; flex-direction: column; gap: 6px; }
+.ui-title { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; }
+.ui-heading { font-size: 15px; font-weight: 600; margin: 0; }
+.ui-text { font-size: 13px; line-height: 1.45; margin: 0; white-space: pre-wrap; }
+.ui-missing { font-size: 12px; color: var(--muted-foreground); }
+.ui-callout { border-radius: 10px; padding: 10px 12px; border: 1px solid var(--border); background: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+.ui-callout.tone-success { border-color: color-mix(in oklab, #16a34a 45%, var(--border)); }
+.ui-callout.tone-warning { border-color: color-mix(in oklab, #d97706 45%, var(--border)); }
+.ui-callout.tone-danger { border-color: color-mix(in oklab, #dc2626 45%, var(--border)); }
+.ui-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+.ui-metric { border: 1px solid var(--border); border-radius: 12px; padding: 10px 11px; background: var(--card); min-width: 0; }
+.ui-metric-label { font-size: 11px; color: var(--muted-foreground); line-height: 1.3; }
+.ui-metric-value { font-size: 18px; font-weight: 650; letter-spacing: -0.02em; margin-top: 3px; overflow-wrap: anywhere; }
+.ui-metric-hint { font-size: 11px; color: var(--muted-foreground); margin-top: 2px; }
+.ui-metric.tone-success .ui-metric-value { color: #16a34a; }
+.ui-metric.tone-danger .ui-metric-value { color: #dc2626; }
+.ui-metric.tone-warning .ui-metric-value { color: #d97706; }
+.ui-table-wrap { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ui-table-toolbar { display: flex; gap: 8px; }
+.ui-table-search { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 9px; background: var(--background); color: var(--foreground); padding: 7px 9px; font: inherit; font-size: 12px; }
+.ui-table-body { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+.ui-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ui-table th, .ui-table td { padding: 7px 9px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+.ui-table th { cursor: pointer; background: var(--muted); font-size: 11px; color: var(--muted-foreground); font-weight: 600; user-select: none; }
+.ui-table th:hover { color: var(--foreground); }
+.ui-table tr:last-child td { border-bottom: 0; }
+.ui-table td.ui-col-number, .ui-table td.ui-col-money, .ui-table td.ui-col-percent, .ui-table th.ui-col-number, .ui-table th.ui-col-money, .ui-table th.ui-col-percent { text-align: right; font-variant-numeric: tabular-nums; }
+.ui-table-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ui-table-pager { display: flex; align-items: center; gap: 6px; }
+.ui-table-pager .btn { padding: 4px 8px; min-height: 0; }
+.ui-chart-wrap { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border); border-radius: 12px; padding: 10px; background: var(--card); min-width: 0; }
+.ui-chart { width: 100%; height: 220px; min-width: 0; }
+@media (max-width: 480px) {
+  .ui-chart { height: 190px; }
+  .ui-chart-wrap { padding: 8px; }
+  .ui-table th, .ui-table td { padding: 6px 7px; }
+}
