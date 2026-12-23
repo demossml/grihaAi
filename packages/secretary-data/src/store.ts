@@ -125,6 +125,20 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at TEXT NOT NULL,
   last_seen_at TEXT
 );
+CREATE TABLE IF NOT EXISTS client_devices (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  platform TEXT,
+  public_key TEXT,
+  scopes_json TEXT NOT NULL DEFAULT '["read"]',
+  push_token TEXT,
+  created_at TEXT NOT NULL,
+  last_seen_at TEXT,
+  revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_client_devices_user ON client_devices(tenant_id, user_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS conversations (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -1413,6 +1427,59 @@ export class SecretaryStore {
 
   revokeAllSessions(userId: string): void {
     this.db.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(userId);
+  }
+
+  createClientDevice(input: {
+    tenantId: string;
+    userId: string;
+    name: string;
+    platform?: string;
+    publicKey?: string;
+    scopes?: string[];
+  }): { id: string; tenantId: string; userId: string; name: string; platform?: string; publicKey?: string; scopes: string[]; createdAt: string; revokedAt?: string } {
+    const id = shortId("dev");
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO client_devices (id, tenant_id, user_id, name, platform, public_key, scopes_json, created_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, input.tenantId, input.userId, input.name, input.platform ?? null, input.publicKey ?? null, JSON.stringify(input.scopes ?? ["read"]), ts, ts);
+    return {
+      id,
+      tenantId: input.tenantId,
+      userId: input.userId,
+      name: input.name,
+      ...(input.platform ? { platform: input.platform } : {}),
+      ...(input.publicKey ? { publicKey: input.publicKey } : {}),
+      scopes: input.scopes ?? ["read"],
+      createdAt: ts,
+    };
+  }
+
+  listClientDevices(tenantId: string, userId: string): Array<{ id: string; tenantId: string; userId: string; name: string; platform?: string; scopes: string[]; createdAt: string; lastSeenAt?: string; revokedAt?: string }> {
+    const rows = this.db
+      .prepare(`SELECT * FROM client_devices WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC`)
+      .all(tenantId, userId) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      name: String(row.name),
+      ...(row.platform ? { platform: String(row.platform) } : {}),
+      scopes: parseJson<string[]>(row.scopes_json as string, ["read"]),
+      createdAt: String(row.created_at),
+      ...(row.last_seen_at ? { lastSeenAt: String(row.last_seen_at) } : {}),
+      ...(row.revoked_at ? { revokedAt: String(row.revoked_at) } : {}),
+    }));
+  }
+
+  revokeClientDevice(id: string, tenantId: string, userId: string): boolean {
+    return (
+      this.db
+        .prepare(`UPDATE client_devices SET revoked_at = ? WHERE id = ? AND tenant_id = ? AND user_id = ? AND revoked_at IS NULL`)
+        .run(this.nowIso, id, tenantId, userId).changes > 0
+    );
   }
 
   listSessions(userId: string): AuthSession[] {

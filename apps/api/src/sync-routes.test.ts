@@ -102,6 +102,27 @@ describe("sync routes", () => {
     assert.equal(snapshotBody.snapshot.activeTurn?.id, firstBody.turnId);
   });
 
+  it("creates and revokes a client device and pair code", async () => {
+    const created = await authed("/api/app/devices", {
+      method: "POST",
+      body: JSON.stringify({ name: "iPhone", platform: "ios", scopes: ["read", "chat:write"] }),
+    });
+    assert.equal(created.status, 201);
+    const createdBody = (await created.json()) as { device: { id: string } };
+    const listed = await authed("/api/app/devices");
+    assert.equal(listed.status, 200);
+    const listedBody = (await listed.json()) as { devices: Array<{ id: string }> };
+    assert.equal(listedBody.devices.some((device) => device.id === createdBody.device.id), true);
+
+    const pair = await authed("/api/app/auth/pair/create", { method: "POST", body: "{}" });
+    assert.equal(pair.status, 200);
+    const pairBody = (await pair.json()) as { code: string };
+    assert.ok(pairBody.code.length >= 4);
+
+    const revoked = await authed(`/api/app/devices/${encodeURIComponent(createdBody.device.id)}`, { method: "DELETE" });
+    assert.equal(revoked.status, 200);
+  });
+
   it("stores and searches knowledge documents", async () => {
     const saved = await authed("/api/app/knowledge", {
       method: "POST",
