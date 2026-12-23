@@ -11,7 +11,7 @@ const ProposalSchema = z.object({
   baseSha: z.string().min(4).max(80),
   branch: z.string().min(1).max(200),
   worktreePath: z.string().max(500).optional(),
-  diffHash: z.string().min(8).max(200),
+  diffHash: z.string().regex(/^[a-f0-9]{64}$/i, "diffHash must be a SHA-256 hex digest"),
   diffPath: z.string().min(1).max(500),
   commands: z.array(z.unknown()).max(100).optional(),
   tests: z.array(z.unknown()).max(100).optional(),

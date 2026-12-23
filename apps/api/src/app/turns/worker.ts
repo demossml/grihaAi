@@ -320,6 +320,7 @@ export class TurnWorker {
       this.store.updateWorkflowRun(id, { status: "running", currentStep: steps[index]?.id ?? null });
       processed = true;
       let failed = false;
+      let waiting = false;
       while (index < steps.length) {
         const step = steps[index]!;
         if (step.kind === "wait_signal") {
@@ -327,7 +328,8 @@ export class TurnWorker {
           const signal = this.store.consumeWorkflowSignal(id, signalName);
           if (!signal) {
             this.store.updateWorkflowRun(id, { status: "waiting_signal", currentStep: step.id, state });
-            return processed;
+            waiting = true;
+            break;
           }
           const stepId = this.store.addWorkflowStep({ runId: id, name: step.id, tool: `signal:${signalName}`, input: { signal: signalName } });
           this.store.finishWorkflowStep(stepId, { status: "done", output: signal });
@@ -347,8 +349,13 @@ export class TurnWorker {
         let resultRecord: Record<string, unknown> = {};
         const attempts = 1 + (step.retry ?? 0);
         for (let attempt = 1; attempt <= attempts; attempt += 1) {
-          result = await this.executeTool(turn, step.tool, step.args);
-          resultRecord = result && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>) : {};
+          try {
+            result = await this.executeTool(turn, step.tool, step.args);
+            resultRecord = result && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>) : {};
+          } catch (error) {
+            result = { ok: false, error: "workflow_tool_threw", message: error instanceof Error ? error.message : String(error) };
+            resultRecord = { ok: false, error: "workflow_tool_threw", message: error instanceof Error ? error.message : String(error) };
+          }
           if (resultRecord.ok !== false) break;
           if (attempt < attempts) {
             const { promise, resolve } = Promise.withResolvers<void>();
@@ -369,7 +376,7 @@ export class TurnWorker {
         state._stepIndex = index;
         this.store.updateWorkflowRun(id, { status: "running", currentStep: steps[index]?.id ?? null, state });
       }
-      if (!failed) {
+      if (!failed && !waiting) {
         const completedAt = this.now().toISOString();
         this.store.updateWorkflowRun(id, { status: "completed", currentStep: null, state, output: state, completedAt });
         if (storedTurn?.conversationId) {
@@ -377,12 +384,6 @@ export class TurnWorker {
           this.store.appendMessage({
             conversationId: storedTurn.conversationId,
             turnId: storedTurn.id,
-            role: "assistant",
-            kind: "system",
-            content: messageContent,
-          });
-          this.store.appendConversationEvent(storedTurn.conversationId, "message.created", {
-            messageId: `wf_${id}`,
             role: "assistant",
             kind: "system",
             content: messageContent,
@@ -950,6 +951,9 @@ export class TurnWorker {
       if (!title || !goal || !baseSha || !branch || !diffHash || !diffPath) {
         return { ok: false, error: "proposal_fields_required" };
       }
+      if (!/^[a-f0-9]{64}$/i.test(diffHash)) {
+        return { ok: false, error: "diff_hash_invalid", message: "diffHash must be a SHA-256 hex digest" };
+      }
       const proposal = this.store.createSelfChangeProposal({
         tenantId: turn.tenantId,
         userId: turn.userId,
@@ -987,8 +991,8 @@ export class TurnWorker {
         return { ok: false, error: "diff_read_failed", message: error instanceof Error ? error.message : String(error) };
       }
       const actualHash = createHash("sha256").update(diffText).digest("hex");
-      if (typeof proposal.diff_hash === "string" && proposal.diff_hash.length === 64 && proposal.diff_hash !== actualHash) {
-        return { ok: false, error: "diff_hash_mismatch", expected: proposal.diff_hash, actual: actualHash };
+      if (typeof proposal.diff_hash !== "string" || proposal.diff_hash !== actualHash) {
+        return { ok: false, error: "diff_hash_mismatch", expected: proposal.diff_hash ?? null, actual: actualHash };
       }
       const operation = this.store.createHostOperation({
         tenantId: turn.tenantId,

@@ -521,6 +521,7 @@ export default function ops(pi: ExtensionAPI): void {
         return toolResult(
           await withUser(ctx, async (store, user) => {
             if (user.role !== "owner") return { ok: false, error: "owner_only" };
+            if (!/^[a-f0-9]{64}$/i.test(params.diffHash)) return { ok: false, error: "diff_hash_invalid", message: "diffHash must be a SHA-256 hex digest" };
             const proposal = store.createSelfChangeProposal({
               tenantId: user.tenantId,
               userId: user.id,
@@ -570,8 +571,8 @@ export default function ops(pi: ExtensionAPI): void {
           const diffPath = resolveHostPath(diffPathRaw);
           const diffText = fs.readFileSync(diffPath, "utf8");
           const actualHash = createHash("sha256").update(diffText).digest("hex");
-          if (typeof proposal.diff_hash === "string" && proposal.diff_hash.length === 64 && proposal.diff_hash !== actualHash) {
-            return { ok: false, error: "diff_hash_mismatch", expected: proposal.diff_hash, actual: actualHash };
+          if (typeof proposal.diff_hash !== "string" || proposal.diff_hash !== actualHash) {
+            return { ok: false, error: "diff_hash_mismatch", expected: proposal.diff_hash ?? null, actual: actualHash };
           }
           const operation = store.createHostOperation({
             tenantId: user.tenantId,

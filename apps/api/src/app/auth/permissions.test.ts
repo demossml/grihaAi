@@ -55,6 +55,14 @@ describe("app route capabilities", () => {
     assert.equal(requiredCapabilityForRequest("POST", "/api/app/providers/p1/test"), "providers.manage");
     assert.equal(requiredCapabilityForRequest("POST", "/api/app/providers/p1/activate"), "providers.manage");
     assert.equal(requiredCapabilityForRequest("POST", "/api/app/chat/c1/messages"), "chat");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/sync/snapshot/c1"), "chat");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/sync/commands"), "chat");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/knowledge"), "memory.read");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/knowledge"), "memory.write");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/devices"), "remote.control");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/host/proposals"), "remote.control");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/workflows"), "chat");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/app-mcp"), "integrations");
     assert.equal(requiredCapabilityForRequest("GET", "/api/app/voice"), "voice.read");
     assert.equal(requiredCapabilityForRequest("POST", "/api/app/voice/transcribe"), "voice");
     assert.equal(requiredCapabilityForRequest("GET", "/api/app/skills"), "chat");

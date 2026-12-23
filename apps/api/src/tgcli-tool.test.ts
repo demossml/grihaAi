@@ -142,6 +142,12 @@ describe("PWA worker workflows", () => {
       assert.equal(steps.length, 1);
       assert.equal(steps[0]?.status, "done");
       assert.match(String(updated?.output_json ?? ""), /tasks/);
+      const delivered = store.listMessages(conv.id).filter((message) => message.role === "assistant" && message.kind === "system");
+      assert.equal(delivered.length, 1);
+      const createdEvents = store
+        .listConversationEvents(conv.id, 0, 100)
+        .filter((event) => event.type === "message.created" && String(event.payload.content ?? "").startsWith("Workflow "));
+      assert.equal(createdEvents.length, 1);
     } finally {
       store.close();
       fs.rmSync(home, { recursive: true, force: true });
