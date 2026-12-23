@@ -31,7 +31,7 @@ const def = (name: string): ToolDefinitionLike => ({
 describe("turn policy and delegation", () => {
   it("returns canonical policy values and messages", () => {
     assert.equal(maxTurnIterations("chat"), 1);
-    assert.equal(maxTurnIterations("agent"), 4);
+    assert.equal(maxTurnIterations("agent"), 5);
     assert.equal(maxTurnOutputTokens("chat"), 300);
     assert.equal(maxTurnOutputTokens("agent"), 600);
     assert.equal(TURN_POLICY.maxEmptyResponseRetries, 2);
@@ -261,6 +261,57 @@ describe("runTurnLoop", () => {
     });
     assert.equal(cancelled.cancelled, true);
     assert.equal(cancelled.finalText, "");
+  });
+
+  it("retries once when an agent promises an action without calling a tool", async () => {
+    const messages: Array<{ role: string; content?: string | null; tool_calls?: unknown[] }> = [{ role: "user", content: "сделай запрос" }];
+    let calls = 0;
+    const result = await runTurnLoop({
+      mode: "agent",
+      maxOutputTokens: 600,
+      hasTools: true,
+      messages,
+      isCancelled: () => false,
+      applySteering: () => 0,
+      shouldRetryWithoutToolCall: (text) => /сейчас\s+проверю/i.test(text),
+      callProvider: async () => {
+        calls += 1;
+        if (calls === 1) return { text: "Сейчас проверю данные.", toolCalls: [] };
+        if (calls === 2) return { text: "", toolCalls: [{ id: "tc_1", name: "http_request", arguments: "{}" }] };
+        return { text: "Готово", toolCalls: [] };
+      },
+      processToolBatch: async (current) => {
+        current.push({ role: "tool", content: "{}" });
+        return "continue";
+      },
+      tryMemoryAutoSave: async () => null,
+    });
+    assert.equal(calls, 3);
+    assert.equal(result.hadToolCalls, true);
+    assert.equal(result.iterationsRun, 3);
+    assert.ok(messages.some((message) => typeof message.content === "string" && message.content.includes("пообещал выполнить действие")));
+  });
+
+  it("does not retry a promised-action text when tools are unavailable", async () => {
+    let calls = 0;
+    const result = await runTurnLoop({
+      mode: "agent",
+      maxOutputTokens: 600,
+      hasTools: false,
+      messages: [{ role: "user", content: "сделай запрос" }],
+      isCancelled: () => false,
+      applySteering: () => 0,
+      shouldRetryWithoutToolCall: () => true,
+      callProvider: async () => {
+        calls += 1;
+        return { text: "Сейчас проверю данные.", toolCalls: [] };
+      },
+      processToolBatch: async () => "continue",
+      tryMemoryAutoSave: async () => null,
+    });
+    assert.equal(calls, 1);
+    assert.equal(result.hadToolCalls, false);
+    assert.equal(result.finalText, "Сейчас проверю данные.");
   });
 
   it("retries empty agent responses and stops when exhausted", async () => {

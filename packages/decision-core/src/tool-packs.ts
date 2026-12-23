@@ -17,6 +17,39 @@ export interface ToolPack {
  * This keeps the routing contract deterministic and prevents a pack from
  * promising a tool that a channel does not actually implement.
  */
+export const BASE_AGENT_TOOLS: Record<"pwa" | "telegram" | "cli" | "cron", string[]> = {
+  pwa: [
+    "http_request",
+    "web_fetch",
+    "web_search",
+    "memory_save",
+    "memory_search",
+    "task_create",
+    "task_list",
+    "reminder_create",
+    "reminder_list",
+    "reminder_cancel",
+    "cron_create",
+    "cron_list",
+  ],
+  telegram: [
+    "http_request",
+    "web_fetch",
+    "web_search",
+    "memory_save",
+    "memory_search",
+    "task_create",
+    "task_list",
+    "reminder_create",
+    "reminder_list",
+    "reminder_cancel",
+    "cron_create",
+    "cron_list",
+  ],
+  cli: [],
+  cron: [],
+};
+
 export const TOOL_PACKS: readonly ToolPack[] = [
   { id: "evolution.investigate", domains: ["evolution"], actions: ["*"], tools: ["evolution_start_investigation", "evolution_get_investigation", "evolution_get_report", "evolution_list_errors", "evolution_logs_query", "evolution_logs_sql"] },
   { id: "finance.expense.record", domains: ["finance"], actions: ["expense.record"], tools: ["expense_add"] },
@@ -42,7 +75,10 @@ export const TOOL_PACKS: readonly ToolPack[] = [
   { id: "crm.list", domains: ["crm"], actions: ["crm.list"], tools: ["contact_list"] },
   { id: "travel.add", domains: ["travel"], actions: ["travel.add"], tools: ["travel_item_add"] },
   { id: "travel.list", domains: ["travel"], actions: ["travel.list"], tools: ["travel_list"] },
-  { id: "web.http", domains: ["web"], actions: ["*"], tools: ["http_request"] },
+  { id: "web.http", domains: ["web"], actions: ["http.request"], tools: ["http_request"] },
+  { id: "web.search", domains: ["web"], actions: ["http.search"], tools: ["web_search"] },
+  { id: "web.fetch", domains: ["web"], actions: ["http.fetch"], tools: ["web_fetch"] },
+  { id: "documents.timesheet", domains: ["documents"], actions: ["documents.timesheet"], tools: ["coffee_timesheet_get", "coffee_timesheet_status", "coffee_timesheet_periods"] },
   { id: "group.summary", domains: ["group"], actions: ["*"], tools: ["group_catchup"] },
   { id: "admin.policy.read", domains: ["admin"], actions: ["policy.read"], tools: ["policy_get"] },
 ];

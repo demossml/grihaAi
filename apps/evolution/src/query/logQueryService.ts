@@ -30,6 +30,7 @@ const GROUP_COLUMNS: Record<string, true> = {
   agent_mode: true,
   fingerprint: true,
   error_type: true,
+  error_message: true,
   task_id: true,
   message_id: true,
   trace_id: true,

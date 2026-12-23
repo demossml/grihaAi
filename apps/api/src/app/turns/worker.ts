@@ -5,7 +5,6 @@ import {
   ProviderError,
   type ChatImage,
   type ChatMessage,
-  type ToolDefinition,
 } from "@griha/providers";
 import type { ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
@@ -13,321 +12,15 @@ import type { EmbeddingProvider } from "@griha/embeddings";
 import type { ConnectorService } from "../connectors/service.js";
 import { createEvolutionClientFromEnv, createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, emptyResponseText, evaluateToolPolicy, MAX_DELEGATION_PROMPT_CHARS, parseEvolutionCommand, runTurnLoop, type EvolutionClient, type EvolutionSink } from "@griha/core";
 import { enforceDecisionRouter, isForbiddenModelTool, toolManifestFor } from "@griha/decision-core";
+import { TOOL_CATALOG } from "@griha/tool-catalog";
 import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
+import { createWebFetchService, createWebSearchService, loadWebToolsConfig } from "@griha/web-tools";
 import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
 import { estimateInputTokens, runProviderCall, ProviderLimitError } from "./provider-call.js";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection } from "../security/prompt-guard.js";
+import { executeWebFetch, executeWebSearch } from "../tools/web-tools.js";
 
-const TOOLS: ToolDefinition[] = [
-  {
-    type: "function",
-    function: {
-      name: "task_create",
-      description: "Создать задачу пользователя.",
-      parameters: {
-        type: "object",
-        properties: {
-          title: { type: "string" },
-          details: { type: "string" },
-          dueAt: { type: "string", description: "ISO 8601 due date/time" },
-          priority: { type: "string", enum: ["low", "normal", "high"] },
-        },
-        required: ["title"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "task_list",
-      description: "Показать задачи пользователя.",
-      parameters: { type: "object", properties: { status: { type: "string" } } },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "reminder_create",
-      description: "Создать напоминание на конкретное время (ISO 8601).",
-      parameters: {
-        type: "object",
-        properties: {
-          text: { type: "string" },
-          at: { type: "string", description: "ISO 8601 datetime" },
-        },
-        required: ["text", "at"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "memory_save",
-      description: "Сохранить долговременный факт/предпочтение пользователя.",
-      parameters: {
-        type: "object",
-        properties: {
-          text: { type: "string" },
-          kind: { type: "string", enum: ["preference", "fact", "decision", "task_context", "contact", "lesson"] },
-        },
-        required: ["text"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "memory_search",
-      description: "Найти факты в памяти пользователя.",
-      parameters: { type: "object", properties: { query: { type: "string" } } },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "calendar_list",
-      description: "Показать события подключённого календаря.",
-      parameters: {
-        type: "object",
-        properties: {
-          from: { type: "string", description: "ISO 8601 start" },
-          to: { type: "string", description: "ISO 8601 end" },
-          limit: { type: "number" },
-        },
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "email_summary",
-      description: "Показать сводку последних писем подключённой почты.",
-      parameters: {
-        type: "object",
-        properties: { query: { type: "string" }, limit: { type: "number" } },
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "http_request",
-      description: "Выполнить внешний HTTP-запрос (GET/POST/PUT/PATCH/DELETE/HEAD) к API/сайту с SSRF-политикой, таймаутом, лимитом ответа и secretRef для токена (secret:NAME из сохранённых секретов, env:NAME или file:/path). Используй для health-check, API и внешних IP; не для внутренних адресов без allowlist.",
-      parameters: {
-        type: "object",
-        properties: {
-          url: { type: "string" },
-          method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"] },
-          headers: { type: "object", additionalProperties: { type: "string" } },
-          query: { type: "object", additionalProperties: { type: ["string", "number", "boolean"] } },
-          json: {},
-          body: { type: "string" },
-          bodyEncoding: { type: "string", enum: ["text", "base64"] },
-          auth: {
-            type: "object",
-            properties: {
-              type: { type: "string", enum: ["bearer", "header"] },
-              secretRef: { type: "string", description: "env:NAME, file:/absolute/path или secret:NAME (сохранённый пользователем токен)" },
-              header: { type: "string" },
-            },
-            required: ["type", "secretRef"],
-          },
-          timeoutMs: { type: "number" },
-          maxBytes: { type: "number" },
-          followRedirects: { type: "boolean" },
-          responseFormat: { type: "string", enum: ["auto", "text", "json", "base64"] },
-        },
-        required: ["url"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "coffee_sales_sellers",
-      description: "Рейтинг продавцов 6.7 Coffee за месяц: общая продажа, количество продаж, средний чек, продажа десертов, продажа с картой лояльности, оплата банковской картой. Используй для запросов «рейтинг продавцов», «продажи по продавцам», «продажа десертов», «продажа с картой».",
-      parameters: {
-        type: "object",
-        properties: {
-          storeUuid: { type: "string", description: "UUID точки 6.7 Coffee (если известен)." },
-          storeName: { type: "string", description: "Название точки, например «Арбат»." },
-          month: { type: "string", description: "Месяц YYYY-MM; если не указан — текущий." },
-        },
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "evolution_start_investigation",
-      description: "Запустить расследование контура Evolution (только владелец). Для «подними контур исследования», «исследуй последние N сообщений», «проверь ошибки за час», «Гриша, ты ошибся».",
-      parameters: {
-        type: "object",
-        properties: {
-          question: { type: "string", description: "Что исследовать" },
-          scope: { type: "object", description: "Scope: last_messages, last_window, turn, trace, error, all" },
-          context: { type: "object", description: "turn_id, conversation_id, message_ids, correction" },
-          budget: { type: "object", properties: { max_tokens: { type: "number" }, timeout_seconds: { type: "number" } } },
-        },
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "evolution_get_investigation",
-      description: "Получить статус расследования Evolution по investigation_id.",
-      parameters: { type: "object", properties: { investigation_id: { type: "string" } }, required: ["investigation_id"] },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "evolution_get_report",
-      description: "Получить отчёт расследования Evolution по report_id.",
-      parameters: { type: "object", properties: { report_id: { type: "string" } }, required: ["report_id"] },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "evolution_list_errors",
-      description: "Показать сгруппированные ошибки Evolution.",
-      parameters: { type: "object", properties: { status: { type: "string" }, limit: { type: "number" } } },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "evolution_logs_query",
-      description: "Запросить логи Evolution по структурированным фильтрам.",
-      parameters: {
-        type: "object",
-        properties: {
-          from: { type: "string" },
-          to: { type: "string" },
-          type: { type: "string" },
-          severity: { type: "string" },
-          module: { type: "string" },
-          trace_id: { type: "string" },
-          conversation_id: { type: "string" },
-          turn_id: { type: "string" },
-          q: { type: "string" },
-          limit: { type: "number" },
-        },
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "evolution_logs_sql",
-      description: "Выполнить безопасный read-only SQL по логам Evolution (только владелец).",
-      parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "expense_add",
-      description: "Записать расход пользователя. Сумма положительная, валюта ISO (RUB/USD/EUR), дата ISO.",
-      parameters: {
-        type: "object",
-        properties: {
-          date: { type: "string", description: "YYYY-MM-DD" },
-          vendor: { type: "string" },
-          amount: { type: "number" },
-          currency: { type: "string" },
-          category: { type: "string" },
-          paymentMethod: { type: "string" },
-        },
-        required: ["date", "vendor", "amount", "currency"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "expense_list",
-      description: "Показать расходы пользователя за период.",
-      parameters: { type: "object", properties: { from: { type: "string" }, to: { type: "string" }, category: { type: "string" } } },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "finance_summary",
-      description: "Сводка расходов по валютам и категориям.",
-      parameters: { type: "object", properties: { from: { type: "string" }, to: { type: "string" } } },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "invoice_add",
-      description: "Создать счёт (invoice).",
-      parameters: { type: "object", properties: { number: { type: "string" }, vendor: { type: "string" }, amount: { type: "number" }, currency: { type: "string" }, dueDate: { type: "string" } }, required: ["number", "amount", "currency"] },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "invoice_list",
-      description: "Показать счета пользователя.",
-      parameters: { type: "object", properties: { status: { type: "string" } } },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "invoice_set_status",
-      description: "Изменить статус счёта. paid/cancelled требуют approval.",
-      parameters: { type: "object", properties: { id: { type: "string" }, status: { type: "string", enum: ["draft", "sent", "due", "overdue", "paid", "cancelled"] } }, required: ["id", "status"] },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "cron_create",
-      description: "Создать регулярное напоминание по RRULE (например FREQ=DAILY).",
-      parameters: {
-        type: "object",
-        properties: {
-          text: { type: "string" },
-          rrule: { type: "string", description: "RRULE, например FREQ=DAILY" },
-          dtstart: { type: "string", description: "ISO 8601 start time" },
-        },
-        required: ["text", "rrule", "dtstart"],
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "cron_list",
-      description: "Показать регулярные напоминания пользователя.",
-      parameters: { type: "object", properties: {} },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "reminder_list",
-      description: "Показать напоминания пользователя.",
-      parameters: { type: "object", properties: {} },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "reminder_cancel",
-      description: "Отменить напоминание по id.",
-      parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
-    },
-  },
-];
-
-const PWA_TOOLS = createPwaToolRegistry(TOOLS);
+const PWA_TOOLS = createPwaToolRegistry(TOOL_CATALOG);
 
 function normalizeCoffeeStores(payload: unknown): Array<{ uuid: string; name: string }> {
   const root = payload && typeof payload === "object" && !Array.isArray(payload) ? (payload as Record<string, unknown>) : null;
@@ -360,13 +53,42 @@ function normalizeCoffeeStores(payload: unknown): Array<{ uuid: string; name: st
   return stores;
 }
 
-function parseToolArgs(raw: string): Record<string, unknown> {
+function parseToolArgs(raw: string): { args: Record<string, unknown>; error?: "invalid_json" | "not_object" } {
   try {
     const parsed = JSON.parse(raw || "{}") as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { args: {}, error: "not_object" };
+    return { args: parsed as Record<string, unknown> };
   } catch {
-    return {};
+    return { args: {}, error: "invalid_json" };
   }
+}
+
+const PROMISE_ACTION_RE =
+  /(?:сейчас|уже)\s+(?:проверю|запрошу|отправлю|сохраню|выполню|вызову|найду|сделаю)|(?:отправляю|запрашиваю|сохраняю|проверяю|вызываю\s+инструмент)|запрос\s+(?:отправлен|ушёл|выполняется)/i;
+const NEGATION_RE = /не\s+(?:могу|буду|отправляю|проверяю|сохраняю)|нет\s+доступного\s+инструмента/i;
+
+function summarizeToolArgs(name: string, args: Record<string, unknown>): Record<string, unknown> {
+  const summary: Record<string, unknown> = {};
+  if (typeof args.method === "string") summary.method = args.method.toUpperCase();
+  if (typeof args.url === "string") {
+    try {
+      const parsed = new URL(args.url);
+      summary.url = `${parsed.origin}${parsed.pathname}`;
+      if (parsed.search) summary.queryKeys = [...parsed.searchParams.keys()].slice(0, 10);
+    } catch {
+      summary.url = args.url.slice(0, 120);
+    }
+  }
+  if (typeof args.query === "string") summary.query = args.query.slice(0, 120);
+  if (typeof args.storeUuid === "string") summary.storeUuid = args.storeUuid;
+  if (typeof args.month === "string") summary.month = args.month;
+  if (typeof args.day === "string") summary.day = args.day;
+  if (typeof args.status === "string") summary.status = args.status;
+  if (typeof args.auth === "object" && args.auth && !Array.isArray(args.auth) && "secretRef" in args.auth) {
+    summary.secretRef = String(args.auth.secretRef);
+  }
+  if (name === "coffee_sales_sellers" || name.startsWith("coffee_")) summary.tool = name;
+  return summary;
 }
 
 function numberEnv(name: string, fallback: number): number {
@@ -406,6 +128,9 @@ export class TurnWorker {
   private running = false;
   private readonly workerId = `worker_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
   private readonly httpClient = createHttpToolClientFromEnv();
+  private readonly webConfig = loadWebToolsConfig();
+  private readonly webFetchService = createWebFetchService({ httpClient: this.httpClient, config: this.webConfig });
+  private readonly webSearchService = createWebSearchService(this.webConfig);
   private readonly evolutionClient: EvolutionClient | undefined = createEvolutionClientFromEnv();
   private lastCleanupAt = 0;
   private readonly secretVault: AppSecretVault;
@@ -644,7 +369,9 @@ export class TurnWorker {
       requestedMode: turn.mode ?? "auto",
     });
     if (!this.store.getHttpSkillEnabled(turn.userId)) {
-      context.selectedToolNames = context.selectedToolNames.filter((name) => name !== "http_request");
+      context.selectedToolNames = context.selectedToolNames.filter(
+        (name) => name !== "http_request" && name !== "web_fetch" && name !== "web_search",
+      );
     }
     return context;
   }
@@ -1104,12 +831,13 @@ export class TurnWorker {
         return { ok: false, error: error instanceof Error ? error.message : "finance_error" };
       }
     }
-    if (name === "coffee_sales_sellers") {
+    if (
+      name === "coffee_sales_sellers" ||
+      name === "coffee_timesheet_get" ||
+      name === "coffee_timesheet_periods" ||
+      name === "coffee_timesheet_status"
+    ) {
       const baseUrl = (process.env.GRIHA_COFFEE_BASE_URL?.trim() || "https://app.67coffee.ru/api/agent/v1").replace(/\/+$/, "");
-      // Select the agent (agt_) token explicitly. Never fall back to a broad
-      // "67coffee" host/name match, which could pick the external scx_ key.
-      // Priority: GRIHA_COFFEE_AGENT_SECRET_REF (secret:/env:/file:) → the
-      // canonical secret API_APP_67COFFEE_RU → legacy env tokens.
       const AGENT_SECRET_NAME = "API_APP_67COFFEE_RU";
       const explicitAgentRef = process.env.GRIHA_COFFEE_AGENT_SECRET_REF?.trim();
       const hasAgentSecret =
@@ -1131,11 +859,30 @@ export class TurnWorker {
           message: "Нет токена 6.7 Coffee. Пришлите его в личном чате сообщением «Вот тебе токен для app.67coffee.ru: agt_...» — он сохранится зашифрованным автоматически.",
         };
       }
+      const secretMeta = secretRef.startsWith("secret:")
+        ? this.secretVault.metadata({ tenantId: turn.tenantId, userId: turn.userId, ref: secretRef })
+        : undefined;
+      const singleUse = secretMeta?.usageMode === "single_use";
+      let claimedValue: string | undefined;
       const secretResolver: HttpSecretResolver = (ref, context) => {
         if (conversation?.kind === "group") {
           throw new HttpToolError("secret_not_allowed", "Saved secrets are available only in personal chats");
         }
         try {
+          if (ref.startsWith("secret:")) {
+            const meta = this.secretVault.metadata({ tenantId: turn.tenantId, userId: turn.userId, ref });
+            if (singleUse || meta?.usageMode === "single_use") {
+              if (claimedValue === undefined) {
+                claimedValue = this.secretVault.claimForRequest({
+                  tenantId: turn.tenantId,
+                  userId: turn.userId,
+                  ref,
+                  targetHost: context.targetHost,
+                }).value;
+              }
+              return claimedValue;
+            }
+          }
           return this.secretVault.resolveRef({
             tenantId: turn.tenantId,
             userId: turn.userId,
@@ -1168,6 +915,15 @@ export class TurnWorker {
             parsed = null;
           }
           if (result.status >= 400) {
+            if (result.status === 401 || result.status === 403) {
+              return {
+                ok: false,
+                error: "coffee_auth_failed",
+                message: typeof parsed?.message === "string" ? parsed.message : `HTTP ${result.status}`,
+                hint: "Ключ 6.7 Coffee недействителен или уже использован. Для одноразового ключа нужен новый.",
+                status: result.status,
+              };
+            }
             return {
               ok: false,
               error: typeof parsed?.error === "string" ? parsed.error : `http_${result.status}`,
@@ -1178,48 +934,84 @@ export class TurnWorker {
           if (!parsed) return { ok: false, error: "coffee_bad_json" };
           return parsed;
         } catch (error) {
-          if (error instanceof HttpToolError) return { ok: false, error: error.code, message: error.message };
+          if (error instanceof HttpToolError) {
+            return {
+              ok: false,
+              error: error.code,
+              message: error.message,
+              ...(error.code === "secret_single_use_consumed" ? { hint: "Одноразовый ключ уже использован. Пришли новый токен." } : {}),
+            };
+          }
           return { ok: false, error: error instanceof Error ? error.message : "coffee_request_failed" };
         }
       };
-      {
-        let storeUuid = typeof args.storeUuid === "string" ? args.storeUuid.trim() : "";
-        if (!storeUuid) storeUuid = process.env.GRIHA_COFFEE_STORE_UUID?.trim() ?? "";
-        if (!storeUuid) {
-          const storesResponse = await callCoffee("/stores");
-          if (storesResponse.ok === false) return storesResponse;
-          const stores = normalizeCoffeeStores(storesResponse);
-          const requestedName = typeof args.storeName === "string" ? args.storeName.trim().toLowerCase() : "";
-          if (requestedName) {
-            const matches = stores.filter((store) => store.name.toLowerCase() === requestedName || store.name.toLowerCase().includes(requestedName));
-            if (matches.length !== 1) {
-              return {
-                ok: false,
-                error: matches.length === 0 ? "store_not_found" : "store_ambiguous",
-                message: matches.length === 0 ? `Точка «${String(args.storeName)}» не найдена` : "Уточните точку",
-                stores,
-              };
-            }
-            storeUuid = matches[0]!.uuid;
-          } else if (stores.length === 1) {
-            storeUuid = stores[0]!.uuid;
-          } else {
+      let storeUuid = typeof args.storeUuid === "string" ? args.storeUuid.trim() : "";
+      if (!storeUuid) storeUuid = process.env.GRIHA_COFFEE_STORE_UUID?.trim() ?? "";
+      if (!storeUuid) {
+        if (singleUse) {
+          return {
+            ok: false,
+            error: "store_uuid_required_for_single_use",
+            message: "Для одноразового ключа нельзя делать предварительный запрос /stores",
+            hint: "Укажите storeUuid или задайте GRIHA_COFFEE_STORE_UUID",
+          };
+        }
+        const storesResponse = await callCoffee("/stores");
+        if (storesResponse.ok === false) return storesResponse;
+        const stores = normalizeCoffeeStores(storesResponse);
+        const requestedName = typeof args.storeName === "string" ? args.storeName.trim().toLowerCase() : "";
+        if (requestedName) {
+          const matches = stores.filter((store) => store.name.toLowerCase() === requestedName || store.name.toLowerCase().includes(requestedName));
+          if (matches.length !== 1) {
             return {
               ok: false,
-              error: stores.length === 0 ? "no_stores" : "store_required",
-              message: stores.length === 0 ? "У токена нет доступных точек" : "Доступно несколько точек — укажите storeName или storeUuid",
+              error: matches.length === 0 ? "store_not_found" : "store_ambiguous",
+              message: matches.length === 0 ? `Точка «${String(args.storeName)}» не найдена` : "Уточните точку",
               stores,
             };
           }
+          storeUuid = matches[0]!.uuid;
+        } else if (stores.length === 1) {
+          storeUuid = stores[0]!.uuid;
+        } else {
+          return {
+            ok: false,
+            error: stores.length === 0 ? "no_stores" : "store_required",
+            message: stores.length === 0 ? "У токена нет доступных точек" : "Доступно несколько точек — укажите storeName или storeUuid",
+            stores,
+          };
         }
+      }
+      if (name === "coffee_timesheet_status") {
+        return await callCoffee("/me");
+      }
+      if (name === "coffee_sales_sellers") {
         const monthRaw = typeof args.month === "string" ? args.month.trim() : "";
         if (monthRaw && !/^\d{4}-(0[1-9]|1[0-2])$/.test(monthRaw)) {
           return { ok: false, error: "invalid_month", message: "month должен быть YYYY-MM" };
         }
-        const data = await callCoffee("/sales/sellers", { storeUuid, ...(monthRaw ? { month: monthRaw } : {}) });
-        if (data.ok === false) return data;
-        return data;
+        return await callCoffee("/sales/sellers", { storeUuid, ...(monthRaw ? { month: monthRaw } : {}) });
       }
+      if (name === "coffee_timesheet_periods") {
+        return await callCoffee("/timesheet/periods", {
+          storeUuid,
+          ...(typeof args.year === "number" ? { year: args.year } : {}),
+        });
+      }
+      const monthRaw = typeof args.month === "string" ? args.month.trim() : "";
+      if (monthRaw && !/^\d{4}-(0[1-9]|1[0-2])$/.test(monthRaw)) {
+        return { ok: false, error: "invalid_month", message: "month должен быть YYYY-MM" };
+      }
+      const dayRaw = typeof args.day === "string" ? args.day.trim() : "";
+      if (dayRaw && !/^\d{4}-\d{2}-\d{2}$/.test(dayRaw)) {
+        return { ok: false, error: "invalid_day", message: "day должен быть YYYY-MM-DD" };
+      }
+      return await callCoffee("/timesheet", {
+        storeUuid,
+        month: monthRaw || new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString().slice(0, 7),
+        ...(dayRaw ? { day: dayRaw } : {}),
+        ...(typeof args.staffId === "number" ? { staffId: args.staffId } : {}),
+      });
     }
     if (name.startsWith("evolution_")) {
       if (user?.role !== "owner") return { ok: false, error: "permission_denied" };
@@ -1293,14 +1085,38 @@ export class TurnWorker {
         return { ok: false, error: error instanceof Error ? error.message : "evolution_request_failed" };
       }
     }
+    if (name === "web_fetch") {
+      if (!this.store.getHttpSkillEnabled(turn.userId)) return { ok: false, error: "skill_disabled" };
+      return await executeWebFetch(this.webFetchService, args);
+    }
+    if (name === "web_search") {
+      if (!this.store.getHttpSkillEnabled(turn.userId)) return { ok: false, error: "skill_disabled" };
+      return await executeWebSearch(this.webSearchService, args);
+    }
     if (name === "http_request") {
       if (!this.store.getHttpSkillEnabled(turn.userId)) return { ok: false, error: "skill_disabled" };
       if (typeof args.url !== "string" || !args.url.trim()) return { ok: false, error: "url_required" };
+      const claimedTokens = new Map<string, string>();
       const secretResolver: HttpSecretResolver = (ref, context) => {
         if (conversation?.kind === "group") {
           throw new HttpToolError("secret_not_allowed", "Saved secrets are available only in personal chats");
         }
         try {
+          if (ref.startsWith("secret:")) {
+            const meta = this.secretVault.metadata({ tenantId: turn.tenantId, userId: turn.userId, ref });
+            if (meta?.usageMode === "single_use") {
+              const existing = claimedTokens.get(ref);
+              if (existing !== undefined) return existing;
+              const claimed = this.secretVault.claimForRequest({
+                tenantId: turn.tenantId,
+                userId: turn.userId,
+                ref,
+                targetHost: context.targetHost,
+              }).value;
+              claimedTokens.set(ref, claimed);
+              return claimed;
+            }
+          }
           return this.secretVault.resolveRef({
             tenantId: turn.tenantId,
             userId: turn.userId,
@@ -1314,6 +1130,15 @@ export class TurnWorker {
       };
       try {
         const result = await this.httpClient.request(args as unknown as HttpRequestInput, { secretResolver });
+        if (result.status === 401 || result.status === 403) {
+          return {
+            ok: false,
+            error: "http_auth_failed",
+            status: result.status,
+            message: `HTTP ${result.status} ${result.statusText}`,
+            hint: "Проверь или обнови секрет. Для одноразового ключа нужен новый: повторный запрос даёт 401.",
+          };
+        }
         const body = result.body.length > 12_000 ? `${result.body.slice(0, 12_000)}…` : result.body;
         if (scanForInjection(body, "tool-result").issues.length > 0) {
           return { ok: false, error: "content_blocked_by_security" };
@@ -1331,7 +1156,16 @@ export class TurnWorker {
         };
       } catch (error) {
         if (error instanceof HttpToolError) {
-          return { ok: false, error: error.code, message: error.message };
+          return {
+            ok: false,
+            error: error.code,
+            message: error.message,
+            ...(error.status !== undefined ? { status: error.status } : {}),
+            retryable: error.retryable,
+            ...(error.code === "secret_single_use_consumed"
+              ? { hint: "Одноразовый ключ уже использован. Пришли новый токен." }
+              : {}),
+          };
         }
         return { ok: false, error: error instanceof Error ? error.message : "http_request_failed" };
       }
@@ -1350,6 +1184,7 @@ export class TurnWorker {
     args: Record<string, unknown>,
     digest: string,
   ): Promise<{ result: unknown; ok: boolean; replayed: boolean }> {
+    const argsSummary = summarizeToolArgs(tc.name, args);
     const existing = this.store.getToolEffect(turn.id, tc.id);
     if (existing) {
       const stored = existing.result as Record<string, unknown> | null;
@@ -1363,18 +1198,19 @@ export class TurnWorker {
         turn_id: turn.id,
         tool_name: tc.name,
         error_message: error,
-        metadata: { tool_call_id: tc.id, replayed: true },
+        metadata: { tool_call_id: tc.id, replayed: true, args_summary: argsSummary },
       });
       return { result: existing.result, ok, replayed: true };
     }
-    this.store.appendEvent(turn.id, "tool.started", { id: tc.id, name: tc.name, argsDigest: digest });
+    const startedAt = Date.now();
+    this.store.appendEvent(turn.id, "tool.started", { id: tc.id, name: tc.name, argsDigest: digest, argsSummary });
     this.evolution?.emit({
       event_type: "tool_call_started",
       severity: "INFO",
       conversation_id: turn.conversationId,
       turn_id: turn.id,
       tool_name: tc.name,
-      metadata: { tool_call_id: tc.id, args_digest: digest },
+      metadata: { tool_call_id: tc.id, args_digest: digest, args_summary: argsSummary },
     });
     let result: unknown;
     try {
@@ -1382,10 +1218,11 @@ export class TurnWorker {
     } catch (error) {
       result = { ok: false, error: error instanceof Error ? error.message : "tool_error" };
     }
+    const durationMs = Math.max(0, Date.now() - startedAt);
     this.store.recordToolEffect({ tenantId: turn.tenantId, turnId: turn.id, toolCallId: tc.id, toolName: tc.name, result });
     const ok = Boolean(result && typeof result === "object" && "ok" in result && (result as { ok?: unknown }).ok === true);
     const error = !ok && result && typeof result === "object" && typeof (result as { error?: unknown }).error === "string" ? (result as { error: string }).error : undefined;
-    this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest, ...(error ? { error } : {}) });
+    this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest, durationMs, ...(error ? { error } : {}) });
     this.evolution?.emit({
       event_type: ok ? "tool_call_finished" : "tool_call_failed",
       severity: ok ? "INFO" : "ERROR",
@@ -1393,7 +1230,7 @@ export class TurnWorker {
       turn_id: turn.id,
       tool_name: tc.name,
       error_message: error,
-      metadata: { tool_call_id: tc.id, replayed: false },
+      metadata: { tool_call_id: tc.id, replayed: false, args_summary: argsSummary, duration_ms: durationMs },
     });
     return { result, ok, replayed: false };
   }
@@ -1415,8 +1252,20 @@ export class TurnWorker {
     let approvalId = pendingApprovalId;
     for (let i = 0; i < toolCalls.length; i++) {
       const tc = toolCalls[i]!;
-      const args = parseToolArgs(tc.arguments);
+      const parsedArgs = parseToolArgs(tc.arguments);
+      const args = parsedArgs.args;
       const digest = actionHash({ tool: tc.name, args, turnId: turn.id, toolCallId: tc.id });
+      if (parsedArgs.error) {
+        const result = {
+          ok: false,
+          error: "invalid_tool_arguments",
+          message: parsedArgs.error === "invalid_json" ? "arguments must be a valid JSON object" : "arguments must be a JSON object",
+          hint: "Передай аргументы инструмента как валидный JSON-объект.",
+        };
+        this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "invalid_tool_arguments" });
+        messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
+        continue;
+      }
       const meta = PWA_TOOLS.metaFor(tc.name, args);
       let result: unknown;
       if (meta && !isToolAllowedForUser({ role: user?.role ?? "member", toolName: tc.name, assignments: employeeAssignments, enforce: enforceToolAllowlist })) {
@@ -1474,7 +1323,11 @@ export class TurnWorker {
         continue;
       }
       if (!meta) {
-        result = { ok: false, error: "unknown_tool" };
+        result = {
+          ok: false,
+          error: "unknown_tool",
+          hint: `Доступные инструменты: ${[...(allowedToolNames ?? PWA_TOOLS.names())].join(", ")}`,
+        };
         this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "unknown_tool" });
         messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
         continue;
@@ -1844,6 +1697,11 @@ export class TurnWorker {
         },
         processToolBatch: (currentMessages, toolCalls) =>
           this.processToolBatch(turn, currentMessages, toolCalls, undefined, selectedToolSet),
+        shouldRetryWithoutToolCall: (assistantText) =>
+          context.mode === "agent" &&
+          selectedToolNames.length > 0 &&
+          PROMISE_ACTION_RE.test(assistantText) &&
+          !NEGATION_RE.test(assistantText),
         tryMemoryAutoSave: async (assistantText) => {
           if (
             !memoryToolCalled &&
@@ -1945,7 +1803,8 @@ export class TurnWorker {
         return;
       }
       const message = error instanceof ProviderError ? error.message : error instanceof Error ? error.message : "turn_failed";
-      this.store.appendEvent(turn.id, "turn.failed", { error: message });
+      const causeCode = error instanceof ProviderError ? error.causeCode : undefined;
+      this.store.appendEvent(turn.id, "turn.failed", { error: message, ...(causeCode ? { causeCode } : {}) });
       this.store.appendEvent(turn.id, "done", { status: "failed", error: message });
       this.store.finishTurn(turn.id, "failed", message);
       this.evolution?.emit({
@@ -1956,16 +1815,20 @@ export class TurnWorker {
         provider: runtime.config.kind,
         error_type: error instanceof ProviderError ? error.errorClass ?? "provider_error" : error instanceof Error ? error.name : "turn_error",
         error_message: message,
+        metadata: {
+          ...(causeCode ? { cause_code: causeCode } : {}),
+          ...(error instanceof ProviderError && error.details ? { details: error.details } : {}),
+        },
       });
       this.evolution?.emit({
         event_type: "turn_finished",
-        severity: "ERROR",
+        severity: "INFO",
         conversation_id: turn.conversationId,
         turn_id: turn.id,
         agent_mode: context.mode,
         provider: runtime.config.kind,
         duration_ms: Date.now() - startedAt,
-        error_message: message,
+        metadata: { status: "failed", error_message: message, ...(causeCode ? { cause_code: causeCode } : {}) },
       });
       if (error instanceof ProviderError) {
         this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "turn.failed", targetType: "turn", targetId: turn.id, meta: { errorClass: error.errorClass } });

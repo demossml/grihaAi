@@ -120,9 +120,9 @@ export function estimateInputTokens(messages: ChatMessage[], tools: ToolDefiniti
  */
 function providerRetries(): number {
   const env = (process.env.GRIHA_PROVIDER_RETRIES ?? "").trim();
-  if (env === "") return 1;
+  if (env === "") return 2;
   const raw = Number(env);
-  if (!Number.isFinite(raw)) return 1;
+  if (!Number.isFinite(raw)) return 2;
   return Math.min(2, Math.max(0, Math.floor(raw)));
 }
 

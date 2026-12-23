@@ -104,6 +104,34 @@ describe("AgentDecisionCore", () => {
     assert.equal(plan.allowedTools.includes("invoice_add"), false, "coffee sales intent must not leak invoice tools");
   });
 
+  it("routes PWA tool-intent phrases to base/domain tools", () => {
+    const available = [
+      "http_request", "web_fetch", "web_search", "memory_save", "memory_search",
+      "task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel",
+      "cron_create", "cron_list", "coffee_timesheet_get", "coffee_timesheet_periods",
+      "coffee_timesheet_status", "evolution_start_investigation", "evolution_list_errors",
+      "evolution_logs_query", "evolution_logs_sql",
+    ];
+    const timesheet = buildDecisionPlan(input("Где мой табель кто завтра работает", { channel: "pwa", availableTools: available }));
+    assert.equal(timesheet.mode, "agent");
+    assert.ok(timesheet.allowedTools.includes("coffee_timesheet_get"));
+    assert.ok(timesheet.allowedTools.includes("http_request"));
+
+    const context = buildDecisionPlan(input("запиши себе в контекст Мы работаем только с Багратиона не спрашивай", { channel: "pwa", availableTools: available }));
+    assert.equal(context.intent.domain, "memory");
+    assert.ok(context.allowedTools.includes("memory_save"));
+
+    const contour = buildDecisionPlan(input("отправь это в исследовательский контр", { channel: "pwa", availableTools: available }));
+    assert.equal(contour.intent.domain, "evolution");
+    assert.equal(contour.allowedTools[0], "evolution_start_investigation");
+    assert.ok(contour.allowedTools.includes("evolution_start_investigation"));
+
+    const web = buildDecisionPlan(input("поищи в интернете новости", { channel: "pwa", availableTools: available }));
+    assert.equal(web.intent.domain, "web");
+    assert.ok(web.allowedTools.includes("web_search"));
+    assert.ok(web.allowedTools.includes("web_fetch"));
+  });
+
   it("routes error-transfer requests to Evolution tools", () => {
     const transfer = buildDecisionPlan(input("Какие ошибки у тебя произошли передай их в исследовательский контур"));
     assert.equal(transfer.intent.domain, "evolution");

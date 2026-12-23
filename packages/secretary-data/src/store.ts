@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import Database from "better-sqlite3";
-import { hasCapability, ROLE_CAPABILITIES, startOfDayInTimeZone, startOfMonthInTimeZone } from "@griha/secretary-core";
+import { hasCapability, ROLE_CAPABILITIES, startOfDayInTimeZone, startOfMonthInTimeZone, type SecretUsageMode } from "@griha/secretary-core";
 import * as sqliteVec from "sqlite-vec";
 import { getConfigDir } from "@griha/config";
 import type {
@@ -456,6 +456,9 @@ CREATE TABLE IF NOT EXISTS app_secrets (
   ciphertext TEXT NOT NULL,
   host TEXT,
   hint TEXT,
+  usage_mode TEXT NOT NULL DEFAULT 'reusable',
+  used_at TEXT,
+  revoked_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE(tenant_id, user_id, name)
@@ -1052,6 +1055,9 @@ export class SecretaryStore {
       this.vecEnabled = false;
     }
     this.ensureColumn("turns", "mode", "TEXT");
+    this.ensureColumn("app_secrets", "usage_mode", "TEXT NOT NULL DEFAULT 'reusable'");
+    this.ensureColumn("app_secrets", "used_at", "TEXT");
+    this.ensureColumn("app_secrets", "revoked_at", "TEXT");
     this.ensureColumn("memory_items", "source_message_id", "TEXT");
     this.ensureColumn("provider_usage", "mode", "TEXT");
     this.ensureColumn("provider_usage", "cache_hit_tokens", "INTEGER");
@@ -3451,6 +3457,7 @@ export class SecretaryStore {
 
   // ---------- user-scoped API secrets (encrypted at rest) ----------
   private appSecretMetadata(row: Record<string, unknown>): AppSecretMetadata {
+    const usageMode: SecretUsageMode = row.usage_mode === "single_use" ? "single_use" : "reusable";
     return {
       id: String(row.id),
       tenantId: String(row.tenant_id),
@@ -3458,6 +3465,9 @@ export class SecretaryStore {
       name: String(row.name),
       ...(row.host ? { host: String(row.host) } : {}),
       ...(row.hint ? { hint: String(row.hint) } : {}),
+      usageMode,
+      ...(row.used_at ? { usedAt: String(row.used_at) } : {}),
+      ...(row.revoked_at ? { revokedAt: String(row.revoked_at) } : {}),
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
     };
@@ -3470,8 +3480,10 @@ export class SecretaryStore {
     ciphertext: string;
     host?: string;
     hint?: string;
+    usageMode?: SecretUsageMode;
   }): AppSecretMetadata {
     const ts = this.nowIso;
+    const usageMode: SecretUsageMode = input.usageMode === "single_use" ? "single_use" : "reusable";
     const existing = this.db
       .prepare(`SELECT id FROM app_secrets WHERE tenant_id = ? AND user_id = ? AND name = ?`)
       .get(input.tenantId, input.userId, input.name) as { id?: string } | undefined;
@@ -3479,13 +3491,15 @@ export class SecretaryStore {
       this.db
         .prepare(
           `UPDATE app_secrets
-           SET ciphertext = ?, host = COALESCE(?, host), hint = COALESCE(?, hint), updated_at = ?
+           SET ciphertext = ?, host = COALESCE(?, host), hint = COALESCE(?, hint),
+               usage_mode = ?, used_at = NULL, revoked_at = NULL, updated_at = ?
            WHERE tenant_id = ? AND user_id = ? AND name = ?`,
         )
         .run(
           input.ciphertext,
           input.host ?? null,
           input.hint ?? null,
+          usageMode,
           ts,
           input.tenantId,
           input.userId,
@@ -3494,8 +3508,8 @@ export class SecretaryStore {
     } else {
       this.db
         .prepare(
-          `INSERT INTO app_secrets (id, tenant_id, user_id, name, ciphertext, host, hint, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO app_secrets (id, tenant_id, user_id, name, ciphertext, host, hint, usage_mode, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           `sec_${randomBytes(8).toString("hex")}`,
@@ -3505,6 +3519,7 @@ export class SecretaryStore {
           input.ciphertext,
           input.host ?? null,
           input.hint ?? null,
+          usageMode,
           ts,
           ts,
         );
@@ -3523,11 +3538,37 @@ export class SecretaryStore {
   listAppSecrets(tenantId: string, userId: string): AppSecretMetadata[] {
     const rows = this.db
       .prepare(
-        `SELECT id, tenant_id, user_id, name, host, hint, created_at, updated_at
+        `SELECT id, tenant_id, user_id, name, host, hint, usage_mode, used_at, revoked_at, created_at, updated_at
          FROM app_secrets WHERE tenant_id = ? AND user_id = ? ORDER BY updated_at DESC, name ASC`,
       )
       .all(tenantId, userId) as Array<Record<string, unknown>>;
     return rows.map((row) => this.appSecretMetadata(row));
+  }
+
+  claimAppSecret(tenantId: string, userId: string, name: string): AppSecretRecord | null {
+    const claim = this.db.transaction((tenant: string, owner: string, secretName: string): AppSecretRecord | null => {
+      const row = this.db
+        .prepare(`SELECT * FROM app_secrets WHERE tenant_id = ? AND user_id = ? AND name = ?`)
+        .get(tenant, owner, secretName) as Record<string, unknown> | undefined;
+      if (!row || row.revoked_at) return null;
+      if (row.usage_mode === "single_use") {
+        if (row.used_at) return null;
+        const result = this.db
+          .prepare(`UPDATE app_secrets SET used_at = ? WHERE tenant_id = ? AND user_id = ? AND name = ? AND used_at IS NULL`)
+          .run(this.nowIso, tenant, owner, secretName);
+        if (result.changes === 0) return null;
+      }
+      return this.getAppSecretRecord(tenant, owner, secretName);
+    });
+    return claim(tenantId, userId, name);
+  }
+
+  markAppSecretRevoked(tenantId: string, userId: string, name: string): boolean {
+    return (
+      this.db
+        .prepare(`UPDATE app_secrets SET revoked_at = ?, updated_at = ? WHERE tenant_id = ? AND user_id = ? AND name = ?`)
+        .run(this.nowIso, this.nowIso, tenantId, userId, name).changes > 0
+    );
   }
 
   deleteAppSecret(tenantId: string, userId: string, name: string): boolean {

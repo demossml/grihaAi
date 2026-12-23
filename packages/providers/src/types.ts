@@ -6,13 +6,27 @@ export class ProviderError extends Error {
   readonly errorClass: ProviderErrorClass;
   readonly status?: number;
   readonly retryAfterSec?: number;
+  readonly causeCode?: string;
+  readonly details?: Record<string, unknown>;
 
-  constructor(message: string, errorClass: ProviderErrorClass, options: { status?: number; retryAfterSec?: number; cause?: unknown } = {}) {
+  constructor(
+    message: string,
+    errorClass: ProviderErrorClass,
+    options: {
+      status?: number;
+      retryAfterSec?: number;
+      cause?: unknown;
+      causeCode?: string;
+      details?: Record<string, unknown>;
+    } = {},
+  ) {
     super(message, { cause: options.cause });
     this.name = "ProviderError";
     this.errorClass = errorClass;
     this.status = options.status;
     this.retryAfterSec = options.retryAfterSec;
+    this.causeCode = options.causeCode;
+    this.details = options.details;
   }
 }
 

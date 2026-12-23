@@ -73,6 +73,38 @@ describe("AppSecretVault", () => {
     );
   });
 
+  it("captures and consumes single-use secrets exactly once", () => {
+    const owner = store.ensureOwner("777000123", "Owner");
+    const captured = captureAndStoreSecrets({
+      store,
+      vault,
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      text: "Вот одноразовый токен для single.example.com на один запрос: agt_single_use_test_123456",
+      source: "pwa",
+    });
+    assert.equal(captured.secrets.length, 1);
+    assert.equal(captured.secrets[0]?.usageMode, "single_use");
+    const ref = `secret:${captured.secrets[0]!.name}`;
+    const first = vault.claimForRequest({ tenantId: owner.tenantId, userId: owner.id, ref, targetHost: "single.example.com" });
+    assert.equal(first.value, "agt_single_use_test_123456");
+    assert.equal(first.secret.usageMode, "single_use");
+    assert.throws(
+      () => vault.claimForRequest({ tenantId: owner.tenantId, userId: owner.id, ref, targetHost: "single.example.com" }),
+      (error: unknown) => error instanceof AppSecretError && error.code === "secret_single_use_consumed",
+    );
+    vault.save({
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      name: captured.secrets[0]!.name,
+      value: "agt_single_use_new_7890",
+      host: "single.example.com",
+      usageMode: "single_use",
+    });
+    const renewed = vault.claimForRequest({ tenantId: owner.tenantId, userId: owner.id, ref, targetHost: "single.example.com" });
+    assert.equal(renewed.value, "agt_single_use_new_7890");
+  });
+
   it("upserts on repeated save and never persists tokens from redacted-only flows", () => {
     const owner = store.ensureOwner("777000123", "Owner");
     vault.save({ tenantId: owner.tenantId, userId: owner.id, name: "API_APP_67COFFEE_RU", value: "agt_new_value" });

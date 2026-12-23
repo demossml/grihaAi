@@ -75,7 +75,7 @@ export function resolveDialogueBudget(overrides: Partial<DialogueContextBudget> 
     maxOutputAgent: overrides.maxOutputAgent ?? numberEnv("GRIHA_DIALOGUE_MAX_OUTPUT_AGENT", 600),
     maxRecentMessages: overrides.maxRecentMessages ?? numberEnv("GRIHA_DIALOGUE_MAX_RECENT", 8),
     maxMemoryItems: overrides.maxMemoryItems ?? numberEnv("GRIHA_DIALOGUE_MAX_MEMORY", 3),
-    maxToolSchemas: overrides.maxToolSchemas ?? numberEnv("GRIHA_DIALOGUE_MAX_TOOLS", 8),
+    maxToolSchemas: overrides.maxToolSchemas ?? numberEnv("GRIHA_DIALOGUE_MAX_TOOLS", 14),
   };
 }
 
@@ -197,7 +197,8 @@ export function buildDialogueContext(input: {
     sessionId: turn.conversationId,
     mode: requestedMode,
     text: userMessage,
-    availableTools: ["task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status", "coffee_sales_sellers", ...(user.role === "owner" ? ["evolution_start_investigation", "evolution_get_investigation", "evolution_get_report", "evolution_list_errors", "evolution_logs_query", "evolution_logs_sql"] : [])],
+    role: user.role,
+    availableTools: ["task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "web_fetch", "web_search", "expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status", "coffee_sales_sellers", "coffee_timesheet_get", "coffee_timesheet_periods", "coffee_timesheet_status", ...(user.role === "owner" ? ["evolution_start_investigation", "evolution_get_investigation", "evolution_get_report", "evolution_list_errors", "evolution_logs_query", "evolution_logs_sql"] : [])],
     isGroupChat,
     disabledSkills,
     timezone: user.timezone,
@@ -216,8 +217,9 @@ export function buildDialogueContext(input: {
     trimmedUserMessage.split(/\s+/).length <= 4 &&
     !SMALL_TALK_PATTERN.test(trimmedUserMessage);
   const isFollowUp = FOLLOW_UP_ACTION_PATTERN.test(trimmedUserMessage) || isShortClarificationAnswer;
+  const evolutionIntent = /(контур|контр|конр|исследовательск|ошибк|расследован)/i.test(trimmedUserMessage);
   const decisionPlan =
-    requestedMode === "auto" && rawDecisionPlan.allowedTools.length === 0 && previousPlan && isFollowUp
+    requestedMode === "auto" && rawDecisionPlan.allowedTools.length === 0 && previousPlan && isFollowUp && !evolutionIntent
       ? inheritFollowUpPlan(rawDecisionPlan, previousPlan)
       : rawDecisionPlan;
   // Keep the last tool-bearing plan across small-talk turns; a new plan with

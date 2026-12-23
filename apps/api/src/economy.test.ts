@@ -84,7 +84,7 @@ describe("economy dialogue mode", () => {
     const autoAgent = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Напомни завтра в 10 позвонить Ивану", requestedMode: "auto" });
     assert.equal(autoAgent.mode, "agent");
     assert.ok(autoAgent.selectedToolNames.includes("reminder_create"));
-    assert.ok(autoAgent.selectedToolNames.length <= 8);
+    assert.ok(autoAgent.selectedToolNames.length <= 14);
     assert.ok(autoAgent.maxOutputTokens <= 600);
 
     const autoChat = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Как дела?", requestedMode: "auto" });
@@ -95,7 +95,7 @@ describe("economy dialogue mode", () => {
     assert.ok(longChat.messages.some((m) => m.role === "user" && m.content.length <= 1001));
     assert.equal(longChat.maxOutputTokens, 300);
     const agentToolCount = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Создай задачу и напомни завтра", requestedMode: "agent" });
-    assert.ok(agentToolCount.selectedToolNames.length <= 8);
+    assert.ok(agentToolCount.selectedToolNames.length <= 14);
     const agentChat = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Что у меня в списке задач?", requestedMode: "agent" });
     assert.ok(agentChat.selectedToolNames.includes("task_list"));
     assert.equal(agentChat.maxOutputTokens, 600);

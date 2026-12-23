@@ -26,6 +26,7 @@ export interface TurnLoopOptions<M extends TurnLoopMessage> {
   maxOutputTokens: number;
   maxIterations?: number;
   maxEmptyResponseRetries?: number;
+  maxNoToolCallRetries?: number;
   hasTools: boolean;
   messages: M[];
   isCancelled: () => boolean;
@@ -41,6 +42,8 @@ export interface TurnLoopOptions<M extends TurnLoopMessage> {
   processToolBatch: (messages: M[], toolCalls: TurnLoopToolCall[]) => Promise<"continue" | "waiting">;
   /** Opportunity to auto-save memory on a final text without tool calls. */
   tryMemoryAutoSave?: (assistantText: string) => Promise<string | null>;
+  /** Detect a text that promises an action while no tool was called. */
+  shouldRetryWithoutToolCall?: (assistantText: string) => boolean;
 }
 
 export interface TurnLoopResult {
@@ -54,15 +57,19 @@ export interface TurnLoopResult {
 
 const EMPTY_TOOL_RETRY_PROMPT =
   "Твой предыдущий ответ был пустым и без вызова инструментов. Вызови нужный инструмент сейчас (для рейтинга/продаж 6.7 Coffee — coffee_sales_sellers) и дай ответ по его данным. Не отвечай «Готово» без результата.";
+const NO_TOOL_CALL_RETRY_PROMPT =
+  "В прошлом ответе ты пообещал выполнить действие, но не вызвал инструмент. Вызови подходящий инструмент из доступного списка или прямо скажи, что не можешь выполнить действие без инструмента. Не пиши «сейчас проверю/отправлю/сохраню», если инструмент не вызван.";
 
 export async function runTurnLoop<M extends TurnLoopMessage>(
   options: TurnLoopOptions<M>,
 ): Promise<TurnLoopResult> {
   const maxIterations = options.maxIterations ?? TURN_POLICY.maxIterations[options.mode];
   const maxEmptyRetries = options.maxEmptyResponseRetries ?? TURN_POLICY.maxEmptyResponseRetries;
+  const maxNoToolRetries = options.maxNoToolCallRetries ?? TURN_POLICY.maxNoToolCallRetries;
   const { messages } = options;
   let finalText = "";
   let emptyResponseRetries = 0;
+  let noToolCallRetries = 0;
   let iterationsRun = 0;
   let hadToolCalls = false;
   let budgetStopped = false;
@@ -104,6 +111,17 @@ export async function runTurnLoop<M extends TurnLoopMessage>(
       if (!text.trim() && options.mode === "agent" && options.hasTools && emptyResponseRetries < maxEmptyRetries) {
         emptyResponseRetries += 1;
         messages.push({ role: "user", content: EMPTY_TOOL_RETRY_PROMPT } as M);
+        continue;
+      }
+      if (
+        text.trim() &&
+        options.mode === "agent" &&
+        options.hasTools &&
+        noToolCallRetries < maxNoToolRetries &&
+        options.shouldRetryWithoutToolCall?.(text)
+      ) {
+        noToolCallRetries += 1;
+        messages.push({ role: "user", content: NO_TOOL_CALL_RETRY_PROMPT } as M);
         continue;
       }
       const memoryText = options.tryMemoryAutoSave ? await options.tryMemoryAutoSave(text) : null;

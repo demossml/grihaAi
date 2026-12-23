@@ -3,18 +3,12 @@ import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_TOOL_MANIFEST, FORBIDDEN_MODEL_TOOLS, isForbiddenModelTool } from "./index.js";
+import { TOOL_CATALOG } from "@griha/tool-catalog";
 
-const workerSource = fs.readFileSync(
-  fileURLToPath(new URL("../../../apps/api/src/app/turns/worker.ts", import.meta.url)),
-  "utf8",
-);
-const toolsStart = workerSource.indexOf("const TOOLS");
-const toolsEnd = workerSource.indexOf("const PWA_TOOLS", toolsStart);
-if (toolsStart < 0 || toolsEnd <= toolsStart) throw new Error("Could not locate PWA TOOLS in worker.ts");
 const PWA_WORKER_TOOLS = new Set(
-  [...workerSource.slice(toolsStart, toolsEnd).matchAll(/name:\s*"([a-z_]+)"/g)].map((match) => match[1]!),
+  TOOL_CATALOG.filter((entry) => entry.channels.includes("pwa")).map((entry) => entry.name),
 );
-assert.ok(PWA_WORKER_TOOLS.size > 0, "PWA worker tool list must not be empty");
+assert.ok(PWA_WORKER_TOOLS.size > 0, "PWA tool catalog must not be empty");
 
 describe("DEFAULT_TOOL_MANIFEST honesty", () => {
   it("has unique tool names", () => {

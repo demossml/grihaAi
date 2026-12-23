@@ -6,9 +6,10 @@
 export type TurnMode = "chat" | "agent";
 
 export const TURN_POLICY = {
-  maxIterations: { chat: 1, agent: 4 },
+  maxIterations: { chat: 1, agent: 5 },
   maxOutputTokens: { chat: 300, agent: 600 },
   maxEmptyResponseRetries: 2,
+  maxNoToolCallRetries: 1,
 } as const;
 
 export function maxTurnIterations(mode: TurnMode): number {

@@ -34,6 +34,7 @@ describe("PWA coffee seller sales rating", () => {
   let baseUrl = "";
   let reqAuth = "";
   let reqUrl = "";
+  let requestUrls: string[] = [];
   let providerCalls: Array<Record<string, unknown>> = [];
   let providerHandler: (body: Record<string, unknown>) => Response = () => sse([{ choices: [{ delta: { content: "" } }] }]);
 
@@ -49,6 +50,7 @@ describe("PWA coffee seller sales rating", () => {
     server = http.createServer((req, res) => {
       reqAuth = req.headers.authorization ?? "";
       reqUrl = req.url ?? "";
+      requestUrls.push(reqUrl);
       res.writeHead(200, { "Content-Type": "application/json" });
       if (reqUrl.startsWith("/api/agent/v1/stores")) {
         res.end(JSON.stringify({ stores: [{ uuid: "store-1", name: "Кофейня 67" }] }));
@@ -307,6 +309,60 @@ describe("PWA coffee seller sales rating", () => {
     const emptyEvent = runtime.store.listEvents(sentBody.turnId, 0).find((event) => event.type === "turn.empty_response");
     assert.ok(emptyEvent);
     assert.equal(emptyEvent.payload.reason, "tool_loop_exhausted");
+  });
+
+  it("consumes a single-use coffee key on exactly one request and never calls /stores", async () => {
+    const owner = runtime.store.getUserByTelegramId(OWNER);
+    assert.ok(owner);
+    runtime.secretVault.save({
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      name: "API_APP_67COFFEE_RU",
+      value: COFFEE_TOKEN,
+      host: "127.0.0.1",
+      usageMode: "single_use",
+    });
+    const toolThenAnswer = (callId: string) => {
+      const toolStream = sse([
+        {
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: callId, function: { name: "coffee_sales_sellers", arguments: JSON.stringify({ storeUuid: "store-1", month: "2026-12" }) } },
+                ],
+              },
+            },
+          ],
+        },
+      ]);
+      const finalStream = sse([{ choices: [{ delta: { content: "Готово." } }] }]);
+      let step = 0;
+      return () => (++step === 1 ? toolStream : finalStream);
+    };
+
+    requestUrls = [];
+    providerHandler = toolThenAnswer("call_single_1");
+    const convId = await newConversation();
+    const sent = await authed(`/api/app/chat/${convId}/messages`, { method: "POST", body: JSON.stringify({ text: SELLER_REQUEST }) });
+    const sentBody = (await sent.json()) as { turnId: string };
+    assert.equal(await runtime.worker.tick(), true);
+    assert.equal(runtime.store.getTurn(sentBody.turnId)?.status, "completed");
+    assert.equal(requestUrls.length, 1, "single-use key must make exactly one Coffee request");
+    assert.match(requestUrls[0]!, /\/sales\/sellers/);
+    const finished = runtime.store.listEvents(sentBody.turnId, 0).find((event) => event.type === "tool.finished");
+    assert.equal(finished?.payload.ok, true);
+
+    requestUrls = [];
+    providerHandler = toolThenAnswer("call_single_2");
+    const convId2 = await newConversation();
+    const sent2 = await authed(`/api/app/chat/${convId2}/messages`, { method: "POST", body: JSON.stringify({ text: SELLER_REQUEST }) });
+    const sentBody2 = (await sent2.json()) as { turnId: string };
+    assert.equal(await runtime.worker.tick(), true);
+    assert.equal(requestUrls.length, 0, "consumed single-use key must not be sent again");
+    const failed = runtime.store.listEvents(sentBody2.turnId, 0).find((event) => event.type === "tool.finished");
+    assert.equal(failed?.payload.ok, false);
+    assert.equal(failed?.payload.error, "secret_single_use_consumed");
   });
 
   it("retries an empty model answer instead of replying Готово", async () => {

@@ -42,6 +42,15 @@ function thinkingPayload(config: ProviderConfig, role: ChatRequest["role"]): Rec
   return { thinking: { type: "disabled" } };
 }
 
+function extractCauseCode(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  if ("code" in error && typeof error.code === "string") return error.code;
+  if ("cause" in error && error.cause && typeof error.cause === "object" && "code" in error.cause && typeof error.cause.code === "string") {
+    return error.cause.code;
+  }
+  return undefined;
+}
+
 function parseRetryAfter(header: string | null | undefined): number | undefined {
   if (!header) return undefined;
   const seconds = Number(header.trim());
@@ -174,7 +183,12 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
     } catch (error) {
       cleanup();
       if (controller.signal.aborted) throw abortError();
-      throw new ProviderError("provider_network_error", "transient", { cause: error });
+      const causeCode = extractCauseCode(error);
+      throw new ProviderError("provider_network_error", "transient", {
+        cause: error,
+        ...(causeCode ? { causeCode } : {}),
+        details: { provider: "deepseek-compatible" },
+      });
     }
     if (!res.ok) {
       const text = await res.text().catch(() => "");
@@ -190,7 +204,12 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
       } catch (error) {
         cleanup();
         if (controller.signal.aborted) throw abortError();
-        throw new ProviderError("provider_network_error", "transient", { cause: error });
+        const causeCode = extractCauseCode(error);
+        throw new ProviderError("provider_network_error", "transient", {
+          cause: error,
+          ...(causeCode ? { causeCode } : {}),
+          details: { provider: "deepseek-compatible", stage: "json" },
+        });
       }
       cleanup();
       const choices = Array.isArray(data.choices) ? data.choices : [];

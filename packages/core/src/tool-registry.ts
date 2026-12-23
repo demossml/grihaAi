@@ -19,6 +19,13 @@ export interface ToolSpec extends ToolMeta {
   definition: ToolDefinitionLike;
   /** Optional dynamic metadata (e.g. GET vs POST http_request). */
   resolveMeta?: (args: Record<string, unknown>) => ToolMeta;
+  /** Channel exposure and availability hints from the catalog. */
+  channels?: string[];
+  availability?: string[];
+  ownerOnly?: boolean;
+  domain?: string;
+  toolset?: string;
+  requiresApproval?: boolean;
 }
 
 export type ToolHandler = (...args: unknown[]) => unknown;
@@ -49,6 +56,37 @@ export class ToolRegistry {
     });
   }
 
+  registerCatalogEntry(entry: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+    risk: ToolRisk;
+    write: boolean;
+    channels?: string[];
+    availability?: string[];
+    ownerOnly?: boolean;
+    domain?: string;
+    toolset?: string;
+    requiresApproval?: boolean;
+  }, resolveMeta?: (args: Record<string, unknown>) => ToolMeta): void {
+    this.register({
+      name: entry.name,
+      definition: {
+        type: "function",
+        function: { name: entry.name, description: entry.description, parameters: entry.parameters },
+      },
+      risk: entry.risk,
+      write: entry.write,
+      ...(resolveMeta ? { resolveMeta } : {}),
+      ...(entry.channels ? { channels: entry.channels } : {}),
+      ...(entry.availability ? { availability: entry.availability } : {}),
+      ...(entry.ownerOnly ? { ownerOnly: true } : {}),
+      ...(entry.domain ? { domain: entry.domain } : {}),
+      ...(entry.toolset ? { toolset: entry.toolset } : {}),
+      ...(entry.requiresApproval ? { requiresApproval: true } : {}),
+    });
+  }
+
   registerHandler(name: string, handler: ToolHandler): void {
     this.handlers.set(name, handler);
   }
@@ -65,6 +103,14 @@ export class ToolRegistry {
 
   get(name: string): ToolSpec | undefined {
     return this.specs.get(name);
+  }
+
+  allSpecs(): ToolSpec[] {
+    return [...this.specs.values()];
+  }
+
+  definitionsWhere(predicate: (spec: ToolSpec) => boolean): ToolDefinitionLike[] {
+    return [...this.specs.values()].filter(predicate).map((spec) => spec.definition);
   }
 
   has(name: string): boolean {

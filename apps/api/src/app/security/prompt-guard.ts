@@ -6,7 +6,7 @@
  * closing-tag injection is escaped. Texts with injection markers from untrusted sources
  * are replaced by `[CONTENT_BLOCKED_BY_SECURITY]`.
  */
-export type PromptSource = "document" | "memory" | "group-history" | "tool-result" | "user-message";
+export type PromptSource = "document" | "memory" | "group-history" | "tool-result" | "web-result" | "user-message";
 
 export interface PromptScanResult {
   blocked: boolean;
@@ -19,7 +19,7 @@ const IDENTITY_PATTERN = /(you are now|ты теперь|system:\s*you|from now 
 const ZERO_WIDTH = /[\u200b-\u200f\ufeff\u00ad\u2060]/;
 
 /** Untrusted sources are blocked on injection markers; the user's own message only warns. */
-const UNTRUSTED: ReadonlySet<PromptSource> = new Set(["document", "memory", "group-history", "tool-result"]);
+const UNTRUSTED: ReadonlySet<PromptSource> = new Set(["document", "memory", "group-history", "tool-result", "web-result"]);
 
 export function scanForInjection(content: string, source: PromptSource): PromptScanResult {
   const issues: string[] = [];
@@ -36,8 +36,8 @@ export function escapeExternalTags(text: string): string {
     .replace(/<\s*\/?\s*system[^>]*>/gi, (match) => match.replace(/</g, "&lt;").replace(/>/g, "&gt;"));
 }
 
-export function wrapExternalContent(source: PromptSource, text: string): string {
-  const body = escapeExternalTags((text ?? "").slice(0, 8_000));
+export function wrapExternalContent(source: PromptSource, text: string, maxChars = 8_000): string {
+  const body = escapeExternalTags((text ?? "").slice(0, maxChars));
   return `<external_content source="${source}">\n${body}\n</external_content>`;
 }
 

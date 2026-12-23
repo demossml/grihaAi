@@ -17,6 +17,9 @@
     "test": "tsx --test src/**/*.test.ts",
     "test:coverage": "tsx --test --experimental-test-coverage --test-coverage-exclude='**/.omp/**' --test-coverage-exclude='**/*.test.ts' \"src/**/*.test.ts\""
   },
+  "dependencies": {
+    "@griha/tool-catalog": "*"
+  },
   "devDependencies": {
     "tsx": "^4.23.13",
     "typescript": "^7.0.2"

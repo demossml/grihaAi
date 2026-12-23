@@ -6,6 +6,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 
 export const APP_SECRET_NAME_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/;
 export const APP_SECRET_REF_PREFIX = "secret:";
+export type SecretUsageMode = "reusable" | "single_use";
 
 export interface AppSecretMetadata {
   id: string;
@@ -14,6 +15,9 @@ export interface AppSecretMetadata {
   name: string;
   host?: string;
   hint?: string;
+  usageMode?: SecretUsageMode;
+  usedAt?: string;
+  revokedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -27,6 +31,7 @@ export interface CapturedSecret {
   name: string;
   host?: string;
   hint?: string;
+  usageMode?: SecretUsageMode;
 }
 
 export interface SecretCaptureResult {
@@ -185,12 +190,15 @@ export function captureSecretsInText(text: string): SecretCaptureResult {
   const withoutTokens = tokens.reduce((acc, token) => acc.split(token).join(" "), text);
   const usedNames = new Map<string, number>();
   const secrets: CapturedSecret[] = [];
+  const usageMode: SecretUsageMode = /(одноразов|на\s+один\s+запрос|single[- ]?use|one[- ]?time)/i.test(text)
+    ? "single_use"
+    : "reusable";
   for (const token of tokens) {
     const identity = nameForToken(withoutTokens, token);
     const count = usedNames.get(identity.name) ?? 0;
     usedNames.set(identity.name, count + 1);
     const name = count === 0 ? identity.name : `${identity.name}_${count + 1}`.slice(0, 64);
-    secrets.push({ token, name, ...(identity.host ? { host: identity.host } : {}), ...(identity.hint ? { hint: identity.hint } : {}) });
+    secrets.push({ token, name, ...(identity.host ? { host: identity.host } : {}), ...(identity.hint ? { hint: identity.hint } : {}), usageMode });
     redacted = redacted.split(token).join(`[секрет сохранён: ${appSecretRef(name)}]`);
   }
   return { text: redacted, secrets };
@@ -206,16 +214,20 @@ export function redactSecretTokens(text: string): { text: string; count: number 
 }
 
 export function formatSavedSecretsForPrompt(
-  secrets: ReadonlyArray<Pick<AppSecretMetadata, "name" | "host" | "hint">>,
+  secrets: ReadonlyArray<Pick<AppSecretMetadata, "name" | "host" | "hint" | "usageMode" | "usedAt" | "revokedAt">>,
 ): string {
   const lines = [
     "## Сохранённые API-секреты (зашифрованное хранилище)",
     'Используй их только через `http_request.auth.secretRef: "secret:NAME"`. Никогда не выводи значение секрета и не придумывай другое имя; если пользователь прислал новый токен, он уже сохранён автоматически.',
+    "Одноразовый ключ (single_use) расходуется первым HTTP-вызовом: не делай с ним несколько запросов и не используй для предварительных /me или /stores. Если ключ уже использован — попроси у пользователя новый.",
   ];
   for (const secret of secrets) {
     const host = secret.host ? ` · host: ${secret.host}` : "";
     const hint = secret.hint ? ` · заметка: ${secret.hint.slice(0, 80)}` : "";
-    lines.push(`- ${appSecretRef(secret.name)}${host}${hint}`);
+    const usage = secret.usageMode === "single_use"
+      ? ` · одноразовый${secret.usedAt ? " (использован)" : ""}${secret.revokedAt ? " (отозван)" : ""}`
+      : "";
+    lines.push(`- ${appSecretRef(secret.name)}${host}${usage}${hint}`);
   }
   return lines.join("\n");
 }

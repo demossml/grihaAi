@@ -23,6 +23,8 @@
     "better-sqlite3": "^13.0.3",
     "hono": "^4.6.0",
     "@griha/http-client": "*",
+    "@griha/tool-catalog": "*",
+    "@griha/web-tools": "*",
     "web-push": "^4.0.0",
     "zod": "^4.5.4",
     "@griha/embeddings": "*",

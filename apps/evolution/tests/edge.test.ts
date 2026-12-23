@@ -517,6 +517,7 @@ describe("LogQueryService", () => {
     expect(service.aggregate("count", "severity", { severity: "ERROR" })).toEqual([
       { key: "ERROR", value: 1 },
     ]);
+    expect(service.aggregate("count", "error_message")).toBeInstanceOf(Array);
     expect(() => service.aggregate("bad", "event_type")).toThrow(SqlValidationError);
     expect(() => service.aggregate("count", "bad")).toThrow(SqlValidationError);
 

@@ -30,8 +30,16 @@ jobs:
           npm test -w @griha/secretary-data
           npm test -w @griha/providers
           npm test -w @griha/http-client
+          npm test -w @griha/tool-catalog
+          npm test -w @griha/web-tools
+          npm test -w @griha/core
+          npm test -w @griha/decision-core
           npm test -w @griha/mcp-http
           npm test -w @griha/api
+          npm test -w @griha/evolution
+          npm test -w @griha/mini-app
+          npm test -w @griha/config
+          npm test -w @griha/widgets
           npm test -w @griha/agent
           npm test -w @griha/tts
           npm test -w @griha/stt

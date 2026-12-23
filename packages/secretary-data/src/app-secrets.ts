@@ -7,11 +7,17 @@ import {
   encryptAppSecret,
   redactSecretTokens,
   type AppSecretMetadata,
+  type SecretUsageMode,
 } from "@griha/secretary-core";
 import { resolveMasterKey } from "@griha/config";
 import type { SecretaryStore } from "./store.js";
 
-export type AppSecretErrorCode = "invalid_secret_ref" | "secret_not_found" | "secret_not_allowed";
+export type AppSecretErrorCode =
+  | "invalid_secret_ref"
+  | "secret_not_found"
+  | "secret_not_allowed"
+  | "secret_single_use_consumed"
+  | "secret_revoked";
 
 export class AppSecretError extends Error {
   readonly code: AppSecretErrorCode;
@@ -48,6 +54,7 @@ export class AppSecretVault {
     value: string;
     host?: string;
     hint?: string;
+    usageMode?: SecretUsageMode;
   }): AppSecretMetadata {
     if (!APP_SECRET_NAME_PATTERN.test(input.name)) {
       throw new Error("invalid_secret_name");
@@ -67,6 +74,7 @@ export class AppSecretVault {
       ciphertext,
       ...(input.host ? { host: input.host.toLowerCase() } : {}),
       ...(input.hint ? { hint: input.hint } : {}),
+      ...(input.usageMode ? { usageMode: input.usageMode } : {}),
     });
   }
 
@@ -78,7 +86,26 @@ export class AppSecretVault {
     return this.store.deleteAppSecret(tenantId, userId, name);
   }
 
-  /** Resolve a `secret:NAME` reference, enforcing the stored host binding. */
+  private secretName(ref: string): string {
+    if (!ref.startsWith(APP_SECRET_REF_PREFIX)) throw new AppSecretError("invalid_secret_ref", "Invalid secret reference");
+    const name = ref.slice(APP_SECRET_REF_PREFIX.length).trim();
+    if (!APP_SECRET_NAME_PATTERN.test(name)) throw new AppSecretError("invalid_secret_ref", "Invalid secret reference");
+    return name;
+  }
+
+  private decryptRecord(record: { ciphertext: string; name: string }, tenantId: string, userId: string): string {
+    const value = decryptAppSecret(record.ciphertext, this.masterKey, appSecretAad(tenantId, userId, record.name));
+    if (!value || /[\r\n]/.test(value)) throw new AppSecretError("invalid_secret_ref", "Stored secret is invalid");
+    return value;
+  }
+
+  metadata(input: { tenantId: string; userId: string; ref: string }): AppSecretMetadata | undefined {
+    if (!input.ref.startsWith(APP_SECRET_REF_PREFIX)) return undefined;
+    const name = this.secretName(input.ref);
+    return this.store.getAppSecretRecord(input.tenantId, input.userId, name) ?? undefined;
+  }
+
+  /** Resolve a reusable `secret:NAME` reference, enforcing the stored host binding. */
   resolveRef(input: {
     tenantId: string;
     userId: string;
@@ -86,28 +113,42 @@ export class AppSecretVault {
     targetHost?: string;
   }): string | undefined {
     if (!input.ref.startsWith(APP_SECRET_REF_PREFIX)) return undefined;
-    const name = input.ref.slice(APP_SECRET_REF_PREFIX.length).trim();
-    if (!APP_SECRET_NAME_PATTERN.test(name)) {
-      throw new AppSecretError("invalid_secret_ref", "Invalid secret reference");
-    }
+    const name = this.secretName(input.ref);
     const record = this.store.getAppSecretRecord(input.tenantId, input.userId, name);
-    if (!record) {
-      throw new AppSecretError("secret_not_found", `Secret is not configured: ${name}`);
+    if (!record) throw new AppSecretError("secret_not_found", `Secret is not configured: ${name}`);
+    if (record.revokedAt) throw new AppSecretError("secret_revoked", `Secret is revoked: ${name}`);
+    if (record.usageMode === "single_use" && record.usedAt) {
+      throw new AppSecretError("secret_single_use_consumed", `Одноразовый ключ уже использован: ${name}. Нужен новый.`);
     }
     if (record.host) {
       if (!input.targetHost || !hostMatches(record.host, input.targetHost)) {
         throw new AppSecretError("secret_not_allowed", `Secret ${name} is bound to host ${record.host}`);
       }
     }
-    const value = decryptAppSecret(
-      record.ciphertext,
-      this.masterKey,
-      appSecretAad(input.tenantId, input.userId, name),
-    );
-    if (!value || /[\r\n]/.test(value)) {
-      throw new AppSecretError("invalid_secret_ref", "Stored secret is invalid");
+    return this.decryptRecord(record, input.tenantId, input.userId);
+  }
+
+  /** Atomically claim a secret for one HTTP request; consumes single_use keys. */
+  claimForRequest(input: {
+    tenantId: string;
+    userId: string;
+    ref: string;
+    targetHost?: string;
+  }): { value: string; secret: AppSecretMetadata } {
+    const name = this.secretName(input.ref);
+    const existing = this.store.getAppSecretRecord(input.tenantId, input.userId, name);
+    if (!existing) throw new AppSecretError("secret_not_found", `Secret is not configured: ${name}`);
+    if (existing.revokedAt) throw new AppSecretError("secret_revoked", `Secret is revoked: ${name}`);
+    if (existing.host) {
+      if (!input.targetHost || !hostMatches(existing.host, input.targetHost)) {
+        throw new AppSecretError("secret_not_allowed", `Secret ${name} is bound to host ${existing.host}`);
+      }
     }
-    return value;
+    const claimed = this.store.claimAppSecret(input.tenantId, input.userId, name);
+    if (!claimed) throw new AppSecretError("secret_single_use_consumed", `Одноразовый ключ уже использован: ${name}. Нужен новый.`);
+    const value = this.decryptRecord(claimed, input.tenantId, input.userId);
+    const { ciphertext: _ciphertext, ...metadata } = claimed;
+    return { value, secret: metadata };
   }
 }
 
@@ -139,6 +180,7 @@ export function captureAndStoreSecrets(input: {
       value: secret.token,
       ...(secret.host ? { host: secret.host } : {}),
       ...(secret.hint ? { hint: secret.hint } : {}),
+      ...(secret.usageMode ? { usageMode: secret.usageMode } : {}),
     });
     input.store.appendAudit({
       tenantId: input.tenantId,

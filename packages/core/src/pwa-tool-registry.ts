@@ -1,57 +1,75 @@
 import {
+  TOOL_CATALOG,
+  getToolCatalogEntry,
+  toToolDefinition,
+  type ToolCatalogEntry,
+} from "@griha/tool-catalog";
+import {
   ToolRegistry,
   type ToolDefinitionLike,
   type ToolMeta,
 } from "./tool-registry.js";
 
-export const PWA_TOOL_META: Record<string, ToolMeta> = {
-  task_create: { risk: "medium", write: true },
-  reminder_create: { risk: "medium", write: true },
-  memory_save: { risk: "medium", write: true },
-  task_list: { risk: "low", write: false },
-  memory_search: { risk: "low", write: false },
-  calendar_list: { risk: "low", write: false },
-  email_summary: { risk: "low", write: false },
-  http_request: { risk: "low", write: false },
-  coffee_sales_sellers: { risk: "low", write: false },
-  expense_add: { risk: "medium", write: true },
-  expense_list: { risk: "low", write: false },
-  finance_summary: { risk: "low", write: false },
-  invoice_add: { risk: "medium", write: true },
-  invoice_list: { risk: "low", write: false },
-  invoice_set_status: { risk: "high", write: true },
-  cron_create: { risk: "medium", write: true },
-  cron_list: { risk: "low", write: false },
-  reminder_list: { risk: "low", write: false },
-  reminder_cancel: { risk: "medium", write: true },
-  evolution_start_investigation: { risk: "medium", write: true },
-  evolution_get_investigation: { risk: "low", write: false },
-  evolution_get_report: { risk: "low", write: false },
-  evolution_list_errors: { risk: "low", write: false },
-  evolution_logs_query: { risk: "low", write: false },
-  evolution_logs_sql: { risk: "low", write: false },
-};
+/**
+ * Compatibility view derived from the single tool catalog. New code should use
+ * `createToolRegistryFromCatalog` / `TOOL_CATALOG` instead of maintaining a
+ * second metadata table by hand.
+ */
+export const PWA_TOOL_META: Record<string, ToolMeta> = Object.fromEntries(
+  TOOL_CATALOG.filter((entry) => entry.channels.includes("pwa")).map((entry) => [
+    entry.name,
+    { risk: entry.risk, write: entry.write } satisfies ToolMeta,
+  ]),
+);
 
-export function createPwaToolRegistry(definitions: readonly ToolDefinitionLike[]): ToolRegistry {
+function metaResolverFor(name: string): ((args: Record<string, unknown>) => ToolMeta) | undefined {
+  if (name === "http_request") {
+    return (args) => {
+      const method = typeof args.method === "string" ? args.method.toUpperCase() : "GET";
+      const write = method !== "GET" && method !== "HEAD";
+      return { risk: write ? "high" : "low", write };
+    };
+  }
+  if (name === "invoice_set_status") {
+    return (args) => {
+      const status = typeof args.status === "string" ? args.status : "";
+      return { risk: status === "paid" || status === "cancelled" ? "high" : "medium", write: true };
+    };
+  }
+  return undefined;
+}
+
+function isCatalogEntry(value: ToolDefinitionLike | ToolCatalogEntry): value is ToolCatalogEntry {
+  return !("type" in value) && "name" in value && "description" in value;
+}
+
+/**
+ * Builds the PWA tool registry from the catalog. A legacy `ToolDefinitionLike[]`
+ * input is still accepted for callers that construct ad-hoc registries in tests.
+ */
+export function createPwaToolRegistry(
+  source: readonly (ToolDefinitionLike | ToolCatalogEntry)[] = TOOL_CATALOG,
+): ToolRegistry {
   const registry = new ToolRegistry();
-  for (const definition of definitions) {
-    const name = definition.function.name;
-    registry.registerDefinition(
-      definition,
-      PWA_TOOL_META[name] ?? { risk: "low", write: false },
-      name === "http_request"
-        ? (args) => {
-            const method = typeof args.method === "string" ? args.method.toUpperCase() : "GET";
-            const write = method !== "GET" && method !== "HEAD";
-            return { risk: write ? "high" : "low", write };
-          }
-        : name === "invoice_set_status"
-          ? (args) => {
-              const status = typeof args.status === "string" ? args.status : "";
-              return { risk: status === "paid" || status === "cancelled" ? "high" : "medium", write: true };
-            }
-          : undefined,
-    );
+  for (const item of source) {
+    if (isCatalogEntry(item)) {
+      if (!item.channels.includes("pwa")) continue;
+      registry.registerCatalogEntry(item, metaResolverFor(item.name));
+      continue;
+    }
+    const name = item.function.name;
+    const catalog = getToolCatalogEntry(name);
+    if (catalog) {
+      if (!catalog.channels.includes("pwa")) continue;
+      registry.registerCatalogEntry(catalog, metaResolverFor(name));
+      continue;
+    }
+    registry.registerDefinition(item, PWA_TOOL_META[name] ?? { risk: "low", write: false }, metaResolverFor(name));
   }
   return registry;
+}
+
+export function catalogEntryDefinition(name: string): ToolDefinitionLike | undefined {
+  const entry = getToolCatalogEntry(name);
+  return entry ? toToolDefinition(entry) : undefined;
 }

@@ -1,4 +1,4 @@
-import { packTools, resolveToolPacks } from "./tool-packs.js";
+import { BASE_AGENT_TOOLS, packTools, resolveToolPacks } from "./tool-packs.js";
 
 export type Domain =
   | "chat"
@@ -60,6 +60,7 @@ export interface DecisionInput {
   text: string;
   attachments?: Array<{ kind: "image" | "pdf" | "file" | "audio"; mime?: string; name?: string }>;
   capabilities?: string[];
+  role?: "owner" | "admin" | "employee" | "member" | "viewer";
   workspaceId?: string;
   skillAllowList?: string[];
   disabledSkills?: string[];
@@ -100,6 +101,8 @@ export interface DecisionTrace {
   allowedTools: string[];
   rejectedTools: string[];
   toolPacks: string[];
+  baseTools?: string[];
+  toolSelectionMode?: "base_plus_domain" | "chat_none";
   memoryRead: MemoryReadRequest[];
   memoryWrite: MemoryWriteRequest[];
   approvalRequired: boolean;
@@ -249,6 +252,8 @@ export const DEFAULT_TOOL_MANIFEST: ToolManifestEntry[] = [
   { channels: ["telegram"], name: "travel_item_add", domain: "travel", toolset: "travel", risk: "medium", scopes: ["travel:write"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram"], name: "travel_list", domain: "travel", toolset: "travel", risk: "low", scopes: ["travel:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "http_request", domain: "web", toolset: "web", risk: "low", scopes: ["web:http"], requiresApproval: false, ownerScope: "personal", featureFlag: "http-client" },
+  { channels: ["telegram", "pwa"], name: "web_fetch", domain: "web", toolset: "web", risk: "low", scopes: ["web:http"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "web_search", domain: "web", toolset: "web", risk: "low", scopes: ["web:http"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram"], name: "group_catchup", domain: "group", toolset: "group", risk: "low", scopes: ["group:read"], requiresApproval: false, ownerScope: "chat" },
   { channels: ["telegram"], name: "policy_get", domain: "admin", toolset: "admin", risk: "low", scopes: ["policy:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram"], name: "add_client_note", domain: "crm", toolset: "crm", risk: "medium", scopes: ["crm:write"], requiresApproval: false, ownerScope: "personal" },
@@ -271,14 +276,14 @@ export const DEFAULT_TOOL_MANIFEST: ToolManifestEntry[] = [
   { channels: ["telegram", "pwa"], name: "evolution_logs_query", domain: "evolution", toolset: "evolution", risk: "low", scopes: ["evolution:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "evolution_logs_sql", domain: "evolution", toolset: "evolution", risk: "low", scopes: ["evolution:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram"], name: "coffee_timesheet_export", domain: "documents", toolset: "documents", risk: "medium", scopes: ["documents:write"], requiresApproval: false, ownerScope: "chat" },
-  { channels: ["telegram"], name: "coffee_timesheet_get", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram", "pwa"], name: "coffee_timesheet_get", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
   { channels: ["telegram"], name: "coffee_timesheet_pdf", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
-  { channels: ["telegram"], name: "coffee_timesheet_periods", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram", "pwa"], name: "coffee_timesheet_periods", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
   { channels: ["telegram"], name: "coffee_timesheet_proposal_get", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
   { channels: ["telegram"], name: "coffee_timesheet_proposals_list", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
   { channels: ["telegram"], name: "coffee_timesheet_propose_change", domain: "documents", toolset: "documents", risk: "medium", scopes: ["documents:write"], requiresApproval: false, ownerScope: "chat" },
   { channels: ["telegram"], name: "coffee_timesheet_rates", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
-  { channels: ["telegram"], name: "coffee_timesheet_status", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
+  { channels: ["telegram", "pwa"], name: "coffee_timesheet_status", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
   { channels: ["telegram"], name: "coffee_timesheet_withdraw_proposal", domain: "documents", toolset: "documents", risk: "medium", scopes: ["documents:write"], requiresApproval: false, ownerScope: "chat" },
   { channels: ["telegram"], name: "commitment_cancel", domain: "reminder", toolset: "tasks", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram"], name: "commitment_complete", domain: "reminder", toolset: "tasks", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
@@ -386,11 +391,11 @@ const APPROVAL_ACTIONS: ReadonlySet<string> = new Set([
 ]);
 
  const DOMAIN_RULES: Array<{ domain: Domain; pattern: RegExp; weight: number }> = [
-  { domain: "evolution", pattern: /(контур\s+исследования|исследовательск[а-яё]*\s+контур|подними\s+контур|поднять\s+контур|исследуй|расследуй|расследовани[еяю]|ты\s+ошиб(?:ся|лась|лись|ался|алась|ались)|ты\s+неправ|неправильн[а-яё]*\s+ответ|ответ\s+неверн|проверь\s+ошибк|проверь\s+логи|последн[а-яё]*\s+\d+\s+сообщен|(?:переда(?:й|йте|ть|вать)|отправ(?:ь|ьте|ить|лять)|сообщ(?:и|ите|ить))[^.!?]{0,80}ошибк|какие\s+ошибк|что\s+за\s+ошибк|ошибк[а-яё]*\s+(?:у\s+тебя|произошл|были|есть))/i, weight: 10 },
+  { domain: "evolution", pattern: /(контур|контр|конр|исследовательск[а-яё]*\s+контур|подними\s+контур|поднять\s+контур|исследуй|расследуй|расследовани[еяю]|ты\s+ошиб(?:ся|лась|лись|ался|алась|ались)|ты\s+неправ|неправильн[а-яё]*\s+ответ|ответ\s+неверн|проверь\s+ошибк|проверь\s+логи|последн[а-яё]*\s+\d+\s+сообщен|(?:переда(?:й|йте|ть|вать)|отправ(?:ь|ьте|ить|лять)|сообщ(?:и|ите|ить))[^.!?]{0,80}ошибк|какие\s+ошибк|что\s+за\s+ошибк|ошибк[а-яё]*\s+(?:у\s+тебя|произошл|были|есть))/i, weight: 10 },
   { domain: "admin", pattern: /(политик|approval|подтвержд|доступ|роль|приглас|бюджет).*?(настро|измен|установ|выдай|созда|открой)|(настро|измен|установ|выдай|созда|открой).*?(политик|approval|подтвержд|доступ|роль|приглас)|^(?:\/approve|\/policy)/i, weight: 8 },
-  { domain: "web", pattern: /(https?:\/\/|app\.67coffee|67coffee|\bapi\b|сайт|веб|curl|http[- ]?запрос|внешн[а-я]*\s+(?:api|сайт|ip)|сводк[а-я]*\s+по\s+кофейн|кофейн[а-я]*\s+сводк|\bsecret:[A-Z][A-Z0-9_]+|секрет\s+сохран[её]н|(?:токен|token|api[_-]?ключ|секрет)\s+для\s+[a-z0-9._-]+|подключ[а-я]*\s+(?:к\s+)?(?:api|сайт|веб|сервис|внешн)|\bбэк(?:енд)?\b|\bbackend\b|\bhealth(?:[- ]?check)?\b|доступ[а-я]*\s+(?:к\s+)?(?:бэк|backend|сервер|api|нашему)|(?:сдела(?:й|ть)|отправ(?:ь|ить|ил|лять)|выполни(?:ть)?|повтори(?:ть)?|запроси(?:ть)?|можешь\s+(?:сделать|отправить))\s+(?:[а-яё]+\s+){0,2}запрос)/i, weight: 7 },
+  { domain: "web", pattern: /(https?:\/\/|app\.67coffee|67coffee|\bapi\b|сайт|веб|curl|web[-_ ]?(?:fetch|search)|поиск(?:ать)?\s+в\s+интернете|поищ(?:и|ите)\s+в\s+интернете|найди\s+в\s+интернете|открой\s+сайт|страниц|http[- ]?запрос|внешн[а-я]*\s+(?:api|сайт|ip)|сводк[а-я]*\s+по\s+кофейн|кофейн[а-я]*\s+сводк|\bsecret:[A-Z][A-Z0-9_]+|секрет\s+сохран[её]н|(?:токен|token|api[_-]?ключ|секрет)\s+для\s+[a-z0-9._-]+|подключ[а-я]*\s+(?:к\s+)?(?:api|сайт|веб|сервис|внешн)|\bбэк(?:енд)?\b|\bbackend\b|\bhealth(?:[- ]?check)?\b|доступ[а-я]*\s+(?:к\s+)?(?:бэк|backend|сервер|api|нашему)|(?:сдела(?:й|ть)|отправ(?:ь|ить|ил|лять)|выполни(?:ть)?|повтори(?:ть)?|запроси(?:ть)?|можешь\s+(?:сделать|отправить))\s+(?:[а-яё]+\s+){0,2}запрос)/i, weight: 7 },
   { domain: "finance", pattern: /(расход|потрат|бюджет|счет|счёт|invoice|оплат|заплат|финанс|выручк|продаж|баланс|чек|квитанц|касс)/i, weight: 6 },
-  { domain: "memory", pattern: /(запомн|запомнить|remember|что\s+ты\s+(?:обо\s+мне\s+)?помн|что\s+помн|забудь|из\s+памяти|предпочтени|заметк)/i, weight: 6 },
+  { domain: "memory", pattern: /(запомн|запомнить|remember|что\s+ты\s+(?:обо\s+мне\s+)?помн|что\s+помн|забудь|из\s+памяти|предпочтени|заметк|(?:запиши|сохрани|добавь)\s+(?:себе\s+)?в\s+контекст|в\s+контекст)/i, weight: 6 },
   { domain: "reminder", pattern: /(напомн|напомин|напоминани|remind)/i, weight: 6 },
   { domain: "task", pattern: /(задач|поручен|сделать|план|todo|надо\s+сделать)/i, weight: 7 },
   { domain: "calendar", pattern: /(календар|встреч|событ|мероприят|запланир)/i, weight: 5 },
@@ -416,7 +421,7 @@ const DOMAIN_ACTIONS: Record<Domain, Array<{ pattern: RegExp; action: string; we
     { pattern: /(запиш|добав|сохран|внес|потрат|расход)/i, action: "expense.record", weight: 8 },
   ],
   memory: [
-    { pattern: /(запомн|запомнить|remember)/i, action: "memory.write", weight: 10 },
+    { pattern: /(запомн|запомнить|remember|(?:запиши|сохрани|добавь)\s+(?:себе\s+)?в\s+контекст)/i, action: "memory.write", weight: 12 },
     { pattern: /(забудь|удал)/i, action: "memory.delete", weight: 10 },
     { pattern: /(что\s+ты\s+(?:обо\s+мне\s+)?помн|что\s+помн|из\s+памяти|предпочтени)/i, action: "memory.read", weight: 9 },
   ],
@@ -436,6 +441,7 @@ const DOMAIN_ACTIONS: Record<Domain, Array<{ pattern: RegExp; action: string; we
     { pattern: /(покаж|список|какие|календар)/i, action: "calendar.list", weight: 7 },
   ],
   documents: [
+    { pattern: /(табел|кто\s+(?:завтра\s+|сегодня\s+)?работает|график\s+работы|смен[аы])/i, action: "documents.timesheet", weight: 12 },
     { pattern: /(табел|pdf|отч[её]т|excel|xlsx|word|docx)/i, action: "documents.generate", weight: 8 },
     { pattern: /(заполн|исправ|дозаполн)/i, action: "documents.fill", weight: 8 },
     { pattern: /(проблем|ошибк|проверь)/i, action: "documents.problems", weight: 6 },
@@ -449,7 +455,11 @@ const DOMAIN_ACTIONS: Record<Domain, Array<{ pattern: RegExp; action: string; we
     { pattern: /(добав|созда|запиш)/i, action: "travel.add", weight: 7 },
     { pattern: /(покаж|список|маршрут)/i, action: "travel.list", weight: 6 },
   ],
-  web: [{ pattern: /./i, action: "http.request", weight: 1 }],
+  web: [
+    { pattern: /(поиск|найди|search)/i, action: "http.search", weight: 8 },
+    { pattern: /(открой|страниц|fetch|извлеки|прочитай\s+сайт)/i, action: "http.fetch", weight: 8 },
+    { pattern: /./i, action: "http.request", weight: 1 },
+  ],
   admin: [
     { pattern: /(покаж|прочитай|get)/i, action: "policy.read", weight: 5 },
     { pattern: /(настро|измен|установ|выдай)/i, action: "policy.set", weight: 8 },
@@ -524,15 +534,29 @@ function selectCanonicalTools(
   domain: Domain,
   action: string,
   input: DecisionInput,
-): { canonical: string[]; reasons: string[]; packs: string[] } {
+): { canonical: string[]; reasons: string[]; packs: string[]; baseTools: string[] } {
   const selectedPacks = resolveToolPacks(domain, action);
   const selected = packTools(selectedPacks);
   const reasons = selectedPacks.map((pack) => `pack:${pack.id}`);
+  const baseTools: string[] =
+    input.availableTools?.length && input.role !== "employee" && input.role !== "viewer"
+      ? [...(BASE_AGENT_TOOLS[input.channel] ?? [])]
+      : [];
+  const mergeBase = (names: string[]): string[] => {
+    const merged = [...names];
+    for (const name of baseTools) if (!merged.includes(name)) merged.push(name);
+    return merged;
+  };
   const add = (name: string, reason: string) => {
     if (!selected.includes(name)) selected.push(name);
     reasons.push(reason);
   };
-  if (domain === "chat") return { canonical: [], reasons: ["chat_mode_no_tools"], packs: [] };
+  if (domain === "chat") {
+    if (input.mode === "agent") {
+      return { canonical: [...baseTools], reasons: ["forced_agent_base_tools"], packs: [], baseTools: [...baseTools] };
+    }
+    return { canonical: [], reasons: ["chat_mode_no_tools"], packs: [], baseTools: [] };
+  }
   const coffeeContext = /(?:67coffee|67\s*coffee|6\.7\s*coffee|кофейн|coffee|бариста|десерт|продавц)/i;
   const salesIntent = /(?:продаж|выручк|касс|чек|заказ|аналитик|отч[её]т|статистик|показател)/i;
   const coffeeSalesIntent =
@@ -544,9 +568,10 @@ function selectCanonicalTools(
     // Seller rating/sales questions must not inherit unrelated finance-pack tools
     // (e.g. invoice_add) just because the domain classifier matched "продажа".
     return {
-      canonical: ["coffee_sales_sellers", "http_request"],
+      canonical: mergeBase(["coffee_sales_sellers", "http_request"]),
       reasons: ["coffee_sales_intent", "pack:finance.coffee.sales.sellers", "coffee_sales_http_fallback", "pack:web.cross_domain"],
       packs: ["finance.coffee.sales.sellers", "web.cross_domain"],
+      baseTools: [...baseTools],
     };
   }
   if (/https?:\/\/|app\.67coffee|67coffee|\bapi\b/i.test(input.text)) {
@@ -555,14 +580,14 @@ function selectCanonicalTools(
   }
   const packs = selectedPacks.map((pack) => pack.id);
   if (selected.includes("http_request") && domain !== "web") packs.push("web.cross_domain");
-  return { canonical: selected, reasons, packs };
+  return { canonical: mergeBase(selected), reasons, packs, baseTools: [...baseTools] };
 }
 
 function resolveAvailableTools(canonical: string[], input: DecisionInput): { allowed: string[]; rejected: string[] } {
   const allowed: string[] = [];
   const rejected: string[] = [];
   const manifest = input.availableTools ? new Set(input.availableTools) : null;
-  const max = clampLimit(Number(input.featureFlags?.maxTools ?? 8), 1, 12);
+  const max = clampLimit(Number(input.featureFlags?.maxTools ?? 14), 1, 20);
   for (const name of canonical) {
     if (FORBIDDEN_MODEL_TOOLS.has(name)) {
       rejected.push(name);
@@ -659,6 +684,8 @@ export function buildDecisionPlan(input: DecisionInput): DecisionPlan {
     allowedTools: available.allowed,
     rejectedTools: available.rejected,
     toolPacks: canonical.packs,
+    baseTools: canonical.baseTools,
+    toolSelectionMode: mode === "chat" ? "chat_none" : "base_plus_domain",
     memoryRead: memoryPlan.read,
     memoryWrite: memoryPlan.write,
     approvalRequired,
