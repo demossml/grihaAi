@@ -4,7 +4,7 @@ import type { Database } from "../storage/database.js";
 
 const MAX_SQL_ROWS = 500;
 const SQL_TIMEOUT_MS = 5000;
-const ALLOWED_TABLES: Record<string, true> = {
+export const ALLOWED_TABLES: Record<string, true> = {
   events: true,
   log_messages: true,
   investigations: true,

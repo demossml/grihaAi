@@ -126,8 +126,19 @@ describe("AgentDecisionCore", () => {
     assert.equal(contour.allowedTools[0], "evolution_start_investigation");
     assert.ok(contour.allowedTools.includes("evolution_start_investigation"));
 
+    const memoryWrite = buildDecisionPlan(input("запиши в память, что я люблю кофе", { channel: "pwa", availableTools: available }));
+    assert.equal(memoryWrite.intent.domain, "memory");
+    assert.equal(memoryWrite.intent.action, "memory.write");
+    assert.ok(memoryWrite.allowedTools.includes("memory_save"));
+
+    const memoryRead = buildDecisionPlan(input("найди в памяти что я люблю", { channel: "pwa", availableTools: available }));
+    assert.equal(memoryRead.intent.domain, "memory");
+    assert.equal(memoryRead.intent.action, "memory.read");
+    assert.ok(memoryRead.allowedTools.includes("memory_search"));
+
     const web = buildDecisionPlan(input("поищи в интернете новости", { channel: "pwa", availableTools: available }));
     assert.equal(web.intent.domain, "web");
+    assert.equal(web.intent.action, "http.search");
     assert.ok(web.allowedTools.includes("web_search"));
     assert.ok(web.allowedTools.includes("web_fetch"));
   });

@@ -413,7 +413,7 @@ const APPROVAL_ACTIONS: ReadonlySet<string> = new Set([
   { domain: "tgcli", pattern: /(?:\btgcli\b|tg[-_ ]?cli\b|telegram[-_ ]?(?:cli|сервис|клиент|аккаунт)|gramjs|gram\.js|userbot|мой\s+телеграм|моего\s+телеграм|телеграм[-_ ]?(?:аккаунт|клиент|сервис)|подключ[а-яё]*\s+(?:мой\s+)?(?:telegram|телеграм)|api[_\s-]?id\b|api[_\s-]?hash\b|код\s+подтверждени[а-яё]*|двухфактор|пароль\s+2fa|\b2fa\b|список\s+чатов|мои\s+чаты|чаты\s+(?:в\s+)?телеграм|найти\s+в\s+телеграм|прочитай\s+чат|отправ[ьи][^.!?]{0,80}(?:в\s+телеграм|от\s+меня|через\s+(?:мой\s+)?аккаунт))/i, weight: 14 },
   { domain: "web", pattern: /(https?:\/\/|app\.67coffee|67coffee|\bapi\b|сайт|веб|curl|web[-_ ]?(?:fetch|search)|поиск(?:ать)?\s+в\s+интернете|поищ(?:и|ите)\s+в\s+интернете|найди\s+в\s+интернете|открой\s+сайт|страниц|http[- ]?запрос|внешн[а-я]*\s+(?:api|сайт|ip)|сводк[а-я]*\s+по\s+кофейн|кофейн[а-я]*\s+сводк|\bsecret:[A-Z][A-Z0-9_]+|секрет\s+сохран[её]н|(?:токен|token|api[_-]?ключ|секрет)\s+для\s+[a-z0-9._-]+|подключ[а-я]*\s+(?:к\s+)?(?:api|сайт|веб|сервис|внешн)|\bбэк(?:енд)?\b|\bbackend\b|\bhealth(?:[- ]?check)?\b|доступ[а-я]*\s+(?:к\s+)?(?:бэк|backend|сервер|api|нашему)|(?:сдела(?:й|ть)|отправ(?:ь|ить|ил|лять)|выполни(?:ть)?|повтори(?:ть)?|запроси(?:ть)?|можешь\s+(?:сделать|отправить))\s+(?:[а-яё]+\s+){0,2}запрос)/i, weight: 7 },
   { domain: "finance", pattern: /(расход|потрат|бюджет|счет|счёт|invoice|оплат|заплат|финанс|выручк|продаж|баланс|чек|квитанц|касс)/i, weight: 6 },
-  { domain: "memory", pattern: /(запомн|запомнить|remember|что\s+ты\s+(?:обо\s+мне\s+)?помн|что\s+помн|забудь|из\s+памяти|предпочтени|заметк|(?:запиши|сохрани|добавь)\s+(?:себе\s+)?в\s+контекст|в\s+контекст)/i, weight: 6 },
+  { domain: "memory", pattern: /(запомн|запомнить|remember|что\s+ты\s+(?:обо\s+мне\s+)?помн|что\s+помн|забудь|из\s+памяти|предпочтени|заметк|(?:запиши|сохрани|добавь)\s+(?:себе\s+)?в\s+(?:контекст|память)|найди\s+в\s+памяти|поищи\s+в\s+памяти|поиск\s+в\s+памяти|что\s+в\s+памяти|в\s+контекст)/i, weight: 6 },
   { domain: "reminder", pattern: /(напомн|напомин|напоминани|remind)/i, weight: 6 },
   { domain: "task", pattern: /(задач|поручен|сделать|план|todo|надо\s+сделать)/i, weight: 7 },
   { domain: "calendar", pattern: /(календар|встреч|событ|мероприят|запланир)/i, weight: 5 },
@@ -450,9 +450,9 @@ const DOMAIN_ACTIONS: Record<Domain, Array<{ pattern: RegExp; action: string; we
     { pattern: /(запиш|добав|сохран|внес|потрат|расход)/i, action: "expense.record", weight: 8 },
   ],
   memory: [
-    { pattern: /(запомн|запомнить|remember|(?:запиши|сохрани|добавь)\s+(?:себе\s+)?в\s+контекст)/i, action: "memory.write", weight: 12 },
+    { pattern: /(запомн|запомнить|remember|(?:запиши|сохрани|добавь)\s+(?:себе\s+)?в\s+(?:контекст|память))/i, action: "memory.write", weight: 12 },
     { pattern: /(забудь|удал)/i, action: "memory.delete", weight: 10 },
-    { pattern: /(что\s+ты\s+(?:обо\s+мне\s+)?помн|что\s+помн|из\s+памяти|предпочтени)/i, action: "memory.read", weight: 9 },
+    { pattern: /(что\s+ты\s+(?:обо\s+мне\s+)?помн|что\s+помн|из\s+памяти|предпочтени|найди\s+в\s+памяти|поищи\s+в\s+памяти|поиск\s+в\s+памяти|что\s+в\s+памяти)/i, action: "memory.read", weight: 9 },
   ],
   reminder: [
     { pattern: /(отмен|удал|убери|сними).*(напомин|напоминани)|^(?:отмен|удал).*напомин/i, action: "reminder.cancel", weight: 12 },
@@ -485,7 +485,7 @@ const DOMAIN_ACTIONS: Record<Domain, Array<{ pattern: RegExp; action: string; we
     { pattern: /(покаж|список|маршрут)/i, action: "travel.list", weight: 6 },
   ],
   web: [
-    { pattern: /(поиск|найди|search)/i, action: "http.search", weight: 8 },
+    { pattern: /(поиск|найди|search|поищ(?:и|ите)|поиск(?:ать)?\s+в\s+интернете)/i, action: "http.search", weight: 8 },
     { pattern: /(открой|страниц|fetch|извлеки|прочитай\s+сайт)/i, action: "http.fetch", weight: 8 },
     { pattern: /./i, action: "http.request", weight: 1 },
   ],

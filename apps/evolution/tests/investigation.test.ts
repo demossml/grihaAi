@@ -159,6 +159,60 @@ evolution:
     expect(toolMessage?.content).toContain("почему не пришёл отчёт");
   });
 
+  it("returns disallowed SQL as a tool error instead of failing the investigation", async () => {
+    await seedEvents();
+    const calls: LlmMessage[][] = [];
+    const mock: LlmClient = {
+      configured: true,
+      async chat(messages): Promise<LlmChatResult> {
+        calls.push(messages);
+        if (calls.length === 1) {
+          return {
+            text: "",
+            toolCalls: [
+              {
+                id: "call_sql",
+                name: "read_sql",
+                arguments: JSON.stringify({ query: "SELECT * FROM information_schema.tables" }),
+              },
+            ],
+            tokensIn: 100,
+            tokensOut: 20,
+          };
+        }
+        return {
+          text: "## Diagnosis\nИнструмент вернул table_not_allowed, расследование продолжено с доступными таблицами.",
+          toolCalls: [],
+          tokensIn: 120,
+          tokensOut: 40,
+        };
+      },
+    };
+    const created = app.investigationRepo.create({
+      trigger: "manual",
+      question: "Проверь таблицы",
+      scope: { kind: "last_messages", count: 5, conversation_id: "tg:inv" },
+      budget: { max_tokens: 1000, timeout_seconds: 10 },
+    });
+    const worker = new InvestigationWorker({
+      db: app.db,
+      logQuery: app.logQuery,
+      eventRepo: app.eventRepo,
+      analysisRepo: app.analysisRepo,
+      investigationRepo: app.investigationRepo,
+      audit: app.audit,
+      llm: mock,
+      pollIntervalMs: 1000,
+    });
+    expect(await worker.pollOnce()).toBe(true);
+
+    const item = app.investigationRepo.get(created.investigation_id);
+    expect(item?.status).toBe("completed");
+    expect(item?.report_id).toBeTruthy();
+    const toolMessage = calls[1]?.find((message) => message.role === "tool");
+    expect(toolMessage?.content).toContain("table_not_allowed:information_schema");
+  });
+
   it("marks investigation failed when LLM is not configured", async () => {
     const created = app.investigationRepo.create({
       trigger: "manual",
