@@ -116,3 +116,35 @@ describe("PWA worker host tools", () => {
     }
   });
 });
+
+describe("PWA worker workflows", () => {
+  it("runs a safe read-only workflow and persists steps/output", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-wf-worker-"));
+    const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
+    try {
+      const owner = store.ensureOwner("777000224", "Owner");
+      const config = resolveSecretaryConfig({
+        enabled: true,
+        devMode: true,
+        ownerTelegramId: owner.telegramId,
+        masterKey: Buffer.alloc(32, 7),
+        voiceDir: path.join(home, "voice"),
+      });
+      const providers = new ProviderService(store, config, async () => sse([]));
+      const worker = new TurnWorker(store, providers);
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "WF" });
+      const turn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", mode: "agent", idempotencyKey: "wf-turn-1" }).turn;
+      const run = store.createWorkflowRun({ tenantId: owner.tenantId, userId: owner.id, conversationId: conv.id, turnId: turn.id, name: "task_overview", input: {} });
+      assert.equal(await worker.tick(), true);
+      const updated = store.getWorkflowRun(run.id, owner.tenantId, owner.id);
+      assert.equal(updated?.status, "completed");
+      const steps = store.listWorkflowSteps(run.id);
+      assert.equal(steps.length, 1);
+      assert.equal(steps[0]?.status, "done");
+      assert.match(String(updated?.output_json ?? ""), /tasks/);
+    } finally {
+      store.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});

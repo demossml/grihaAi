@@ -1,0 +1,132 @@
+export type WorkflowRunStatus =
+  | "queued"
+  | "running"
+  | "waiting_input"
+  | "waiting_signal"
+  | "paused"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type WorkflowStepStatus = "queued" | "running" | "done" | "failed";
+
+export interface WorkflowStepDefinition {
+  id: string;
+  kind: "tool";
+  tool: string;
+  /** Static args; string values like "$input.month" are resolved from run input. */
+  args?: Record<string, unknown>;
+  saveAs?: string;
+}
+
+export interface WorkflowDefinition {
+  name: string;
+  title: string;
+  description: string;
+  /** Only read-only/safe tools are allowed in v1 workflow definitions. */
+  steps: WorkflowStepDefinition[];
+}
+
+export interface WorkflowRunInput {
+  [key: string]: unknown;
+}
+
+export interface WorkflowState {
+  [saveAs: string]: unknown;
+}
+
+export interface ResolvedWorkflowStep {
+  id: string;
+  tool: string;
+  args: Record<string, unknown>;
+  saveAs?: string;
+}
+
+/**
+ * Built-in workflows. v1 intentionally restricts steps to read-only tools; any
+ * side-effecting tool requires an explicit approval flow and is not executed
+ * by the background workflow runner.
+ */
+export const WORKFLOW_DEFINITIONS: readonly WorkflowDefinition[] = [
+  {
+    name: "coffee_sales_report",
+    title: "Отчёт продаж 6.7 Coffee",
+    description: "Собрать рейтинг продавцов за период (read-only).",
+    steps: [
+      {
+        id: "sales",
+        kind: "tool",
+        tool: "coffee_sales_sellers",
+        args: { storeUuid: "$input.storeUuid", month: "$input.month" },
+        saveAs: "sales",
+      },
+    ],
+  },
+  {
+    name: "knowledge_brief",
+    title: "Поиск по базе знаний",
+    description: "Найти документы по запросу в базе знаний.",
+    steps: [
+      {
+        id: "search",
+        kind: "tool",
+        tool: "knowledge_search",
+        args: { query: "$input.query", limit: "$input.limit" },
+        saveAs: "knowledge",
+      },
+    ],
+  },
+  {
+    name: "task_overview",
+    title: "Обзор задач",
+    description: "Получить список текущих задач.",
+    steps: [{ id: "tasks", kind: "tool", tool: "task_list", args: { status: "$input.status" }, saveAs: "tasks" }],
+  },
+];
+
+export function getWorkflowDefinition(name: string): WorkflowDefinition | undefined {
+  return WORKFLOW_DEFINITIONS.find((definition) => definition.name === name);
+}
+
+function resolveValue(value: unknown, input: WorkflowRunInput): unknown {
+  if (typeof value === "string" && value.startsWith("$input.")) {
+    return input[value.slice("$input.".length)];
+  }
+  if (Array.isArray(value)) return value.map((item) => resolveValue(item, input));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+      const resolved = resolveValue(nested, input);
+      if (resolved !== undefined) out[key] = resolved;
+    }
+    return out;
+  }
+  return value;
+}
+
+export function resolveWorkflowSteps(definition: WorkflowDefinition, input: WorkflowRunInput): ResolvedWorkflowStep[] {
+  return definition.steps.map((step) => ({
+    id: step.id,
+    tool: step.tool,
+    args: (resolveValue(step.args ?? {}, input) as Record<string, unknown>) ?? {},
+    ...(step.saveAs ? { saveAs: step.saveAs } : {}),
+  }));
+}
+
+export const SAFE_WORKFLOW_TOOLS: Readonly<Record<string, true>> = {
+  "task_list": true,
+  "memory_search": true,
+  "knowledge_list": true,
+  "knowledge_search": true,
+  "knowledge_read": true,
+  "coffee_sales_sellers": true,
+  "coffee_timesheet_get": true,
+  "coffee_timesheet_periods": true,
+  "coffee_timesheet_status": true,
+  "evolution_list_errors": true,
+  "evolution_logs_query": true,
+};
+
+export function isSafeWorkflowTool(name: string): boolean {
+  return SAFE_WORKFLOW_TOOLS[name] === true;
+}

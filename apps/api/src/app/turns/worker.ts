@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, toolApprovalDecision, type BackgroundJob, type Conversation, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
@@ -18,6 +19,7 @@ import { TOOL_CATALOG } from "@griha/tool-catalog";
 import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
 import { createWebFetchService, createWebSearchService, loadWebToolsConfig } from "@griha/web-tools";
 import { createTgCliService, createTgCliVaultStore } from "@griha/tgcli";
+import { getWorkflowDefinition, isSafeWorkflowTool, resolveWorkflowSteps, WORKFLOW_DEFINITIONS } from "@griha/workflows";
 
 import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
 import { estimateInputTokens, runProviderCall, ProviderLimitError } from "./provider-call.js";
@@ -217,6 +219,7 @@ export class TurnWorker {
       this.store.requeueStaleTurns();
       this.store.requeueStaleJobs();
       this.expireApprovalsInTick();
+      const workflowProcessed = await this.processWorkflowRuns();
       // R-15: claim first, run up to K turn slots concurrently, then do housekeeping.
       const concurrency = this.concurrency();
       const work: Array<Promise<unknown>> = [];
@@ -245,6 +248,7 @@ export class TurnWorker {
         return true;
       }
       return Boolean(
+        workflowProcessed ||
         notificationResult &&
           (notificationResult.delivered > 0 ||
             notificationResult.partial > 0 ||
@@ -254,6 +258,99 @@ export class TurnWorker {
     } finally {
       this.running = false;
     }
+  }
+
+  private parseWorkflowJson(value: unknown): Record<string, unknown> {
+    if (typeof value !== "string" || !value) return {};
+    try {
+      const parsed: unknown = JSON.parse(value);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private workflowView(row: Record<string, unknown>): Record<string, unknown> {
+    return {
+      id: String(row.id),
+      name: String(row.name),
+      status: String(row.status),
+      input: this.parseWorkflowJson(row.input_json),
+      state: this.parseWorkflowJson(row.state_json),
+      output: row.output_json ? this.parseWorkflowJson(row.output_json) : null,
+      currentStep: row.current_step ?? null,
+      errorMessage: row.error_message ?? null,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+      completedAt: row.completed_at ?? null,
+    };
+  }
+
+  private async processWorkflowRuns(): Promise<boolean> {
+    const runs = this.store.claimRunnableWorkflowRuns(5);
+    let processed = false;
+    for (const raw of runs) {
+      const id = String(raw.id);
+      const tenantId = String(raw.tenant_id);
+      const userId = String(raw.user_id);
+      const definition = getWorkflowDefinition(String(raw.name));
+      if (!definition) {
+        this.store.updateWorkflowRun(id, { status: "failed", errorMessage: "workflow_unknown", completedAt: this.now().toISOString() });
+        processed = true;
+        continue;
+      }
+      const input = this.parseWorkflowJson(raw.input_json);
+      const state = this.parseWorkflowJson(raw.state_json);
+      const steps = resolveWorkflowSteps(definition, input);
+      const turnId = typeof raw.turn_id === "string" ? raw.turn_id : undefined;
+      const turn = turnId ? this.store.getTurn(turnId) : undefined;
+      if (!turn) {
+        this.store.updateWorkflowRun(id, { status: "failed", errorMessage: "workflow_turn_missing", completedAt: this.now().toISOString() });
+        processed = true;
+        continue;
+      }
+      let index = Number(state._stepIndex ?? 0);
+      if (!Number.isFinite(index) || index < 0) index = 0;
+      this.store.updateWorkflowRun(id, { status: "running", currentStep: steps[index]?.id ?? null });
+      processed = true;
+      let failed = false;
+      while (index < steps.length) {
+        const step = steps[index]!;
+        if (!isSafeWorkflowTool(step.tool)) {
+          this.store.updateWorkflowRun(id, { status: "failed", currentStep: step.id, errorMessage: `workflow_tool_not_allowed:${step.tool}`, completedAt: this.now().toISOString() });
+          failed = true;
+          break;
+        }
+        const stepId = this.store.addWorkflowStep({ runId: id, name: step.id, tool: step.tool, input: step.args });
+        const result = await this.executeTool(turn, step.tool, step.args);
+        const resultRecord = result && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>) : {};
+        if (resultRecord.ok === false) {
+          const error = typeof resultRecord.error === "string" ? resultRecord.error : "workflow_step_failed";
+          this.store.finishWorkflowStep(stepId, { status: "failed", output: result, errorMessage: error });
+          this.store.updateWorkflowRun(id, { status: "failed", currentStep: step.id, state, errorMessage: error, completedAt: this.now().toISOString() });
+          failed = true;
+          break;
+        }
+        this.store.finishWorkflowStep(stepId, { status: "done", output: result });
+        if (step.saveAs) state[step.saveAs] = result;
+        index += 1;
+        state._stepIndex = index;
+        this.store.updateWorkflowRun(id, { status: "running", currentStep: steps[index]?.id ?? null, state });
+      }
+      if (!failed) {
+        const completedAt = this.now().toISOString();
+        this.store.updateWorkflowRun(id, { status: "completed", currentStep: null, state, output: state, completedAt });
+        if (turn?.conversationId) {
+          this.store.appendConversationEvent(turn.conversationId, "message.created", {
+            messageId: `wf_${id}`,
+            role: "assistant",
+            kind: "system",
+            content: `Workflow ${definition.name} завершён.`,
+          });
+        }
+      }
+    }
+    return processed;
   }
 
   private jobLeaseMs(): number {
@@ -749,7 +846,51 @@ export class TurnWorker {
         const deleted = this.store.deleteKnowledge(id, turn.tenantId, turn.userId);
         return deleted ? { ok: true, deleted: true } : { ok: false, error: "knowledge_not_found" };
       }
-    if (name.startsWith("host_")) {
+    if (name === "workflow_start") {
+    const workflowName = typeof args.name === "string" ? args.name.trim() : "";
+    const definition = getWorkflowDefinition(workflowName);
+    if (!definition) return { ok: false, error: "workflow_unknown", available: WORKFLOW_DEFINITIONS.map((item) => item.name) };
+    const input = args.input && typeof args.input === "object" && !Array.isArray(args.input) ? (args.input as Record<string, unknown>) : {};
+    const run = this.store.createWorkflowRun({
+      tenantId: turn.tenantId,
+      userId: turn.userId,
+      conversationId: turn.conversationId,
+      turnId: turn.id,
+      name: definition.name,
+      input,
+    });
+    return { ok: true, runId: run.id, status: run.status, workflow: definition.name };
+  }
+  if (name === "workflow_status") {
+    const runId = typeof args.runId === "string" ? args.runId : "";
+    const run = this.store.getWorkflowRun(runId, turn.tenantId, turn.userId);
+    if (!run) return { ok: false, error: "workflow_not_found" };
+    return { ok: true, run: this.workflowView(run), steps: this.store.listWorkflowSteps(runId) };
+  }
+  if (name === "workflow_list") {
+    const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.min(100, Math.max(1, Math.floor(args.limit))) : 20;
+    return { ok: true, runs: this.store.listWorkflowRuns(turn.tenantId, turn.userId, limit).map((row) => this.workflowView(row)) };
+  }
+  if (name === "workflow_cancel") {
+    const runId = typeof args.runId === "string" ? args.runId : "";
+    const run = this.store.getWorkflowRun(runId, turn.tenantId, turn.userId);
+    if (!run) return { ok: false, error: "workflow_not_found" };
+    const status = String(run.status);
+    if (["completed", "failed", "cancelled"].includes(status)) return { ok: false, error: "workflow_already_finished", status };
+    const completedAt = this.now().toISOString();
+    this.store.updateWorkflowRun(runId, { status: "cancelled", completedAt });
+    return { ok: true, runId, status: "cancelled" };
+  }
+  if (name === "workflow_signal") {
+    const runId = typeof args.runId === "string" ? args.runId : "";
+    const run = this.store.getWorkflowRun(runId, turn.tenantId, turn.userId);
+    if (!run) return { ok: false, error: "workflow_not_found" };
+    const signalName = typeof args.signal === "string" && args.signal.trim() ? args.signal.trim() : "signal";
+    const payload = args.payload && typeof args.payload === "object" && !Array.isArray(args.payload) ? (args.payload as Record<string, unknown>) : {};
+    const signalId = this.store.addWorkflowSignal(runId, signalName, payload);
+    return { ok: true, signalId, runId, signal: signalName };
+  }
+  if (name.startsWith("host_")) {
     if (user?.role !== "owner") return { ok: false, error: "owner_only" };
     const resolveHostPath = (value: unknown): string => {
       const raw = typeof value === "string" ? value.trim() : "";
@@ -781,6 +922,57 @@ export class TurnWorker {
         riskLevel,
       });
       return { ok: true, proposal };
+    }
+    if (name === "host_self_apply" || name === "host_self_rollback") {
+      const proposalId = typeof args.proposalId === "string" ? args.proposalId : "";
+      const proposal = this.store.getSelfChangeProposal(proposalId, turn.tenantId, turn.userId);
+      if (!proposal) return { ok: false, error: "proposal_not_found" };
+      const worktreePath = typeof proposal.worktree_path === "string" ? proposal.worktree_path : "";
+      const diffPathRaw = typeof proposal.diff_path === "string" ? proposal.diff_path : "";
+      if (!worktreePath || !diffPathRaw) return { ok: false, error: "proposal_paths_missing" };
+      const diffPath = resolveHostPath(diffPathRaw);
+      const isApply = name === "host_self_apply";
+      const currentStatus = String(proposal.status);
+      if (isApply && currentStatus !== "proposed") return { ok: false, error: "proposal_not_pending", status: currentStatus };
+      if (!isApply && currentStatus !== "applied") return { ok: false, error: "proposal_not_applied", status: currentStatus };
+      let diffText = "";
+      try {
+        diffText = fs.readFileSync(diffPath, "utf8");
+      } catch (error) {
+        return { ok: false, error: "diff_read_failed", message: error instanceof Error ? error.message : String(error) };
+      }
+      const actualHash = createHash("sha256").update(diffText).digest("hex");
+      if (typeof proposal.diff_hash === "string" && proposal.diff_hash.length === 64 && proposal.diff_hash !== actualHash) {
+        return { ok: false, error: "diff_hash_mismatch", expected: proposal.diff_hash, actual: actualHash };
+      }
+      const operation = this.store.createHostOperation({
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        kind: isApply ? "self_apply" : "self_rollback",
+        command: { proposalId, worktreePath, diffPath, diffHash: actualHash },
+        cwd: worktreePath,
+        riskLevel: "high",
+      });
+      try {
+        await execFileAsync("git", ["apply", ...(isApply ? [] : ["-R"]), "--whitespace=nowarn", diffPath], {
+          cwd: worktreePath,
+          timeout: 120_000,
+          maxBuffer: 1_048_576,
+          shell: false,
+        });
+        this.store.updateSelfChangeProposal(proposalId, turn.tenantId, turn.userId, {
+          status: isApply ? "applied" : "rolled_back",
+          ...(isApply ? {} : { rollbackSha: "diff-reversed" }),
+          completedAt: this.now().toISOString(),
+        });
+        this.store.finishHostOperation(operation.id, { status: "done", exitCode: 0 });
+        storeAuditHost(this.store, turn, isApply ? "host.self_change.apply" : "host.self_change.rollback", proposalId);
+        return { ok: true, proposalId, status: isApply ? "applied" : "rolled_back", diffHash: actualHash, operationId: operation.id };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.store.finishHostOperation(operation.id, { status: "failed", errorMessage: message });
+        return { ok: false, error: isApply ? "self_apply_failed" : "self_rollback_failed", message };
+      }
     }
     if (name === "host_operations_list") {
       const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.min(200, Math.max(1, Math.floor(args.limit))) : 50;

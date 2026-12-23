@@ -339,6 +339,47 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
     { domain: "memory", toolset: "knowledge", risk: "low", write: true, channels: ["pwa"], availability: ["always"] },
   ),
   tool(
+    "workflow_start",
+    "Запустить встроенный workflow (сценарий): coffee_sales_report, knowledge_brief, task_overview.",
+    {
+      type: "object",
+      properties: {
+        name: { type: "string", enum: ["coffee_sales_report", "knowledge_brief", "task_overview"] },
+        input: { type: "object", additionalProperties: true },
+      },
+      required: ["name"],
+    },
+    { domain: "workflow", toolset: "workflow", risk: "medium", write: true, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
+    "workflow_status",
+    "Получить статус и шаги workflow по runId.",
+    { type: "object", properties: { runId: { type: "string" } }, required: ["runId"] },
+    { domain: "workflow", toolset: "workflow", risk: "low", write: false, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
+    "workflow_list",
+    "Показать последние запуски workflow.",
+    { type: "object", properties: { limit: { type: "number" } } },
+    { domain: "workflow", toolset: "workflow", risk: "low", write: false, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
+    "workflow_cancel",
+    "Отменить незавершённый workflow.",
+    { type: "object", properties: { runId: { type: "string" } }, required: ["runId"] },
+    { domain: "workflow", toolset: "workflow", risk: "medium", write: true, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
+    "workflow_signal",
+    "Отправить сигнал в workflow (payload будет сохранён).",
+    {
+      type: "object",
+      properties: { runId: { type: "string" }, signal: { type: "string" }, payload: { type: "object", additionalProperties: true } },
+      required: ["runId"],
+    },
+    { domain: "workflow", toolset: "workflow", risk: "low", write: true, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
     "host_list_dir",
     "Показать файлы/папки на машине, где установлен Гриша (owner-only, полный доступ к компьютеру).",
     {
@@ -436,6 +477,18 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
       required: ["title", "goal", "baseSha", "branch", "diffHash", "diffPath", "riskLevel"],
     },
     { domain: "host", toolset: "host", risk: "medium", write: true, ownerOnly: true, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
+    "host_self_apply",
+    "Применить одобренный self-change proposal через git apply в worktree. Требует owner approval.",
+    { type: "object", properties: { proposalId: { type: "string" } }, required: ["proposalId"] },
+    { domain: "host", toolset: "host", risk: "high", write: true, requiresApproval: true, ownerOnly: true, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
+    "host_self_rollback",
+    "Откатить применённый self-change proposal через git apply -R. Требует owner approval.",
+    { type: "object", properties: { proposalId: { type: "string" } }, required: ["proposalId"] },
+    { domain: "host", toolset: "host", risk: "high", write: true, requiresApproval: true, ownerOnly: true, channels: ["pwa"], availability: ["always"] },
   ),
   tool(
     "host_operations_list",

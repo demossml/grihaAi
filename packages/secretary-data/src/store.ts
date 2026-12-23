@@ -195,6 +195,48 @@ CREATE TABLE IF NOT EXISTS self_change_proposals (
   applied_at TEXT,
   completed_at TEXT
 );
+CREATE TABLE IF NOT EXISTS workflow_runs (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  conversation_id TEXT,
+  turn_id TEXT,
+  name TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'queued',
+  input_json TEXT NOT NULL DEFAULT '{}',
+  state_json TEXT NOT NULL DEFAULT '{}',
+  output_json TEXT,
+  current_step TEXT,
+  error_message TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_user ON workflow_runs(tenant_id, user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_status ON workflow_runs(status, updated_at);
+CREATE TABLE IF NOT EXISTS workflow_steps (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  tool TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'running',
+  input_json TEXT NOT NULL DEFAULT '{}',
+  output_json TEXT,
+  error_message TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_steps_run ON workflow_steps(run_id, started_at);
+CREATE TABLE IF NOT EXISTS workflow_signals (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  consumed_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_signals_run ON workflow_signals(run_id, created_at);
 CREATE TABLE IF NOT EXISTS conversations (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -1635,6 +1677,146 @@ export class SecretaryStore {
       .prepare(`SELECT * FROM self_change_proposals WHERE id = ? AND tenant_id = ? AND user_id = ?`)
       .get(id, tenantId, userId) as Record<string, unknown> | undefined;
     return row ?? null;
+  }
+
+  updateSelfChangeProposal(
+    id: string,
+    tenantId: string,
+    userId: string,
+    patch: { status?: string; approvalId?: string | null; appliedCommitSha?: string | null; rollbackSha?: string | null; completedAt?: string | null },
+  ): void {
+    const current = this.getSelfChangeProposal(id, tenantId, userId);
+    if (!current) return;
+    this.db
+      .prepare(
+        `UPDATE self_change_proposals SET status = ?, approval_id = ?, applied_commit_sha = ?, rollback_sha = ?, completed_at = ? WHERE id = ? AND tenant_id = ? AND user_id = ?`,
+      )
+      .run(
+        patch.status ?? String(current.status),
+        patch.approvalId === undefined ? (current.approval_id ?? null) : patch.approvalId,
+        patch.appliedCommitSha === undefined ? (current.applied_commit_sha ?? null) : patch.appliedCommitSha,
+        patch.rollbackSha === undefined ? (current.rollback_sha ?? null) : patch.rollbackSha,
+        patch.completedAt === undefined ? (current.completed_at ?? null) : patch.completedAt,
+        id,
+        tenantId,
+        userId,
+      );
+  }
+
+  createWorkflowRun(input: {
+    tenantId: string;
+    userId: string;
+    conversationId?: string;
+    turnId?: string;
+    name: string;
+    version?: number;
+    input?: Record<string, unknown>;
+  }): { id: string; status: string } {
+    const id = shortId("wfr");
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO workflow_runs (id, tenant_id, user_id, conversation_id, turn_id, name, version, status, input_json, state_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, '{}', ?, ?)`,
+      )
+      .run(
+        id,
+        input.tenantId,
+        input.userId,
+        input.conversationId ?? null,
+        input.turnId ?? null,
+        input.name,
+        input.version ?? 1,
+        JSON.stringify(input.input ?? {}),
+        ts,
+        ts,
+      );
+    return { id, status: "queued" };
+  }
+
+  getWorkflowRun(id: string, tenantId: string, userId: string): Record<string, unknown> | null {
+    const row = this.db
+      .prepare(`SELECT * FROM workflow_runs WHERE id = ? AND tenant_id = ? AND user_id = ?`)
+      .get(id, tenantId, userId) as Record<string, unknown> | undefined;
+    return row ?? null;
+  }
+
+  listWorkflowRuns(tenantId: string, userId: string, limit = 50): Array<Record<string, unknown>> {
+    return this.db
+      .prepare(`SELECT * FROM workflow_runs WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ?`)
+      .all(tenantId, userId, Math.max(1, Math.min(200, limit))) as Array<Record<string, unknown>>;
+  }
+
+  claimRunnableWorkflowRuns(limit = 5): Array<Record<string, unknown>> {
+    const rows = this.db
+      .prepare(`SELECT * FROM workflow_runs WHERE status IN ('queued', 'running') ORDER BY created_at ASC LIMIT ?`)
+      .all(Math.max(1, Math.min(20, limit))) as Array<Record<string, unknown>>;
+    return rows;
+  }
+
+  updateWorkflowRun(
+    id: string,
+    patch: {
+      status?: string;
+      currentStep?: string | null;
+      state?: Record<string, unknown>;
+      output?: Record<string, unknown> | null;
+      errorMessage?: string | null;
+      completedAt?: string | null;
+    },
+  ): void {
+    const current = this.db.prepare(`SELECT * FROM workflow_runs WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    if (!current) return;
+    this.db
+      .prepare(
+        `UPDATE workflow_runs SET status = ?, current_step = ?, state_json = ?, output_json = ?, error_message = ?, updated_at = ?, completed_at = ? WHERE id = ?`,
+      )
+      .run(
+        patch.status ?? String(current.status),
+        patch.currentStep === undefined ? (current.current_step ?? null) : patch.currentStep,
+        patch.state === undefined ? String(current.state_json ?? "{}") : JSON.stringify(patch.state),
+        patch.output === undefined ? (current.output_json ?? null) : patch.output === null ? null : JSON.stringify(patch.output),
+        patch.errorMessage === undefined ? (current.error_message ?? null) : patch.errorMessage,
+        this.nowIso,
+        patch.completedAt === undefined ? (current.completed_at ?? null) : patch.completedAt,
+        id,
+      );
+  }
+
+  addWorkflowStep(input: { runId: string; name: string; tool: string; input?: Record<string, unknown> }): string {
+    const id = shortId("wfs");
+    this.db
+      .prepare(
+        `INSERT INTO workflow_steps (id, run_id, name, tool, status, input_json, started_at) VALUES (?, ?, ?, ?, 'running', ?, ?)`,
+      )
+      .run(id, input.runId, input.name, input.tool, JSON.stringify(input.input ?? {}), this.nowIso);
+    return id;
+  }
+
+  finishWorkflowStep(id: string, result: { status: "done" | "failed"; output?: unknown; errorMessage?: string }): void {
+    this.db
+      .prepare(`UPDATE workflow_steps SET status = ?, output_json = ?, error_message = ?, finished_at = ? WHERE id = ?`)
+      .run(
+        result.status,
+        result.output === undefined ? null : JSON.stringify(result.output),
+        result.errorMessage ?? null,
+        this.nowIso,
+        id,
+      );
+  }
+
+  listWorkflowSteps(runId: string): Array<Record<string, unknown>> {
+    return this.db
+      .prepare(`SELECT * FROM workflow_steps WHERE run_id = ? ORDER BY started_at ASC`)
+      .all(runId) as Array<Record<string, unknown>>;
+  }
+
+  addWorkflowSignal(runId: string, name: string, payload?: Record<string, unknown>): string {
+    const id = shortId("wfg");
+    this.db
+      .prepare(`INSERT INTO workflow_signals (id, run_id, name, payload_json, created_at) VALUES (?, ?, ?, ?, ?)`)
+      .run(id, runId, name, JSON.stringify(payload ?? {}), this.nowIso);
+    return id;
   }
 
   listHostOperations(tenantId: string, userId: string, limit = 50): Array<{ id: string; kind: string; command: Record<string, unknown>; cwd?: string; riskLevel: string; status: string; exitCode?: number; errorMessage?: string; createdAt: string; finishedAt?: string }> {

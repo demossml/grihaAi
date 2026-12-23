@@ -36,6 +36,7 @@ jobs:
           npm test -w @griha/tgcli
           npm test -w @griha/core
           npm test -w @griha/decision-core
+          npm test -w @griha/workflows
           npm test -w @griha/mcp-http
           npm test -w @griha/api
           npm test -w @griha/evolution
