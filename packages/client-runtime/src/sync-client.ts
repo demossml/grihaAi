@@ -1,0 +1,175 @@
+import { isNewerCursor, type ClientCacheStore } from "./cache.js";
+import type {
+  ChatMessage,
+  ConversationSnapshot,
+  JoinEvent,
+  PendingMutation,
+  StreamCursor,
+  SyncTransport,
+} from "./types.js";
+
+export interface GrihaSyncClientOptions {
+  environmentId: string;
+  transport: SyncTransport;
+  cache: ClientCacheStore;
+  schemaVersion?: number;
+  now?: () => string;
+  onMessages?: (messages: ChatMessage[], activeTurn?: ConversationSnapshot["activeTurn"]) => void;
+}
+
+/**
+ * Client-side owner for conversation snapshots, event replay, and idempotent mutations.
+ * The UI never talks to the transport directly; it reads snapshots and calls sendMessage.
+ */
+export class GrihaSyncClient {
+  private readonly environmentId: string;
+  private readonly transport: SyncTransport;
+  private readonly cache: ClientCacheStore;
+  private readonly schemaVersion: number;
+  private readonly now: () => string;
+  private readonly onMessages?: GrihaSyncClientOptions["onMessages"];
+  private readonly pending = new Map<string, PendingMutation>();
+  private readonly controllers = new Map<string, AbortController>();
+  private readonly cursors = new Map<string, StreamCursor>();
+
+  constructor(options: GrihaSyncClientOptions) {
+    this.environmentId = options.environmentId;
+    this.transport = options.transport;
+    this.cache = options.cache;
+    this.schemaVersion = options.schemaVersion ?? 1;
+    this.now = options.now ?? (() => new Date().toISOString());
+    if (options.onMessages) this.onMessages = options.onMessages;
+  }
+
+  private cacheKey(conversationId: string): string {
+    return `conversation:${conversationId}`;
+  }
+
+  getCachedSnapshot(conversationId: string): ConversationSnapshot | undefined {
+    return this.cache.get<ConversationSnapshot>(this.environmentId, this.cacheKey(conversationId), this.schemaVersion)?.value;
+  }
+
+  async openConversation(conversationId: string): Promise<ConversationSnapshot> {
+    const cached = this.getCachedSnapshot(conversationId);
+    if (cached) {
+      this.cursors.set(conversationId, cached.cursor);
+      this.onMessages?.(cached.messages, cached.activeTurn);
+    }
+    const snapshot = await this.transport.snapshot(conversationId);
+    const previous = cached?.cursor;
+    const cursor = isNewerCursor(snapshot.cursor, previous) ? snapshot.cursor : previous ?? snapshot.cursor;
+    const next: ConversationSnapshot = { ...snapshot, cursor };
+    this.cursors.set(conversationId, cursor);
+    this.saveSnapshot(conversationId, next);
+    this.onMessages?.(next.messages, next.activeTurn);
+    return next;
+  }
+
+  subscribe(conversationId: string): void {
+    this.unsubscribe(conversationId);
+    const controller = new AbortController();
+    this.controllers.set(conversationId, controller);
+    const cursor = this.cursors.get(conversationId) ?? this.getCachedSnapshot(conversationId)?.cursor;
+    void this.transport
+      .stream(
+        conversationId,
+        cursor,
+        (event) => this.applyEvent(conversationId, event),
+        controller.signal,
+      )
+      .catch(() => {
+        // The supervisor/reconnect layer owns retries; a stream close must not throw into UI.
+      });
+  }
+
+  unsubscribe(conversationId: string): void {
+    const controller = this.controllers.get(conversationId);
+    if (controller) {
+      controller.abort();
+      this.controllers.delete(conversationId);
+    }
+  }
+
+  dispose(): void {
+    for (const id of [...this.controllers.keys()]) this.unsubscribe(id);
+  }
+
+  applyEvent(conversationId: string, event: JoinEvent): void {
+    if (event.seq <= 0) return;
+    const snapshot = this.getCachedSnapshot(conversationId);
+    const current = snapshot?.cursor ?? this.cursors.get(conversationId);
+    const nextCursor: StreamCursor = { seq: event.seq, eventLogId: event.eventLogId };
+    if (!isNewerCursor(nextCursor, current)) return;
+    this.cursors.set(conversationId, nextCursor);
+    if (!snapshot) return;
+    const updated: ConversationSnapshot = {
+      ...snapshot,
+      cursor: nextCursor,
+      messages: applyConversationEvent(snapshot.messages, event),
+    };
+    this.saveSnapshot(conversationId, updated);
+    this.onMessages?.(updated.messages, updated.activeTurn);
+  }
+
+  async sendMessage(input: { conversationId: string; text: string; idempotencyKey?: string }): Promise<PendingMutation> {
+    const idempotencyKey = input.idempotencyKey ?? `msg:${input.conversationId}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+    const existing = this.pending.get(idempotencyKey);
+    if (existing) return existing;
+    const mutation: PendingMutation = {
+      id: `mut_${idempotencyKey}`,
+      idempotencyKey,
+      kind: "send_message",
+      conversationId: input.conversationId,
+      payload: { text: input.text },
+      state: "queued",
+      createdAt: this.now(),
+    };
+    this.pending.set(idempotencyKey, mutation);
+    try {
+      await this.transport.sendMessage({
+        conversationId: input.conversationId,
+        text: input.text,
+        idempotencyKey,
+        clientMessageId: idempotencyKey,
+      });
+      mutation.state = "acked";
+    } catch (error) {
+      mutation.state = "failed";
+      mutation.error = error instanceof Error ? error.message : String(error);
+    }
+    return mutation;
+  }
+
+  async cancelTurn(turnId: string): Promise<void> {
+    await this.transport.cancelTurn(turnId);
+  }
+
+  private saveSnapshot(conversationId: string, snapshot: ConversationSnapshot): void {
+    this.cache.set({
+      environmentId: this.environmentId,
+      key: this.cacheKey(conversationId),
+      schemaVersion: this.schemaVersion,
+      cursor: snapshot.cursor,
+      value: snapshot,
+      savedAt: this.now(),
+    });
+  }
+}
+
+export function applyConversationEvent(messages: ChatMessage[], event: JoinEvent): ChatMessage[] {
+  const payload = event.payload;
+  if (event.type === "message.created") {
+    const message = payload.message as ChatMessage | undefined;
+    if (!message || messages.some((item) => item.id === message.id)) return messages;
+    return [...messages, message].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+  if (event.type === "message.delta" || event.type === "message.completed") {
+    const messageId = typeof payload.messageId === "string" ? payload.messageId : undefined;
+    const content = typeof payload.content === "string" ? payload.content : typeof payload.text === "string" ? payload.text : undefined;
+    if (!messageId || content === undefined) return messages;
+    const index = messages.findIndex((item) => item.id === messageId);
+    if (index < 0) return messages;
+    return messages.map((item, i) => (i === index ? { ...item, content } : item));
+  }
+  return messages;
+}

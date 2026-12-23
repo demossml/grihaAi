@@ -1948,6 +1948,26 @@ const NAV: Array<{ screen: Screen; label: string; icon: string; capability?: str
   { screen: "settings", label: "Настройки", icon: "settings" },
 ];
 
+function navButtonsHtml(): string {
+  return NAV.filter((item) => canUse(item.capability))
+    .map((item) => {
+      const active =
+        state.screen === item.screen ||
+        (item.screen === "more" &&
+          ["providers", "widgets", "approvals", "jobs", "connectors", "environments", "skills", "finance", "members", "assignments", "search", "digest"].includes(state.screen));
+      return `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
+    })
+    .join("");
+}
+
+function sidebarHtml(): string {
+  return `<aside class="app-sidebar" aria-label="Навигация">
+    <div class="sidebar-brand"><span class="sidebar-mark">✦</span><div><b>Гриша</b><small>${esc(state.meta?.version ?? "secretary")}</small></div></div>
+    <nav class="side-nav">${navButtonsHtml()}</nav>
+    <div class="sidebar-foot"><span class="connection-dot"></span><span>${state.meta?.name ?? "griha-secretary"}</span></div>
+  </aside>`;
+}
+
 function screenTitle(): string {
   const map: Record<Screen, string> = {
     chat: "Гриша-Секретарь",
@@ -2253,12 +2273,15 @@ function renderThread(app: HTMLElement): void {
   const body = state.booting
     ? `<div class="skeleton"></div><div class="skeleton short"></div>`
     : threadTimelineHtml();
-  app.innerHTML = `<div class="mini-shell thread-mode" id="app-shell">
-    ${threadAppBarHtml()}
-    <main id="thread-scroll" class="thread-scroll">${body}</main>
-    <button class="scroll-bottom-btn" id="scroll-bottom" type="button" data-action="scroll-bottom" hidden aria-label="Вниз">↓</button>
-    ${state.booting ? "" : threadComposerHtml()}
-    ${state.toast ? `<div class="toast ${state.toast.kind === "error" ? "error" : ""}"><span>${esc(state.toast.text)}</span></div>` : ""}
+  app.innerHTML = `<div class="mini-shell app-shell thread-mode" id="app-shell">
+    ${sidebarHtml()}
+    <div class="app-main thread-main">
+      ${threadAppBarHtml()}
+      <main id="thread-scroll" class="thread-scroll">${body}</main>
+      <button class="scroll-bottom-btn" id="scroll-bottom" type="button" data-action="scroll-bottom" hidden aria-label="Вниз">↓</button>
+      ${state.booting ? "" : threadComposerHtml()}
+      ${state.toast ? `<div class="toast ${state.toast.kind === "error" ? "error" : ""}"><span>${esc(state.toast.text)}</span></div>` : ""}
+    </div>
   </div>`;
   afterThreadRender();
 }
@@ -3038,20 +3061,20 @@ function render(): void {
     renderThread(app);
     return;
   }
-  const nav = NAV.filter((item) => canUse(item.capability)).map((item) => {
-    const active = state.screen === item.screen || (item.screen === "more" && (state.screen === "providers" || state.screen === "widgets" || state.screen === "approvals" || state.screen === "jobs" || state.screen === "connectors" || state.screen === "environments" || state.screen === "skills" || state.screen === "finance" || state.screen === "members" || state.screen === "assignments" || state.screen === "search" || state.screen === "digest"));
-    return `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
-  }).join("");
-  app.innerHTML = `<div class="mini-shell">
-    <header class="topbar">
-      <div class="title">${esc(screenTitle())}</div>
-      <button class="icon-btn" data-action="toggle-theme" aria-label="Тема">${state.theme === "dark" ? icon("sun") : icon("moon")}</button>
-    </header>
-    <main class="content" id="content">
-      ${state.booting ? `<div class="skeleton"></div><div class="skeleton short"></div>` : screenHtml()}
-      ${state.toast ? `<div class="toast ${state.toast.kind === "error" ? "error" : ""}"><span>${esc(state.toast.text)}</span></div>` : ""}
-    </main>
-    <nav class="bottomnav">${nav}</nav>
+  const nav = navButtonsHtml();
+  app.innerHTML = `<div class="mini-shell app-shell">
+    ${sidebarHtml()}
+    <div class="app-main">
+      <header class="topbar">
+        <div class="title">${esc(screenTitle())}</div>
+        <button class="icon-btn" data-action="toggle-theme" aria-label="Тема">${state.theme === "dark" ? icon("sun") : icon("moon")}</button>
+      </header>
+      <main class="content" id="content">
+        ${state.booting ? `<div class="skeleton"></div><div class="skeleton short"></div>` : screenHtml()}
+        ${state.toast ? `<div class="toast ${state.toast.kind === "error" ? "error" : ""}"><span>${esc(state.toast.text)}</span></div>` : ""}
+      </main>
+      <nav class="bottomnav">${nav}</nav>
+    </div>
   </div>`;
   const input = document.getElementById("composer-input") as HTMLTextAreaElement | null;
   if (input && document.activeElement?.id !== "composer-input") input.value = state.composerText;

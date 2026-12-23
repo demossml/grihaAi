@@ -96,6 +96,18 @@ export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConf
     }
   });
 
+  app.post("/pair/create", (c) => {
+    const token = getCookie(c, APP_SESSION_COOKIE);
+    const found = token ? store.getSession(token) : null;
+    if (!found) return c.json({ ok: false, error: "app_auth_required" }, 401);
+    if (found.user.role !== "owner" && found.user.role !== "admin") {
+      return c.json({ ok: false, error: "forbidden" }, 403);
+    }
+    const pair = store.createPairCode(found.user.id);
+    store.appendAudit({ tenantId: found.user.tenantId, userId: found.user.id, action: "auth.pair.create" });
+    return c.json({ ok: true, code: pair.code, expiresAt: pair.expiresAt });
+  });
+
   app.post("/pair/request", async (c) => {
     try {
       assertDevAccess(c, config);

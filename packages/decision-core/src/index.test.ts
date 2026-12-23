@@ -148,6 +148,7 @@ describe("AgentDecisionCore", () => {
       "tgcli_status", "tgcli_auth_start", "tgcli_auth_code", "tgcli_auth_password",
       "tgcli_logout", "tgcli_chats", "tgcli_messages", "tgcli_search", "tgcli_send",
       "http_request", "web_fetch", "web_search",
+      "knowledge_save", "knowledge_list", "knowledge_search", "knowledge_read", "knowledge_delete",
     ];
     const start = buildDecisionPlan(input("Подключи Telegram CLI", { channel: "pwa", availableTools: available }));
     assert.equal(start.intent.domain, "tgcli");
@@ -159,6 +160,11 @@ describe("AgentDecisionCore", () => {
     assert.equal(service.intent.domain, "tgcli");
     assert.equal(service.intent.action, "tgcli.auth.start");
     assert.ok(service.allowedTools.includes("tgcli_status"));
+
+    const knowledge = buildDecisionPlan(input("сохрани этот файл как инструкцию по внешнему API", { channel: "pwa", availableTools: available }));
+    assert.equal(knowledge.intent.domain, "knowledge");
+    assert.equal(knowledge.intent.action, "knowledge.write");
+    assert.ok(knowledge.allowedTools.includes("knowledge_save"));
 
     const chats = buildDecisionPlan(input("покажи мои чаты в телеграм", { channel: "pwa", availableTools: available }));
     assert.equal(chats.intent.domain, "tgcli");

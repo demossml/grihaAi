@@ -675,10 +675,44 @@ export class TurnWorker {
       });
       return { ok: true, memory: item };
     }
-    if (name === "memory_search") {
-      const query = typeof args.query === "string" ? args.query : undefined;
-      return { ok: true, items: this.store.listMemory(turn.tenantId, turn.userId, query) };
-    }
+      if (name === "memory_search") {
+        const query = typeof args.query === "string" ? args.query : undefined;
+        return { ok: true, items: this.store.listMemory(turn.tenantId, turn.userId, query) };
+      }
+      if (name === "knowledge_save") {
+        const docName = typeof args.name === "string" ? args.name.trim() : "";
+        const content = typeof args.content === "string" ? args.content : "";
+        if (!docName || !content) return { ok: false, error: "knowledge_name_and_content_required" };
+        const tags = Array.isArray(args.tags) ? args.tags.filter((tag): tag is string => typeof tag === "string") : undefined;
+        const document = this.store.saveKnowledge({
+          tenantId: turn.tenantId,
+          userId: turn.userId,
+          name: docName,
+          ...(typeof args.description === "string" ? { description: args.description } : {}),
+          ...(tags ? { tags } : {}),
+          content,
+          ...(typeof args.source === "string" ? { source: args.source } : {}),
+        });
+        return { ok: true, document };
+      }
+      if (name === "knowledge_list") {
+        return { ok: true, documents: this.store.listKnowledge(turn.tenantId, turn.userId) };
+      }
+      if (name === "knowledge_search") {
+        const query = typeof args.query === "string" ? args.query : "";
+        const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? args.limit : 20;
+        return { ok: true, documents: this.store.searchKnowledge(turn.tenantId, turn.userId, query, limit) };
+      }
+      if (name === "knowledge_read") {
+        const id = typeof args.id === "string" ? args.id : "";
+        const document = this.store.getKnowledge(id, turn.tenantId, turn.userId);
+        return document ? { ok: true, document } : { ok: false, error: "knowledge_not_found" };
+      }
+      if (name === "knowledge_delete") {
+        const id = typeof args.id === "string" ? args.id : "";
+        const deleted = this.store.deleteKnowledge(id, turn.tenantId, turn.userId);
+        return deleted ? { ok: true, deleted: true } : { ok: false, error: "knowledge_not_found" };
+      }
     if (name === "calendar_list") {
       if (!this.connectors) return { ok: false, error: "connector_not_configured" };
       const user = this.store.getUser(turn.userId);

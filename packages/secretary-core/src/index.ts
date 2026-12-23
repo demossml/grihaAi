@@ -371,6 +371,19 @@ export interface MemoryItem {
   updatedAt: string;
 }
 
+export interface KnowledgeDocument {
+  id: string;
+  tenantId: string;
+  userId: string;
+  name: string;
+  description?: string;
+  tags: string[];
+  content: string;
+  source?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface VoiceAsset {
   id: string;
   tenantId: string;

@@ -269,6 +269,61 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
     { domain: "tgcli", toolset: "tgcli", risk: "high", write: true, requiresApproval: true, channels: [...PWA], availability: ["always"] },
   ),
   tool(
+    "knowledge_save",
+    "Сохранить или обновить документ-инструкцию в базе знаний Гриши (без хардкода в системный промпт).",
+    {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Короткое уникальное имя инструкции." },
+        description: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        content: { type: "string" },
+        source: { type: "string" },
+      },
+      required: ["name", "content"],
+    },
+    { domain: "memory", toolset: "knowledge", risk: "low", write: true, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
+    "knowledge_list",
+    "Показать список сохранённых инструкций и документов знаний.",
+    { type: "object", properties: {} },
+    { domain: "memory", toolset: "knowledge", risk: "low", write: false, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
+    "knowledge_search",
+    "Найти инструкцию или документ знаний по имени, тегам и содержимому.",
+    {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        limit: { type: "number", minimum: 1, maximum: 20 },
+      },
+      required: ["query"],
+    },
+    { domain: "memory", toolset: "knowledge", risk: "low", write: false, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
+    "knowledge_read",
+    "Прочитать сохранённую инструкцию или документ знаний целиком по id.",
+    {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
+    },
+    { domain: "memory", toolset: "knowledge", risk: "low", write: false, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
+    "knowledge_delete",
+    "Удалить сохранённую инструкцию или документ знаний по id.",
+    {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
+    },
+    { domain: "memory", toolset: "knowledge", risk: "low", write: true, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
     "coffee_sales_sellers",
     "Рейтинг продавцов 6.7 Coffee за месяц: общая продажа, количество продаж, средний чек, продажа десертов, продажа с картой лояльности, оплата банковской картой. Используй для запросов «рейтинг продавцов», «продажи по продавцам», «продажа десертов», «продажа с картой».",
     {

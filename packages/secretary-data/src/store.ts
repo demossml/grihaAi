@@ -23,6 +23,7 @@ import type {
   DialogueMode,
   FinanceExpenseRecord,
   FinanceInvoiceRecord,
+  KnowledgeDocument,
   MemoryItem,
   MemoryKind,
   Message,
@@ -386,6 +387,20 @@ CREATE TABLE IF NOT EXISTS memory_items (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_memory_user ON memory_items(tenant_id, user_id, status, updated_at DESC);
+CREATE TABLE IF NOT EXISTS knowledge_documents (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT,
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  content TEXT NOT NULL,
+  source TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(tenant_id, user_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_user ON knowledge_documents(tenant_id, user_id, updated_at DESC);
 CREATE TABLE IF NOT EXISTS attachments (
  id TEXT PRIMARY KEY,
  tenant_id TEXT NOT NULL,
@@ -973,6 +988,21 @@ function nextFinanceInvoiceStatus(current: FinanceInvoiceRecord["status"], dueDa
   if (!Number.isFinite(due)) return current;
   return due <= now.getTime() ? "overdue" : "sent";
 }
+function rowToKnowledge(row: Record<string, unknown>): KnowledgeDocument {
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    userId: String(row.user_id),
+    name: String(row.name),
+    ...(row.description ? { description: String(row.description) } : {}),
+    tags: parseJson<string[]>(row.tags_json as string, []),
+    content: String(row.content),
+    ...(row.source ? { source: String(row.source) } : {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
 function rowToMemory(row: Record<string, unknown>): MemoryItem {
   return {
     id: String(row.id),
@@ -1683,6 +1713,13 @@ export class SecretaryStore {
       payload: parseJson(row.payload_json as string, {}),
       createdAt: String(row.created_at),
     }));
+  }
+
+  latestConversationEventSeq(conversationId: string): number {
+    const row = this.db
+      .prepare(`SELECT COALESCE(MAX(seq), 0) AS seq FROM conversation_events WHERE conversation_id = ?`)
+      .get(conversationId) as { seq: number };
+    return Number(row.seq ?? 0);
   }
 
   getConversationUsageToday(tenantId: string, conversationId: string): number {
@@ -2785,6 +2822,80 @@ export class SecretaryStore {
 
   deleteMemory(id: string, tenantId: string, userId: string): boolean {
     return this.db.prepare(`DELETE FROM memory_items WHERE id = ? AND tenant_id = ? AND user_id = ?`).run(id, tenantId, userId).changes > 0;
+  }
+
+  // ---------- knowledge documents ----------
+  saveKnowledge(input: {
+    tenantId: string;
+    userId: string;
+    name: string;
+    description?: string;
+    tags?: string[];
+    content: string;
+    source?: string;
+  }): KnowledgeDocument {
+    const existing = this.db
+      .prepare(`SELECT * FROM knowledge_documents WHERE tenant_id = ? AND user_id = ? AND name = ?`)
+      .get(input.tenantId, input.userId, input.name) as Record<string, unknown> | undefined;
+    const ts = this.nowIso;
+    const tags = JSON.stringify(input.tags ?? []);
+    if (existing) {
+      this.db
+        .prepare(
+          `UPDATE knowledge_documents SET description = ?, tags_json = ?, content = ?, source = ?, updated_at = ? WHERE id = ?`,
+        )
+        .run(input.description ?? null, tags, input.content, input.source ?? null, ts, String(existing.id));
+      return rowToKnowledge(
+        this.db.prepare(`SELECT * FROM knowledge_documents WHERE id = ?`).get(String(existing.id)) as Record<string, unknown>,
+      );
+    }
+    const id = shortId("kn");
+    this.db
+      .prepare(
+        `INSERT INTO knowledge_documents (id, tenant_id, user_id, name, description, tags_json, content, source, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, input.tenantId, input.userId, input.name, input.description ?? null, tags, input.content, input.source ?? null, ts, ts);
+    return rowToKnowledge(
+      this.db.prepare(`SELECT * FROM knowledge_documents WHERE id = ?`).get(id) as Record<string, unknown>,
+    );
+  }
+
+  getKnowledge(id: string, tenantId: string, userId: string): KnowledgeDocument | null {
+    const row = this.db
+      .prepare(`SELECT * FROM knowledge_documents WHERE id = ? AND tenant_id = ? AND user_id = ?`)
+      .get(id, tenantId, userId) as Record<string, unknown> | undefined;
+    return row ? rowToKnowledge(row) : null;
+  }
+
+  listKnowledge(tenantId: string, userId: string): KnowledgeDocument[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM knowledge_documents WHERE tenant_id = ? AND user_id = ? ORDER BY updated_at DESC`)
+      .all(tenantId, userId) as Array<Record<string, unknown>>;
+    return rows.map(rowToKnowledge);
+  }
+
+  searchKnowledge(tenantId: string, userId: string, query: string, limit = 20): KnowledgeDocument[] {
+    const q = query.trim();
+    if (!q) return this.listKnowledge(tenantId, userId).slice(0, Math.max(1, Math.min(50, limit)));
+    const escaped = q.replace(/[%_\\]/g, (m) => `\\${m}`);
+    const like = `%${escaped}%`;
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM knowledge_documents
+         WHERE tenant_id = ? AND user_id = ? AND (name LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' OR tags_json LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')
+         ORDER BY updated_at DESC LIMIT ?`,
+      )
+      .all(tenantId, userId, like, like, like, like, Math.max(1, Math.min(50, limit))) as Array<Record<string, unknown>>;
+    return rows.map(rowToKnowledge);
+  }
+
+  deleteKnowledge(id: string, tenantId: string, userId: string): boolean {
+    return (
+      this.db
+        .prepare(`DELETE FROM knowledge_documents WHERE id = ? AND tenant_id = ? AND user_id = ?`)
+        .run(id, tenantId, userId).changes > 0
+    );
   }
 
   // ---------- connectors / oauth ----------
