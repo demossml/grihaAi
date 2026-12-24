@@ -1,5 +1,6 @@
 /** Room, thread and chat toolbar action handlers. */
 import { state } from "../state.js";
+import { draftKey, readDraft } from "../pwa/drafts.js";
 import type { Conversation, RoomInviteItem, RoomMemberItem, RoomTelegramBindingItem, RoomTelegramState, Screen, SpaceMemberItem } from "../types.js";
 
 export interface RoomsActionContext {
@@ -54,15 +55,24 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
         state.roomAccess = null;
         state.roomMessages = [];
         state.roomMembers = [];
+        state.pendingAttachments = [];
+        state.replyTo = null;
+        state.slashHelp = false;
         state.conversationEvents?.close();
         state.conversationEvents = null;
         await openScreen("rooms");
         return true;
       }
       if (activeConversation()?.roomKey) {
+        state.pendingAttachments = [];
+        state.replyTo = null;
+        state.slashHelp = false;
         await openScreen("rooms");
         return true;
       }
+      state.pendingAttachments = [];
+      state.replyTo = null;
+      state.slashHelp = false;
       await openScreen(state.chatReturnScreen || "more");
       return true;
     }
@@ -306,6 +316,13 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       const res = await apiFetch<{ conversation: Conversation }>("/chat", { method: "POST", body: JSON.stringify({ title: "Общий чат", kind: "group", aiMode: "mention_only", proactiveReminders: true }) });
       state.conversations.unshift(res.conversation);
       state.conversationId = res.conversation.id;
+      state.activeRoomId = null;
+      state.activeRoom = null;
+      state.roomThread = null;
+      state.replyTo = null;
+      state.pendingAttachments = [];
+      state.slashHelp = false;
+      state.composerText = readDraft(draftKey(state.conversationId, null));
       await openScreen("chat");
       return true;
     }

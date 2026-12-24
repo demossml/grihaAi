@@ -97,12 +97,20 @@ export interface RateLimiterOptions {
   store?: RateLimitStore;
 }
 
+function configuredLimit(raw: string | undefined, fallback: number): number {
+  const parsed = Number(raw?.trim());
+  if (!raw?.trim() || !Number.isFinite(parsed) || parsed <= 0) return fallback;
+  return Math.max(1, Math.floor(parsed));
+}
+
 function effectiveRules(env: NodeJS.ProcessEnv = process.env): RateRule[] {
-  const raw = env.GRIHA_RATE_LIMIT_DEFAULT_PER_MINUTE?.trim();
-  if (!raw) return RULES;
-  const limit = Number(raw);
-  if (!Number.isFinite(limit) || limit <= 0) return RULES;
-  return RULES.map((rule) => (rule.id === "default-app" ? { ...rule, limit: Math.floor(limit) } : rule));
+  const defaultLimit = configuredLimit(env.GRIHA_RATE_LIMIT_DEFAULT_PER_MINUTE, 300);
+  const authDevLimit = configuredLimit(env.GRIHA_RATE_LIMIT_AUTH_DEV_LIMIT, 20);
+  return RULES.map((rule) => {
+    if (rule.id === "default-app") return { ...rule, limit: defaultLimit };
+    if (rule.id === "auth-dev") return { ...rule, limit: authDevLimit };
+    return rule;
+  });
 }
 
 export function createRateLimiter(options: RateLimiterOptions = {}): MiddlewareHandler {

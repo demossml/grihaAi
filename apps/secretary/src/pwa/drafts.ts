@@ -43,3 +43,14 @@ export function writeDraft(key: string, text: string, storage: DraftStorage = lo
     /* storage full or unavailable */
   }
 }
+
+export function removeDraft(key: string, storage: DraftStorage = localStorage): void {
+  try {
+    const drafts = readDrafts(storage);
+    if (!(key in drafts)) return;
+    delete drafts[key];
+    storage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+  } catch {
+    /* storage full or unavailable */
+  }
+}

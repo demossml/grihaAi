@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { getConfigDir } from "@griha/config";
 import { BoundaryGuard } from "@griha/core";
 import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, toolApprovalDecision, type BackgroundJob, type Conversation, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
-import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, buildFeedbackCandidates, type SecretaryStore } from "@griha/secretary-data";
+import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, buildFeedbackCandidates, type SecretaryStore, type TurnFeedbackCandidateRecord } from "@griha/secretary-data";
 import {
   ProviderError,
   type ChatImage,
@@ -334,20 +334,50 @@ export class TurnWorker {
     }
   }
 
+  private writeFeedbackCandidatesSnapshot(outPath: string, items: readonly TurnFeedbackCandidateRecord[], generatedAt: string, tenantId?: string): void {
+    const payload = buildFeedbackCandidates(items, generatedAt, tenantId);
+    fs.mkdirSync(path.dirname(outPath), { recursive: true, mode: 0o700 });
+    const tempPath = `${outPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tempPath, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tempPath, outPath);
+  }
+
   private maybeExportFeedbackCandidates(nowMs: number): void {
     if (process.env.GRIHA_FEEDBACK_CANDIDATES !== "1") return;
     const intervalRaw = Number(process.env.GRIHA_FEEDBACK_CANDIDATES_INTERVAL_MS ?? 24 * 60 * 60_000);
     const intervalMs = Number.isFinite(intervalRaw) && intervalRaw > 0 ? intervalRaw : 24 * 60 * 60_000;
     if (nowMs - this.lastFeedbackCandidatesAt < intervalMs) return;
     this.lastFeedbackCandidatesAt = nowMs;
-    const outPath = process.env.GRIHA_FEEDBACK_CANDIDATES_PATH?.trim() || path.join(getConfigDir(), "evals", "feedback-candidates.json");
+    const configuredPath = process.env.GRIHA_FEEDBACK_CANDIDATES_PATH?.trim();
+    const requestedTenant = process.env.GRIHA_FEEDBACK_CANDIDATES_TENANT_ID?.trim();
+    const generatedAt = this.now().toISOString();
+    const safeTenantId = (tenantId: string): string => tenantId.replace(/[^A-Za-z0-9._-]/g, "_");
     try {
-      const items = this.store.listTurnFeedbackCandidates({ limit: 200 });
-      const payload = buildFeedbackCandidates(items, this.now().toISOString());
-      fs.mkdirSync(path.dirname(outPath), { recursive: true, mode: 0o700 });
-      const tempPath = `${outPath}.${process.pid}.tmp`;
-      fs.writeFileSync(tempPath, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-      fs.renameSync(tempPath, outPath);
+      if (requestedTenant) {
+        const items = this.store.listTurnFeedbackCandidates({ tenantId: requestedTenant, limit: 200 });
+        const outPath = configuredPath || path.join(getConfigDir(), "evals", "feedback-candidates", `${safeTenantId(requestedTenant)}.json`);
+        this.writeFeedbackCandidatesSnapshot(outPath, items, generatedAt, requestedTenant);
+        return;
+      }
+      const tenants = this.store.listTenantsWithTurnFeedback();
+      if (tenants.length === 0) {
+        if (configuredPath) this.writeFeedbackCandidatesSnapshot(configuredPath, [], generatedAt);
+        return;
+      }
+      if (configuredPath) {
+        if (tenants.length === 1) {
+          const tenantId = tenants[0]!;
+          const items = this.store.listTurnFeedbackCandidates({ tenantId, limit: 200 });
+          this.writeFeedbackCandidatesSnapshot(configuredPath, items, generatedAt, tenantId);
+          return;
+        }
+        console.warn("[app-worker] GRIHA_FEEDBACK_CANDIDATES_PATH ignored for multi-tenant export; writing per-tenant files");
+      }
+      const dir = path.join(getConfigDir(), "evals", "feedback-candidates");
+      for (const tenantId of tenants) {
+        const items = this.store.listTurnFeedbackCandidates({ tenantId, limit: 200 });
+        this.writeFeedbackCandidatesSnapshot(path.join(dir, `${safeTenantId(tenantId)}.json`), items, generatedAt, tenantId);
+      }
     } catch (error) {
       console.warn("[app-worker] feedback candidates export failed:", error instanceof Error ? error.message : String(error));
     }

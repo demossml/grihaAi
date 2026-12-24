@@ -61,6 +61,8 @@ export function handleChangeElement(
       state.chatPinnedToBottom = true;
       state.roomThread = null;
       state.replyTo = null;
+      state.pendingAttachments = [];
+      state.slashHelp = false;
       state.composerText = readDraft(draftKey(id, null));
       ctx.subscribeConversation(id);
       void ctx.loadMessages()

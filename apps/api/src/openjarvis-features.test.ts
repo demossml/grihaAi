@@ -279,6 +279,16 @@ describe("OpenJarvis adoption features", () => {
     assert.ok(audit.some((entry) => entry.targetId === "finance" && entry.meta?.spaceId === space.id && entry.meta?.enabled === true));
   });
 
+  it("rejects room/space mismatch in the skills query", async () => {
+    const owner = store.getUserByTelegramId(OWNER)!;
+    const space = store.ensureDefaultSpaceForTenant(owner.tenantId)!;
+    const otherSpace = store.createSpace({ tenantId: owner.tenantId, ownerUserId: owner.id, name: "Other space", kind: "other" });
+    const otherRoom = store.createRoom({ tenantId: owner.tenantId, spaceId: otherSpace.id, creatorId: owner.id, title: "Other room", visibility: "members" });
+    const res = await authed(`/api/app/skills?spaceId=${encodeURIComponent(space.id)}&roomId=${encodeURIComponent(otherRoom.id)}`);
+    assert.equal(res.status, 400);
+    assert.equal(((await res.json()) as { error: string }).error, "room_space_mismatch");
+  });
+
   it("scopes skill enablement to a room and records the room policy", async () => {
     const owner = store.getUserByTelegramId(OWNER)!;
     const space = store.ensureDefaultSpaceForTenant(owner.tenantId)!;

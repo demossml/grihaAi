@@ -557,7 +557,7 @@ async function openRoom(roomId: string): Promise<void> {
   state.roomBefore = null;
   state.conversationId = roomId;
   state.roomTelegram = null;
-  state.composerText = readDraft(draftKey(state.conversationId, state.activeRoomId));
+  resetComposerForContext();
   state.screen = "chat";
   render();
   await loadActiveRoom();
@@ -887,7 +887,80 @@ async function handleSlashCommand(input: string): Promise<boolean> {
   return false;
 }
 
-async function sendMessage(fromOutbox = false): Promise<boolean> {
+function resetComposerForContext(): void {
+  state.pendingAttachments = [];
+  state.replyTo = null;
+  state.slashHelp = false;
+  state.composerText = readDraft(draftKey(state.conversationId, state.activeRoomId));
+}
+
+async function deliverMessage(input: {
+  text: string;
+  attachments: AttachmentMeta[];
+  replyTarget: { id: string; preview: string } | null;
+  room: boolean;
+  fromOutbox: boolean;
+  wantsVoice: boolean;
+}): Promise<boolean> {
+  const { text, attachments, replyTarget, room, fromOutbox, wantsVoice } = input;
+  state.sending = true;
+  state.error = null;
+  state.streamingText = "";
+  state.activity = null;
+  state.chatPinnedToBottom = true;
+  try {
+    if (!state.conversationId) {
+      const conv = await apiFetch<{ conversation: Conversation }>("/chat", { method: "POST", body: JSON.stringify({ title: text.slice(0, 60) }) });
+      state.conversations.unshift(conv.conversation);
+      state.conversationId = conv.conversation.id;
+      subscribeConversation(state.conversationId);
+    }
+    const endpoint = state.activeRoomId
+      ? `/rooms/${encodeURIComponent(state.activeRoomId)}/messages`
+      : `/chat/${encodeURIComponent(state.conversationId)}/messages`;
+    const res = await apiFetch<{ turnId?: string; aiTriggered?: boolean; stored?: boolean; storedText?: string; message?: ChatMessage }>(endpoint, {
+      method: "POST",
+      headers: { "Idempotency-Key": makeIdempotencyKey() },
+      body: JSON.stringify({
+        text,
+        ...(state.activeRoomId ? {} : { dialogueMode: state.dialogueMode }),
+        ...(replyTarget ? { replyToMessageId: replyTarget.id } : {}),
+        ...(attachments.length ? { attachments: attachments.map((a) => ({ id: a.id })) } : {}),
+      }),
+    });
+    if (!fromOutbox) state.replyTo = null;
+    if (room || getSyncClient()) {
+      await loadMessages();
+    } else {
+      state.messages.push({ id: `local-${Date.now()}`, role: "user", content: res.storedText ?? text, createdAt: new Date().toISOString(), ...(attachments.length ? { attachments } : {}) });
+    }
+    if (room && replyTarget) {
+      try { await loadRoomThread(replyTarget.id); } catch { /* thread will refresh on next event */ }
+    }
+    if (res.aiTriggered === false || !res.turnId) {
+      state.sending = false;
+      state.turnId = null;
+      render();
+      scrollThreadToBottom(false);
+      if (!fromOutbox) focusComposer();
+      return true;
+    }
+    state.turnId = res.turnId;
+    render();
+    scrollThreadToBottom(false);
+    if (!fromOutbox) focusComposer();
+    if (state.meta?.devLogin) kickDevWorker();
+    subscribeTurn(res.turnId);
+    if (wantsVoice) scheduleThinkingFiller();
+    return true;
+  } catch (error) {
+    state.sending = false;
+    handleError(error);
+    return false;
+  }
+}
+
+async function sendMessage(): Promise<boolean> {
   const text = state.composerText.trim();
   const pendingAttachments = [...state.pendingAttachments];
   // R-33: while a turn is streaming, a new message becomes a steering note for that turn.
@@ -919,7 +992,7 @@ async function sendMessage(fromOutbox = false): Promise<boolean> {
   const replyTarget = state.replyTo ?? (state.roomThread
     ? { id: state.roomThread.rootId, preview: state.roomThread.root?.content.slice(0, 80) ?? "" }
     : null);
-  if (!fromOutbox && !state.online && (text.length > 0 || pendingAttachments.length > 0)) {
+  if (!state.online && (text.length > 0 || pendingAttachments.length > 0)) {
     state.outbox.push({
       id: makeIdempotencyKey(),
       text,
@@ -931,95 +1004,62 @@ async function sendMessage(fromOutbox = false): Promise<boolean> {
     });
     writeOutbox(state.outbox);
     state.composerText = "";
-    writeDraft(draftKey(state.conversationId, state.activeRoomId), "");
+    state.pendingAttachments = [];
+    state.replyTo = null;
     state.slashHelp = false;
+    writeDraft(draftKey(state.conversationId, state.activeRoomId), "");
+    updateComposerControlsDOM();
     toast("Нет сети — сообщение сохранено в очередь");
     return true;
   }
   stopSpeech();
-  state.sending = true;
-  state.error = null;
   state.composerText = "";
   writeDraft(draftKey(state.conversationId, state.activeRoomId), "");
   state.pendingAttachments = [];
-  state.streamingText = "";
-  state.activity = null;
-  state.chatPinnedToBottom = true;
-  let localUserAdded = false;
-  try {
-    if (!state.conversationId) {
-      const conv = await apiFetch<{ conversation: Conversation }>("/chat", { method: "POST", body: JSON.stringify({ title: text.slice(0, 60) }) });
-      state.conversations.unshift(conv.conversation);
-      state.conversationId = conv.conversation.id;
-      subscribeConversation(state.conversationId);
-    }
-    const endpoint = state.activeRoomId
-      ? `/rooms/${encodeURIComponent(state.activeRoomId)}/messages`
-      : `/chat/${encodeURIComponent(state.conversationId)}/messages`;
-    const res = await apiFetch<{ turnId?: string; aiTriggered?: boolean; stored?: boolean; storedText?: string; message?: ChatMessage }>(endpoint, {
-      method: "POST",
-      headers: { "Idempotency-Key": makeIdempotencyKey() },
-      body: JSON.stringify({
-        text,
-        ...(state.activeRoomId ? {} : { dialogueMode: state.dialogueMode }),
-        ...(replyTarget ? { replyToMessageId: replyTarget.id } : {}),
-        ...(pendingAttachments.length ? { attachments: pendingAttachments.map((a) => ({ id: a.id })) } : {}),
-      }),
-    });
-    state.replyTo = null;
-    if (room || getSyncClient()) {
-      await loadMessages();
-    } else {
-      state.messages.push({ id: `local-${Date.now()}`, role: "user", content: res.storedText ?? text, createdAt: new Date().toISOString(), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}) });
-      localUserAdded = true;
-    }
-    if (room && replyTarget) {
-      try { await loadRoomThread(replyTarget.id); } catch { /* thread will refresh on next event */ }
-    }
-    if (res.aiTriggered === false || !res.turnId) {
-      state.sending = false;
-      state.turnId = null;
-      render();
-      scrollThreadToBottom(false);
-      focusComposer();
-      return true;
-    }
-    state.turnId = res.turnId;
-    render();
-    scrollThreadToBottom(false);
+  state.slashHelp = false;
+  const ok = await deliverMessage({ text, attachments: pendingAttachments, replyTarget, room, fromOutbox: false, wantsVoice });
+  if (!ok) {
+    state.composerText = text;
+    state.pendingAttachments = pendingAttachments;
+    writeDraft(draftKey(state.conversationId, state.activeRoomId), text);
     focusComposer();
-    if (state.meta?.devLogin) kickDevWorker();
-    subscribeTurn(res.turnId);
-    if (wantsVoice) scheduleThinkingFiller();
-    return true;
-  } catch (error) {
-    if (!localUserAdded && !fromOutbox) {
-      state.composerText = text;
-      state.pendingAttachments = pendingAttachments;
-    }
-    state.sending = false;
-    handleError(error);
-    if (!fromOutbox) focusComposer();
     return false;
   }
+  return true;
 }
 
 async function flushOutbox(): Promise<void> {
   if (!state.online || state.sending || state.recording || state.voiceTranscribing) return;
+  let targetConversationId = state.conversationId;
+  let createdConversationId: string | null = null;
+  const targetRoomId = state.activeRoomId;
   let flushed = 0;
   while (state.online && !state.sending && state.outbox.length > 0) {
+    if (state.activeRoomId !== targetRoomId) break;
+    if (targetConversationId !== null && state.conversationId !== targetConversationId) break;
+    if (targetConversationId === null && state.conversationId !== null && state.conversationId !== createdConversationId) break;
     const item = state.outbox[0]!;
-    if (item.conversationId !== state.conversationId || item.activeRoomId !== state.activeRoomId) break;
-    state.composerText = item.text;
-    state.replyTo = item.replyTo ?? null;
-    state.pendingAttachments = (item.attachments ?? []).map((a) => ({ id: a.id, name: a.name }));
-    const ok = await sendMessage(true);
-    if (!ok) {
-      state.replyTo = null;
-      state.pendingAttachments = [];
-      render();
-      break;
+    if (item.activeRoomId !== targetRoomId) break;
+    const matchesConversation = item.conversationId === targetConversationId || (targetConversationId === null && item.conversationId === null);
+    if (!matchesConversation) break;
+    const ok = await deliverMessage({
+      text: item.text,
+      attachments: (item.attachments ?? []).map((a) => ({ id: a.id, name: a.name })),
+      replyTarget: item.replyTo ?? null,
+      room: Boolean(targetRoomId || activeConversation()?.roomKey),
+      fromOutbox: true,
+      wantsVoice: false,
+    });
+    if (targetConversationId === null && item.conversationId === null && state.conversationId) {
+      const created = state.conversationId;
+      createdConversationId = created;
+      targetConversationId = created;
+      for (const queued of state.outbox) {
+        if (queued.conversationId === null && queued.activeRoomId === item.activeRoomId) queued.conversationId = created;
+      }
+      writeOutbox(state.outbox);
     }
+    if (!ok) break;
     state.outbox.shift();
     writeOutbox(state.outbox);
     flushed++;
@@ -1175,6 +1215,7 @@ async function finishTurnRefresh(): Promise<void> {
   }
   render();
   if (state.chatPinnedToBottom) scrollThreadToBottom(true);
+  if (state.online) void flushOutbox();
 }
 
 async function cancelTurn(): Promise<void> {
@@ -1217,7 +1258,8 @@ function newChat(): void {
   state.turnId = null;
   state.sending = false;
   state.chatPinnedToBottom = true;
-  state.composerText = readDraft(draftKey(null, null));
+  state.chatMenuOpen = false;
+  resetComposerForContext();
   render();
   focusComposer();
 }
@@ -1528,6 +1570,7 @@ function toggleLiveVoice(): void {
 
 function setComposerText(text: string): void {
   state.composerText = text;
+  writeDraft(draftKey(state.conversationId, state.activeRoomId), text);
   const el = document.getElementById("composer-input") as HTMLTextAreaElement | null;
   if (el) {
     el.value = text;
@@ -2751,6 +2794,9 @@ function screenBodyHtml(): string {
     case "skills":
       return skillsScreenHtml({
         owner: state.me?.user.role === "owner",
+        canManage: state.spaces.some(
+          (space) => space.id === state.skillSpaceId && (space.role === "space_owner" || space.role === "space_admin"),
+        ),
         spaces: state.spaces,
         spaceId: state.skillSpaceId,
         rooms: state.skillRooms,

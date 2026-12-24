@@ -18,6 +18,7 @@ export interface FeedbackCandidatePayload {
   version: 1;
   generatedAt: string;
   source: "turn_feedback";
+  tenantId?: string;
   items: FeedbackCandidateItem[];
 }
 
@@ -25,11 +26,13 @@ export interface FeedbackCandidatePayload {
 export function buildFeedbackCandidates(
   items: readonly TurnFeedbackCandidateRecord[],
   generatedAt: string = new Date().toISOString(),
+  tenantId?: string,
 ): FeedbackCandidatePayload {
   return {
     version: 1,
     generatedAt,
     source: "turn_feedback",
+    ...(tenantId ? { tenantId } : {}),
     items: items.map((item) => ({
       ...item,
       approved: false,

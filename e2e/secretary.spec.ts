@@ -224,6 +224,149 @@ test("queues an offline message and sends it on reconnect", async ({ page }) => 
   expect(pageErrors).toEqual([]);
 });
 
+test("does not carry pending attachments across chats", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+
+  const roomId = await page.evaluate(async () => {
+    const spacesRes = await fetch("/api/app/spaces", { credentials: "include" });
+    const spaces = (await spacesRes.json()) as { spaces: Array<{ id: string; role?: string }> };
+    const space = spaces.spaces.find((item) => item.role === "space_owner" || item.role === "space_admin") ?? spaces.spaces[0];
+    if (!space) throw new Error("no space");
+    const res = await fetch(`/api/app/spaces/${encodeURIComponent(space.id)}/rooms`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "E2E Attach Isolation", visibility: "members", postingMode: "all_members", aiMode: "mention_only" }),
+    });
+    const data = (await res.json()) as { room: { id: string } };
+    return data.room.id;
+  });
+
+  await page.locator("#attachment-input").setInputFiles({
+    name: "private.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("private file"),
+  });
+  await expect(page.locator(".composer-card .attachment-chip")).toContainText("private.txt");
+  await page.locator('.thread-appbar [data-action="nav"][data-screen="rooms"]').click();
+  await page.locator(".room-card").filter({ hasText: "E2E Attach Isolation" }).click();
+  await expect(page.locator(".thread-mode")).toBeVisible();
+  await expect(page.locator(".composer-card .attachment-chip")).toHaveCount(0);
+
+  await page.evaluate(async (id) => {
+    await fetch(`/api/app/rooms/${encodeURIComponent(id)}`, { method: "DELETE", credentials: "include" });
+  }, roomId);
+  expect(pageErrors).toEqual([]);
+});
+
+test("clears reply and attachments after queueing offline", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await page.locator('[data-action="chat-menu"]').click();
+  await page.locator('.chat-menu [data-action="new-chat"]').click();
+
+  await page.locator("#composer-input").fill("Reply target online");
+  await page.locator("#send-btn").click();
+  await expect(page.locator('.msg.user').filter({ hasText: "Reply target online" })).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator(".msg.assistant")).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator("#send-btn")).toHaveAttribute("data-mode", "send", { timeout: 10_000 });
+
+  await page.locator('.msg.user').filter({ hasText: "Reply target online" }).locator('[data-action="reply"]').click();
+  await expect(page.locator(".reply-banner")).toBeVisible();
+  await page.locator("#attachment-input").setInputFiles({
+    name: "offline.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("offline file"),
+  });
+  await expect(page.locator(".composer-card .attachment-chip")).toContainText("offline.txt");
+
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  await page.locator("#composer-input").fill("Offline with reply");
+  await page.locator("#send-btn").click();
+  await expect(page.locator(".outbox-strip")).toContainText("1");
+  await expect(page.locator(".composer-card .attachment-chip")).toHaveCount(0);
+  await expect(page.locator(".reply-banner")).toHaveCount(0);
+
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(page.locator(".outbox-strip")).toHaveCount(0, { timeout: 10_000 });
+  const queued = page.locator('.msg.user').filter({ hasText: "Offline with reply" });
+  await expect(queued).toBeVisible({ timeout: 10_000 });
+  await expect(queued.locator(".reply-quote")).toContainText("Reply target online");
+  expect(pageErrors).toEqual([]);
+});
+
+test("sends multiple queued messages from a new chat in order", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await page.locator('[data-action="chat-menu"]').click();
+  await page.locator('.chat-menu [data-action="new-chat"]').click();
+
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  for (const text of ["Offline first", "Offline second"]) {
+    await page.locator("#composer-input").fill(text);
+    await page.locator("#send-btn").click();
+  }
+  await expect(page.locator(".outbox-strip")).toContainText("2");
+
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(page.locator(".outbox-strip")).toHaveCount(0, { timeout: 20_000 });
+  await expect(page.locator('.msg.user').filter({ hasText: "Offline first" })).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator('.msg.user').filter({ hasText: "Offline second" })).toBeVisible({ timeout: 10_000 });
+  expect(pageErrors).toEqual([]);
+});
+
+test("flushing offline queue preserves the current composer draft", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await page.locator('[data-action="chat-menu"]').click();
+  await page.locator('.chat-menu [data-action="new-chat"]').click();
+
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  await page.locator("#composer-input").fill("Queued message");
+  await page.locator("#send-btn").click();
+  await expect(page.locator(".outbox-strip")).toContainText("1");
+  await page.locator("#composer-input").fill("Current draft");
+
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(page.locator(".outbox-strip")).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.locator("#composer-input")).toHaveValue("Current draft");
+  expect(pageErrors).toEqual([]);
+});
+
+test("persists composer draft after a failed send", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+
+  const convSelect = page.locator("#conv-select");
+  const selected = (await convSelect.count()) > 0 ? await convSelect.inputValue() : null;
+  await page.route("**/api/app/chat/*/messages", async (route) => {
+    if (route.request().method() === "POST") {
+      await route.abort();
+      return;
+    }
+    await route.continue();
+  });
+  await page.locator("#composer-input").fill("Failed draft");
+  await page.locator("#send-btn").click();
+  await expect(page.locator("#composer-input")).toHaveValue("Failed draft");
+  await page.unroute("**/api/app/chat/*/messages");
+
+  await page.reload();
+  await expect(page.locator(".thread-mode")).toBeVisible();
+  if (selected && (await page.locator("#conv-select").count()) > 0) {
+    const current = await page.locator("#conv-select").inputValue();
+    if (current !== selected) await page.locator("#conv-select").selectOption(selected);
+  }
+  await expect(page.locator("#composer-input")).toHaveValue("Failed draft");
+  expect(pageErrors).toEqual([]);
+});
+
 test("persists composer draft per chat across reload", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));

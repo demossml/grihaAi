@@ -1,5 +1,6 @@
 export type { SkillMeta, SkillProvenance, SkillTrustTier } from "./types.js";
 export { SKILL_PACKS, getSkillPack, listSkillPacks, type SkillPack } from "./packs.js";
+export { isSkillEnabledForTurn, type SkillPolicyInput } from "./policy.js";
 export { getSkillsRoot, getUserSkillsRoot, getWorkspaceSkillsRoot, getImportedSkillsRoot } from "./paths.js";
 export { discoverSkills, discoverSkillsSync, filterSkillsForCapabilities } from "./discover.js";
 export { formatSkillsForPrompt } from "./format.js";

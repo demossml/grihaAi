@@ -20,6 +20,7 @@ describe("working chat traces", () => {
   let ownerId = "";
   let employeeId = "";
   let otherTenantId = "";
+  let runtimeNow = new Date();
   const traceDb = () => path.join(home, ".grish-ai", "traces.sqlite");
 
   before(async () => {
@@ -28,6 +29,7 @@ describe("working chat traces", () => {
     store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     runtime = createSecretaryRuntime({
       store,
+      now: () => new Date(runtimeNow),
       config: { enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 21), voiceDir: path.join(home, "voice") },
     });
     app = new Hono().route("/api/app", runtime.routes);
@@ -222,6 +224,49 @@ describe("working chat traces", () => {
     assert.ok(candidate);
     assert.equal(candidate.approved, false);
     assert.match(candidate.scenario?.id ?? "", /^feedback-\d+$/);
+  });
+
+  it("exports feedback candidates per tenant without mixing tenants", async () => {
+    const secondOwner = store.registerTenantOwner("777001299", "Second tenant");
+    const conv = store.createConversation({ tenantId: secondOwner.tenantId, userId: secondOwner.id, channel: "pwa", title: "Second tenant chat" });
+    const turn = store.createTurn({
+      conversationId: conv.id,
+      userId: secondOwner.id,
+      tenantId: secondOwner.tenantId,
+      channel: "pwa",
+      idempotencyKey: "feedback-export-tenant2",
+    }).turn;
+    store.appendMessage({ conversationId: conv.id, turnId: turn.id, role: "user", authorId: secondOwner.id, content: "Second tenant question" });
+    store.appendMessage({ conversationId: conv.id, turnId: turn.id, role: "assistant", content: "Second tenant answer" });
+    store.recordTurnFeedback({ tenantId: secondOwner.tenantId, userId: secondOwner.id, turnId: turn.id, rating: 1, note: "ok" });
+
+    const dir = path.join(home, ".grish-ai", "evals", "feedback-candidates");
+    delete process.env.GRIHA_FEEDBACK_CANDIDATES_PATH;
+    delete process.env.GRIHA_FEEDBACK_CANDIDATES_TENANT_ID;
+    process.env.GRIHA_FEEDBACK_CANDIDATES = "1";
+    process.env.GRIHA_FEEDBACK_CANDIDATES_INTERVAL_MS = "1000";
+    const previousRuntimeNow = runtimeNow;
+    runtimeNow = new Date(previousRuntimeNow.getTime() + 60_000);
+    try {
+      await runtime.worker.tick();
+    } finally {
+      runtimeNow = previousRuntimeNow;
+      delete process.env.GRIHA_FEEDBACK_CANDIDATES;
+      delete process.env.GRIHA_FEEDBACK_CANDIDATES_INTERVAL_MS;
+    }
+    const owner = store.getUserByTelegramId(OWNER_TG)!;
+    const ownerFile = path.join(dir, `${owner.tenantId}.json`);
+    const secondFile = path.join(dir, `${secondOwner.tenantId}.json`);
+    assert.equal(fs.existsSync(ownerFile), true, `missing ${ownerFile}`);
+    assert.equal(fs.existsSync(secondFile), true, `missing ${secondFile}`);
+    const ownerBody = JSON.parse(fs.readFileSync(ownerFile, "utf8")) as { tenantId: string; items: Array<{ tenantId: string; userMessage?: string }> };
+    const secondBody = JSON.parse(fs.readFileSync(secondFile, "utf8")) as { tenantId: string; items: Array<{ tenantId: string; userMessage?: string }> };
+    assert.equal(ownerBody.tenantId, owner.tenantId);
+    assert.equal(secondBody.tenantId, secondOwner.tenantId);
+    assert.ok(ownerBody.items.every((item) => item.tenantId === owner.tenantId));
+    assert.ok(secondBody.items.every((item) => item.tenantId === secondOwner.tenantId));
+    assert.equal(ownerBody.items.some((item) => item.userMessage === "Second tenant question"), false);
+    assert.equal(secondBody.items.some((item) => item.userMessage === "Second tenant question"), true);
   });
 
   it("groups traces by working chat with conversation title and counts", async () => {

@@ -45,6 +45,7 @@ export interface SkillImportPreview {
 
 export interface SkillsScreenModel {
   owner: boolean;
+  canManage: boolean;
   spaces: Array<{ id: string; name: string; icon?: string }>;
   spaceId: string | null;
   rooms: Array<{ id: string; title: string; icon?: string }>;
@@ -55,13 +56,20 @@ export interface SkillsScreenModel {
   importApprovalId: string | null;
 }
 
+function effectiveEnabled(skill: SkillSummary): boolean {
+  if (skill.spaceEnabled === false) return false;
+  if (skill.spaceEnabled === true) return true;
+  return skill.enabled !== false;
+}
+
 export function skillsScreenHtml(model: SkillsScreenModel): string {
   const { owner, spaceId, roomId, importPreview: preview, importApprovalId } = model;
+  const canManage = model.canManage;
   const spaceOptions = model.spaces.map((space) => `<option value="${esc(space.id)}"${spaceId === space.id ? " selected" : ""}>${esc(space.icon || "🏠")} ${esc(space.name)}</option>`).join("");
   const roomOptions = model.rooms.map((room) => `<option value="${esc(room.id)}"${roomId === room.id ? " selected" : ""}>${esc(room.icon || "💬")} ${esc(room.title)}</option>`).join("");
   const spacePolicy = `<div class="card" style="margin-bottom:8px">
     <div class="card-title">Политика skill для пространства</div>
-    <div class="tiny">Если выбрать пространство, можно включить или выключить skill для всех его комнат. Явное действие пользователя имеет приоритет.</div>
+    <div class="tiny">Если выбрать пространство, можно включить или выключить skill для всех его комнат. Любой явный запрет (пользователь, комната или пространство) выключает skill; явное включение не обходит запрет.</div>
     <select id="skill-space-select" data-change="skill-space" style="margin-top:8px" aria-label="Пространство skill-политики">
       <option value="">Не ограничено</option>${spaceOptions}
     </select>
@@ -75,17 +83,17 @@ export function skillsScreenHtml(model: SkillsScreenModel): string {
     const packSkills = pack.skills
       .map((name) => model.skills.find((skill) => skill.name === name))
       .filter((skill): skill is SkillSummary => Boolean(skill));
-    const enabledCount = packSkills.filter((skill) => skill.spaceEnabled === true).length;
-    const disabledCount = packSkills.filter((skill) => skill.spaceEnabled === false).length;
+    const enabledCount = packSkills.filter(effectiveEnabled).length;
+    const disabledCount = packSkills.length - enabledCount;
     return `<div class="card flat" style="margin-bottom:8px">
       <div class="row between"><b>${esc(pack.name)}</b><span class="tiny">${enabledCount} вкл · ${disabledCount} выкл из ${packSkills.length}</span></div>
       <div class="tiny">${esc(pack.description)}</div>
       <div class="tiny" style="margin-top:4px">${esc(pack.skills.join(", "))}</div>
       ${pack.missing?.length ? `<div class="tiny warn">Нет в каталоге: ${esc(pack.missing.join(", "))}</div>` : ""}
-      <div class="btn-row" style="margin-top:6px">
+      ${canManage ? `<div class="btn-row" style="margin-top:6px">
         <button class="btn small" type="button" data-action="skill-pack-apply" data-pack="${esc(pack.id)}" data-mode="enable">Включить в пространстве</button>
         <button class="btn small sec" type="button" data-action="skill-pack-apply" data-pack="${esc(pack.id)}" data-mode="disable">Выключить в пространстве</button>
-      </div>
+      </div>` : `<div class="tiny" style="margin-top:6px">Управлять набором может владелец или администратор пространства.</div>`}
     </div>`;
   }).join("");
   const packsCard = spaceId
@@ -95,8 +103,15 @@ export function skillsScreenHtml(model: SkillsScreenModel): string {
     <div style="margin-top:10px">${packCards || `<div class="tiny">Наборы недоступны</div>`}</div>
   </div>`
     : "";
-  const cards = model.skills.map((skill) => `<div class="card flat" style="margin-bottom:8px">
-    <div class="row between"><b>${esc(skill.name)}</b><span class="row" style="gap:6px;align-items:center">${skill.trustTier ? `<span class="chip ${skill.trustTier === "unreviewed" ? "warn" : ""}">${esc(skill.trustTier)}</span>` : ""}<span class="chip ${skill.enabled === false ? "warn" : "ok"}">${skill.enabled === false ? "выключен" : "включён"}</span>${spaceId ? `<span class="chip ${skill.spaceEnabled === false ? "warn" : skill.spaceEnabled === true ? "ok" : ""}">пространство: ${skill.spaceEnabled === false ? "выкл" : skill.spaceEnabled === true ? "вкл" : "по умолчанию"}</span><button class="btn small sec" type="button" data-action="toggle-space-skill" data-name="${esc(skill.name)}">${skill.spaceEnabled === false ? "Включить в пространстве" : "Выключить в пространстве"}</button>` : ""}${roomId ? `<span class="chip ${skill.roomEnabled === false ? "warn" : skill.roomEnabled === true ? "ok" : ""}">комната: ${skill.roomEnabled === false ? "выкл" : skill.roomEnabled === true ? "вкл" : "по умолчанию"}</span><button class="btn small sec" type="button" data-action="toggle-room-skill" data-name="${esc(skill.name)}">${skill.roomEnabled === false ? "Включить в комнате" : "Выключить в комнате"}</button>` : ""}<button class="btn small ${skill.enabled === false ? "" : "sec"}" type="button" data-action="toggle-skill" data-name="${esc(skill.name)}">${skill.enabled === false ? "Включить" : "Выключить"}</button>${skill.version ? `<span class="chip">v${esc(skill.version)}</span>` : ""}${owner && skill.trustTier && skill.trustTier !== "bundled" ? `<button class="btn small sec" type="button" data-action="skill-delete" data-name="${esc(skill.name)}">Удалить</button>` : ""}</span></div>
+  const cards = model.skills.map((skill) => {
+    const spaceControls = spaceId
+      ? `<span class="chip ${skill.spaceEnabled === false ? "warn" : skill.spaceEnabled === true ? "ok" : ""}">пространство: ${skill.spaceEnabled === false ? "выкл" : skill.spaceEnabled === true ? "вкл" : "по умолчанию"}</span>${canManage ? `<button class="btn small sec" type="button" data-action="toggle-space-skill" data-name="${esc(skill.name)}">${skill.spaceEnabled === false ? "Включить в пространстве" : "Выключить в пространстве"}</button>` : ""}`
+      : "";
+    const roomControls = roomId
+      ? `<span class="chip ${skill.roomEnabled === false ? "warn" : skill.roomEnabled === true ? "ok" : ""}">комната: ${skill.roomEnabled === false ? "выкл" : skill.roomEnabled === true ? "вкл" : "по умолчанию"}</span>${canManage ? `<button class="btn small sec" type="button" data-action="toggle-room-skill" data-name="${esc(skill.name)}">${skill.roomEnabled === false ? "Включить в комнате" : "Выключить в комнате"}</button>` : ""}`
+      : "";
+    return `<div class="card flat" style="margin-bottom:8px">
+    <div class="row between"><b>${esc(skill.name)}</b><span class="row" style="gap:6px;align-items:center">${skill.trustTier ? `<span class="chip ${skill.trustTier === "unreviewed" ? "warn" : ""}">${esc(skill.trustTier)}</span>` : ""}<span class="chip ${skill.enabled === false ? "warn" : "ok"}">${skill.enabled === false ? "выключен" : "включён"}</span>${spaceControls}${roomControls}<button class="btn small ${skill.enabled === false ? "" : "sec"}" type="button" data-action="toggle-skill" data-name="${esc(skill.name)}">${skill.enabled === false ? "Включить" : "Выключить"}</button>${skill.version ? `<span class="chip">v${esc(skill.version)}</span>` : ""}${owner && skill.trustTier && skill.trustTier !== "bundled" ? `<button class="btn small sec" type="button" data-action="skill-delete" data-name="${esc(skill.name)}">Удалить</button>` : ""}</span></div>
     <div class="tiny">${esc(skill.description)}</div>
     ${skill.provenance?.repo ? `<div class="tiny" style="margin-top:4px">${esc(skill.provenance.repo)}${skill.provenance.commit ? ` @ ${esc(skill.provenance.commit.slice(0, 8))}` : ""}${skill.provenance.importedAt ? ` · ${esc(fmtDate(skill.provenance.importedAt))}` : ""}</div>` : ""}
     ${skill.requiredCapabilities?.length ? `<div class="tiny" style="margin-top:4px">Нужны capabilities: ${esc(skill.requiredCapabilities.join(", "))}</div>` : ""}
@@ -104,7 +119,8 @@ export function skillsScreenHtml(model: SkillsScreenModel): string {
     ${skill.scripts?.length ? `<div class="tiny warn" style="margin-top:4px">Содержит scripts: ${esc(skill.scripts.join(", "))}</div>` : ""}
     ${skill.commands?.length ? `<div class="tiny" style="margin-top:6px">Команды: ${esc(skill.commands.join(", "))}</div>` : ""}
     ${skill.tags?.length ? `<div class="chips" style="margin-top:6px">${skill.tags.map((tag) => `<span class="chip">${esc(tag)}</span>`).join("")}</div>` : ""}
-  </div>`).join("");
+  </div>`;
+  }).join("");
   const importForm = owner ? `<div class="card">
     <div class="card-title">Импорт скилла из GitHub</div>
     <div class="tiny">Только owner. Импорт привязывается к commit SHA, проходит approval и по умолчанию не копирует scripts.</div>

@@ -1,4 +1,4 @@
-/** Persisted text-only outbox for messages composed while offline. */
+/** Persisted text/attachment outbox for messages composed while offline. */
 
 export interface OutboxReplyTo {
   id: string;
@@ -26,17 +26,50 @@ export interface OutboxStorage {
 }
 
 export const OUTBOX_KEY = "griha_secretary_outbox_v1";
+const MAX_TEXT = 20_000;
+const MAX_ATTACHMENTS = 5;
 
-function isOutboxItem(value: unknown): value is OutboxItem {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+function normalizeReplyTo(value: unknown): OutboxReplyTo | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
-  return (
-    typeof record.id === "string" &&
-    typeof record.text === "string" &&
-    (record.conversationId === null || typeof record.conversationId === "string") &&
-    (record.activeRoomId === null || typeof record.activeRoomId === "string") &&
-    typeof record.createdAt === "string"
-  );
+  if (typeof record.id !== "string" || typeof record.preview !== "string") return null;
+  if (!record.id) return null;
+  return { id: record.id.slice(0, 200), preview: record.preview.slice(0, 200) };
+}
+
+function normalizeAttachments(value: unknown): OutboxAttachment[] {
+  if (!Array.isArray(value)) return [];
+  const out: OutboxAttachment[] = [];
+  for (const item of value) {
+    if (out.length >= MAX_ATTACHMENTS) break;
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    if (typeof record.id !== "string" || !record.id) continue;
+    if (typeof record.name !== "string") continue;
+    out.push({ id: record.id.slice(0, 200), name: record.name.slice(0, 200) });
+  }
+  return out;
+}
+
+function normalizeOutboxItem(value: unknown): OutboxItem | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.id !== "string" || !record.id) return null;
+  if (typeof record.text !== "string") return null;
+  if (!(record.conversationId === null || typeof record.conversationId === "string")) return null;
+  if (!(record.activeRoomId === null || typeof record.activeRoomId === "string")) return null;
+  if (typeof record.createdAt !== "string") return null;
+  const replyTo = normalizeReplyTo(record.replyTo);
+  const attachments = normalizeAttachments(record.attachments);
+  return {
+    id: record.id.slice(0, 200),
+    text: record.text.slice(0, MAX_TEXT),
+    conversationId: record.conversationId,
+    activeRoomId: record.activeRoomId,
+    createdAt: record.createdAt,
+    ...(replyTo ? { replyTo } : {}),
+    attachments,
+  };
 }
 
 export function readOutbox(storage: Pick<OutboxStorage, "getItem"> = localStorage): OutboxItem[] {
@@ -44,7 +77,13 @@ export function readOutbox(storage: Pick<OutboxStorage, "getItem"> = localStorag
     const raw = storage.getItem(OUTBOX_KEY);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter(isOutboxItem) : [];
+    if (!Array.isArray(parsed)) return [];
+    const items: OutboxItem[] = [];
+    for (const entry of parsed) {
+      const item = normalizeOutboxItem(entry);
+      if (item) items.push(item);
+    }
+    return items;
   } catch {
     return [];
   }

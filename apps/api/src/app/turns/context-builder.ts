@@ -5,7 +5,7 @@ import { maxTurnOutputTokens } from "@griha/core";
 import { TGCLI_SETUP_GUIDE_RU } from "@griha/tgcli";
 import { UI_SYSTEM_RULE } from "@griha/generative-ui";
 import { buildDecisionPlan, inheritFollowUpPlan, type DecisionPlan } from "@griha/decision-core";
-import { discoverSkillsSync, filterSkillsForCapabilities, formatSkillsForPrompt, type SkillMeta } from "@griha/skills";
+import { discoverSkillsSync, filterSkillsForCapabilities, formatSkillsForPrompt, isSkillEnabledForTurn, type SkillMeta } from "@griha/skills";
 import { readFileSync } from "node:fs";
 import type { CliToolDescriptor } from "@griha/cli-tools";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection, wrapExternalContent } from "../security/prompt-guard.js";
@@ -213,13 +213,31 @@ export function buildDialogueContext(input: {
   const skillSettings = store.listSkillSettings(turn.userId);
   const spaceSkillSettings = conversation?.spaceId ? store.listSpaceSkillSettings(conversation.spaceId) : {};
   const roomSkillSettings = store.listRoomSkillSettings(turn.conversationId);
-  const disabledSkills = [
-    ...new Set([
-      ...Object.entries(skillSettings).filter(([, enabled]) => !enabled).map(([name]) => name),
-      ...Object.entries(spaceSkillSettings).filter(([, enabled]) => !enabled).map(([name]) => name),
-      ...Object.entries(roomSkillSettings).filter(([, enabled]) => !enabled).map(([name]) => name),
-    ]),
-  ];
+  let allSkillsForPolicy: SkillMeta[] = [];
+  try {
+    allSkillsForPolicy = discoverSkillsSync();
+  } catch {
+    allSkillsForPolicy = [];
+  }
+  const disabledSkills = allSkillsForPolicy.length > 0
+    ? allSkillsForPolicy
+        .filter((skill) =>
+          !isSkillEnabledForTurn({
+            name: skill.name,
+            ...(skill.trustTier ? { trustTier: skill.trustTier } : {}),
+            userSettings: skillSettings,
+            spaceSettings: spaceSkillSettings,
+            roomSettings: roomSkillSettings,
+          }),
+        )
+        .map((skill) => skill.name)
+    : [
+        ...new Set([
+          ...Object.entries(skillSettings).filter(([, enabled]) => !enabled).map(([name]) => name),
+          ...Object.entries(spaceSkillSettings).filter(([, enabled]) => !enabled).map(([name]) => name),
+          ...Object.entries(roomSkillSettings).filter(([, enabled]) => !enabled).map(([name]) => name),
+        ]),
+      ];
   // R-09: group chats use the same bounded context budget as personal chats (600 tokens / 8 messages),
   // so a busy group does not inflate every turn by ~50% of context.
   const history = historyMessages(store, turn, userMessage, budget);
@@ -339,16 +357,16 @@ export function buildDialogueContext(input: {
   // whose tags match the message so the model gets actionable instructions.
   let skillToolAllowlist: Set<string> | null = null;
   try {
-    const allSkills = discoverSkillsSync();
-    const trustedEnabled = allSkills.filter((skill) => {
-      const spaceExplicit = spaceSkillSettings[skill.name];
-      const roomExplicit = roomSkillSettings[skill.name];
-      if (spaceExplicit === false || roomExplicit === false) return false;
-      const explicit = skillSettings[skill.name];
-      if (explicit !== undefined) return explicit;
-      if (roomExplicit === true || spaceExplicit === true) return true;
-      return skill.trustTier !== "unreviewed";
-    });
+    const allSkills = allSkillsForPolicy.length > 0 ? allSkillsForPolicy : discoverSkillsSync();
+    const trustedEnabled = allSkills.filter((skill) =>
+      isSkillEnabledForTurn({
+        name: skill.name,
+        ...(skill.trustTier ? { trustTier: skill.trustTier } : {}),
+        userSettings: skillSettings,
+        spaceSettings: spaceSkillSettings,
+        roomSettings: roomSkillSettings,
+      }),
+    );
     const grantedSkillCaps = skillCapabilitiesForUser(user);
     const enabledSkills = filterSkillsForCapabilities(trustedEnabled, grantedSkillCaps);
     const sanitizedSkills = enabledSkills.map((skill) => {

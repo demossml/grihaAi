@@ -7050,6 +7050,11 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return this.getTurnFeedback(input.tenantId, input.userId, input.turnId)!;
   }
 
+  listTenantsWithTurnFeedback(): string[] {
+    const rows = this.db.prepare(`SELECT DISTINCT tenant_id FROM turn_feedback ORDER BY tenant_id`).all() as Array<{ tenant_id: string }>;
+    return rows.map((row) => String(row.tenant_id));
+  }
+
   listTurnFeedbackCandidates(input: {
     tenantId?: string;
     userId?: string;

@@ -102,6 +102,10 @@ export function createSkillRoutes(store: SecretaryStore, options: SkillRoutesOpt
       const roomId = c.req.query("roomId")?.trim() || undefined;
       if (spaceId) assertSpaceAccess(store, user, spaceId, "read");
       if (roomId) assertRoomAccess(store, user, roomId, "read");
+      if (spaceId && roomId) {
+        const room = store.getRoom(roomId, user.tenantId);
+        if (!room || room.spaceId !== spaceId) throw new AppError(400, "room_space_mismatch");
+      }
       const skills = await discoverSkills();
       const settings = store.listSkillSettings(user.id);
       const spaceSettings = spaceId ? store.listSpaceSkillSettings(spaceId) : {};

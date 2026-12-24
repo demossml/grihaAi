@@ -13,7 +13,7 @@ Feedback-to-dataset export: `GET /api/app/observability/feedback/export?rating=-
 
 Local promotion helper: `npm run eval:feedback:prepare -- --rating -1 --limit 50 --out evals/feedback-candidates.json` writes a reviewable candidate file with `scenario` skeletons for golden-dialogue review. It never edits `golden-dialogues.json` automatically.
 
-Optional automatic refresh: set `GRIHA_FEEDBACK_CANDIDATES=1` to have the API worker write the same candidate snapshot on `GRIHA_FEEDBACK_CANDIDATES_INTERVAL_MS` (default 24h) to `GRIHA_FEEDBACK_CANDIDATES_PATH` or `<config>/evals/feedback-candidates.json` (mode 0600). It still requires human review; candidates are not applied automatically.
+Optional automatic refresh: set `GRIHA_FEEDBACK_CANDIDATES=1` to have the API worker write the same candidate snapshot on `GRIHA_FEEDBACK_CANDIDATES_INTERVAL_MS` (default 24h). Multi-tenant deployments write one file per tenant to `<config>/evals/feedback-candidates/<tenantId>.json` (mode 0600); `GRIHA_FEEDBACK_CANDIDATES_TENANT_ID` restricts export to one tenant, and `GRIHA_FEEDBACK_CANDIDATES_PATH` is honored as a single file only when exactly one tenant (or the tenant filter) is active. It still requires human review; candidates are not applied automatically.
 
 Review flow:
 1. Edit selected candidates in the candidate file: fill a deterministic `scenario.expect.*` (for example `replyIncludes`, `tools`, `taskTitle`, `promptExcludes`), optionally set `role`/`mode`, and set `approved: true`.

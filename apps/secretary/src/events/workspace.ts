@@ -1,5 +1,6 @@
 /** Chat, auth, voice, tasks, memory, providers and settings action handlers. */
 import { state } from "../state.js";
+import { draftKey, readDraft, removeDraft } from "../pwa/drafts.js";
 import type { Conversation, DialogueMode, RoomItem, Screen } from "../types.js";
 
 export interface WorkspaceActionContext {
@@ -78,7 +79,13 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
         await openRoom(id);
       } else {
         state.activeRoomId = null;
+        state.activeRoom = null;
+        state.roomThread = null;
+        state.replyTo = null;
+        state.pendingAttachments = [];
+        state.slashHelp = false;
         state.conversationId = id;
+        state.composerText = readDraft(draftKey(id, null));
         await openScreen("chat");
       }
       return true;
@@ -176,9 +183,15 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
       if (!window.confirm("Архивировать этот чат?")) return true;
       const id = state.conversationId;
       await apiFetch(`/chat/${encodeURIComponent(id)}`, { method: "DELETE" });
+      removeDraft(draftKey(id, null));
+      removeDraft(draftKey(id, id));
       state.conversations = state.conversations.filter((item) => item.id !== id);
       state.conversationId = state.conversations[0]?.id ?? null;
       state.messages = [];
+      state.pendingAttachments = [];
+      state.replyTo = null;
+      state.roomThread = null;
+      state.composerText = readDraft(draftKey(state.conversationId, null));
       state.chatMenuOpen = false;
       render();
       toast("Чат архивирован");
