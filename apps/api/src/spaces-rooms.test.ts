@@ -293,4 +293,127 @@ describe("spaces and rooms business logic", () => {
     const afterRooms = ((await afterRead.json()) as { rooms: Array<{ id: string; unreadCount: number }> }).rooms;
     assert.equal(afterRooms.find((r) => r.id === room.id)?.unreadCount, 0);
   });
+
+  it("keeps a removed default-space member removed across subsequent list calls", async () => {
+    const member = await claim("employee", "Default space removed");
+    const before = await request("/api/app/spaces", member.cookie);
+    assert.equal(((await before.json()) as { spaces: Array<{ id: string }> }).spaces.some((s) => s.id === defaultSpace), true);
+    const remove = await request(`/api/app/spaces/${defaultSpace}/members/${member.id}`, ownerCookie, { method: "DELETE" });
+    assert.equal(remove.status, 200);
+    const after = await request("/api/app/spaces", member.cookie);
+    assert.equal(((await after.json()) as { spaces: Array<{ id: string }> }).spaces.some((s) => s.id === defaultSpace), false);
+  });
+
+  it("filters conversations by access before applying the limit", async () => {
+    const tenantOwner = store.registerTenantOwner(`999000${Date.now()}`, "Limit tenant");
+    const a = store.createUser({ tenantId: tenantOwner.tenantId, displayName: "Limit A", role: "employee" });
+    const b = store.createUser({ tenantId: tenantOwner.tenantId, displayName: "Limit B", role: "employee" });
+    const tenant = a.tenantId;
+    const aConv = store.createConversation({ tenantId: tenant, userId: a.id, channel: "pwa", title: "A personal" });
+    const bConv = store.createConversation({ tenantId: tenant, userId: b.id, channel: "pwa", title: "B personal" });
+    store.db.prepare(`UPDATE conversations SET updated_at = ? WHERE id = ?`).run("2000-01-01T00:00:00.000Z", aConv.id);
+    store.db.prepare(`UPDATE conversations SET updated_at = ? WHERE id = ?`).run("2999-01-01T00:00:00.000Z", bConv.id);
+    const result = store.listConversations(tenant, a.id, 1);
+    assert.deepEqual(result.map((conversation) => conversation.id), [aConv.id]);
+  });
+
+  it("does not expose Telegram IDs to regular space members", async () => {
+    const member = await claim("employee", "Telegram visibility");
+    const res = await request(`/api/app/spaces/${defaultSpace}/members`, member.cookie);
+    assert.equal(res.status, 200);
+    const members = ((await res.json()) as { members: Array<{ userId: string; telegramId?: string }> }).members;
+    const ownerEntry = members.find((item) => item.userId === ownerId);
+    assert.ok(ownerEntry);
+    assert.equal(ownerEntry.telegramId, undefined);
+  });
+
+  it("blocks access to attachments of deleted messages", async () => {
+    const a = await claim("employee", "Delete attachment");
+    const room = await createRoom(a.cookie, { title: "Удалённый файл" });
+    const form = new FormData();
+    form.append("file", new File(["private file"], "private.txt", { type: "text/plain" }));
+    const upload = await app.request("/api/app/attachments", { method: "POST", headers: { Cookie: a.cookie }, body: form });
+    const attId = ((await upload.json()) as { attachment: { id: string } }).attachment.id;
+    const sent = await request(`/api/app/rooms/${room.id}/messages`, a.cookie, { method: "POST", body: JSON.stringify({ text: "Файл", attachments: [{ id: attId }] }) });
+    const messageId = ((await sent.json()) as { message: { id: string } }).message.id;
+    const deleted = await request(`/api/app/rooms/${room.id}/messages/${messageId}`, a.cookie, { method: "DELETE" });
+    assert.equal(deleted.status, 200);
+    const download = await request(`/api/app/attachments/${attId}`, a.cookie);
+    assert.equal(download.status, 404);
+  });
+
+  it("finds messages in space-visible rooms through search", async () => {
+    const author = await claim("employee", "Search author");
+    const reader = await claim("employee", "Search reader");
+    const room = await createRoom(author.cookie, { title: "Поиск по комнате", visibility: "space" });
+    const token = `ПоисковыйТокен${Date.now()}`;
+    const sent = await request(`/api/app/rooms/${room.id}/messages`, author.cookie, { method: "POST", body: JSON.stringify({ text: token }) });
+    assert.equal(sent.status, 202);
+    const found = await request(`/api/app/search?q=${encodeURIComponent(token)}`, reader.cookie);
+    assert.equal(found.status, 200);
+    const body = (await found.json()) as { groups: { messages: Array<{ conversationId: string }> } };
+    assert.ok(body.groups.messages.some((message) => message.conversationId === room.id));
+  });
+
+  it("clamps read state to the latest room event", async () => {
+    const a = await claim("employee", "Read clamp A");
+    const b = await claim("employee", "Read clamp B");
+    const room = await createRoom(a.cookie, { title: "Read clamp", memberIds: [b.id] });
+    await request(`/api/app/rooms/${room.id}/messages`, a.cookie, { method: "POST", body: JSON.stringify({ text: "Первое" }) });
+    const huge = await request(`/api/app/rooms/${room.id}/read`, b.cookie, { method: "POST", body: JSON.stringify({ seq: 1_000_000_000 }) });
+    assert.equal(huge.status, 200);
+    await request(`/api/app/rooms/${room.id}/messages`, a.cookie, { method: "POST", body: JSON.stringify({ text: "Второе" }) });
+    const list = await request(`/api/app/spaces/${defaultSpace}/rooms`, b.cookie);
+    const rooms = ((await list.json()) as { rooms: Array<{ id: string; unreadCount: number }> }).rooms;
+    assert.equal(rooms.find((item) => item.id === room.id)?.unreadCount, 1);
+  });
+
+  it("rejects invites to archived rooms", async () => {
+    const a = await claim("employee", "Archived invite owner");
+    const invitee = await claim("employee", "Archived invite guest");
+    const room = await createRoom(a.cookie, { title: "Будет удалена" });
+    const invRes = await request(`/api/app/rooms/${room.id}/invites`, a.cookie, { method: "POST", body: JSON.stringify({ role: "viewer" }) });
+    const inv = (await invRes.json()) as { token: string };
+    const archived = await request(`/api/app/rooms/${room.id}`, a.cookie, { method: "DELETE" });
+    assert.equal(archived.status, 200);
+    const accepted = await request(`/api/app/room-invites/${inv.token}/accept`, invitee.cookie, { method: "POST", body: "{}" });
+    assert.equal(accepted.status, 410);
+    assert.equal(((await accepted.json()) as { error: string }).error, "room_invite_invalid");
+  });
+
+  it("rolls back turn and message when attachment binding fails", async () => {
+    const a = await claim("employee", "Atomic attachment");
+    const room = await createRoom(a.cookie, { title: "Атомарность", aiMode: "always" });
+    const form = new FormData();
+    form.append("file", new File(["atomic"], "atomic.txt", { type: "text/plain" }));
+    const upload = await app.request("/api/app/attachments", { method: "POST", headers: { Cookie: a.cookie }, body: form });
+    const attId = ((await upload.json()) as { attachment: { id: string } }).attachment.id;
+    const first = await request(`/api/app/rooms/${room.id}/messages`, a.cookie, { method: "POST", body: JSON.stringify({ text: "Первый", attachments: [{ id: attId }] }) });
+    assert.equal(first.status, 202);
+    const turnsBefore = store.listTurns(room.id, 50).length;
+    const messagesBefore = store.listMessages(room.id, { limit: 100 }).length;
+    const second = await request(`/api/app/rooms/${room.id}/messages`, a.cookie, { method: "POST", body: JSON.stringify({ text: "Второй", attachments: [{ id: attId }] }) });
+    assert.equal(second.status, 409);
+    assert.equal(((await second.json()) as { error: string }).error, "attachment_already_bound");
+    assert.equal(store.listTurns(room.id, 50).length, turnsBefore);
+    assert.equal(store.listMessages(room.id, { limit: 100 }).length, messagesBefore);
+  });
+
+  it("notifies a space admin mentioned in a private room when adminSeesAll is enabled", async () => {
+    const owner = await claim("employee", "Mention space owner");
+    const admin = await claim("admin", "Mention space admin");
+    const member = await claim("employee", "Mention room member");
+    const spaceRes = await request("/api/app/spaces", owner.cookie, { method: "POST", body: JSON.stringify({ name: "Admin sees all", kind: "business" }) });
+    const spaceId = ((await spaceRes.json()) as { space: { id: string } }).space.id;
+    await request(`/api/app/spaces/${spaceId}/members`, owner.cookie, { method: "POST", body: JSON.stringify({ userId: admin.id, role: "space_admin" }) });
+    await request(`/api/app/spaces/${spaceId}/members`, owner.cookie, { method: "POST", body: JSON.stringify({ userId: member.id, role: "member" }) });
+    const patched = await request(`/api/app/spaces/${spaceId}`, owner.cookie, { method: "PATCH", body: JSON.stringify({ settings: { adminSeesAll: true } }) });
+    assert.equal(patched.status, 200);
+    const room = await createRoom(member.cookie, { title: "Приватная для админа", visibility: "members" }, spaceId);
+    const sent = await request(`/api/app/rooms/${room.id}/messages`, member.cookie, { method: "POST", body: JSON.stringify({ text: "Админ, посмотри", mentionedUserIds: [admin.id] }) });
+    assert.equal(sent.status, 202);
+    const messageId = ((await sent.json()) as { message: { id: string } }).message.id;
+    const tenant = store.getUser(admin.id)!.tenantId;
+    assert.equal(store.listNotifications(tenant, admin.id).some((n) => n.idempotencyKey === `chat:${messageId}:${admin.id}`), true);
+  });
 });

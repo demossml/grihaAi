@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import Database from "better-sqlite3";
-import { hasCapability, ROLE_CAPABILITIES, startOfDayInTimeZone, startOfMonthInTimeZone, type SecretUsageMode } from "@griha/secretary-core";
+import { hasCapability, resolveEffectiveRoomRole, ROLE_CAPABILITIES, startOfDayInTimeZone, startOfMonthInTimeZone, type SecretUsageMode } from "@griha/secretary-core";
 import { getConfigDir } from "@griha/config";
 import type { CliApp, CliAppVersion, CliEnabledCliTool, CliInstallPlan, CliInstallPlanInput, CliManifest } from "@griha/cli-tools";
 import type {
@@ -37,6 +37,7 @@ import type {
   ResourceGrantRecord,
   ReminderRecord,
   Room,
+  RoomAccessContext,
   RoomInvite,
   RoomInviteCreated,
   RoomMember,
@@ -1358,7 +1359,7 @@ function rowToAttachment(row: Record<string, unknown>): AttachmentRecord {
  ...(row.text_content ? { textContent: String(row.text_content) } : {}),
  ...(row.conversation_id ? { conversationId: String(row.conversation_id) } : {}),
  ...(row.message_id ? { messageId: String(row.message_id) } : {}),
- status: row.status === "attached" ? "attached" : "pending",
+ status: row.status === "attached" ? "attached" : row.status === "deleted" ? "deleted" : "pending",
  createdAt: String(row.created_at),
  ...(row.expires_at ? { expiresAt: String(row.expires_at) } : {}),
  };
@@ -1747,6 +1748,9 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_conversations_space_room_key ON conversations(tenant_id, space_id, room_key) WHERE room_key IS NOT NULL");
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_conversations_active_direct ON conversations(tenant_id, space_id, direct_key) WHERE kind = 'group' AND room_type = 'direct' AND archived_at IS NULL");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_conversations_space ON conversations(tenant_id, space_id, kind, archived_at, updated_at DESC)");
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_conversations_tenant_updated ON conversations(tenant_id, updated_at DESC)");
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_conversation_events_type ON conversation_events(conversation_id, type, seq)");
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_messages_conv_deleted ON messages(conversation_id, deleted_at, created_at)");
   }
 
   private ensureColumn(table: string, column: string, definition: string): void {
@@ -1920,6 +1924,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         .run(spaceId, tenantId, String(user.id), this.mapSpaceRole(String(user.role ?? "member")), String(owner.id ?? ""), ts);
     }
     return this.getSpace(spaceId, tenantId);
+  }
+
+  runInTransaction<T>(fn: () => T): T {
+    return this.db.transaction(fn)();
   }
 
   healthCheck(): { ok: boolean; quickCheck?: string; error?: string } {
@@ -3040,9 +3048,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const kind = input.roomKey ? "group" : input.kind === "group" ? "group" : "personal";
     const visibility = input.visibility === "shared" ? "shared" : "private";
     const aiMode = input.aiMode ?? (kind === "group" ? "mention_only" : "always");
-    const spaceId = kind === "group"
-      ? input.spaceId ?? this.ensureDefaultSpaceForTenant(input.tenantId)?.id ?? null
-      : input.spaceId ?? this.ensureDefaultSpaceForTenant(input.tenantId)?.id ?? null;
+    const spaceId = input.spaceId ?? this.getSpace(`sp_${input.tenantId}`, input.tenantId)?.id ?? null;
     const roomVisibility = input.roomVisibility ?? (kind === "group" && (input.visibility === "shared" || input.roomKey) ? "space" : "members");
     const postingMode = input.postingMode ?? (input.announcementsOnly ? "owners_only" : "all_members");
     this.db
@@ -3059,18 +3065,48 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return row ? rowToConversation(row) : null;
   }
 
+  private conversationAccessSql(alias: string, userId: string): { sql: string; params: unknown[] } {
+    const a = alias;
+    const nowIso = this.nowIso;
+    return {
+      sql: `(
+        (COALESCE(${a}.kind, 'personal') <> 'group' AND (
+          ${a}.user_id = ?
+          OR EXISTS (SELECT 1 FROM conversation_members cm WHERE cm.conversation_id = ${a}.id AND cm.user_id = ?)
+          OR EXISTS (
+            SELECT 1 FROM resource_grants rg
+            WHERE rg.tenant_id = ${a}.tenant_id AND rg.resource_type = 'chat'
+              AND rg.resource_id = ${a}.id AND rg.subject_id = ?
+              AND (rg.expires_at IS NULL OR rg.expires_at > ?)
+          )
+        ))
+        OR
+        (COALESCE(${a}.kind, 'personal') = 'group' AND EXISTS (
+          SELECT 1 FROM spaces s
+          JOIN space_members sm ON sm.space_id = s.id AND sm.tenant_id = s.tenant_id AND sm.user_id = ?
+          WHERE s.id = ${a}.space_id AND s.tenant_id = ${a}.tenant_id AND s.archived_at IS NULL
+            AND (
+              EXISTS (SELECT 1 FROM conversation_members cm WHERE cm.conversation_id = ${a}.id AND cm.user_id = ?)
+              OR (${a}.room_visibility = 'space' AND sm.role IN ('space_owner', 'space_admin', 'member', 'viewer'))
+              OR (sm.role IN ('space_owner', 'space_admin') AND s.settings_json LIKE '%"adminSeesAll":true%')
+            )
+        ))
+      )`,
+      params: [userId, userId, userId, nowIso, userId, userId],
+    };
+  }
+
   listConversations(tenantId: string, userId: string, limit = 50): Conversation[] {
+    const access = this.conversationAccessSql("c", userId);
     const rows = this.db
       .prepare(
-         `SELECT c.* FROM conversations c
+        `SELECT c.* FROM conversations c
          WHERE c.tenant_id = ? AND COALESCE(c.archived, 0) = 0 AND COALESCE(c.archived_at, '') = ''
+           AND ${access.sql}
          ORDER BY COALESCE(c.pinned, 0) DESC, c.updated_at DESC LIMIT ?`,
       )
-      .all(tenantId, limit) as Array<Record<string, unknown>>;
-    return rows
-      .map(rowToConversation)
-      .filter((conv) => (conv.kind === "group" ? this.getConversationRole(conv.id, userId) !== null : this.canAccessConversation(conv.id, tenantId, userId)))
-      .slice(0, limit);
+      .all(tenantId, ...access.params, limit) as Array<Record<string, unknown>>;
+    return rows.map(rowToConversation);
   }
 
   /** Ensure the built-in thematic rooms exist in the tenant default space (idempotent). */
@@ -3084,17 +3120,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   getConversationRole(conversationId: string, userId: string): ConversationMemberRole | null {
     const conv = this.getConversation(conversationId);
     if (!conv) return null;
-    if (conv.kind === "group") {
-      if (conv.spaceId) {
-        const space = this.getSpace(conv.spaceId, conv.tenantId);
-        if (!space || space.archivedAt) return null;
-      }
-      const explicit = this.db
-        .prepare(`SELECT role FROM conversation_members WHERE conversation_id = ? AND user_id = ?`)
-        .get(conversationId, userId) as { role?: string } | undefined;
-      if (explicit?.role) return explicit.role === "owner" || explicit.role === "viewer" ? explicit.role : "editor";
-      return this.getEffectiveRoomRole(conversationId, userId);
-    }
+    if (conv.kind === "group") return this.roomRoleForConversation(conv, userId);
     if (conv.userId === userId) return "owner";
     const row = this.db
       .prepare(`SELECT role FROM conversation_members WHERE conversation_id = ? AND user_id = ?`)
@@ -3103,24 +3129,27 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return null;
   }
 
-  /** Effective room role from explicit membership, space membership and explicit visibility. */
-  getEffectiveRoomRole(conversationId: string, userId: string): ConversationMemberRole | null {
-    const conv = this.getConversation(conversationId);
-    if (!conv || conv.kind !== "group" || !conv.spaceId) return null;
+  private roomRoleForConversation(conv: Conversation, userId: string): ConversationMemberRole | null {
+    if (conv.kind !== "group" || !conv.spaceId) return null;
     const space = this.getSpace(conv.spaceId, conv.tenantId);
     if (!space || space.archivedAt) return null;
+    const membership = this.getSpaceMembership(conv.spaceId, userId);
     const explicit = this.db
       .prepare(`SELECT role FROM conversation_members WHERE conversation_id = ? AND user_id = ?`)
-      .get(conversationId, userId) as { role?: string } | undefined;
-    if (explicit?.role) return explicit.role === "owner" || explicit.role === "viewer" ? explicit.role : "editor";
-    const membership = this.getSpaceMembership(conv.spaceId, userId);
-    if (!membership) return null;
-    if (space.settings.adminSeesAll && (membership.role === "space_owner" || membership.role === "space_admin")) return "owner";
-    if (conv.roomVisibility !== "space") return null;
-    if (membership.role === "guest") return null;
-    if (membership.role === "space_owner" || membership.role === "space_admin") return "owner";
-    if (membership.role === "viewer") return "viewer";
-    return "editor";
+      .get(conv.id, userId) as { role?: string } | undefined;
+    return resolveEffectiveRoomRole({
+      roomVisibility: conv.roomVisibility,
+      space,
+      spaceRole: membership?.role ?? null,
+      explicitRole: explicit?.role ?? null,
+    });
+  }
+
+  /** Effective room role from explicit membership, space membership and room visibility. */
+  getEffectiveRoomRole(conversationId: string, userId: string): ConversationMemberRole | null {
+    const conv = this.getConversation(conversationId);
+    if (!conv) return null;
+    return this.roomRoleForConversation(conv, userId);
   }
 
   canAccessConversation(conversationId: string, tenantId: string, userId: string): boolean {
@@ -3345,7 +3374,6 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }
 
   listSpacesForUser(tenantId: string, userId: string): Array<Space & { role: SpaceRole; roomCount: number; unreadCount: number }> {
-    this.ensureDefaultSpaceForTenant(tenantId);
     const rows = this.db
       .prepare(
         `SELECT s.*, m.role AS member_role FROM spaces s
@@ -3356,12 +3384,33 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       .all(userId, tenantId) as Array<Record<string, unknown>>;
     return rows.map((row) => {
       const space = rowToSpace(row);
-      const rooms = this.listRoomsForUser({ tenantId, spaceId: space.id, userId });
+      const role = (row.member_role === "space_owner" || row.member_role === "space_admin" || row.member_role === "viewer" || row.member_role === "guest" ? row.member_role : "member") as SpaceRole;
+      const adminSeesAll = space.settings.adminSeesAll && (role === "space_owner" || role === "space_admin") ? 1 : 0;
+      const counts = this.db
+        .prepare(
+          `SELECT COUNT(*) AS room_count,
+             COALESCE(SUM((
+               SELECT COUNT(*) FROM conversation_events e
+               WHERE e.conversation_id = c.id AND e.type = 'message.created'
+                 AND e.seq > COALESCE(rs.last_read_seq, 0)
+             )), 0) AS unread_count
+           FROM conversations c
+           LEFT JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ?
+           LEFT JOIN room_user_state rs ON rs.room_id = c.id AND rs.tenant_id = c.tenant_id AND rs.user_id = ?
+           WHERE c.tenant_id = ? AND c.space_id = ? AND c.kind = 'group'
+             AND COALESCE(c.archived, 0) = 0 AND COALESCE(c.archived_at, '') = ''
+             AND (
+               cm.user_id IS NOT NULL
+               OR (c.room_visibility = 'space' AND ? <> 'guest')
+               OR ? = 1
+             )`,
+        )
+        .get(userId, userId, tenantId, space.id, role, adminSeesAll) as { room_count?: number; unread_count?: number } | undefined;
       return {
         ...space,
-        role: (row.member_role === "space_owner" || row.member_role === "space_admin" || row.member_role === "viewer" || row.member_role === "guest" ? row.member_role : "member") as SpaceRole,
-        roomCount: rooms.length,
-        unreadCount: rooms.reduce((sum, room) => sum + room.unreadCount, 0),
+        role,
+        roomCount: Number(counts?.room_count ?? 0),
+        unreadCount: Number(counts?.unread_count ?? 0),
       };
     });
   }
@@ -3473,7 +3522,16 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         .prepare(
           `UPDATE conversations SET archived = 1, archived_at = COALESCE(archived_at, ?), updated_at = ?
            WHERE tenant_id = ? AND space_id = ? AND kind = 'group' AND archived_at IS NULL
+             AND room_type <> 'direct' AND room_visibility <> 'space'
              AND NOT EXISTS (SELECT 1 FROM conversation_members cm WHERE cm.conversation_id = conversations.id)`,
+        )
+        .run(ts, ts, input.tenantId, input.spaceId);
+      this.db
+        .prepare(
+          `UPDATE conversations SET archived = 1, archived_at = COALESCE(archived_at, ?), updated_at = ?
+           WHERE tenant_id = ? AND space_id = ? AND kind = 'group' AND archived_at IS NULL
+             AND room_type = 'direct'
+             AND (SELECT COUNT(*) FROM conversation_members cm WHERE cm.conversation_id = conversations.id) < 2`,
         )
         .run(ts, ts, input.tenantId, input.spaceId);
     });
@@ -3577,6 +3635,65 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return row ? rowToRoom(row) : null;
   }
 
+  getRoomAccessContext(roomId: string, tenantId: string, userId: string): RoomAccessContext | null {
+    const row = this.db
+      .prepare(
+        `SELECT c.*,
+           s.id AS joined_space_id,
+           s.tenant_id AS joined_space_tenant_id,
+           s.name AS joined_space_name,
+           s.kind AS joined_space_kind,
+           s.icon AS joined_space_icon,
+           s.created_by AS joined_space_created_by,
+           s.settings_json AS joined_space_settings_json,
+           s.created_at AS joined_space_created_at,
+           s.updated_at AS joined_space_updated_at,
+           s.archived_at AS joined_space_archived_at,
+           m.role AS joined_membership_role,
+           m.added_by AS joined_membership_added_by,
+           m.created_at AS joined_membership_created_at,
+           u.display_name AS joined_membership_display_name,
+           u.telegram_id AS joined_membership_telegram_id,
+           cm.role AS joined_explicit_role
+         FROM conversations c
+         JOIN spaces s ON s.id = c.space_id AND s.tenant_id = c.tenant_id
+         JOIN space_members m ON m.space_id = s.id AND m.tenant_id = s.tenant_id AND m.user_id = ?
+         LEFT JOIN users u ON u.id = m.user_id
+         LEFT JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ?
+         WHERE c.id = ? AND c.tenant_id = ? AND c.kind = 'group'
+           AND s.archived_at IS NULL`,
+      )
+      .get(userId, userId, roomId, tenantId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const room = rowToRoom(row);
+    const space = rowToSpace({
+      id: row.joined_space_id,
+      tenant_id: row.joined_space_tenant_id,
+      name: row.joined_space_name,
+      kind: row.joined_space_kind,
+      icon: row.joined_space_icon,
+      created_by: row.joined_space_created_by,
+      settings_json: row.joined_space_settings_json,
+      created_at: row.joined_space_created_at,
+      updated_at: row.joined_space_updated_at,
+      archived_at: row.joined_space_archived_at,
+    });
+    const membership = rowToSpaceMember({
+      space_id: row.joined_space_id,
+      tenant_id: row.joined_space_tenant_id,
+      user_id: userId,
+      role: row.joined_membership_role,
+      added_by: row.joined_membership_added_by,
+      display_name: row.joined_membership_display_name,
+      telegram_id: row.joined_membership_telegram_id,
+      created_at: row.joined_membership_created_at,
+    });
+    const explicitRole = row.joined_explicit_role === "owner" || row.joined_explicit_role === "editor" || row.joined_explicit_role === "viewer"
+      ? row.joined_explicit_role
+      : null;
+    return { room, space, membership, explicitRole };
+  }
+
   listRoomsForUser(input: { tenantId: string; spaceId: string; userId: string; includeArchived?: boolean }): RoomSummary[] {
     const space = this.getSpace(input.spaceId, input.tenantId);
     if (!space || space.archivedAt) return [];
@@ -3584,39 +3701,60 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     if (!membership) return [];
     const rows = this.db
       .prepare(
-        `SELECT * FROM conversations
-         WHERE tenant_id = ? AND space_id = ? AND kind = 'group'
-           ${input.includeArchived ? "" : "AND archived_at IS NULL AND COALESCE(archived, 0) = 0"}
-         ORDER BY updated_at DESC`,
+        `SELECT c.*,
+           cm.role AS explicit_role,
+           COALESCE(rs.last_read_seq, 0) AS last_read_seq,
+           COALESCE((
+             SELECT COUNT(*) FROM conversation_events e
+             WHERE e.conversation_id = c.id AND e.type = 'message.created'
+               AND e.seq > COALESCE(rs.last_read_seq, 0)
+           ), 0) AS unread_count,
+           lm.id AS last_message_id,
+           lm.author_id AS last_message_author_id,
+           lm.author_type AS last_message_author_type,
+           lm.content AS last_message_content,
+           lm.created_at AS last_message_created_at
+         FROM conversations c
+         LEFT JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ?
+         LEFT JOIN room_user_state rs ON rs.room_id = c.id AND rs.tenant_id = c.tenant_id AND rs.user_id = ?
+         LEFT JOIN messages lm ON lm.id = (
+           SELECT m.id FROM messages m
+           WHERE m.conversation_id = c.id AND m.deleted_at IS NULL
+           ORDER BY m.created_at DESC LIMIT 1
+         )
+         WHERE c.tenant_id = ? AND c.space_id = ? AND c.kind = 'group'
+           ${input.includeArchived ? "" : "AND c.archived_at IS NULL AND COALESCE(c.archived, 0) = 0"}
+         ORDER BY c.updated_at DESC`,
       )
-      .all(input.tenantId, input.spaceId) as Array<Record<string, unknown>>;
+      .all(input.userId, input.userId, input.tenantId, input.spaceId) as Array<Record<string, unknown>>;
     const result: RoomSummary[] = [];
     for (const row of rows) {
       const room = rowToRoom(row);
-      const role = this.getEffectiveRoomRole(room.id, input.userId);
+      const explicitRole = row.explicit_role ? String(row.explicit_role) : null;
+      const role = resolveEffectiveRoomRole({
+        roomVisibility: room.visibility,
+        space,
+        spaceRole: membership.role,
+        explicitRole,
+      });
       if (!role) continue;
-      if (membership.role === "guest" && !this.getRoomMember(room.id, input.userId)) continue;
-      const state = this.getRoomUserState(room.id, input.tenantId, input.userId);
-      const unreadCount = this.countUnreadRoomEvents(room.id, state.lastReadSeq);
-      const lastRow = this.db
-        .prepare(`SELECT * FROM messages WHERE conversation_id = ? AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1`)
-        .get(room.id) as Record<string, unknown> | undefined;
-      let lastMessage: RoomSummary["lastMessage"];
-      if (lastRow) {
-        const msg = rowToMessage(lastRow);
-        lastMessage = {
-          id: msg.id,
-          ...(msg.authorId ? { authorId: msg.authorId } : {}),
-          authorType: msg.authorType ?? "user",
-          preview: msg.content.slice(0, 160),
-          createdAt: msg.createdAt,
-        };
-      }
+      if (membership.role === "guest" && !explicitRole) continue;
+      const lastMessage = row.last_message_id
+        ? {
+            id: String(row.last_message_id),
+            ...(row.last_message_author_id ? { authorId: String(row.last_message_author_id) } : {}),
+            authorType: (row.last_message_author_type === "assistant" || row.last_message_author_type === "system" || row.last_message_author_type === "tool" || row.last_message_author_type === "telegram"
+              ? row.last_message_author_type
+              : "user") as MessageAuthorType,
+            preview: String(row.last_message_content ?? "").slice(0, 160),
+            createdAt: String(row.last_message_created_at),
+          }
+        : undefined;
       result.push({
         ...room,
         role,
-        unreadCount,
-        lastReadSeq: state.lastReadSeq,
+        unreadCount: Number(row.unread_count ?? 0),
+        lastReadSeq: Number(row.last_read_seq ?? 0),
         ...(lastMessage ? { lastMessage } : {}),
       });
     }
@@ -3728,6 +3866,12 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.db.prepare(`DELETE FROM conversation_members WHERE conversation_id = ? AND tenant_id = ? AND user_id = ?`).run(input.roomId, input.tenantId, input.userId);
     this.db.prepare(`DELETE FROM room_user_state WHERE room_id = ? AND user_id = ?`).run(input.roomId, input.userId);
     this.appendConversationEvent(input.roomId, "room.member.removed", { roomId: input.roomId, userId: input.userId, removedBy: input.actorId });
+    if (room.visibility !== "space") {
+      const remaining = this.db
+        .prepare(`SELECT COUNT(*) AS count FROM conversation_members WHERE conversation_id = ? AND tenant_id = ?`)
+        .get(input.roomId, input.tenantId) as { count?: number };
+      if (Number(remaining.count ?? 0) === 0) this.archiveRoom(input.roomId, input.tenantId, input.actorId);
+    }
     this.appendAudit({ tenantId: input.tenantId, userId: input.actorId, action: "room.member.remove", targetType: "room", targetId: input.roomId, meta: { userId: input.userId } });
     return { ok: true };
   }
@@ -3751,9 +3895,9 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       .prepare(`SELECT COUNT(*) AS count FROM conversation_members WHERE conversation_id = ? AND tenant_id = ?`)
       .get(input.roomId, input.tenantId) as { count?: number };
     const left = Number(remaining.count ?? 0);
-    const shouldArchive = room.type === "direct" ? left < 2 : left === 0;
-    if (shouldArchive) this.archiveRoom(input.roomId, input.tenantId, input.userId);
+    const shouldArchive = room.type === "direct" ? left < 2 : room.visibility !== "space" && left === 0;
     this.appendConversationEvent(input.roomId, "room.member.removed", { roomId: input.roomId, userId: input.userId, removedBy: input.userId });
+    if (shouldArchive) this.archiveRoom(input.roomId, input.tenantId, input.userId);
     return { ok: true, ...(shouldArchive ? { archived: true } : {}) };
   }
 
@@ -3818,6 +3962,13 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return { roomId, tenantId, userId, notificationMode: "all", lastReadSeq: 0, updatedAt: this.nowIso };
   }
 
+  listRoomUserStates(roomId: string, tenantId: string): RoomUserState[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM room_user_state WHERE room_id = ? AND tenant_id = ?`)
+      .all(roomId, tenantId) as Array<Record<string, unknown>>;
+    return rows.map(rowToRoomUserState);
+  }
+
   upsertRoomUserState(input: { roomId: string; tenantId: string; userId: string; notificationMode?: RoomNotificationMode; lastReadSeq?: number }): RoomUserState {
     const cur = this.getRoomUserState(input.roomId, input.tenantId, input.userId);
     const mode = input.notificationMode ?? cur.notificationMode;
@@ -3834,7 +3985,9 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }
 
   markRoomRead(input: { roomId: string; tenantId: string; userId: string; seq?: number }): RoomUserState {
-    const seq = input.seq !== undefined ? Math.max(0, Math.floor(input.seq)) : this.latestConversationEventSeq(input.roomId);
+    const latest = this.latestConversationEventSeq(input.roomId);
+    const requested = input.seq !== undefined ? Math.max(0, Math.floor(input.seq)) : latest;
+    const seq = Math.min(requested, latest);
     const state = this.upsertRoomUserState({ roomId: input.roomId, tenantId: input.tenantId, userId: input.userId, lastReadSeq: seq });
     this.appendConversationEvent(input.roomId, "room.read.updated", { roomId: input.roomId, userId: input.userId, lastReadSeq: state.lastReadSeq });
     return state;
@@ -3896,7 +4049,8 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         throw new Error("room_invite_invalid");
       }
       const room = this.getRoom(invite.roomId, input.tenantId);
-      if (!room) throw new Error("room_invite_invalid");
+      const space = this.getSpace(invite.spaceId, input.tenantId);
+      if (!room || room.archivedAt || room.spaceId !== invite.spaceId || !space || space.archivedAt) throw new Error("room_invite_invalid");
       const existing = this.db
         .prepare(`SELECT 1 AS ok FROM conversation_members WHERE conversation_id = ? AND user_id = ?`)
         .get(invite.roomId, input.userId) as { ok?: number } | undefined;
@@ -3927,16 +4081,39 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       ...(input.before ? { before: input.before } : {}),
       rootOnly: input.rootOnly !== false,
     });
+    if (rows.length === 0) return [];
+    const ids = rows.map((message) => message.id);
+    const placeholders = ids.map(() => "?").join(", ");
+    const mentionRows = this.db
+      .prepare(`SELECT message_id, user_id FROM message_mentions WHERE message_id IN (${placeholders})`)
+      .all(...ids) as Array<{ message_id?: string; user_id?: string }>;
+    const mentionsByMessage = new Map<string, string[]>();
+    for (const row of mentionRows) {
+      const messageId = String(row.message_id ?? "");
+      if (!messageId) continue;
+      const list = mentionsByMessage.get(messageId) ?? [];
+      list.push(String(row.user_id ?? ""));
+      mentionsByMessage.set(messageId, list);
+    }
+    const rootIds = rows.filter((message) => !message.threadRootId).map((message) => message.id);
+    const replyCounts = new Map<string, number>();
+    if (rootIds.length > 0) {
+      const rootPlaceholders = rootIds.map(() => "?").join(", ");
+      const replyRows = this.db
+        .prepare(`SELECT thread_root_id, COUNT(*) AS count FROM messages WHERE thread_root_id IN (${rootPlaceholders}) GROUP BY thread_root_id`)
+        .all(...rootIds) as Array<{ thread_root_id?: string; count?: number }>;
+      for (const row of replyRows) {
+        const rootId = String(row.thread_root_id ?? "");
+        if (rootId) replyCounts.set(rootId, Number(row.count ?? 0));
+      }
+    }
     return rows.map((message) => {
-      const mentionRows = this.db
-        .prepare(`SELECT user_id FROM message_mentions WHERE message_id = ?`)
-        .all(message.id) as Array<{ user_id?: string }>;
-      const mentionedUserIds = mentionRows.map((row) => String(row.user_id));
+      const mentionedUserIds = mentionsByMessage.get(message.id) ?? [];
       return {
         ...message,
         authorType: message.authorType ?? "user",
         ...(mentionedUserIds.length ? { mentionedUserIds } : {}),
-        ...(!message.threadRootId ? { replyCount: this.countThreadReplies(message.id) } : {}),
+        ...(!message.threadRootId ? { replyCount: replyCounts.get(message.id) ?? 0 } : {}),
       };
     });
   }
@@ -3954,11 +4131,17 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const conv = this.getConversation(msg.conversationId);
     if (!conv || conv.tenantId !== input.tenantId) return null;
     const ts = this.nowIso;
-    this.db
-      .prepare(`UPDATE messages SET deleted_at = ?, deleted_by = ?, content = '', attachments_json = NULL WHERE id = ?`)
-      .run(ts, input.actorId, input.messageId);
-    this.appendConversationEvent(msg.conversationId, "room.message.deleted", { roomId: msg.conversationId, messageId: input.messageId, deletedAt: ts, actorId: input.actorId, ...(input.reason ? { reason: input.reason } : {}) });
-    this.appendAudit({ tenantId: input.tenantId, userId: input.actorId, action: "room.message.delete", targetType: "message", targetId: input.messageId, meta: { roomId: msg.conversationId } });
+    this.runInTransaction(() => {
+      this.db
+        .prepare(`UPDATE messages SET deleted_at = ?, deleted_by = ?, content = '', attachments_json = NULL WHERE id = ?`)
+        .run(ts, input.actorId, input.messageId);
+      this.db
+        .prepare(`UPDATE attachments SET status = 'deleted', conversation_id = NULL, message_id = NULL WHERE message_id = ? AND tenant_id = ?`)
+        .run(input.messageId, input.tenantId);
+      this.db.prepare(`DELETE FROM message_mentions WHERE message_id = ?`).run(input.messageId);
+      this.appendConversationEvent(msg.conversationId, "room.message.deleted", { roomId: msg.conversationId, messageId: input.messageId, deletedAt: ts, actorId: input.actorId, ...(input.reason ? { reason: input.reason } : {}) });
+      this.appendAudit({ tenantId: input.tenantId, userId: input.actorId, action: "room.message.delete", targetType: "message", targetId: input.messageId, meta: { roomId: msg.conversationId } });
+    });
     const updated = this.getMessage(input.messageId);
     return updated ? { ...updated, authorType: updated.authorType ?? "user" } : null;
   }
@@ -3969,7 +4152,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       for (const id of input.attachmentIds) {
         const row = this.db.prepare(`SELECT * FROM attachments WHERE id = ? AND tenant_id = ?`).get(id, input.tenantId) as Record<string, unknown> | undefined;
         const record = row ? rowToAttachment(row) : null;
-        if (!record || record.userId !== input.uploaderId) throw new Error("attachment_not_found");
+        if (!record || record.userId !== input.uploaderId || record.status === "deleted") throw new Error("attachment_not_found");
         if (record.status === "attached") {
           if (record.conversationId === input.roomId && record.messageId === input.messageId) {
             bound.push(record);
@@ -3991,7 +4174,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   cleanupPendingAttachments(nowIsoValue: string, olderThanMs: number): number {
     const threshold = new Date(Date.parse(nowIsoValue) - olderThanMs).toISOString();
     const rows = this.db
-      .prepare(`SELECT * FROM attachments WHERE status = 'pending' AND conversation_id IS NULL AND created_at < ?`)
+      .prepare(`SELECT * FROM attachments WHERE status IN ('pending', 'deleted') AND conversation_id IS NULL AND created_at < ?`)
       .all(threshold) as Array<Record<string, unknown>>;
     let count = 0;
     for (const row of rows) {
@@ -4027,6 +4210,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     /** R-28: idempotent append (e.g. reminder messages) — a duplicate key returns the existing row. */
     idempotencyKey?: string;
   }): Message {
+    return this.runInTransaction(() => {
     if (input.idempotencyKey) {
       const existing = this.db
         .prepare(`SELECT * FROM messages WHERE conversation_id = ? AND idempotency_key = ?`)
@@ -4097,6 +4281,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       }
     }
     return message;
+    });
   }
 
   appendConversationEvent(conversationId: string, type: string, payload: Record<string, unknown>): { id: number; conversationId: string; seq: number; type: string; payload: Record<string, unknown>; createdAt: string } {
@@ -4190,15 +4375,17 @@ this.ensureColumn("messages", "ui_json", "TEXT");
 
   searchMessages(tenantId: string, userId: string, query: string, limit = 20): Array<{ id: string; conversationId: string; conversationTitle?: string; role: Message["role"]; content: string; createdAt: string }> {
     const escaped = query.replace(/[\\%_]/g, "\\$&");
+    const access = this.conversationAccessSql("c", userId);
     const rows = this.db
       .prepare(
         `SELECT m.id, m.conversation_id, m.role, m.content, m.created_at, c.title
          FROM messages m JOIN conversations c ON c.id = m.conversation_id
-         WHERE c.tenant_id = ? AND (c.user_id = ? OR EXISTS (SELECT 1 FROM conversation_members cm WHERE cm.conversation_id = c.id AND cm.user_id = ?))
-           AND c.archived IS NOT 1 AND m.content LIKE ? ESCAPE '\\'
+         WHERE c.tenant_id = ? AND ${access.sql}
+           AND COALESCE(c.archived, 0) = 0 AND COALESCE(c.archived_at, '') = ''
+           AND m.deleted_at IS NULL AND m.content LIKE ? ESCAPE '\\'
          ORDER BY m.created_at DESC LIMIT ?`,
       )
-      .all(tenantId, userId, userId, `%${escaped}%`, Math.min(Math.max(limit, 1), 50)) as Array<Record<string, unknown>>;
+      .all(tenantId, ...access.params, `%${escaped}%`, Math.min(Math.max(limit, 1), 50)) as Array<Record<string, unknown>>;
     return rows.map((row) => ({
       id: String(row.id),
       conversationId: String(row.conversation_id),

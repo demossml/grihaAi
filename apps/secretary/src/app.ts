@@ -344,6 +344,8 @@ interface AppState {
   roomMembers: RoomMemberItem[];
   spaceMembers: SpaceMemberItem[];
   roomInvites: RoomInviteItem[];
+  roomHasMore: boolean;
+  roomBefore: string | null;
   spacesLoading: boolean;
   roomsLoading: boolean;
 }
@@ -442,6 +444,8 @@ const state: AppState = {
   roomMembers: [],
   spaceMembers: [],
   roomInvites: [],
+  roomHasMore: false,
+  roomBefore: null,
   spacesLoading: false,
   roomsLoading: false,
 };
@@ -805,14 +809,12 @@ async function loadRooms(): Promise<void> {
     state.activeSpaceId = preferred?.id ?? null;
     if (state.activeSpaceId) {
       localStorage.setItem("griha_active_space", state.activeSpaceId);
-      const roomsRes = await apiFetch<{ rooms: RoomItem[] }>(`/spaces/${encodeURIComponent(state.activeSpaceId)}/rooms`);
-      state.rooms = roomsRes.rooms;
-      try {
-        const membersRes = await apiFetch<{ members: SpaceMemberItem[] }>(`/spaces/${encodeURIComponent(state.activeSpaceId)}/members`);
-        state.spaceMembers = membersRes.members;
-      } catch {
-        state.spaceMembers = [];
-      }
+      const [roomsResult, membersResult] = await Promise.all([
+        apiFetch<{ rooms: RoomItem[] }>(`/spaces/${encodeURIComponent(state.activeSpaceId)}/rooms`),
+        apiFetch<{ members: SpaceMemberItem[] }>(`/spaces/${encodeURIComponent(state.activeSpaceId)}/members`).catch(() => ({ members: [] })),
+      ]);
+      state.rooms = roomsResult.rooms;
+      state.spaceMembers = membersResult.members;
     } else {
       state.rooms = [];
       state.spaceMembers = [];
@@ -825,14 +827,12 @@ async function loadRooms(): Promise<void> {
 async function selectSpace(spaceId: string): Promise<void> {
   state.activeSpaceId = spaceId;
   localStorage.setItem("griha_active_space", spaceId);
-  const roomsRes = await apiFetch<{ rooms: RoomItem[] }>(`/spaces/${encodeURIComponent(spaceId)}/rooms`);
-  state.rooms = roomsRes.rooms;
-  try {
-    const membersRes = await apiFetch<{ members: SpaceMemberItem[] }>(`/spaces/${encodeURIComponent(spaceId)}/members`);
-    state.spaceMembers = membersRes.members;
-  } catch {
-    state.spaceMembers = [];
-  }
+  const [roomsResult, membersResult] = await Promise.all([
+    apiFetch<{ rooms: RoomItem[] }>(`/spaces/${encodeURIComponent(spaceId)}/rooms`),
+    apiFetch<{ members: SpaceMemberItem[] }>(`/spaces/${encodeURIComponent(spaceId)}/members`).catch(() => ({ members: [] })),
+  ]);
+  state.rooms = roomsResult.rooms;
+  state.spaceMembers = membersResult.members;
   render();
 }
 
@@ -863,6 +863,8 @@ async function openRoom(roomId: string): Promise<void> {
   state.activeRoomId = roomId;
   state.roomThread = null;
   state.replyTo = null;
+  state.roomHasMore = false;
+  state.roomBefore = null;
   state.conversationId = roomId;
   state.screen = "chat";
   render();
@@ -873,23 +875,25 @@ async function openRoom(roomId: string): Promise<void> {
 async function loadActiveRoom(): Promise<void> {
   const roomId = state.activeRoomId;
   if (!roomId) return;
-  const res = await apiFetch<{ room: RoomItem; access: AppState["roomAccess"] }>(`/rooms/${encodeURIComponent(roomId)}`);
+  const [res, messagesRes, membersRes] = await Promise.all([
+    apiFetch<{ room: RoomItem; access: AppState["roomAccess"] }>(`/rooms/${encodeURIComponent(roomId)}`),
+    apiFetch<{ messages: ChatMessage[]; hasMore?: boolean; lastEventSeq?: number }>(`/rooms/${encodeURIComponent(roomId)}/messages?rootOnly=1&limit=100`),
+    apiFetch<{ members: RoomMemberItem[] }>(`/rooms/${encodeURIComponent(roomId)}/members`).catch(() => ({ members: [] })),
+  ]);
   if (state.activeRoomId !== roomId) return;
   state.activeRoom = res.room;
   state.roomAccess = res.access;
-  const messagesRes = await apiFetch<{ messages: ChatMessage[] }>(`/rooms/${encodeURIComponent(roomId)}/messages?rootOnly=1&limit=100`);
-  if (state.activeRoomId !== roomId) return;
   state.roomMessages = messagesRes.messages;
   state.messages = messagesRes.messages;
+  state.roomHasMore = messagesRes.hasMore === true;
+  state.roomBefore = messagesRes.messages[0]?.createdAt ?? null;
+  state.roomMembers = membersRes.members;
   state.chatPinnedToBottom = true;
   try {
-    const membersRes = await apiFetch<{ members: RoomMemberItem[] }>(`/rooms/${encodeURIComponent(roomId)}/members`);
-    state.roomMembers = membersRes.members;
-  } catch {
-    state.roomMembers = [];
-  }
-  try {
-    await apiFetch(`/rooms/${encodeURIComponent(roomId)}/read`, { method: "POST", body: "{}" });
+    await apiFetch(`/rooms/${encodeURIComponent(roomId)}/read`, {
+      method: "POST",
+      body: JSON.stringify(messagesRes.lastEventSeq !== undefined ? { seq: messagesRes.lastEventSeq } : {}),
+    });
   } catch { /* best effort */ }
   subscribeConversation(roomId);
 }
@@ -938,10 +942,12 @@ async function loadMessages(): Promise<void> {
     return;
   }
   if (state.activeRoomId) {
-    const res = await apiFetch<{ messages: ChatMessage[] }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/messages?rootOnly=1&limit=100`);
+    const res = await apiFetch<{ messages: ChatMessage[]; hasMore?: boolean }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/messages?rootOnly=1&limit=100`);
     if (state.activeRoomId !== conversationId) return;
     state.roomMessages = res.messages;
     state.messages = res.messages;
+    state.roomHasMore = res.hasMore === true;
+    state.roomBefore = res.messages[0]?.createdAt ?? null;
     return;
   }
   if (activeConversation()?.roomKey) {
@@ -974,6 +980,23 @@ async function loadMessages(): Promise<void> {
   }
   const res = await apiFetch<{ messages: ChatMessage[] }>(`/chat/${encodeURIComponent(conversationId)}/messages?limit=100`);
   state.messages = res.messages;
+}
+
+async function loadOlderRoomMessages(): Promise<void> {
+  const roomId = state.activeRoomId;
+  const before = state.roomBefore;
+  if (!roomId || !before || !state.roomHasMore) return;
+  const res = await apiFetch<{ messages: ChatMessage[]; hasMore?: boolean }>(
+    `/rooms/${encodeURIComponent(roomId)}/messages?rootOnly=1&limit=100&before=${encodeURIComponent(before)}`,
+  );
+  if (state.activeRoomId !== roomId) return;
+  const known = new Set(state.messages.map((message) => message.id));
+  const older = res.messages.filter((message) => !known.has(message.id));
+  state.messages = [...older, ...state.messages];
+  state.roomMessages = state.messages;
+  state.roomHasMore = res.hasMore === true;
+  state.roomBefore = older[0]?.createdAt ?? state.roomBefore;
+  render();
 }
 
 /**
@@ -2799,7 +2822,10 @@ function threadTimelineHtml(): string {
         </div>`
     : "";
   const error = state.error ? `<div class="error-banner"><span>${esc(state.error)}</span><button class="btn small sec" type="button" data-action="retry" style="margin-left:8px">Повторить</button></div>` : "";
-  return `<div id="message-list" class="message-list">${error}${messages}${approvals}${streaming}${empty}</div>`;
+  const older = isRoom && state.roomHasMore && state.roomBefore
+    ? `<div class="row" style="justify-content:center;padding:8px"><button class="btn small sec" type="button" data-action="load-older-room">Загрузить ещё</button></div>`
+    : "";
+  return `<div id="message-list" class="message-list">${older}${error}${messages}${approvals}${streaming}${empty}</div>`;
 }
 
 function roomPanelHtml(): string {
@@ -4359,6 +4385,10 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         await openRoom(id);
         return;
       }
+      case "load-older-room": {
+        await loadOlderRoomMessages();
+        return;
+      }
       case "create-room": {
         const title = readValue("room-title").trim();
         if (!title) {
@@ -4407,14 +4437,15 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       }
       case "room-members": {
         if (!state.activeRoomId) return;
-        const membersRes = await apiFetch<{ members: RoomMemberItem[] }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/members`);
+        const activeSpaceId = state.activeRoom?.spaceId;
+        const [membersRes, spaceRes] = await Promise.all([
+          apiFetch<{ members: RoomMemberItem[] }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/members`),
+          activeSpaceId
+            ? apiFetch<{ members: SpaceMemberItem[] }>(`/spaces/${encodeURIComponent(activeSpaceId)}/members`).catch(() => null)
+            : Promise.resolve(null),
+        ]);
         state.roomMembers = membersRes.members;
-        if (state.activeRoom?.spaceId) {
-          try {
-            const spaceRes = await apiFetch<{ members: SpaceMemberItem[] }>(`/spaces/${encodeURIComponent(state.activeRoom.spaceId)}/members`);
-            state.spaceMembers = spaceRes.members;
-          } catch { /* guest */ }
-        }
+        if (spaceRes) state.spaceMembers = spaceRes.members;
         state.roomPanel = "members";
         render();
         return;

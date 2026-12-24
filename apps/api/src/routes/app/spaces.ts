@@ -106,7 +106,13 @@ export function createSpaceRoutes(
       const user = appUser(c);
       const membership = assertSpaceAccess(store, user, c.req.param("id"), "read");
       if (membership.role === "guest") throw new AppError(403, "space_manage_forbidden");
-      return c.json({ ok: true, members: store.listSpaceMembers(c.req.param("id")) });
+      const canSeeTelegramIds = membership.role === "space_owner" || membership.role === "space_admin";
+      const members = store.listSpaceMembers(c.req.param("id")).map((member) => {
+        if (canSeeTelegramIds || member.userId === user.id) return member;
+        const { telegramId: _telegramId, ...rest } = member;
+        return rest;
+      });
+      return c.json({ ok: true, members });
     } catch (error) {
       return appErrorResponse(error);
     }

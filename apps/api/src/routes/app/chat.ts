@@ -15,6 +15,7 @@ const MessageSchema = z.object({
   mode: z.enum(["normal", "queue", "steer", "interrupt", "chat", "agent", "auto"]).optional(),
   dialogueMode: z.enum(["chat", "agent", "auto"]).optional(),
   replyToMessageId: z.string().min(1).optional(),
+  mentionedUserIds: z.array(z.string().min(1)).max(50).optional(),
 });
 const SteerSchema = z.object({ text: z.string().trim().min(1).max(8_000) });
 
@@ -78,7 +79,7 @@ export function createChatRoutes(
   const activeStreams = new Map<string, number>();
   const maxStreamsPerUser = Math.max(1, Number(process.env.GRIHA_APP_MAX_SSE_PER_USER ?? 5) || 5);
 
-  const notifyRoomMessage = (conv: { id: string; tenantId: string; roomKey?: string; title?: string; roomIcon?: string; spaceId?: string; visibility?: string; postingMode?: string; aiMode?: string; converted?: boolean }, authorId: string, content: string, messageId: string, threadRootId?: string): void => {
+  const notifyRoomMessage = (conv: { id: string; tenantId: string; roomKey?: string; title?: string; roomIcon?: string; spaceId?: string; visibility?: string; postingMode?: string; aiMode?: string; converted?: boolean }, authorId: string, content: string, messageId: string, threadRootId?: string, mentionedUserIds: string[] = []): void => {
     const author = store.getUser(authorId);
     const room = store.getRoom(conv.id, conv.tenantId);
     if (!room) return;
@@ -91,7 +92,7 @@ export function createChatRoutes(
       actorUserId: authorId,
       ...(author?.displayName ? { actorDisplayName: author.displayName } : {}),
       ...(threadRootId ? { threadRootId } : {}),
-      mentionedUserIds: [],
+      mentionedUserIds,
     });
   };
 
@@ -277,7 +278,8 @@ export function createChatRoutes(
       text = prepareIncomingText(text, user, conv.kind);
       const attachmentRecords = (parsed.data.attachments ?? []).map((item) => {
         const record = attachments.get(item.id);
-        if (!record || record.tenantId !== user.tenantId || record.userId !== user.id) throw new AppError(404, "attachment_not_found");
+        if (!record || record.tenantId !== user.tenantId || record.userId !== user.id || record.status === "deleted") throw new AppError(404, "attachment_not_found");
+        if (record.status === "attached" && record.conversationId && record.conversationId !== conv.id) throw new AppError(409, "attachment_already_bound");
         return record;
       });
       const messageAttachments = attachmentRecords.map((record) => ({
@@ -293,29 +295,40 @@ export function createChatRoutes(
       const replyToMessageId = parsed.data.replyToMessageId;
       const parentMessage = replyToMessageId ? messages.get(replyToMessageId) : undefined;
       if (replyToMessageId && (!parentMessage || parentMessage.conversationId !== conv.id)) throw new AppError(404, "reply_message_not_found");
+      const mentionedUserIds = isGroup ? [...new Set(parsed.data.mentionedUserIds ?? [])] : [];
       if (isGroup) {
         assertRoomAccess(store, user, conv.id, replyToMessageId ? "reply" : "post_root");
         if (user.role === "viewer") throw new AppError(403, "conversation_read_only");
+        for (const id of mentionedUserIds) {
+          const target = store.getUser(id);
+          if (!target || target.tenantId !== user.tenantId || !getRoomAccess(store, target, conv.id)) {
+            throw new AppError(400, "mentioned_user_not_found");
+          }
+        }
       }
       const idempotencyKey = c.req.header("Idempotency-Key")?.trim() || parsed.data.clientMessageId || crypto.randomUUID();
       const address = detectGrishaAddress(text);
       const replyToGrisha = Boolean(parentMessage && parentMessage.role === "assistant");
       const addressed = !isGroup || conv.aiMode === "always" || (conv.aiMode !== "silent" && (address.addressed || replyToGrisha));
       if (!addressed) {
-        const message = messages.append({
-          conversationId: conv.id,
-          role: "user",
-          authorId: user.id,
-          content: text,
-          addressedToAi: false,
-          idempotencyKey,
-          ...(replyToMessageId ? { replyToMessageId } : {}),
-          ...(messageAttachments.length ? { attachments: messageAttachments } : {}),
+        const message = store.runInTransaction(() => {
+          const saved = messages.append({
+            conversationId: conv.id,
+            role: "user",
+            authorId: user.id,
+            content: text,
+            addressedToAi: false,
+            idempotencyKey,
+            ...(replyToMessageId ? { replyToMessageId } : {}),
+            ...(messageAttachments.length ? { attachments: messageAttachments } : {}),
+            ...(mentionedUserIds.length ? { mentionedUserIds } : {}),
+          });
+          if (isGroup && messageAttachments.length) {
+            store.bindRoomAttachments({ tenantId: user.tenantId, roomId: conv.id, messageId: saved.id, uploaderId: user.id, attachmentIds: messageAttachments.map((item) => item.id) });
+          }
+          return saved;
         });
-        if (isGroup && messageAttachments.length) {
-          store.bindRoomAttachments({ tenantId: user.tenantId, roomId: conv.id, messageId: message.id, uploaderId: user.id, attachmentIds: messageAttachments.map((item) => item.id) });
-        }
-        notifyRoomMessage(conv, user.id, text, message.id, message.threadRootId);
+        notifyRoomMessage(conv, user.id, text, message.id, message.threadRootId, mentionedUserIds);
         return c.json({ ok: true, stored: true, aiTriggered: false, conversationId: conv.id, message }, 202);
       }
       const dialogueMode = parsed.data.dialogueMode ?? (rawMode === "chat" || rawMode === "agent" || rawMode === "auto" ? rawMode : undefined);
@@ -334,25 +347,30 @@ export function createChatRoutes(
         }
       }
       const threadRootId = isGroup && parentMessage ? (parentMessage.threadRootId ?? parentMessage.id) : undefined;
-      const created = turns.create({
-        conversationId: conv.id,
-        userId: user.id,
-        tenantId: user.tenantId,
-        channel: conv.channel,
-        sessionId: c.get("appSession")?.id,
-        idempotencyKey,
-        ...(dialogueMode ? { mode: dialogueMode } : {}),
-        ...(threadRootId ? { threadRootId } : {}),
-      });
-      if (created.created) {
-        const stored = messages.append({ conversationId: conv.id, turnId: created.turn.id, role: "user", authorId: user.id, content: text, addressedToAi: true, ...(replyToMessageId ? { replyToMessageId } : {}), ...(messageAttachments.length ? { attachments: messageAttachments } : {}) });
-        if (isGroup && messageAttachments.length) {
-          store.bindRoomAttachments({ tenantId: user.tenantId, roomId: conv.id, messageId: stored.id, uploaderId: user.id, attachmentIds: messageAttachments.map((item) => item.id) });
+      const result = store.runInTransaction(() => {
+        const created = turns.create({
+          conversationId: conv.id,
+          userId: user.id,
+          tenantId: user.tenantId,
+          channel: conv.channel,
+          sessionId: c.get("appSession")?.id,
+          idempotencyKey,
+          ...(dialogueMode ? { mode: dialogueMode } : {}),
+          ...(threadRootId ? { threadRootId } : {}),
+        });
+        let stored: Message | undefined;
+        if (created.created) {
+          stored = messages.append({ conversationId: conv.id, turnId: created.turn.id, role: "user", authorId: user.id, content: text, addressedToAi: true, ...(replyToMessageId ? { replyToMessageId } : {}), ...(messageAttachments.length ? { attachments: messageAttachments } : {}), ...(mentionedUserIds.length ? { mentionedUserIds } : {}) });
+          if (isGroup && messageAttachments.length) {
+            store.bindRoomAttachments({ tenantId: user.tenantId, roomId: conv.id, messageId: stored.id, uploaderId: user.id, attachmentIds: messageAttachments.map((item) => item.id) });
+          }
+          turns.appendEvent(created.turn.id, "turn.queued", { conversationId: conv.id, mode, ...(dialogueMode ? { dialogueMode } : {}) });
+          store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.created", targetType: "turn", targetId: created.turn.id });
         }
-        notifyRoomMessage(conv, user.id, text, stored.id, stored.threadRootId);
-        turns.appendEvent(created.turn.id, "turn.queued", { conversationId: conv.id, mode, ...(dialogueMode ? { dialogueMode } : {}) });
-        store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.created", targetType: "turn", targetId: created.turn.id });
-      }
+        return { created, stored };
+      });
+      const { created, stored } = result;
+      if (created.created && stored) notifyRoomMessage(conv, user.id, text, stored.id, stored.threadRootId, mentionedUserIds);
       return c.json({
         ok: true,
         stored: true,
@@ -753,32 +771,28 @@ export function createChatRoutes(
               }
               const events = store.listConversationEvents(conv.id, seq);
               for (const event of events) {
-                if (conv.kind === "group" && !getRoomAccess(store, user, conv.id)) {
-                  controller.enqueue(encoder.encode("event: room.access_revoked\ndata: {}\n\n"));
-                  closed = true;
-                  break;
-                }
                 controller.enqueue(encoder.encode(`id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event.payload)}\n\n`));
                 seq = event.seq;
               }
-              if (closed) break;
               if (Date.now() - lastPing > 20_000) {
                 controller.enqueue(encoder.encode(": ping\n\n"));
                 lastPing = Date.now();
               }
-              // R-26: push for conversation events too (wake on append, 500 ms fallback).
-              await new Promise<void>((resolve) => {
-                let settled = false;
-                const finish = () => {
-                  if (settled) return;
-                  settled = true;
-                  clearTimeout(timer);
-                  unsubscribe();
-                  resolve();
-                };
-                const timer = setTimeout(finish, 500);
-                const unsubscribe = store.onConversationEvent(conv.id, finish);
-              });
+              // R-26: push for conversation events; wake on append with a 500 ms fallback.
+              if (events.length === 0) {
+                await new Promise<void>((resolve) => {
+                  let settled = false;
+                  const finish = () => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timer);
+                    unsubscribe();
+                    resolve();
+                  };
+                  const timer = setTimeout(finish, 500);
+                  const unsubscribe = store.onConversationEvent(conv.id, finish);
+                });
+              }
             }
             controller.close();
           } catch (err) {

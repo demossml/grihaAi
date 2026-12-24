@@ -1,4 +1,4 @@
-import type { AttachmentRecord, RoomAccess, RoomMemberRole, SpaceMember, User } from "@griha/secretary-core";
+import { resolveEffectiveRoomRole, type AttachmentRecord, type RoomAccess, type SpaceMember, type User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError } from "./errors.js";
 
@@ -32,15 +32,16 @@ export function assertSpaceAccess(store: SecretaryStore, user: User, spaceId: st
 }
 
 export function getRoomAccess(store: SecretaryStore, user: User, roomId: string): RoomAccess | null {
-  const room = store.getRoom(roomId, user.tenantId);
-  if (!room || room.tenantId !== user.tenantId || !room.spaceId) return null;
-  const space = store.getSpace(room.spaceId, user.tenantId);
-  if (!space || space.archivedAt) return null;
-  const membership = store.getSpaceMembership(space.id, user.id);
-  if (!membership || membership.tenantId !== user.tenantId) return null;
-  const explicit = store.getRoomMember(room.id, user.id);
-  const explicitRoomRole: RoomMemberRole | null = explicit ? explicit.role : null;
-  const roomRole = store.getEffectiveRoomRole(room.id, user.id);
+  const context = store.getRoomAccessContext(roomId, user.tenantId, user.id);
+  if (!context) return null;
+  const { room, space, membership, explicitRole: explicitRoomRole } = context;
+  if (room.tenantId !== user.tenantId || !room.spaceId) return null;
+  const roomRole = resolveEffectiveRoomRole({
+    roomVisibility: room.visibility,
+    space,
+    spaceRole: membership.role,
+    explicitRole: explicitRoomRole,
+  });
   if (!roomRole) return null;
   const archived = Boolean(room.archivedAt);
   const canPostRoot = !archived && (roomRole === "owner" || (roomRole === "editor" && room.postingMode === "all_members"));
@@ -63,6 +64,10 @@ export function getRoomAccess(store: SecretaryStore, user: User, roomId: string)
 export function assertRoomAccess(store: SecretaryStore, user: User, roomId: string, action: RoomAction): RoomAccess {
   const access = getRoomAccess(store, user, roomId);
   if (!access) throw new AppError(404, "room_not_found");
+  return assertRoomAction(access, action);
+}
+
+export function assertRoomAction(access: RoomAccess, action: RoomAction): RoomAccess {
   if (action === "read" || action === "read_attachment") return access;
   if (action === "post_root" || action === "reply") {
     if (access.room.archivedAt) throw new AppError(409, "room_archived");
@@ -89,12 +94,12 @@ export function assertRoomAccess(store: SecretaryStore, user: User, roomId: stri
 
 export function assertRoomAttachmentRead(store: SecretaryStore, user: User, attachmentId: string): AttachmentRecord {
   const attachment = store.getAttachment(attachmentId);
-  if (!attachment || attachment.tenantId !== user.tenantId) throw new AppError(404, "attachment_not_found");
+  if (!attachment || attachment.tenantId !== user.tenantId || attachment.status === "deleted") throw new AppError(404, "attachment_not_found");
   if (attachment.conversationId) {
     assertRoomAccess(store, user, attachment.conversationId, "read_attachment");
     if (attachment.messageId) {
       const message = store.getMessage(attachment.messageId);
-      if (!message || message.conversationId !== attachment.conversationId) throw new AppError(404, "attachment_not_found");
+      if (!message || message.conversationId !== attachment.conversationId || message.deletedAt) throw new AppError(404, "attachment_not_found");
     }
     return attachment;
   }

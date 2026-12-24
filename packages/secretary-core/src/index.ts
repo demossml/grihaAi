@@ -181,6 +181,13 @@ export interface RoomMessage extends Message {
   mentionedUserIds?: string[];
 }
 
+export interface RoomAccessContext {
+  room: Room;
+  space: Space;
+  membership: SpaceMember;
+  explicitRole: RoomMemberRole | null;
+}
+
 export interface RoomAccess {
   user: User;
   space: Space;
@@ -193,6 +200,27 @@ export interface RoomAccess {
   canReply: boolean;
   canManageMembers: boolean;
   canManageRoom: boolean;
+}
+
+/**
+ * Single source of truth for effective room access.
+ * `adminSeesAll` upgrades space owners/admins to room owners, including over explicit room roles.
+ */
+export function resolveEffectiveRoomRole(input: {
+  roomVisibility: RoomVisibility | undefined;
+  space: Pick<Space, "archivedAt" | "settings"> | null;
+  spaceRole: SpaceRole | null | undefined;
+  explicitRole?: string | null;
+}): ConversationMemberRole | null {
+  const { space, spaceRole } = input;
+  if (!space || space.archivedAt || !spaceRole) return null;
+  if (space.settings.adminSeesAll && (spaceRole === "space_owner" || spaceRole === "space_admin")) return "owner";
+  if (input.explicitRole === "owner" || input.explicitRole === "editor" || input.explicitRole === "viewer") return input.explicitRole;
+  if (spaceRole === "guest") return null;
+  if (input.roomVisibility !== "space") return null;
+  if (spaceRole === "space_owner" || spaceRole === "space_admin") return "owner";
+  if (spaceRole === "viewer") return "viewer";
+  return "editor";
 }
 
 export interface Conversation {
@@ -274,7 +302,7 @@ export interface AttachmentRecord {
   textContent?: string;
   conversationId?: string;
   messageId?: string;
-  status?: "pending" | "attached";
+  status?: "pending" | "attached" | "deleted";
   createdAt: string;
   expiresAt?: string;
 }
