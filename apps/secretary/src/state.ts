@@ -10,6 +10,7 @@ export const state: AppState = {
   outbox: [],
   imagePreview: null,
   pdfPreview: null,
+  selectedMessageId: null,
   screen: "chat",
   error: null,
   authError: null,

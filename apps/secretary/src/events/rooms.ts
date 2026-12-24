@@ -329,6 +329,18 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       render();
       return true;
     }
+    case "select-message": {
+      const messageId = el.dataset.id ?? "";
+      if (!messageId) return true;
+      state.selectedMessageId = state.selectedMessageId === messageId ? null : messageId;
+      render();
+      return true;
+    }
+    case "clear-selection": {
+      state.selectedMessageId = null;
+      render();
+      return true;
+    }
     case "delete-message": {
       const messageId = el.dataset.id ?? "";
       if (!messageId) return true;
@@ -348,6 +360,7 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       } else {
         return true;
       }
+      state.selectedMessageId = null;
       render();
       toast("Сообщение удалено");
       return true;

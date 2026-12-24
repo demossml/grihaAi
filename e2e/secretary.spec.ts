@@ -489,9 +489,33 @@ test("deletes a sent photo message from chat", async ({ page }) => {
   await expect(page.locator(".msg-media .msg-image, .msg.media .msg-image")).toHaveCount(1, { timeout: 10_000 });
 
   const photoMessage = page.locator(".msg.media").filter({ has: page.locator(".msg-image") }).first();
+  await expect(photoMessage.locator('[data-action="delete-message"]')).toHaveCount(0);
+  await photoMessage.locator('[data-action="select-message"]').first().click();
+  await expect(photoMessage).toHaveClass(/selected/);
+  await expect(photoMessage.locator('[data-action="delete-message"]')).toHaveCount(1);
   await photoMessage.locator('[data-action="delete-message"]').click();
   await expect(page.locator(".msg.deleted")).toContainText("Сообщение удалено");
   await expect(page.locator(".msg.deleted .msg-image")).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+});
+
+test("selects a message first and only then shows the delete action", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await page.locator('[data-action="chat-menu"]').click();
+  await page.locator('.chat-menu [data-action="new-chat"]').click();
+  await page.locator("#composer-input").fill("Выделяемое сообщение");
+  await page.locator("#send-btn").click();
+  const message = page.locator(".msg.user").filter({ hasText: "Выделяемое сообщение" }).first();
+  await expect(message).toBeVisible({ timeout: 10_000 });
+  await expect(message.locator(".msg-action-bar")).toHaveCount(0);
+  await message.locator(".msg-text").click();
+  await expect(message).toHaveClass(/selected/);
+  await expect(message.locator('.msg-action-bar [data-action="delete-message"]')).toBeVisible();
+  await page.locator('.msg-action-bar [data-action="clear-selection"]').click();
+  await expect(message).not.toHaveClass(/selected/);
+  await expect(message.locator(".msg-action-bar")).toHaveCount(0);
   expect(pageErrors).toEqual([]);
 });
 

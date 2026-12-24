@@ -101,6 +101,11 @@ export function handleKeydownEvent(event: KeyboardEvent, ctx: InputEventContext)
     ctx.render();
     return;
   }
+  if (event.key === "Escape" && state.selectedMessageId) {
+    state.selectedMessageId = null;
+    ctx.render();
+    return;
+  }
   if (state.pdfPreview && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
     const delta = event.key === "ArrowLeft" ? -1 : 1;
     const page = Math.min(state.pdfPreview.pages, Math.max(1, state.pdfPreview.page + delta));

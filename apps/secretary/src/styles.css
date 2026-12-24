@@ -473,6 +473,15 @@ input:focus, select:focus, textarea:focus, .search:focus { border-color: var(--r
 .msg-actions button svg { width: 14px; height: 14px; }
 .msg-actions button:hover { color: var(--foreground); }
 .msg-actions button.active { color: var(--primary); font-weight: 600; }
+.msg-select-btn.active { color: var(--primary); }
+.msg.selected { outline: 2px solid var(--primary); outline-offset: 2px; }
+.msg.media.selected { outline-offset: 3px; }
+.msg-action-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.msg-action-bar .btn { display: inline-flex; align-items: center; gap: 4px; }
+.msg-action-bar .btn svg { width: 14px; height: 14px; }
+.msg-action-bar .danger { color: var(--destructive); border-color: color-mix(in oklab, var(--destructive) 35%, var(--border)); background: transparent; }
+.thread-msg.selected { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 12px; }
+.thread-msg .msg-action-bar { margin-top: 6px; }
 .deleted-label { font-style: italic; color: var(--muted-foreground); }
 .msg.deleted { opacity: .75; }
 .composer { display: flex; gap: 8px; align-items: flex-end; padding: 10px 0 4px; margin-top: auto; border-top: 1px solid var(--border); background: var(--background); position: sticky; bottom: 0; }
@@ -610,6 +619,10 @@ input:focus, select:focus, textarea:focus, .search:focus { border-color: var(--r
 .photo-overlay .msg-actions button { color: rgba(255, 255, 255, .92); }
 .photo-overlay .msg-actions button:hover { color: #fff; }
 .photo-overlay .msg-actions button.active { color: #fff; }
+.photo-overlay .msg-select-btn.active { color: #fff; }
+.photo-overlay .msg-action-bar { pointer-events: auto; }
+.photo-overlay .msg-action-bar .danger { color: #fecaca; border-color: rgba(254, 202, 202, .5); }
+.photo-overlay .msg-action-bar .btn.sec { color: #fff; border-color: rgba(255, 255, 255, .35); background: rgba(0, 0, 0, .25); }
 .photo-overlay .reply-quote { margin-bottom: 0; }
 .msg-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; max-width: 100%; width: 100%; }
 .msg-images.multi { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 420px; }

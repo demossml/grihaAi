@@ -149,6 +149,7 @@ export interface AppState {
   outbox: OutboxItem[];
   imagePreview: { url: string; name: string } | null;
   pdfPreview: { id: string; name: string; pages: number; page: number } | null;
+  selectedMessageId: string | null;
   screen: Screen;
   error: string | null;
   authError: string | null;

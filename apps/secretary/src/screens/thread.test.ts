@@ -30,6 +30,25 @@ describe("thread image rendering", () => {
     assert.equal(html.includes("/api/app/attachments/2?variant=thumb"), false);
   });
 
+  it("shows delete only for the selected message", () => {
+    const base = {
+      thread: {
+        rootId: "root",
+        root: { id: "root", role: "user" as const, content: "hi", createdAt: "2026-01-01T00:00:00.000Z", authorId: "u1" },
+        replies: [],
+      },
+      currentUserId: "u1",
+      currentUserDisplayName: "User",
+      canDeleteAnyMessage: false,
+    };
+    const unselected = roomThreadScreenHtml(base);
+    assert.equal(unselected.includes('data-action="delete-message"'), false);
+    assert.match(unselected, /data-action="select-message"/);
+    const selected = roomThreadScreenHtml({ ...base, selectedMessageId: "root" });
+    assert.match(selected, /class="thread-msg root selected"/);
+    assert.match(selected, /data-action="delete-message"[^>]*data-id="root"/);
+  });
+
   it("shows pending preview only for inline-safe images", () => {
     const html = threadComposerScreenHtml({
       viewer: false,

@@ -894,6 +894,7 @@ function resetComposerForContext(): void {
   state.slashHelp = false;
   state.imagePreview = null;
   state.pdfPreview = null;
+  state.selectedMessageId = null;
   state.composerText = readDraft(draftKey(state.conversationId, state.activeRoomId));
 }
 
@@ -2341,6 +2342,7 @@ function threadTimelineModel(): ThreadTimelineModel {
     roomBefore: state.roomBefore,
     error: state.error,
     onboardingDismissed: state.onboardingDismissed,
+    selectedMessageId: state.selectedMessageId,
     canDeleteAnyMessage: !isRoom || state.roomAccess?.canManageRoom === true,
   };
 }
@@ -2397,6 +2399,7 @@ function roomThreadModel(): RoomThreadModel {
     thread: state.roomThread,
     currentUserId: state.me?.user.id,
     currentUserDisplayName: state.me?.user.displayName,
+    selectedMessageId: state.selectedMessageId,
     canDeleteAnyMessage: state.roomAccess?.canManageRoom === true,
   };
 }
@@ -3090,7 +3093,10 @@ function inputEventContext() {
 }
 
 document.addEventListener("click", (event) => {
-  const target = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-action]");
+  const clicked = event.target as HTMLElement | null;
+  const interactive = clicked?.closest<HTMLElement>("a, button, input, select, textarea, label");
+  if (interactive && !interactive.hasAttribute("data-action")) return;
+  const target = clicked?.closest<HTMLElement>("[data-action]");
   if (!target) return;
   const action = target.dataset.action;
   if (!action) return;

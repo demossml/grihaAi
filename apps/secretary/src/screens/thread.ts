@@ -243,7 +243,7 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
       ${input.microphoneError ? `<div class="error-banner" role="alert" style="margin-bottom:6px">${esc(input.microphoneError)} <button type="button" class="icon-btn" data-action="clear-microphone-error" aria-label="Скрыть">${icon("close")}</button></div>` : ""}
       <div class="composer-toolbar">
         <div class="composer-left">
-          <label class="tool-btn attach-btn" role="button" aria-label="Вложение" title="Прикрепить файл"><input id="attachment-input" type="file" multiple aria-label="Прикрепить файл" />${icon("attach")}</label>
+          <button class="tool-btn attach-btn" type="button" data-action="attach" aria-label="Вложение" title="Прикрепить файл">${icon("attach")}</button>
           <button class="tool-btn" type="button" data-action="slash-help" title="Быстрые команды" aria-label="Быстрые команды">/</button>
           ${isGroup ? `<button class="mode-chip" type="button" data-action="call-grisha" title="Обратиться к Грише">Гриша</button>` : ""}
           <button class="mode-chip ${input.dialogueMode}" type="button" data-action="cycle-dialogue-mode" title="Режим диалога" aria-label="Режим диалога">${input.dialogueMode === "chat" ? "Диалог" : input.dialogueMode === "agent" ? "Секретарь" : "Авто"}</button>
@@ -276,6 +276,7 @@ export interface ThreadTimelineModel {
   roomBefore: string | null;
   error: string | null;
   onboardingDismissed: boolean;
+  selectedMessageId?: string | null;
   canDeleteAnyMessage: boolean;
 }
 
@@ -286,6 +287,7 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
     .map((m, idx) => {
       const role = m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "system";
       const isDeleted = Boolean(m.deletedAt);
+      const isSelected = !isDeleted && input.selectedMessageId === m.id;
       const attachments = isDeleted ? "" : attachmentsHtml(m.attachments);
       const hasPhoto = !isDeleted && (m.attachments ?? []).some(isImageAttachment);
       const authorLabel = role === "user" && (isRoom || (m.authorName && m.authorId !== input.currentUserId)) ? `<div class="tiny" style="margin-bottom:4px;color:var(--muted-foreground)">${esc(m.authorName || (m.authorId === input.currentUserId ? input.currentUserDisplayName || "Вы" : "Сотрудник"))}</div>` : "";
@@ -304,18 +306,22 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
       const threadButton = !isDeleted && isRoom && !m.threadRootId
         ? `<button type="button" class="thread-link" data-action="open-thread" data-id="${esc(m.id)}" aria-label="Открыть ветку" title="Ветка">${icon("branch")}${m.replyCount ? ` <span>${m.replyCount}</span>` : ""}</button>`
         : "";
-      const deleteButton = !isDeleted && (input.canDeleteAnyMessage || (m.authorId && m.authorId === input.currentUserId))
-        ? `<button type="button" data-action="delete-message" data-id="${esc(m.id)}" aria-label="Удалить сообщение" title="Удалить">${icon("trash")}</button>`
+      const selectButton = !isDeleted
+        ? `<button type="button" class="msg-select-btn${isSelected ? " active" : ""}" data-action="select-message" data-id="${esc(m.id)}" aria-label="Выбрать сообщение" aria-pressed="${isSelected}" title="Выбрать">${icon("select")}</button>`
         : "";
-      const metaHtml = `<div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${replyButton}${threadButton}${feedbackButtons}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === input.messages.length - 1 && !input.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">${icon("retry")}</button>` : ""}` : ""}${deleteButton}</span></div>`;
+      const canDelete = !isDeleted && (input.canDeleteAnyMessage || (m.authorId && m.authorId === input.currentUserId));
+      const actionBar = isSelected
+        ? `<div class="msg-action-bar" role="toolbar" aria-label="Действия с сообщением">${canDelete ? `<button type="button" class="btn small danger" data-action="delete-message" data-id="${esc(m.id)}">${icon("trash")}<span>Удалить</span></button>` : ""}<button type="button" class="btn small sec" data-action="clear-selection" aria-label="Снять выделение">${icon("close")}</button></div>`
+        : "";
+      const metaHtml = `<div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${selectButton}${replyButton}${threadButton}${feedbackButtons}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === input.messages.length - 1 && !input.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">${icon("retry")}</button>` : ""}` : ""}</span></div>`;
       if (isDeleted) {
         return `<div class="msg ${role} deleted" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content"><span class="deleted-label">Сообщение удалено</span></div><div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span></div></div>`;
       }
       const contentHtml = `${authorLabel}${quote}${m.content ? `<span class="msg-text">${esc(m.content)}</span>` : ""}${widget}`;
       if (hasPhoto) {
-        return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""} media" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content msg-content-media">${attachments}<div class="photo-overlay">${contentHtml ? `<div class="photo-caption">${contentHtml}</div>` : ""}${metaHtml}</div></div></div>`;
+        return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""} media${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><div class="msg-content msg-content-media">${attachments}<div class="photo-overlay">${contentHtml ? `<div class="photo-caption">${contentHtml}</div>` : ""}${metaHtml}${actionBar}</div></div></div>`;
       }
-      return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content">${contentHtml}${attachments}</div>${metaHtml}</div>`;
+      return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><div class="msg-content">${contentHtml}${attachments}</div>${metaHtml}${actionBar}</div>`;
     })
     .join("");
   const streaming = input.sending || input.streamingText
@@ -446,6 +452,7 @@ export interface RoomThreadModel {
   thread: { rootId: string; root: ThreadChatMessage | null; replies: ThreadChatMessage[] } | null;
   currentUserId: string | undefined;
   currentUserDisplayName: string | undefined;
+  selectedMessageId?: string | null;
   canDeleteAnyMessage?: boolean;
 }
 
@@ -456,18 +463,23 @@ export function roomThreadScreenHtml(input: RoomThreadModel): string {
     const isDeleted = Boolean(m.deletedAt);
     const attachments = isDeleted ? "" : attachmentsHtml(m.attachments);
     const hasPhoto = !isDeleted && (m.attachments ?? []).some(isImageAttachment);
+    const isSelected = !isDeleted && input.selectedMessageId === m.id;
     const author = m.authorName || (m.role === "assistant" ? "Гриша" : m.authorId === input.currentUserId ? input.currentUserDisplayName || "Вы" : "Сотрудник");
-    const deleteButton = !isDeleted && (input.canDeleteAnyMessage || (m.authorId && m.authorId === input.currentUserId))
-      ? `<button type="button" class="icon-btn" data-action="delete-message" data-id="${esc(m.id)}" aria-label="Удалить сообщение" title="Удалить">${icon("trash")}</button>`
+    const selectButton = !isDeleted
+      ? `<button type="button" class="msg-select-btn${isSelected ? " active" : ""}" data-action="select-message" data-id="${esc(m.id)}" aria-label="Выбрать сообщение" aria-pressed="${isSelected}" title="Выбрать">${icon("select")}</button>`
       : "";
-    const authorLine = `<div class="thread-author-row"><div class="tiny thread-author">${esc(author)} · ${esc(fmtDate(m.createdAt))}</div>${deleteButton}</div>`;
+    const canDelete = !isDeleted && (input.canDeleteAnyMessage || (m.authorId && m.authorId === input.currentUserId));
+    const actionBar = isSelected
+      ? `<div class="msg-action-bar" role="toolbar" aria-label="Действия с сообщением">${canDelete ? `<button type="button" class="btn small danger" data-action="delete-message" data-id="${esc(m.id)}">${icon("trash")}<span>Удалить</span></button>` : ""}<button type="button" class="btn small sec" data-action="clear-selection" aria-label="Снять выделение">${icon("close")}</button></div>`
+      : "";
+    const authorLine = `<div class="thread-author-row"><div class="tiny thread-author">${esc(author)} · ${esc(fmtDate(m.createdAt))}</div>${selectButton}</div>`;
     if (isDeleted) {
       return `<div class="thread-msg ${root ? "root" : ""} deleted">${authorLine}<div class="deleted-label">Сообщение удалено</div></div>`;
     }
     if (hasPhoto) {
-      return `<div class="thread-msg ${root ? "root" : ""} media">${authorLine}<div class="thread-media-wrap">${attachments}<div class="photo-overlay">${m.content ? `<div class="photo-caption">${esc(m.content)}</div>` : ""}<div class="msg-meta"><span></span></div></div></div></div>`;
+      return `<div class="thread-msg ${root ? "root" : ""} media${isSelected ? " selected" : ""}" data-action="select-message" data-id="${esc(m.id)}">${authorLine}<div class="thread-media-wrap">${attachments}<div class="photo-overlay">${m.content ? `<div class="photo-caption">${esc(m.content)}</div>` : ""}<div class="msg-meta"><span></span></div>${actionBar}</div></div></div>`;
     }
-    return `<div class="thread-msg ${root ? "root" : ""}">${authorLine}<div class="thread-msg-content">${m.content ? esc(m.content) : ""}</div>${attachments}</div>`;
+    return `<div class="thread-msg ${root ? "root" : ""}${isSelected ? " selected" : ""}" data-action="select-message" data-id="${esc(m.id)}">${authorLine}<div class="thread-msg-content">${m.content ? esc(m.content) : ""}</div>${attachments}${actionBar}</div>`;
   };
   const replies = thread.replies.length
     ? thread.replies.map((m) => renderMessage(m, false)).join("")
