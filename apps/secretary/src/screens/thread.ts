@@ -144,7 +144,7 @@ function attachmentsHtml(attachments: readonly ThreadAttachment[] | undefined): 
           const label = attachment.name ?? "Изображение";
           const base = attachmentBaseUrl(attachment);
           const dimensions = attachment.width && attachment.height ? ` width="${attachment.width}" height="${attachment.height}"` : "";
-          return `<button class="msg-image-btn" type="button" data-action="open-image" data-src="${esc(base)}" data-name="${esc(label)}"><img class="msg-image"${dimensions} src="${esc(`${base}${base.includes("?") ? "&" : "?"}variant=thumb`)}" loading="lazy" decoding="async" alt="${esc(label)}" /></button>`;
+          return `<button class="msg-image-btn" type="button" data-action="open-image" data-src="${esc(base)}" data-name="${esc(label)}"><img class="msg-image"${dimensions} src="${esc(base)}" loading="lazy" decoding="async" alt="${esc(label)}" /></button>`;
         })
         .join("")}</div>`
     : "";
@@ -284,6 +284,7 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
     .map((m, idx) => {
       const role = m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "system";
       const attachments = attachmentsHtml(m.attachments);
+      const hasPhoto = (m.attachments ?? []).some(isImageAttachment);
       const authorLabel = role === "user" && (isRoom || (m.authorName && m.authorId !== input.currentUserId)) ? `<div class="tiny" style="margin-bottom:4px;color:var(--muted-foreground)">${esc(m.authorName || (m.authorId === input.currentUserId ? input.currentUserDisplayName || "Вы" : "Сотрудник"))}</div>` : "";
       const quoted = m.replyToMessageId ? input.messages.find((candidate) => candidate.id === m.replyToMessageId) : undefined;
       const quote = m.replyToMessageId
@@ -300,7 +301,7 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
       const threadButton = isRoom && !m.threadRootId
         ? `<button type="button" class="thread-link" data-action="open-thread" data-id="${esc(m.id)}" aria-label="Открыть ветку">Ветка${m.replyCount ? ` · ${m.replyCount}` : ""}</button>`
         : "";
-      return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content">${authorLabel}${quote}${m.content ? esc(m.content) : ""}${widget}${attachments}</div>
+      return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}${hasPhoto ? " media" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content">${authorLabel}${quote}${m.content ? esc(m.content) : ""}${widget}${attachments}</div>
         <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${replyButton}${threadButton}${feedbackButtons}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === input.messages.length - 1 && !input.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">↻</button>` : ""}` : ""}</span></div></div>`;
     })
     .join("");
@@ -439,8 +440,9 @@ export function roomThreadScreenHtml(input: RoomThreadModel): string {
   if (!thread) return "";
   const renderMessage = (m: ThreadChatMessage, root = false): string => {
     const attachments = attachmentsHtml(m.attachments);
+    const hasPhoto = (m.attachments ?? []).some(isImageAttachment);
     const author = m.authorName || (m.role === "assistant" ? "Гриша" : m.authorId === input.currentUserId ? input.currentUserDisplayName || "Вы" : "Сотрудник");
-    return `<div class="thread-msg ${root ? "root" : ""}">
+    return `<div class="thread-msg ${root ? "root" : ""}${hasPhoto ? " media" : ""}">
       <div class="tiny thread-author">${esc(author)} · ${esc(fmtDate(m.createdAt))}</div>
       <div class="thread-msg-content">${m.content ? esc(m.content) : ""}</div>
       ${attachments}

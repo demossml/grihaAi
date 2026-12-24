@@ -22,6 +22,8 @@ describe("thread image rendering", () => {
       { id: "3", name: "photo.heic", kind: "image", mime: "image/heic", url: "/api/app/attachments/3" },
     ]);
     assert.match(html, /<img class="msg-image" width="10" height="20"/);
+    assert.match(html, /src="\/api\/app\/attachments\/1"/);
+    assert.equal(html.includes("/api/app/attachments/1?variant=thumb"), false);
     assert.equal((html.match(/class="msg-image"/g) ?? []).length, 1);
     assert.match(html, /attachment-chip[^>]*>icon\.svg/);
     assert.match(html, /attachment-chip[^>]*>photo\.heic/);

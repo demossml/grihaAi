@@ -427,7 +427,9 @@ test("shows uploaded photos inline with grid and lightbox", async ({ page }) => 
   await expect(images).toHaveCount(2, { timeout: 10_000 });
   await expect(page.locator(".msg-images.multi")).toBeVisible();
   await expect(page.locator(".msg-attachments .attachment-chip")).toContainText("icon.svg");
-  expect(await images.first().getAttribute("src")).toContain("variant=thumb");
+  const firstImageSrc = await images.first().getAttribute("src");
+  expect(firstImageSrc).toContain("/api/app/attachments/");
+  expect(firstImageSrc).not.toContain("variant=thumb");
   await page.locator(".msg-images .msg-image-btn").first().click();
   await expect(page.locator(".image-lightbox-panel img")).toBeVisible();
   await expect(page.locator("body")).toHaveClass(/lightbox-open/);
