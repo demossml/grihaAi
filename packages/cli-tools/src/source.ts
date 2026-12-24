@@ -74,6 +74,52 @@ export async function fetchWithTimeout(
   }
 }
 
+function assertHttpsAllowedHost(rawUrl: string, allowed: ReadonlySet<string>): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new CliToolError("cli_source_unsupported", "invalid download URL");
+  }
+  if (parsed.protocol !== "https:") {
+    throw new CliToolError("cli_source_unsupported", `unsupported download protocol: ${parsed.protocol}`);
+  }
+  if (!allowed.has(parsed.hostname.toLowerCase())) {
+    throw new CliToolError("cli_download_untrusted_host", `download host is not allowed: ${parsed.hostname}`);
+  }
+  return parsed;
+}
+
+async function readLimitedBody(response: Response, maxBytes: number): Promise<Buffer> {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.length > maxBytes) throw new CliToolError("cli_download_too_large", `download is larger than ${maxBytes} bytes`, { bytes: buffer.length });
+    return buffer;
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          /* ignore cancel errors */
+        }
+        throw new CliToolError("cli_download_too_large", `download is larger than ${maxBytes} bytes`, { bytes: total });
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks);
+}
+
 export async function downloadBuffer(input: {
   url: string;
   fetchImpl?: typeof fetch;
@@ -83,56 +129,54 @@ export async function downloadBuffer(input: {
   allowedHosts?: Set<string>;
 }): Promise<{ buffer: Buffer; finalUrl: string; contentType?: string }> {
   const fetchImpl = input.fetchImpl ?? fetch;
-  const parsed = new URL(input.url);
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new CliToolError("cli_source_unsupported", `unsupported download protocol: ${parsed.protocol}`);
-  }
   const allowed = input.allowedHosts ?? ALLOWED_DOWNLOAD_HOSTS;
-  if (!allowed.has(parsed.hostname.toLowerCase())) {
-    throw new CliToolError("cli_download_untrusted_host", `download host is not allowed: ${parsed.hostname}`);
-  }
-  let response: Response;
-  try {
-    response = await fetchWithTimeout(
-      fetchImpl,
-      input.url,
-      {
+  let currentUrl = input.url;
+  for (let hop = 0; hop <= 5; hop += 1) {
+    assertHttpsAllowedHost(currentUrl, allowed);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), input.timeoutMs ?? 60_000);
+    timer.unref?.();
+    try {
+      const response = await fetchImpl(currentUrl, {
         method: "GET",
         headers: { "User-Agent": "griha-cli-tools/1.0", ...(input.headers ?? {}) },
-      },
-      input.timeoutMs ?? 60_000,
-    );
-  } catch (error) {
-    if (error instanceof CliToolError) throw error;
-    throw new CliToolError("cli_download_failed", `download failed: ${error instanceof Error ? error.message : String(error)}`);
+        redirect: "manual",
+        signal: controller.signal,
+      });
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers.get("location");
+        if (!location) throw new CliToolError("cli_download_failed", `redirect without location (HTTP ${response.status})`);
+        try {
+          await response.body?.cancel();
+        } catch {
+          /* ignore */
+        }
+        if (hop === 5) throw new CliToolError("cli_download_failed", "too many redirects during download");
+        currentUrl = new URL(location, currentUrl).toString();
+        continue;
+      }
+      if (!response.ok) {
+        throw new CliToolError("cli_download_failed", `download failed with HTTP ${response.status}`, { status: response.status });
+      }
+      const finalUrl = response.url || currentUrl;
+      const finalHost = new URL(finalUrl).hostname.toLowerCase();
+      if (!allowed.has(finalHost)) throw new CliToolError("cli_download_untrusted_host", `redirected to untrusted host: ${finalHost}`);
+      const contentLength = Number(response.headers.get("content-length") ?? "");
+      if (Number.isFinite(contentLength) && contentLength > input.maxBytes) {
+        throw new CliToolError("cli_download_too_large", `download is larger than ${input.maxBytes} bytes`, { contentLength });
+      }
+      const buffer = await readLimitedBody(response, input.maxBytes);
+      const contentType = response.headers.get("content-type") ?? undefined;
+      return { buffer, finalUrl, ...(contentType ? { contentType } : {}) };
+    } catch (error) {
+      if (error instanceof CliToolError) throw error;
+      if (controller.signal.aborted) throw new CliToolError("cli_download_timeout", `request timed out: ${currentUrl}`);
+      throw new CliToolError("cli_download_failed", `download failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      clearTimeout(timer);
+    }
   }
-  const finalUrl = response.url || input.url;
-  try {
-    const finalHost = new URL(finalUrl).hostname.toLowerCase();
-    if (!allowed.has(finalHost)) throw new CliToolError("cli_download_untrusted_host", `redirected to untrusted host: ${finalHost}`);
-  } catch (error) {
-    if (error instanceof CliToolError) throw error;
-    throw new CliToolError("cli_download_untrusted_host", "invalid final download URL");
-  }
-  if (!response.ok) {
-    throw new CliToolError("cli_download_failed", `download failed with HTTP ${response.status}`, { status: response.status });
-  }
-  const contentLength = Number(response.headers.get("content-length") ?? "");
-  if (Number.isFinite(contentLength) && contentLength > input.maxBytes) {
-    throw new CliToolError("cli_download_too_large", `download is larger than ${input.maxBytes} bytes`, { contentLength });
-  }
-  let buffer: Buffer;
-  try {
-    const arrayBuffer = await response.arrayBuffer();
-    buffer = Buffer.from(arrayBuffer);
-  } catch (error) {
-    throw new CliToolError("cli_download_failed", `failed to read response: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  if (buffer.length > input.maxBytes) {
-    throw new CliToolError("cli_download_too_large", `download is larger than ${input.maxBytes} bytes`, { bytes: buffer.length });
-  }
-  const contentType = response.headers.get("content-type") ?? undefined;
-  return { buffer, finalUrl, ...(contentType ? { contentType } : {}) };
+  throw new CliToolError("cli_download_failed", "too many redirects during download");
 }
 
 export function parseGitHubUrl(raw: string): { owner: string; repo: string; ref?: string } {
@@ -426,6 +470,22 @@ function parseSRI(integrity: string): { type: "sha512" | "sha256" | "sha1"; dige
   return { type: match[1] as "sha512" | "sha256" | "sha1", digest: match[2]! };
 }
 
+function compareNpmVersions(a: string, b: string): number {
+  const parse = (value: string) => /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(value)?.slice(1).map(Number);
+  const pa = parse(a);
+  const pb = parse(b);
+  if (!pa || !pb) return a.localeCompare(b);
+  for (let index = 0; index < 3; index += 1) {
+    const diff = (pa[index] ?? 0) - (pb[index] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return a.localeCompare(b);
+}
+
+function highestNpmVersion(versions: readonly string[]): string | undefined {
+  return [...versions].sort(compareNpmVersions).pop();
+}
+
 async function resolveNpm(input: SourceResolutionInput): Promise<SourceResolution> {
   const spec = parseNpmSpec(input.url);
   const requestedRef = input.ref?.trim() || spec.version;
@@ -436,8 +496,18 @@ async function resolveNpm(input: SourceResolutionInput): Promise<SourceResolutio
   const encoded = spec.name.startsWith("@") ? spec.name.replace("/", "%2f") : spec.name;
   const doc = await fetchJson<NpmPackageDoc>(fetchImpl, `https://registry.npmjs.org/${encoded}`, { Accept: "application/json", "User-Agent": "griha-cli-tools/1.0" }, "cli_package_not_found");
   const versions = doc.versions ?? {};
-  const tagVersion = requestedRef ? doc["dist-tags"]?.[requestedRef] : doc["dist-tags"]?.latest;
-  const versionKey = requestedRef && versions[requestedRef] ? requestedRef : tagVersion ?? Object.keys(versions).sort().pop();
+  let versionKey: string | undefined;
+  if (requestedRef) {
+    if (versions[requestedRef]) versionKey = requestedRef;
+    else {
+      const tagged = doc["dist-tags"]?.[requestedRef];
+      if (tagged && versions[tagged]) versionKey = tagged;
+    }
+    if (!versionKey) throw new CliToolError("cli_package_not_found", `npm package ${spec.name}@${requestedRef} not found`);
+  } else {
+    const latest = doc["dist-tags"]?.latest;
+    versionKey = latest && versions[latest] ? latest : highestNpmVersion(Object.keys(versions));
+  }
   if (!versionKey || !versions[versionKey]) throw new CliToolError("cli_package_not_found", `npm package ${spec.name}${requestedRef ? `@${requestedRef}` : ""} not found`);
   const meta = versions[versionKey]!;
   const version = meta.version ?? versionKey;

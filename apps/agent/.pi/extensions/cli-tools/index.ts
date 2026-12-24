@@ -7,6 +7,7 @@ import { getConfigDir } from "@griha/config";
 import path from "node:path";
 import { ApprovalService } from "../approval-gate/ApprovalService.js";
 import { getSessionContext } from "../user-rules/context.js";
+import { sanitizeForAgent } from "../../../src/utils/security/external-content.js";
 
 const APPROVALS_DB = path.join(getConfigDir(), "approvals.sqlite");
 
@@ -145,11 +146,14 @@ export default function cliToolsExtension(pi: ExtensionAPI): void {
     label: "Inspect CLI binary",
     description: "Запустить --version/--help установленного CLI для составления манифеста. Требует approval_required(action='cli_tool_inspect', arguments={app}, target=app).",
     parameters: Type.Object({ app: Type.String(), approvalId: Type.Optional(Type.String()) }),
-    async execute(_id, params, _signal, _update, ctx): Promise<AgentToolResult<{ result: string }>> {
+    async execute(_id, params, signal, _update, ctx): Promise<AgentToolResult<{ result: string }>> {
       try {
         const denied = consumeApproval(params.approvalId, "cli_tool_inspect", { app: params.app }, params.app);
         if (denied) return denied;
-        return toolResult(await withOwner(ctx, async (_store, _user, service, owner) => service.inspect(owner, { app: params.app })));
+        const result = await withOwner(ctx, async (_store, _user, service, owner) => service.inspect(owner, { app: params.app }, signal ? { signal } : {})) as Record<string, unknown>;
+        if (typeof result.versionOutput === "string") result.versionOutput = sanitizeForAgent(result.versionOutput, "document").text;
+        if (typeof result.help === "string") result.help = sanitizeForAgent(result.help, "document").text;
+        return toolResult(result);
       } catch (error) {
         return toolFailure(error);
       }
@@ -281,13 +285,13 @@ export default function cliToolsExtension(pi: ExtensionAPI): void {
       args: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
       approvalId: Type.Optional(Type.String()),
     }),
-    async execute(_id, params, _signal, _update, ctx): Promise<AgentToolResult<{ result: string }>> {
+    async execute(_id, params, signal, _update, ctx): Promise<AgentToolResult<{ result: string }>> {
       try {
         const callArgs = params.args ?? {};
         const approvalArgs = { app: params.app, action: params.action, args: callArgs };
         const denied = consumeApproval(params.approvalId, "cli_tool_call", approvalArgs, `${params.app}:${params.action}`);
         if (denied) return denied;
-        return toolResult(await withOwner(ctx, async (_store, _user, service, owner) => service.invoke(owner, approvalArgs)));
+        return toolResult(await withOwner(ctx, async (_store, _user, service, owner) => service.invoke(owner, approvalArgs, signal ? { signal } : {})));
       } catch (error) {
         return toolFailure(error);
       }

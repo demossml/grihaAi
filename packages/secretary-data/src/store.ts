@@ -2218,6 +2218,22 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return rows.map(rowToCliInstallPlan);
   }
 
+  claimCliInstallPlan(id: string, tenantId: string, userId: string, approvalId?: string): boolean {
+    const current = this.getCliInstallPlan(id, tenantId, userId);
+    if (!current || current.status !== "prepared") return false;
+    const next: CliInstallPlan = {
+      ...current,
+      status: "applying",
+      ...(approvalId ? { approvalId } : {}),
+    };
+    const info = this.db
+      .prepare(
+        `UPDATE cli_install_plans SET status = 'applying', plan_json = ?, approval_id = ? WHERE id = ? AND tenant_id = ? AND user_id = ? AND status = 'prepared'`,
+      )
+      .run(JSON.stringify(next), next.approvalId ?? null, id, tenantId, userId);
+    return info.changes > 0;
+  }
+
   updateCliInstallPlan(
     id: string,
     tenantId: string,
@@ -2387,7 +2403,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
 
   updateCliAppVersion(
     id: string,
-    patch: Partial<Pick<CliAppVersion, "manifestJson" | "manifestHash" | "binaryRelpath" | "binarySha256" | "status" | "removedAt">>,
+    patch: Partial<Omit<Pick<CliAppVersion, "manifestJson" | "manifestHash" | "binaryRelpath" | "binarySha256" | "status" | "removedAt">, "manifestJson" | "manifestHash">> & {
+      manifestJson?: string | null;
+      manifestHash?: string | null;
+    },
   ): void {
     const current = this.getCliAppVersion(id);
     if (!current) return;
@@ -2422,7 +2441,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
                 v.manifest_json AS v_manifest_json, v.manifest_hash AS v_manifest_hash, v.status AS v_status, v.installed_at AS v_installed_at, v.removed_at AS v_removed_at
          FROM cli_apps a
          JOIN cli_app_versions v ON v.id = a.active_version_id
-         WHERE a.tenant_id = ? AND a.user_id = ? AND a.enabled = 1 AND v.manifest_json IS NOT NULL
+         WHERE a.tenant_id = ? AND a.user_id = ? AND a.enabled = 1 AND v.status = 'active' AND v.manifest_json IS NOT NULL
          ORDER BY a.updated_at DESC`,
       )
       .all(tenantId, userId) as Array<Record<string, unknown>>;

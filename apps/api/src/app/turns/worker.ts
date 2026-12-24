@@ -27,7 +27,7 @@ import { estimateInputTokens, runProviderCall, ProviderLimitError } from "./prov
 import { escapeExternalTags, sanitizeForAgent, scanForInjection } from "../security/prompt-guard.js";
 import { executeWebFetch, executeWebSearch } from "../tools/web-tools.js";
 import type { CliToolDescriptor } from "@griha/cli-tools";
-import { createCliToolService, dynamicManifestEntries, dynamicPwaCatalogEntries, loadCliToolDescriptors } from "../tools/cli-tools.js";
+import { createCliToolService, dynamicManifestEntries, loadCliToolDescriptors, mergedPwaToolCatalog } from "../tools/cli-tools.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -803,7 +803,7 @@ export class TurnWorker {
     }
   }
 
-  private async executeTool(turn: Turn, name: string, args: Record<string, unknown>): Promise<unknown> {
+  private async executeTool(turn: Turn, name: string, args: Record<string, unknown>, options: { approvalId?: string; signal?: AbortSignal } = {}): Promise<unknown> {
     const conversation = this.store.getConversation(turn.conversationId);
     const user = this.store.getUser(turn.userId);
     if (name.startsWith("cli_")) {
@@ -812,7 +812,7 @@ export class TurnWorker {
       if (!scopeAllowsHostTool(sessionScopes ?? undefined, name)) {
         return { ok: false, error: "scope_denied", requiredScope: requiredHostScope(name), scopes: sessionScopes ?? [] };
       }
-      return this.executeCliTool(turn, name, args);
+      return this.executeCliTool(turn, name, args, options);
     }
     if (name.startsWith("tgcli_")) {
       if (conversation?.kind === "group") {
@@ -1834,6 +1834,8 @@ export class TurnWorker {
     tc: { id: string; name: string; arguments: string },
     args: Record<string, unknown>,
     digest: string,
+    approvalId?: string,
+    signal?: AbortSignal,
   ): Promise<{ result: unknown; ok: boolean; replayed: boolean }> {
     const argsSummary = summarizeToolArgs(tc.name, args);
     const existing = this.store.getToolEffect(turn.id, tc.id);
@@ -1865,7 +1867,10 @@ export class TurnWorker {
     });
     let result: unknown;
     try {
-      result = await this.executeTool(turn, tc.name, args);
+      result = await this.executeTool(turn, tc.name, args, {
+        ...(approvalId ? { approvalId } : {}),
+        ...(signal ? { signal } : {}),
+      });
     } catch (error) {
       result = { ok: false, error: error instanceof Error ? error.message : "tool_error" };
     }
@@ -1888,7 +1893,7 @@ export class TurnWorker {
 
   private toolRegistryForTurn(turn: Turn, descriptors?: readonly CliToolDescriptor[]) {
     const cliDescriptors = descriptors ?? loadCliToolDescriptors(this.store, turn.tenantId, turn.userId);
-    return createPwaToolRegistry([...TOOL_CATALOG, ...dynamicPwaCatalogEntries(cliDescriptors)]);
+    return createPwaToolRegistry(mergedPwaToolCatalog(cliDescriptors));
   }
 
   private sanitizeCliText(value: unknown): string | undefined {
@@ -1896,19 +1901,25 @@ export class TurnWorker {
     return sanitizeForAgent(value, "tool-result").text;
   }
 
-  private async executeCliTool(turn: Turn, name: string, args: Record<string, unknown>): Promise<unknown> {
+  private async executeCliTool(
+    turn: Turn,
+    name: string,
+    args: Record<string, unknown>,
+    options: { approvalId?: string; signal?: AbortSignal } = {},
+  ): Promise<unknown> {
     const service = createCliToolService(this.store, this.secretVault, {
       now: this.now,
       ...(this.cliFetchImpl ? { fetchImpl: this.cliFetchImpl } : {}),
     });
     const owner = { tenantId: turn.tenantId, userId: turn.userId };
     let result: Record<string, unknown>;
+    const execOptions = options.signal ? { signal: options.signal } : {};
     switch (name) {
       case "cli_install_prepare":
         result = await service.prepareInstall(owner, args);
         break;
       case "cli_install_apply":
-        result = await service.applyInstall(owner, args);
+        result = await service.applyInstall(owner, args, options.approvalId ? { approvalId: options.approvalId } : {});
         break;
       case "cli_tools_list":
         result = service.list(owner);
@@ -1917,7 +1928,7 @@ export class TurnWorker {
         result = service.describe(owner, args);
         break;
       case "cli_tool_inspect": {
-        result = await service.inspect(owner, args);
+        result = await service.inspect(owner, args, execOptions);
         if (typeof result.versionOutput === "string") result.versionOutput = this.sanitizeCliText(result.versionOutput) ?? "";
         if (typeof result.help === "string") result.help = this.sanitizeCliText(result.help) ?? "";
         break;
@@ -1948,10 +1959,10 @@ export class TurnWorker {
           app: args.app,
           action: args.action,
           args: args.args && typeof args.args === "object" && !Array.isArray(args.args) ? args.args : {},
-        });
+        }, execOptions);
         break;
       default:
-        result = await service.invoke(owner, { toolName: name, args });
+        result = await service.invoke(owner, { toolName: name, args }, execOptions);
         break;
     }
     if (typeof result.stdout === "string") result.stdout = this.sanitizeCliText(result.stdout) ?? "";
@@ -1965,6 +1976,7 @@ export class TurnWorker {
     toolCalls: Array<{ id: string; name: string; arguments: string }>,
     pendingApprovalId?: string,
     allowedToolNames?: Set<string>,
+    signal?: AbortSignal,
   ): Promise<"continue" | "waiting"> {
     const mode = this.store.getPermissionMode(turn.userId);
     const turnTools = this.toolRegistryForTurn(turn);
@@ -2037,7 +2049,7 @@ export class TurnWorker {
           approval.actionHash === digest &&
           this.store.consumeApproval(approval.id, digest);
         if (approved) {
-          const run = await this.runToolOnce(turn, tc, args, digest);
+          const run = await this.runToolOnce(turn, tc, args, digest, approval.id, signal);
           result = run.result;
         } else {
           const status = approval?.status ?? "missing";
@@ -2095,7 +2107,7 @@ export class TurnWorker {
         this.store.waitTurnForApproval(turn.id);
         return "waiting";
       }
-      const run = await this.runToolOnce(turn, tc, args, digest);
+      const run = await this.runToolOnce(turn, tc, args, digest, undefined, signal);
       result = run.result;
       messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
     }
@@ -2280,7 +2292,7 @@ export class TurnWorker {
       messages = pending.messages as ChatMessage[];
       selectedToolNames = [...new Set([...selectedToolNames, ...pending.remaining.map((tc) => tc.name)])];
       this.store.appendEvent(turn.id, "turn.resumed", { approvalId: pending.approvalId });
-      const outcome = await this.processToolBatch(turn, messages, pending.remaining, pending.approvalId, new Set(selectedToolNames));
+      const outcome = await this.processToolBatch(turn, messages, pending.remaining, pending.approvalId, new Set(selectedToolNames), controller.signal);
       if (outcome === "waiting") {
         clearInterval(cancelWatch);
         clearInterval(leaseWatch);
@@ -2423,7 +2435,7 @@ export class TurnWorker {
           if (toolCall.name === "memory_save" || toolCall.name === "memory_add") memoryToolCalled = true;
         },
         processToolBatch: (currentMessages, toolCalls) =>
-          this.processToolBatch(turn, currentMessages, toolCalls, undefined, selectedToolSet),
+          this.processToolBatch(turn, currentMessages, toolCalls, undefined, selectedToolSet, controller.signal),
         shouldRetryWithoutToolCall: (assistantText) =>
           context.mode === "agent" &&
           selectedToolNames.length > 0 &&

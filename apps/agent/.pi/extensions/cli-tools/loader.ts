@@ -1,4 +1,4 @@
-import { descriptorsFromEnabledEntries, dynamicManifestEntriesFromDescriptors, type CliToolDescriptor } from "@griha/cli-tools";
+import { CliToolService, dynamicManifestEntriesFromDescriptors, type CliToolDescriptor } from "@griha/cli-tools";
 import { openSecretaryStore } from "@griha/secretary-data";
 
 export function loadCliDescriptorsForTelegramUser(telegramUserId: string | undefined): CliToolDescriptor[] {
@@ -7,7 +7,7 @@ export function loadCliDescriptorsForTelegramUser(telegramUserId: string | undef
   try {
     const user = store.getUserByTelegramId(telegramUserId);
     if (!user || user.role !== "owner") return [];
-    return descriptorsFromEnabledEntries(store.listEnabledCliTools(user.tenantId, user.id));
+    return new CliToolService({ store }).toolDescriptors({ tenantId: user.tenantId, userId: user.id });
   } catch {
     return [];
   } finally {

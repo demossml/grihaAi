@@ -574,7 +574,7 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   ),
   tool(
     "cli_tool_config",
-    "Настроить конфигурацию CLI: сохранить secretRef (secret:NAME) или несекретные значения для объявленных в манифесте ключей (owner-only).",
+    "Настроить конфигурацию CLI: сохранить только объявленный в манифесте secretRef или несекретные значения для объявленных ключей (owner-only). Произвольные secret:NAME в несекретных полях запрещены.",
     {
       type: "object",
       properties: {

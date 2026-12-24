@@ -99,9 +99,12 @@ export function ownerKey(owner: CliOwner): string {
 }
 
 export function normalizeSlug(value: string): string {
-  return value
+  const slug = value
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 24) || "cli";
+    .replace(/^[^a-z0-9]+/, "")
+    .slice(0, 24);
+  if (!slug) return "cli";
+  if (slug.length === 1) return `${slug}-cli`;
+  return slug;
 }

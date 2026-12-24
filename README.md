@@ -246,6 +246,7 @@ systemctl --user is-active griha-api.service griha-ai.service grisha-evolution.s
 
 ### CLI tools (owner-only)
 - `GET /api/app/cli-tools` — список установленных CLI и их действий.
+- `POST /api/app/cli-tools/approvals` — создать route-approval, привязанный к точному payload (`{planId, planHash}` + `allowUnverified` при необходимости / `{app, manifestHash}` / `{app, action, args}`); одобряется через `/api/app/approvals/:id/decide`.
 - `POST /api/app/cli-tools/plans` — подготовить установку из GitHub/npm; `GET /plans/:id`, `POST /plans/:id/apply` (с `approvalId`).
 - `GET /apps/:app`, `POST /apps/:app/register`, `PUT /apps/:app/config`, `POST /apps/:app/update`, `POST /apps/:app/rollback`, `DELETE /apps/:app`, `POST /apps/:app/enable|disable`, `POST /invoke`.
 - Инструменты: `cli_install_prepare`, `cli_install_apply`, `cli_tools_list`, `cli_tool_describe`, `cli_tool_inspect`, `cli_tool_register`, `cli_tool_config`, `cli_tool_update`, `cli_tool_rollback`, `cli_tool_remove`, `cli_tool_enable`, `cli_tool_disable`, `cli_tool_call` + динамические `cli_<app>_<action>`.
@@ -339,10 +340,11 @@ Workflow выполняет фоновый `TurnWorker`; состояние со
 
 ### CLI tools
 - `CLI_ROOT` (`GRIHA_CLI_ROOT`, default `<GRISH_AI_HOME>/cli`) защищён от `host_write_file` и других `host_*`.
-- `cli_install_prepare` не исполняет код; `cli_install_apply` требует approval и привязан к `planHash`; `cli_tool_register` требует approval и привязан к `manifestHash`.
-- Установка идёт в `staging` → проверка sha256/SRI → безопасная распаковка (без `..`, symlink, лимитов) → атомарный перенос → `--version`/`--help` smoke-тест.
-- Вызов CLI — `shell: false`, argv из манифеста, изолированный `HOME`/XDG/TMPDIR, только объявленные env/секреты, timeout с kill process group, redaction секретов, sanitize вывода, проверка SHA-256 бинаря перед каждым запуском.
-- Версия привязана к `host_id` (runtime-id + platform/arch/libc + CLI_ROOT); чужой host → `cli_host_mismatch`.
+- `cli_install_prepare` не исполняет код; `cli_install_apply` требует approval и привязан к `planHash`; `cli_tool_register` требует approval и привязан к `manifestHash`; HTTP-маршруты проверяют `actionHash` route-approval и не принимают approval из чата с другим payload.
+- Установка идёт в `staging` → проверка sha256/SRI (только HTTPS, streaming-лимит байт, проверка каждого редиректа) → безопасная распаковка (без `..`, symlink, лимитов) → атомарный перенос с backup/restore → `--version`/`--help` smoke-тест; per-slug lock и атомарный claim плана.
+- Вызов CLI — `shell: false`, argv из манифеста, изолированный `HOME`/XDG/TMPDIR, только объявленные env/секреты, timeout/abort с kill process group (`cli_cancelled`), redaction секретов, sanitize вывода, проверка SHA-256 бинаря перед invoke/inspect/register/rollback/enable.
+- Манифест не может занять зарезервированные имена/коллизии (`cli_tool_name_collision`); динамические tools не перезаписывают статический каталог и не рекламируются в Telegram (там только `cli_tool_call`). `secretRef` фиксируется манифестом: `cli_tool_config` не умеет подменить его на произвольный `secret:NAME`.
+- Версия привязана к `host_id` (runtime-id + platform/arch/libc + CLI_ROOT); мутации на чужом host → `cli_host_mismatch`, descriptors фильтруются по host. Отключение сохраняется при update/rollback; удалённые CLI нельзя включить/зарегистрировать; rollback с изменённым контрактом манифеста требует повторный `cli_tool_register`.
 - Ограничение v1: установленный бинарь исполняется с правами OS-пользователя Гриши; нет сборки из исходников, интерактивного TTY и полноценной sandbox-изоляции (следующий слой — `runsc`/контейнер).
 
 ## Telegram и tgcli
@@ -412,7 +414,7 @@ Workflow выполняет фоновый `TurnWorker`; состояние со
 - Prompt-injection boundary: внешние результаты оборачиваются/санитизируются (`sanitizeForAgent`, `wrapExternalContent`), подозрительные маркеры блокируются.
 - Approval-flow: `app_approvals`, `actionHash`, consume-once, expiry; опасные host/self-change действия требуют owner approval.
 - Host policy: allowlist roots, protected paths, sanitized exec env, `argv` без shell по умолчанию, base/diff hash checks.
-- CLI policy: owner-only, device scopes (`host:install`/`host:exec`/`host:read`), approval binding по plan/manifest hash, checksum/SRI, safe archive extraction, isolated HOME/env, secret redaction, binary SHA-256 tamper check, `host_id` matching.
+- CLI policy: owner-only, device scopes (`host:install`/`host:exec`/`host:read`), route-approval binding по каноническому payload, plan/manifest hash binding, checksum/SRI, HTTPS+stream limits, safe archive extraction, isolated HOME/env, declared-only secretRef, secret redaction, binary SHA-256 tamper check, `host_id` matching, reserved-name/collision protection.
 - Web SSRF/DNS-политика, CSP, secret redaction, rate limiting, retention cleanup.
 - MCP endpoint: `/api/app/app-mcp` с JSON-RPC; авторизация через app session/capabilities.
 - В production не включать `GRIHA_SECRETARY_DEV=1`; не давать `host:danger` недоверенным устройствам.

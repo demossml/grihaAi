@@ -94,6 +94,62 @@ describe("CLI source resolution", () => {
     );
   });
 
+  it("does not silently fall back to latest when the requested npm version is missing", async () => {
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.startsWith("https://registry.npmjs.org/fixture-cli")) {
+        return jsonResponse({
+          "dist-tags": { latest: "1.0.0" },
+          versions: {
+            "1.0.0": {
+              name: "fixture-cli",
+              version: "1.0.0",
+              bin: { fixture: "bin/cli.js" },
+              dist: { tarball: "https://registry.npmjs.org/fixture-cli/-/fixture-cli-1.0.0.tgz", integrity: "sha512-AAAA" },
+            },
+          },
+        });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    }) as typeof fetch;
+    await assert.rejects(
+      () => resolveCliSource({ url: "npm:fixture-cli@9.9.9", platform: "linux", arch: "x64", libc: "glibc", fetchImpl }),
+      (error: unknown) => error instanceof CliToolError && error.code === "cli_package_not_found",
+    );
+  });
+
+  it("picks the highest semver when npm latest tag is absent", async () => {
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.startsWith("https://registry.npmjs.org/fixture-cli")) {
+        return jsonResponse({
+          versions: {
+            "9.0.0": { name: "fixture-cli", version: "9.0.0", bin: { fixture: "bin/cli.js" }, dist: { tarball: "https://registry.npmjs.org/fixture-cli/-/fixture-cli-9.0.0.tgz", integrity: "sha512-AAAA" } },
+            "10.0.0": { name: "fixture-cli", version: "10.0.0", bin: { fixture: "bin/cli.js" }, dist: { tarball: "https://registry.npmjs.org/fixture-cli/-/fixture-cli-10.0.0.tgz", integrity: "sha512-AAAA" } },
+          },
+        });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    }) as typeof fetch;
+    const resolved = await resolveCliSource({ url: "npm:fixture-cli", platform: "linux", arch: "x64", libc: "glibc", fetchImpl });
+    assert.equal(resolved.version, "10.0.0");
+  });
+
+  it("rejects plain http downloads", async () => {
+    await assert.rejects(
+      () => downloadBuffer({ url: "http://github.com/tool.tar.gz", maxBytes: 1024 }),
+      (error: unknown) => error instanceof CliToolError && error.code === "cli_source_unsupported",
+    );
+  });
+
+  it("enforces the download limit while streaming without content-length", async () => {
+    const fetchImpl = (async () => new Response("1234567890", { status: 200 })) as typeof fetch;
+    await assert.rejects(
+      () => downloadBuffer({ url: "https://github.com/tool.tar.gz", fetchImpl, maxBytes: 4 }),
+      (error: unknown) => error instanceof CliToolError && error.code === "cli_download_too_large",
+    );
+  });
+
   it("resolves npm packages through registry tarballs with SRI", async () => {
     const fetchImpl = (async (input: string | URL | Request) => {
       const url = String(input);

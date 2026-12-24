@@ -6,6 +6,26 @@ const TOOL_NAME_RE = /^cli_[a-z0-9][a-z0-9_-]{0,59}$/;
 const CONFIG_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/;
 const ENV_NAME_RE = /^[A-Z_][A-Z0-9_]{0,63}$/;
 const SECRET_REF_RE = /^secret:[A-Za-z0-9_.-]{1,64}$/;
+const RESERVED_TOOL_PREFIXES = ["cli_install_", "cli_tool_", "cli_tools_"];
+export const CLI_META_TOOL_NAMES = [
+  "cli_install_prepare",
+  "cli_install_apply",
+  "cli_tools_list",
+  "cli_tool_describe",
+  "cli_tool_inspect",
+  "cli_tool_register",
+  "cli_tool_config",
+  "cli_tool_update",
+  "cli_tool_rollback",
+  "cli_tool_remove",
+  "cli_tool_enable",
+  "cli_tool_disable",
+  "cli_tool_call",
+] as const;
+
+export function isValidAppSlug(value: string): boolean {
+  return APP_SLUG_RE.test(value);
+}
 
 function invalid(message: string, details?: Record<string, unknown>): never {
   throw new CliToolError("cli_manifest_invalid", message, details);
@@ -121,6 +141,7 @@ export function validateManifest(manifest: unknown, options: { expectedApp?: str
     const name = typeof raw.name === "string" ? raw.name.trim().toLowerCase() : "";
     if (!TOOL_NAME_RE.test(name)) invalid(`invalid tool name ${name} (must start cli_ and be <=64 chars)`);
     if (!name.startsWith(`cli_${app}_`)) invalid(`${name}: tool name must start with cli_${app}_`);
+    if (RESERVED_TOOL_PREFIXES.some((prefix) => name.startsWith(prefix))) invalid(`${name}: tool name uses a reserved CLI meta-tool prefix`);
     if (seenNames.has(name)) invalid(`duplicate tool name ${name}`);
     seenNames.add(name);
     const description = typeof raw.description === "string" ? raw.description.trim() : "";
@@ -180,8 +201,10 @@ export function validateManifest(manifest: unknown, options: { expectedApp?: str
       seenKeys.add(key);
       if (raw.secretRef !== undefined && (typeof raw.secretRef !== "string" || !SECRET_REF_RE.test(raw.secretRef))) invalid(`invalid secretRef for ${key}`);
       if (raw.value !== undefined && typeof raw.value !== "string") invalid(`invalid value for ${key}`);
+      if (raw.value !== undefined && raw.value.includes("\0")) invalid(`invalid value for ${key}`);
       if (raw.required !== undefined && typeof raw.required !== "boolean") invalid(`invalid required for ${key}`);
       if (!raw.secretRef && raw.value === undefined) invalid(`config ${key} must declare secretRef or value`);
+      if (raw.secretRef && raw.value !== undefined) invalid(`config ${key} cannot declare both secretRef and value`);
       config.push({
         key,
         env,
@@ -216,6 +239,20 @@ export function validateManifest(manifest: unknown, options: { expectedApp?: str
 export function manifestHashFor(manifest: CliManifest): string {
   const normalized = validateManifest(manifest);
   return hashJson(normalized);
+}
+
+/** Hash of the executable contract of a manifest, ignoring release/version label. */
+export function manifestContractHash(manifest: CliManifest): string {
+  const normalized = validateManifest(manifest);
+  return hashJson({
+    schemaVersion: normalized.schemaVersion,
+    app: normalized.app,
+    displayName: normalized.displayName,
+    description: normalized.description ?? null,
+    actions: normalized.actions,
+    config: normalized.config ?? [],
+    keywords: normalized.keywords ?? [],
+  });
 }
 
 export function parseManifestJson(json: string, options: { expectedApp?: string } = {}): CliManifest {
@@ -332,6 +369,10 @@ export function buildArgv(action: CliAction, rawArgs: Record<string, unknown>): 
     }
     const value = args[token.param];
     if (value === undefined || value === null) continue;
+    if (token.when !== undefined) {
+      const truthy = Boolean(value);
+      if (token.when ? !truthy : truthy) continue;
+    }
     if (token.repeat) {
       if (!Array.isArray(value)) throw new CliToolError("cli_manifest_invalid", `${token.param} must be an array`);
       for (const item of value) {

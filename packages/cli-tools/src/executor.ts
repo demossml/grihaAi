@@ -69,7 +69,7 @@ export function buildCliEnv(input: {
 function redactSecretValues(text: string, secrets: readonly string[]): string {
   let out = text;
   for (const secret of secrets) {
-    if (secret.length < 4) continue;
+    if (!secret) continue;
     out = out.split(secret).join("[redacted]");
   }
   return out;
@@ -150,6 +150,7 @@ export async function runCliAction(options: RunCliActionOptions): Promise<CliRun
     let stderrTruncated = false;
     let settled = false;
     let timedOut = false;
+    let cancelled = false;
     let timer: NodeJS.Timeout | undefined;
     const child = spawn(binaryPath, argv, {
       cwd: workDir,
@@ -175,7 +176,7 @@ export async function runCliAction(options: RunCliActionOptions): Promise<CliRun
       }
     };
     const onAbort = (): void => {
-      timedOut = true;
+      cancelled = true;
       killChild();
     };
     if (options.signal) {
@@ -258,7 +259,8 @@ export async function runCliAction(options: RunCliActionOptions): Promise<CliRun
       finish(null, code, error.message);
     });
     child.on("close", (code) => {
-      if (timedOut) finish(code, "cli_timeout", `command timed out after ${timeoutMs}ms`);
+      if (cancelled) finish(code, "cli_cancelled", "command cancelled");
+      else if (timedOut) finish(code, "cli_timeout", `command timed out after ${timeoutMs}ms`);
       else if (code !== 0) finish(code, "cli_exit_nonzero", `command exited with code ${String(code)}`);
       else finish(0);
     });
@@ -282,6 +284,7 @@ export function probeCliBinary(input: {
   runDir: string;
   baseEnv?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<CliProbeResult> {
   const probe = async (flag: string): Promise<{ ok: boolean; stdout: string; stderr: string; errorCode?: string; error?: string }> => {
     const action: CliAction = {
@@ -295,6 +298,7 @@ export function probeCliBinary(input: {
       timeoutMs: input.timeoutMs ?? 15_000,
       output: { format: "text", maxBytes: 65_536 },
     };
+    if (input.signal?.aborted) return { ok: false, stdout: "", stderr: "", errorCode: "cli_cancelled", error: "command cancelled" };
     const result = await runCliAction({
       action,
       args: {},
@@ -303,6 +307,7 @@ export function probeCliBinary(input: {
       runDir: input.runDir,
       configDir: input.configDir,
       ...(input.baseEnv ? { baseEnv: input.baseEnv } : {}),
+      ...(input.signal ? { signal: input.signal } : {}),
     });
     return {
       ok: result.ok,

@@ -159,6 +159,8 @@ export interface CliToolDescriptor {
 export interface CliToolStore {
   createCliInstallPlan(input: CliInstallPlanInput): CliInstallPlan;
   getCliInstallPlan(id: string, tenantId: string, userId: string): CliInstallPlan | null;
+  listCliInstallPlans?(tenantId: string, userId: string, limit?: number): CliInstallPlan[];
+  claimCliInstallPlan?(id: string, tenantId: string, userId: string, approvalId?: string): boolean;
   updateCliInstallPlan(
     id: string,
     tenantId: string,
@@ -181,7 +183,10 @@ export interface CliToolStore {
   getActiveCliAppVersion(appId: string): CliAppVersion | null;
   updateCliAppVersion(
     id: string,
-    patch: Partial<Pick<CliAppVersion, "manifestJson" | "manifestHash" | "binaryRelpath" | "binarySha256" | "status" | "removedAt">>,
+    patch: Partial<Omit<Pick<CliAppVersion, "manifestJson" | "manifestHash" | "binaryRelpath" | "binarySha256" | "status" | "removedAt">, "manifestJson" | "manifestHash">> & {
+      manifestJson?: string | null;
+      manifestHash?: string | null;
+    },
   ): void;
   listEnabledCliTools(tenantId: string, userId: string): CliEnabledCliTool[];
 

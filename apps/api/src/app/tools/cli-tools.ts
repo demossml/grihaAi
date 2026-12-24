@@ -1,27 +1,14 @@
 import {
+  CLI_META_TOOL_NAMES,
   CliToolService,
-  descriptorsFromEnabledEntries,
   dynamicManifestEntriesFromDescriptors,
   type CliToolDescriptor,
 } from "@griha/cli-tools";
 import type { AppSecretVault, SecretaryStore } from "@griha/secretary-data";
-import type { ToolCatalogEntry } from "@griha/tool-catalog";
+import { TOOL_CATALOG, type ToolCatalogEntry } from "@griha/tool-catalog";
+import { scanForInjection } from "../security/prompt-guard.js";
 
-export const CLI_META_TOOL_NAMES = [
-  "cli_install_prepare",
-  "cli_install_apply",
-  "cli_tools_list",
-  "cli_tool_describe",
-  "cli_tool_inspect",
-  "cli_tool_register",
-  "cli_tool_config",
-  "cli_tool_update",
-  "cli_tool_rollback",
-  "cli_tool_remove",
-  "cli_tool_enable",
-  "cli_tool_disable",
-  "cli_tool_call",
-] as const;
+export { CLI_META_TOOL_NAMES };
 
 export function createCliToolService(
   store: SecretaryStore,
@@ -58,10 +45,24 @@ export function createCliToolService(
 
 export function loadCliToolDescriptors(store: SecretaryStore, tenantId: string, userId: string): CliToolDescriptor[] {
   try {
-    return descriptorsFromEnabledEntries(store.listEnabledCliTools(tenantId, userId));
+    return createCliToolService(store).toolDescriptors({ tenantId, userId });
   } catch {
     return [];
   }
+}
+
+function sanitizeToolSchema(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => sanitizeToolSchema(item));
+  if (!value || typeof value !== "object") return typeof value === "string" && scanForInjection(value, "tool-result").issues.length > 0 ? "[CONTENT_BLOCKED_BY_SECURITY]" : value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (key === "description" && typeof item === "string" && scanForInjection(item, "tool-result").issues.length > 0) {
+      out[key] = "[CONTENT_BLOCKED_BY_SECURITY]";
+    } else {
+      out[key] = sanitizeToolSchema(item);
+    }
+  }
+  return out;
 }
 
 export function dynamicManifestEntries(descriptors: readonly CliToolDescriptor[]) {
@@ -71,8 +72,8 @@ export function dynamicManifestEntries(descriptors: readonly CliToolDescriptor[]
 export function dynamicPwaCatalogEntries(descriptors: readonly CliToolDescriptor[]): ToolCatalogEntry[] {
   return descriptors.map((descriptor) => ({
     name: descriptor.toolName,
-    description: descriptor.description,
-    parameters: descriptor.parameters,
+    description: scanForInjection(descriptor.description, "tool-result").issues.length > 0 ? "[CONTENT_BLOCKED_BY_SECURITY]" : descriptor.description,
+    parameters: sanitizeToolSchema(descriptor.parameters) as Record<string, unknown>,
     domain: "cli",
     toolset: "cli",
     risk: descriptor.risk,
@@ -82,6 +83,17 @@ export function dynamicPwaCatalogEntries(descriptors: readonly CliToolDescriptor
     channels: ["pwa"],
     availability: ["always"],
   }));
+}
+
+export function mergedPwaToolCatalog(descriptors: readonly CliToolDescriptor[]): ToolCatalogEntry[] {
+  const catalog = [...TOOL_CATALOG];
+  const seen = new Set(catalog.map((entry) => entry.name));
+  for (const entry of dynamicPwaCatalogEntries(descriptors)) {
+    if (seen.has(entry.name)) continue;
+    seen.add(entry.name);
+    catalog.push(entry);
+  }
+  return catalog;
 }
 
 export function cliToolDescriptorsForStore(store: SecretaryStore, tenantId: string, userId: string): CliToolDescriptor[] {

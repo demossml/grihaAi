@@ -1,7 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { CliToolError, type CliManifest } from "./types.js";
-import { buildArgv, compiledRisk, manifestHashFor, validateManifest } from "./manifest.js";
+import { buildArgv, compiledRisk, isValidAppSlug, manifestContractHash, manifestHashFor, validateManifest } from "./manifest.js";
+import { normalizeSlug } from "./hash.js";
 
 function fixtureManifest(overrides: Partial<CliManifest> = {}): CliManifest {
   return {
@@ -89,5 +90,43 @@ describe("CLI manifest", () => {
     assert.equal(compiledRisk(action), "low");
     assert.equal(compiledRisk({ ...action, write: true }), "high");
     assert.equal(compiledRisk({ ...action, requiresApproval: true }), "high");
+  });
+
+  it("normalizes single-character and underscore-prefixed slugs to valid app slugs", () => {
+    assert.equal(isValidAppSlug(normalizeSlug("a")), true);
+    assert.equal(isValidAppSlug(normalizeSlug("_repo")), true);
+    assert.equal(isValidAppSlug(normalizeSlug("---")), true);
+  });
+
+  it("contract hash ignores the release version label", () => {
+    const base = validateManifest(fixtureManifest());
+    const next = validateManifest({ ...fixtureManifest(), version: "2.0.0" });
+    assert.equal(manifestContractHash(base), manifestContractHash(next));
+    assert.notEqual(manifestHashFor(base), manifestHashFor(next));
+  });
+
+  it("rejects reserved meta-tool names and supports conditional argv tokens", () => {
+    const reserved = fixtureManifest();
+    reserved.app = "tool";
+    reserved.actions[0]!.name = "cli_tool_call";
+    assert.throws(() => validateManifest(reserved), (error: unknown) => error instanceof CliToolError && error.code === "cli_manifest_invalid");
+
+    const manifest = fixtureManifest({
+      actions: [
+        {
+          ...fixtureManifest().actions[0]!,
+          name: "cli_fixture_toggle",
+          parameters: {
+            type: "object",
+            properties: { enabled: { type: "boolean" } },
+            additionalProperties: false,
+          },
+          argv: [{ param: "enabled", option: "--enable", when: true }],
+        },
+      ],
+    });
+    const action = validateManifest(manifest).actions[0]!;
+    assert.deepEqual(buildArgv(action, { enabled: true }).argv, ["--enable"]);
+    assert.deepEqual(buildArgv(action, { enabled: false }).argv, []);
   });
 });

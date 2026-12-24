@@ -79,9 +79,25 @@ export function detectBinary(root: string, input: { slug: string; hints?: readon
     if (fs.existsSync(pkgFile)) {
       try {
         const pkg = JSON.parse(fs.readFileSync(pkgFile, "utf8")) as { bin?: string | Record<string, string> };
-        const bin = typeof pkg.bin === "string" ? pkg.bin : pkg.bin && typeof pkg.bin === "object" ? Object.values(pkg.bin)[0] : undefined;
-        if (typeof bin === "string" && bin.trim()) {
-          const rel = path.posix.normalize(path.posix.join("package", bin.trim()));
+        const entries: Array<{ key: string; value: string }> = [];
+        if (typeof pkg.bin === "string" && pkg.bin.trim()) {
+          entries.push({ key: input.slug, value: pkg.bin.trim() });
+        } else if (pkg.bin && typeof pkg.bin === "object") {
+          for (const [key, value] of Object.entries(pkg.bin)) {
+            if (typeof value === "string" && value.trim()) entries.push({ key, value: value.trim() });
+          }
+        }
+        const wanted = new Set([input.slug.toLowerCase(), ...hints.map((hint) => hint.toLowerCase())]);
+        const chosen =
+          entries.find((entry) => wanted.has(entry.key.toLowerCase())) ??
+          (entries.length === 1 ? entries[0] : undefined);
+        if (!chosen && entries.length > 1) {
+          throw new CliToolError("cli_binary_ambiguous", "npm package exposes multiple bins; add a recipe with explicit binary hints", {
+            bins: entries.map((entry) => entry.key),
+          });
+        }
+        if (chosen) {
+          const rel = path.posix.normalize(path.posix.join("package", chosen.value));
           if (!rel.startsWith("../") && !path.posix.isAbsolute(rel) && fs.existsSync(path.join(root, rel))) {
             const full = path.join(root, rel);
             const stat = fs.statSync(full);
@@ -95,7 +111,8 @@ export function detectBinary(root: string, input: { slug: string; hints?: readon
             }
           }
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof CliToolError) throw error;
         // fall through to heuristic
       }
     }
@@ -151,6 +168,7 @@ export interface InstallResult {
   binaryRelpath: string;
   binarySha256: string;
   probe: CliProbeResult;
+  backupDir?: string;
 }
 
 export async function installPlanArtifact(input: {
@@ -177,9 +195,6 @@ export async function installPlanArtifact(input: {
   fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
   fs.mkdirSync(path.dirname(installDir), { recursive: true, mode: 0o700 });
   try {
-    if (fs.existsSync(installDir) && fs.readdirSync(installDir).length > 0) {
-      throw new CliToolError("cli_version_exists", `version directory already exists: ${installDir}`);
-    }
     const downloaded = await downloadBuffer({
       url: plan.assetUrl,
       ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
@@ -218,32 +233,58 @@ export async function installPlanArtifact(input: {
     const stagingBinary = path.join(stagingExtract, binaryRelpath);
     finalizePermissions(stagingExtract, binaryRelpath);
     fs.mkdirSync(path.dirname(installDir), { recursive: true, mode: 0o700 });
+    let backupDir: string | undefined;
     if (fs.existsSync(installDir)) {
-      // Empty directory left by a previous interrupted attempt.
-      if (fs.readdirSync(installDir).length === 0) fs.rmdirSync(installDir);
-      else throw new CliToolError("cli_version_exists", `version directory already exists: ${installDir}`);
+      if (fs.readdirSync(installDir).length === 0) {
+        fs.rmdirSync(installDir);
+      } else {
+        backupDir = path.join(path.dirname(installDir), `.backup-${plan.id}-${Date.now()}`);
+        fs.renameSync(installDir, backupDir);
+      }
     }
-    fs.renameSync(stagingExtract, installDir);
-    const installedBinary = path.join(installDir, binaryRelpath);
-    const binarySha256 = sha256Hex(fs.readFileSync(installedBinary));
-    const probe = await probeCliBinary({
-      binaryPath: installedBinary,
-      installDir,
-      configDir,
-      runDir: smokeRunDir,
-      ...(input.baseEnv ? { baseEnv: input.baseEnv } : {}),
-      timeoutMs: 15_000,
-    });
-    if (!probe.ok) {
-      removeDirIfExists(installDir);
-      throw new CliToolError("cli_smoke_failed", probe.error ?? "binary failed --version/--help smoke test", {
-        errorCode: probe.errorCode,
-        versionOk: probe.versionOk,
-        helpOk: probe.helpOk,
+    try {
+      fs.renameSync(stagingExtract, installDir);
+    } catch (error) {
+      if (backupDir && fs.existsSync(backupDir) && !fs.existsSync(installDir)) {
+        try {
+          fs.renameSync(backupDir, installDir);
+        } catch {
+          /* best effort */
+        }
+      }
+      throw error;
+    }
+    try {
+      const installedBinary = path.join(installDir, binaryRelpath);
+      const binarySha256 = sha256Hex(fs.readFileSync(installedBinary));
+      const probe = await probeCliBinary({
+        binaryPath: installedBinary,
+        installDir,
+        configDir,
+        runDir: smokeRunDir,
+        ...(input.baseEnv ? { baseEnv: input.baseEnv } : {}),
+        timeoutMs: 15_000,
       });
+      if (!probe.ok) {
+        throw new CliToolError("cli_smoke_failed", probe.error ?? "binary failed --version/--help smoke test", {
+          errorCode: probe.errorCode,
+          versionOk: probe.versionOk,
+          helpOk: probe.helpOk,
+        });
+      }
+      void stagingBinary;
+      return { installDir, binaryRelpath, binarySha256, probe, ...(backupDir ? { backupDir } : {}) };
+    } catch (error) {
+      removeDirIfExists(installDir);
+      if (backupDir && fs.existsSync(backupDir)) {
+        try {
+          fs.renameSync(backupDir, installDir);
+        } catch {
+          /* best effort */
+        }
+      }
+      throw error;
     }
-    void stagingBinary;
-    return { installDir, binaryRelpath, binarySha256, probe };
   } catch (error) {
     if (error instanceof CliToolError) throw error;
     throw new CliToolError("cli_install_failed", error instanceof Error ? error.message : String(error));
