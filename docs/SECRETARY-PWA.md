@@ -6,7 +6,7 @@ PWA — устанавливаемый web-клиент Гриши: чат, го
 
 ## Компоненты
 
-- `apps/secretary` — PWA на vanilla TypeScript + shadcn-style CSS; собирается в `dist` (`app.js`, `styles.css`, модули `lib/html.js`, `pwa/lifecycle.js`, `pwa/outbox.js`, `screens/traces.js`) и browser-бандлы `griha-runtime.js` (`@griha/client-runtime`) и `griha-widgets.js` (ECharts/json-render renderer). Статика отдаётся по вложенным путям `/app/*` с проверкой сегментов.
+- `apps/secretary` — PWA на vanilla TypeScript + shadcn-style CSS; собирается в `dist` (`app.js`, `styles.css`, модули `lib/html.js`, `pwa/lifecycle.js`, `pwa/outbox.js`, `screens/traces.js`, `screens/skills.js`) и browser-бандлы `griha-runtime.js` (`@griha/client-runtime`) и `griha-widgets.js` (ECharts/json-render renderer). Статика отдаётся по вложенным путям `/app/*` с проверкой сегментов.
 - `packages/client-runtime` — reconnect/backoff, offline cache, snapshot+delta sync, идемпотентные команды.
 - `packages/secretary-core` — доменные типы, роли/capabilities.
 - `packages/secretary-data` — SQLite `secretary.sqlite`: users/tenants, pairing/sessions/client_devices, conversations/messages/turns/events, memory/FTS5, knowledge/FTS5, workflows, host/self-change, approvals, audit, providers, widgets, finance.
