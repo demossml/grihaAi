@@ -719,6 +719,10 @@ input:focus, select:focus, textarea:focus, .search:focus { border-color: var(--r
 .ui-table-pager .btn { padding: 4px 8px; min-height: 0; }
 .ui-chart-wrap { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border); border-radius: 12px; padding: 10px; background: var(--card); min-width: 0; }
 .ui-chart { width: 100%; height: 220px; min-width: 0; }
+.trace-step { padding: 3px 0; }
+.trace-step-meta { margin-top: 4px; }
+.trace-step-meta summary { cursor: pointer; font-size: 11px; color: var(--muted-foreground); }
+.trace-step-meta pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; background: var(--muted); padding: 6px; border-radius: 6px; margin: 4px 0 0; }
 @media (max-width: 480px) {
   .ui-chart { height: 190px; }
   .ui-chart-wrap { padding: 8px; }

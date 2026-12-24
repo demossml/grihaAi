@@ -109,6 +109,31 @@ test("assistant feedback toggles and survives reload", async ({ page }) => {
   expect(pageErrors).toEqual([]);
 });
 
+test("working chats show PWA trace metadata and open the chat", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await page.locator("#composer-input").fill("Привет, покажи трейс PWA");
+  await page.locator("#send-btn").click();
+  await expect(page.locator(".msg.assistant", { hasText: "Привет, покажи трейс PWA" }).last()).toContainText("Mock-ответ", { timeout: 15_000 });
+  await page.locator('[data-action="chat-back"]').click();
+  await expect(page.locator(".bottomnav")).toBeVisible();
+  await page.locator('.bottomnav [data-action="nav"][data-screen="more"]').click();
+  await page.locator('[data-action="go-screen"][data-screen="traces"]').click();
+  const card = page.locator(".content .card.flat").filter({ has: page.locator('[data-action="open-trace"]') }).first();
+  await expect(card).toBeVisible();
+  await expect(card.locator('[data-action="open-working-chat"]')).toBeVisible();
+  await card.locator('[data-action="open-trace"]').click();
+  await expect(page.locator(".content")).toContainText("Трейс pwa:", { timeout: 10_000 });
+  const metadata = page.locator("details.trace-step-meta summary").first();
+  await expect(metadata).toBeVisible();
+  await metadata.click();
+  await expect(page.locator("details.trace-step-meta pre").first()).toContainText("mode");
+  await card.locator('[data-action="open-working-chat"]').click();
+  await expect(page.locator(".thread-mode")).toBeVisible();
+  expect(pageErrors).toEqual([]);
+});
+
 test("thread layout stays fixed when composer is focused", async ({ page }) => {
   await loginDev(page);
   await page.locator("#composer-input").focus();

@@ -3545,11 +3545,14 @@ function tracesHtml(): string {
   const rows = state.workingChats
     .map((chat) => {
       const title = chat.title || chat.chatId || chat.sessionId;
+      const openChat = chat.conversationId
+        ? `<button class="btn small sec" type="button" data-action="open-working-chat" data-id="${esc(chat.conversationId)}">Открыть чат</button>`
+        : "";
       return `<div class="card flat" style="margin-bottom:8px">
         <div class="row between"><b>${esc(title)}</b><span class="chip ${chat.lastStatus === "failed" ? "warn" : "ok"}">${esc(chat.lastStatus)}</span></div>
         <div class="tiny">${esc(chat.channel)} · ${esc(chat.chatId || chat.sessionId)} · трейсов: ${chat.traceCount}</div>
         <div class="tiny">${esc(fmtDate(chat.lastStartedAt))}${chat.lastErrorCode ? ` · ${esc(chat.lastErrorCode)}` : ""}</div>
-        <div class="row-actions" style="margin-top:8px"><button class="btn small sec" data-action="open-trace" data-id="${esc(chat.lastTraceId)}">Открыть трейс</button></div>
+        <div class="row-actions" style="margin-top:8px">${openChat}<button class="btn small sec" type="button" data-action="open-trace" data-id="${esc(chat.lastTraceId)}">Открыть трейс</button></div>
       </div>`;
     })
     .join("");
@@ -3558,11 +3561,17 @@ function tracesHtml(): string {
     ? `<div class="card"><div class="card-title">Трейс ${esc(trace.traceId)}</div>
         <div class="kv-line"><span>Чат / сессия</span><span>${esc(trace.chatId || trace.sessionId)}</span></div>
         <div class="kv-line"><span>Статус</span><span>${esc(trace.status)}</span></div>
+        <div class="kv-line"><span>Повторов</span><span>${trace.retryCount}${trace.agentVersion ? ` · ${esc(trace.agentVersion)}` : ""}</span></div>
         <div class="kv-line"><span>Шагов</span><span>${trace.stepCount}${trace.durationMs !== undefined ? ` · ${trace.durationMs} ms` : ""}</span></div>
         ${trace.errorCode ? `<div class="kv-line"><span>Ошибка</span><span>${esc(trace.errorCode)}</span></div>` : ""}
         ${trace.taskOutcome ? `<div class="kv-line"><span>Итог</span><span>${esc(trace.taskOutcome)}</span></div>` : ""}
         <div class="section-title" style="margin-top:10px">Шаги</div>
-        ${trace.steps.map((step) => `<div class="kv-line"><span>${esc(step.type)} · ${esc(step.status)}</span><span>${step.durationMs !== undefined ? `${step.durationMs} ms` : esc(fmtDate(step.startedAt))}</span></div>`).join("") || `<div class="tiny">Шаги не записаны</div>`}
+        ${trace.steps.map((step) => {
+          const metadata = step.metadata && Object.keys(step.metadata).length > 0
+            ? `<details class="trace-step-meta"><summary>metadata</summary><pre>${esc(JSON.stringify(step.metadata, null, 2))}</pre></details>`
+            : "";
+          return `<div class="trace-step"><div class="kv-line"><span>${esc(step.type)} · ${esc(step.status)}</span><span>${step.durationMs !== undefined ? `${step.durationMs} ms` : esc(fmtDate(step.startedAt))}</span></div>${metadata}</div>`;
+        }).join("") || `<div class="tiny">Шаги не записаны</div>`}
       </div>`
     : "";
   return `<div class="card flat"><div class="tiny">Трейсы рабочих чатов: каждый AI-ход из Telegram и PWA. Нажмите «Открыть трейс», чтобы увидеть шаги хода.</div></div>${detail}<div class="section-title">Рабочие чаты</div>${rows || `<div class="empty"><div class="tiny">Трейсов пока нет — напишите Грише в Telegram или PWA.</div></div>`}`;
@@ -4288,6 +4297,20 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         if (!id) return;
         await loadTrace(id);
         render();
+        return;
+      }
+      case "open-working-chat": {
+        const id = el.dataset.id;
+        if (!id) return;
+        state.chatReturnScreen = "traces";
+        const room = await apiFetch<{ room: RoomItem }>(`/rooms/${encodeURIComponent(id)}`).catch(() => null);
+        if (room) {
+          await openRoom(id);
+        } else {
+          state.activeRoomId = null;
+          state.conversationId = id;
+          await openScreen("chat");
+        }
         return;
       }
       case "turn-feedback": {
