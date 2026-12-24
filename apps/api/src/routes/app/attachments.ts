@@ -17,9 +17,73 @@ const SAFE_INLINE_IMAGE_MIMES: Record<string, true> = {
   "image/avif": true,
 };
 const MAX_THUMBNAIL_BYTES = 512 * 1024;
+const DROPPED_PNG_CHUNKS: Record<string, true> = { eXIf: true, tEXt: true, iTXt: true, zTXt: true, tIME: true };
 
 function thumbnailPath(originalPath: string): string {
   return `${originalPath}.thumb.jpg`;
+}
+
+function stripJpegMetadata(data: Buffer): Buffer {
+  if (data.length < 4 || data[0] !== 0xff || data[1] !== 0xd8) return data;
+  const chunks: Buffer[] = [data.subarray(0, 2)];
+  let offset = 2;
+  while (offset + 1 < data.length) {
+    if (data[offset] !== 0xff) {
+      chunks.push(data.subarray(offset));
+      break;
+    }
+    const marker = data[offset + 1]!;
+    if (marker === 0xda || marker === 0xd9) {
+      chunks.push(data.subarray(offset));
+      break;
+    }
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      chunks.push(data.subarray(offset, offset + 2));
+      offset += 2;
+      continue;
+    }
+    if (offset + 4 > data.length) {
+      chunks.push(data.subarray(offset));
+      break;
+    }
+    const length = data.readUInt16BE(offset + 2);
+    if (length < 2 || offset + 2 + length > data.length) {
+      chunks.push(data.subarray(offset));
+      break;
+    }
+    const keep = marker !== 0xe1 && marker !== 0xed && marker !== 0xfe;
+    if (keep) chunks.push(data.subarray(offset, offset + 2 + length));
+    offset += 2 + length;
+  }
+  return chunks.length > 1 ? Buffer.concat(chunks) : data;
+}
+
+function stripPngMetadata(data: Buffer): Buffer {
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (data.length < 8 || !data.subarray(0, 8).equals(signature)) return data;
+  const chunks: Buffer[] = [data.subarray(0, 8)];
+  let offset = 8;
+  while (offset + 12 <= data.length) {
+    const length = data.readUInt32BE(offset);
+    if (offset + 12 + length > data.length) {
+      chunks.push(data.subarray(offset));
+      offset = data.length;
+      break;
+    }
+    const type = data.toString("ascii", offset + 4, offset + 8);
+    if (!DROPPED_PNG_CHUNKS[type]) chunks.push(data.subarray(offset, offset + 12 + length));
+    offset += 12 + length;
+    if (type === "IEND") break;
+  }
+  if (offset < data.length) chunks.push(data.subarray(offset));
+  return Buffer.concat(chunks);
+}
+
+function stripImageMetadata(mime: string, data: Buffer): Buffer {
+  const lower = mime.toLowerCase();
+  if (lower === "image/jpeg" || lower === "image/jpg") return stripJpegMetadata(data);
+  if (lower === "image/png") return stripPngMetadata(data);
+  return data;
 }
 
 function attachmentKind(mime: string, name: string): string {
@@ -76,6 +140,8 @@ function publicAttachment(record: {
   mime: string;
   kind: string;
   sizeBytes: number;
+  width?: number;
+  height?: number;
   textContent?: string;
 }): Record<string, unknown> {
   return {
@@ -84,6 +150,8 @@ function publicAttachment(record: {
     mime: record.mime,
     kind: record.kind,
     sizeBytes: record.sizeBytes,
+    ...(record.width ? { width: record.width } : {}),
+    ...(record.height ? { height: record.height } : {}),
     url: `/api/app/attachments/${record.id}`,
     ...(record.textContent ? { hasText: true } : {}),
   };
@@ -108,18 +176,29 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
       const name = safeFileName(file.name);
       const mime = file.type || "application/octet-stream";
       const kind = attachmentKind(mime, name);
+      const storedData = kind === "image" ? stripImageMetadata(mime, data) : data;
+      const widthRaw = Number(form.get("width"));
+      const heightRaw = Number(form.get("height"));
+      const width = Number.isInteger(widthRaw) && widthRaw > 0 && widthRaw <= 100_000 ? widthRaw : undefined;
+      const height = Number.isInteger(heightRaw) && heightRaw > 0 && heightRaw <= 100_000 ? heightRaw : undefined;
+      if (config.attachmentUserQuotaBytes > 0) {
+        const used = store.sumAttachmentBytesForUser(user.tenantId, user.id);
+        if (used + storedData.length > config.attachmentUserQuotaBytes) {
+          throw new AppError(413, "attachment_quota_exceeded", { usedBytes: used, limitBytes: config.attachmentUserQuotaBytes });
+        }
+      }
       const id = `att_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
       const ext = path.extname(name).slice(0, 16).replace(/[^a-zA-Z0-9.]/g, "");
       const thumbField = form.get("thumbnail");
       let thumbnailData: Buffer | null = null;
       if (kind === "image" && thumbField instanceof File && thumbField.type === "image/jpeg" && thumbField.size > 0 && thumbField.size <= MAX_THUMBNAIL_BYTES) {
         const candidate = Buffer.from(await thumbField.arrayBuffer());
-        if (candidate.length > 0 && candidate.length <= MAX_THUMBNAIL_BYTES) thumbnailData = candidate;
+        if (candidate.length >= 4 && candidate[0] === 0xff && candidate[1] === 0xd8 && candidate.length <= MAX_THUMBNAIL_BYTES) thumbnailData = candidate;
       }
       fs.mkdirSync(config.attachmentsDir, { recursive: true, mode: 0o700 });
       const filePath = path.join(config.attachmentsDir, `${id}${ext}`);
       // R-24: async write — large uploads must not block the event loop.
-      await fs.promises.writeFile(filePath, data, { mode: 0o600 });
+      await fs.promises.writeFile(filePath, storedData, { mode: 0o600 });
       if (thumbnailData) {
         try {
           await fs.promises.writeFile(thumbnailPath(filePath), thumbnailData, { mode: 0o600 });
@@ -127,7 +206,7 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
           thumbnailData = null;
         }
       }
-      const textContent = await extractText(mime, name, data);
+      const textContent = await extractText(mime, name, storedData);
       let record;
       try {
         record = attachments.create({
@@ -137,7 +216,9 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
           name,
           mime,
           kind,
-          sizeBytes: data.length,
+          sizeBytes: storedData.length,
+          ...(width ? { width } : {}),
+          ...(height ? { height } : {}),
           path: filePath,
           ...(textContent ? { textContent } : {}),
         });
@@ -167,18 +248,19 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
       const user = appUser(c);
       const record = assertRoomAttachmentRead(store, user, c.req.param("id"));
       const inlineImage = SAFE_INLINE_IMAGE_MIMES[(record.mime || "").toLowerCase()] === true;
-      const wantsThumb = inlineImage && c.req.query("variant") === "thumb";
+      const wantsDownload = c.req.query("download") === "1";
+      const wantsThumb = inlineImage && !wantsDownload && c.req.query("variant") === "thumb";
       const thumbPath = thumbnailPath(record.path);
-      const useThumb = wantsThumb && fs.existsSync(thumbPath);
-      const data = await fs.promises.readFile(useThumb ? thumbPath : record.path).catch(() => null);
+      const thumbData = wantsThumb ? await fs.promises.readFile(thumbPath).catch(() => null) : null;
+      const data = thumbData ?? (await fs.promises.readFile(record.path).catch(() => null));
       if (!data) throw new AppError(404, "attachment_not_found");
       const encoded = encodeURIComponent(record.name);
-      const disposition = inlineImage && c.req.query("download") !== "1" ? "inline" : "attachment";
+      const disposition = inlineImage && !wantsDownload ? "inline" : "attachment";
       return new Response(new Uint8Array(data), {
         headers: {
-          "Content-Type": useThumb ? "image/jpeg" : record.mime || "application/octet-stream",
+          "Content-Type": thumbData ? "image/jpeg" : record.mime || "application/octet-stream",
           "Content-Disposition": `${disposition}; filename*=UTF-8''${encoded}`,
-          "Cache-Control": inlineImage ? "private, max-age=3600" : "private, max-age=300",
+          "Cache-Control": inlineImage ? "private, max-age=60" : "private, max-age=300",
           "X-Content-Type-Options": "nosniff",
           "Content-Security-Policy": "default-src 'none'; sandbox",
         },
@@ -194,8 +276,12 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
       const record = attachments.get(c.req.param("id"));
       if (!record || record.tenantId !== user.tenantId || record.userId !== user.id) throw new AppError(404, "attachment_not_found");
       if (record.status === "attached" || record.conversationId) throw new AppError(409, "attachment_in_use");
-      try { if (fs.existsSync(record.path)) fs.unlinkSync(record.path); } catch { /* ignore */ }
-      try { if (fs.existsSync(thumbnailPath(record.path))) fs.unlinkSync(thumbnailPath(record.path)); } catch { /* ignore */ }
+      try {
+        fs.rmSync(record.path, { force: true });
+        fs.rmSync(thumbnailPath(record.path), { force: true });
+      } catch {
+        /* ignore */
+      }
       attachments.delete(record.id, user.tenantId, user.id);
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "attachment.delete", targetType: "attachment", targetId: record.id });
       return c.json({ ok: true });

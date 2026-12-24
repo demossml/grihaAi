@@ -69,24 +69,40 @@ export function base64ToBytes(raw: string): Uint8Array {
   return out;
 }
 
-export async function createImageThumbnail(file: File, maxSize = 512): Promise<Blob | null> {
+export interface ImageThumbnail {
+  blob: Blob;
+  width: number;
+  height: number;
+}
+
+const MAX_THUMBNAIL_SOURCE_BYTES = 10 * 1024 * 1024;
+const MAX_THUMBNAIL_SOURCE_PIXELS = 20_000_000;
+
+export async function createImageThumbnail(file: File, maxSize = 512): Promise<ImageThumbnail | null> {
   const mime = file.type.toLowerCase();
   if (!mime.startsWith("image/") || mime === "image/svg+xml" || typeof createImageBitmap !== "function") return null;
+  if (file.size > MAX_THUMBNAIL_SOURCE_BYTES) return null;
   try {
     const bitmap = await createImageBitmap(file);
     try {
-      const scale = Math.min(1, maxSize / Math.max(bitmap.width, bitmap.height));
-      const width = Math.max(1, Math.round(bitmap.width * scale));
-      const height = Math.max(1, Math.round(bitmap.height * scale));
+      const sourceWidth = bitmap.width;
+      const sourceHeight = bitmap.height;
+      if (sourceWidth <= 0 || sourceHeight <= 0 || sourceWidth * sourceHeight > MAX_THUMBNAIL_SOURCE_PIXELS) return null;
+      const scale = Math.min(1, maxSize / Math.max(sourceWidth, sourceHeight));
+      const width = Math.max(1, Math.round(sourceWidth * scale));
+      const height = Math.max(1, Math.round(sourceHeight * scale));
       const canvas = document.createElement("canvas");
       canvas.width = width;
       canvas.height = height;
       const context = canvas.getContext("2d");
       if (!context) return null;
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, width, height);
       context.drawImage(bitmap, 0, 0, width, height);
       const { promise, resolve } = Promise.withResolvers<Blob | null>();
       canvas.toBlob((blob) => resolve(blob && blob.type === "image/jpeg" ? blob : null), "image/jpeg", 0.78);
-      return await promise;
+      const blob = await promise;
+      return blob ? { blob, width: sourceWidth, height: sourceHeight } : null;
     } finally {
       bitmap.close();
     }

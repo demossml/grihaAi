@@ -93,14 +93,19 @@ describe("PWA attachments and skills API", () => {
 
   it("serves safe images inline with optional thumbnail and forced download", async () => {
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+Xh3sAAAAAElFTkSuQmCC", "base64");
+    const thumbBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
     const form = new FormData();
     form.append("file", new File([png], "photo.png", { type: "image/png" }));
-    form.append("thumbnail", new File(["thumb-data"], "thumb.jpg", { type: "image/jpeg" }));
+    form.append("thumbnail", new File([thumbBytes], "thumb.jpg", { type: "image/jpeg" }));
+    form.append("width", "1");
+    form.append("height", "1");
     const upload = await app.request("/api/app/attachments", { method: "POST", headers: { Cookie: cookie }, body: form });
     assert.equal(upload.status, 201);
-    const body = (await upload.json()) as { attachment: { id: string; kind: string; mime: string } };
+    const body = (await upload.json()) as { attachment: { id: string; kind: string; mime: string; width?: number; height?: number } };
     assert.equal(body.attachment.kind, "image");
     assert.equal(body.attachment.mime, "image/png");
+    assert.equal(body.attachment.width, 1);
+    assert.equal(body.attachment.height, 1);
 
     const inline = await app.request(`/api/app/attachments/${body.attachment.id}`, { headers: { Cookie: cookie } });
     assert.equal(inline.status, 200);
@@ -112,12 +117,17 @@ describe("PWA attachments and skills API", () => {
     assert.equal(thumb.status, 200);
     assert.equal(thumb.headers.get("content-type"), "image/jpeg");
     assert.match(thumb.headers.get("content-disposition") ?? "", /^inline;/);
-    assert.equal(await thumb.text(), "thumb-data");
+    assert.deepEqual(Buffer.from(await thumb.arrayBuffer()), thumbBytes);
 
     const download = await app.request(`/api/app/attachments/${body.attachment.id}?download=1`, { headers: { Cookie: cookie } });
     assert.equal(download.status, 200);
     assert.match(download.headers.get("content-disposition") ?? "", /^attachment;/);
     assert.deepEqual(Buffer.from(await download.arrayBuffer()), png);
+
+    const thumbDownload = await app.request(`/api/app/attachments/${body.attachment.id}?variant=thumb&download=1`, { headers: { Cookie: cookie } });
+    assert.equal(thumbDownload.status, 200);
+    assert.match(thumbDownload.headers.get("content-disposition") ?? "", /^attachment;/);
+    assert.deepEqual(Buffer.from(await thumbDownload.arrayBuffer()), png);
 
     const svgForm = new FormData();
     svgForm.append("file", new File(["<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"], "x.svg", { type: "image/svg+xml" }));
@@ -136,6 +146,40 @@ describe("PWA attachments and skills API", () => {
     assert.equal(del.status, 200);
     assert.equal(fs.existsSync(record.path), false);
     assert.equal(fs.existsSync(thumbPath), false);
+
+    const exifPayload = Buffer.from("Exif\0\0GPS-SECRET-LOCATION", "binary");
+    const app1 = Buffer.concat([Buffer.from([0xff, 0xe1, 0x00, 0x00]), exifPayload]);
+    app1.writeUInt16BE(exifPayload.length + 2, 2);
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), app1, Buffer.from([0xff, 0xda, 0x00, 0x02, 0xff, 0xd9])]);
+    const jpegForm = new FormData();
+    jpegForm.append("file", new File([jpeg], "secret.jpg", { type: "image/jpeg" }));
+    const jpegUpload = await app.request("/api/app/attachments", { method: "POST", headers: { Cookie: cookie }, body: jpegForm });
+    assert.equal(jpegUpload.status, 201);
+    const jpegBody = (await jpegUpload.json()) as { attachment: { id: string } };
+    const jpegRes = await app.request(`/api/app/attachments/${jpegBody.attachment.id}`, { headers: { Cookie: cookie } });
+    const storedJpeg = Buffer.from(await jpegRes.arrayBuffer());
+    assert.equal(storedJpeg.includes(Buffer.from("GPS-SECRET-LOCATION")), false);
+    assert.equal(storedJpeg[0], 0xff);
+    assert.equal(storedJpeg[1], 0xd8);
+
+    const quotaRuntime = createSecretaryRuntime({
+      store,
+      config: {
+        enabled: true,
+        devMode: true,
+        ownerTelegramId: OWNER,
+        masterKey: MASTER,
+        attachmentsDir: path.join(home, "attachments"),
+        attachmentUserQuotaBytes: 1,
+      },
+    });
+    const quotaApp = new Hono();
+    quotaApp.route("/api/app", quotaRuntime.routes);
+    const quotaForm = new FormData();
+    quotaForm.append("file", new File(["too big for quota"], "quota.txt", { type: "text/plain" }));
+    const quotaRes = await quotaApp.request("/api/app/attachments", { method: "POST", headers: { Cookie: cookie }, body: quotaForm });
+    assert.equal(quotaRes.status, 413);
+    assert.equal(((await quotaRes.json()) as { error: string }).error, "attachment_quota_exceeded");
   });
 
   it("lists discovered skills without exposing filesystem paths", async () => {

@@ -54,6 +54,102 @@ describe("SecretaryStore retention cleanup", () => {
   });
 });
 
+describe("SecretaryStore retention safety", () => {
+  it("does not wipe categories when env retention is zero", () => {
+    let now = new Date("2026-01-01T00:00:00.000Z");
+    const store = openSecretaryStore(":memory:", () => now);
+    const envKeys = [
+      "GRIHA_RETENTION_TURN_EVENTS_DAYS",
+      "GRIHA_RETENTION_AUDIT_DAYS",
+      "GRIHA_RETENTION_USAGE_DAYS",
+      "GRIHA_RETENTION_JOBS_DAYS",
+      "GRIHA_RETENTION_NOTIFICATIONS_DAYS",
+      "GRIHA_RETENTION_MESSAGES_DAYS",
+      "GRIHA_RETENTION_CONVERSATION_EVENTS_DAYS",
+      "GRIHA_RETENTION_TURNS_DAYS",
+      "GRIHA_RETENTION_ATTACHMENTS_DAYS",
+    ];
+    const previous = new Map(envKeys.map((key) => [key, process.env[key]]));
+    try {
+      const owner = store.ensureOwner("777000111", "Owner");
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa" });
+      const turn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "zero-turn" });
+      store.appendEvent(turn.turn.id, "message.delta", { text: "old" });
+      store.finishTurn(turn.turn.id, "completed");
+      store.appendAudit({ tenantId: owner.tenantId, userId: owner.id, action: "keep.audit" });
+      store.recordUsage({ tenantId: owner.tenantId, userId: owner.id, inputTokens: 1, outputTokens: 1 });
+      const job = store.createJob({ tenantId: owner.tenantId, userId: owner.id, kind: "noop" });
+      store.finishJob(job.id, "completed");
+      const note = store.createNotification({
+        tenantId: owner.tenantId,
+        userId: owner.id,
+        kind: "system",
+        channels: ["webpush"],
+        payload: { title: "keep", body: "keep" },
+        idempotencyKey: "keep-note",
+      });
+      store.finishNotification(note.notification.id, "delivered");
+      for (const key of envKeys) process.env[key] = "0";
+      now = new Date("2026-06-01T00:00:00.000Z");
+      const result = store.cleanupRetention({ now });
+      assert.equal(result.turnEvents, 0);
+      assert.equal(result.auditEvents, 0);
+      assert.equal(result.providerUsage, 0);
+      assert.equal(result.backgroundJobs, 0);
+      assert.equal(result.notifications, 0);
+      assert.equal(store.listAudit({ tenantId: owner.tenantId, limit: 10 }).length, 1);
+      assert.equal(store.listEvents(turn.turn.id).length, 1);
+      assert.ok(store.getJob(job.id));
+      assert.equal(store.listNotifications(owner.tenantId, owner.id).length, 1);
+    } finally {
+      for (const key of envKeys) {
+        const value = previous.get(key);
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      store.close();
+    }
+  });
+
+  it("keeps attachments referenced by surviving messages and removes orphans", () => {
+    let now = new Date("2026-01-01T00:00:00.000Z");
+    const store = openSecretaryStore(":memory:", () => now);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "griha-retention-keep-"));
+    try {
+      const owner = store.ensureOwner("777000111", "Owner");
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa" });
+      const keptFile = path.join(dir, "kept.bin");
+      fs.writeFileSync(keptFile, "keep");
+      store.createAttachment({
+        id: "att_keep",
+        tenantId: owner.tenantId,
+        userId: owner.id,
+        name: "kept.bin",
+        mime: "application/octet-stream",
+        kind: "file",
+        sizeBytes: 4,
+        path: keptFile,
+      });
+      now = new Date("2026-02-15T00:00:00.000Z");
+      store.appendMessage({ conversationId: conv.id, role: "user", content: "with file", attachments: [{ id: "att_keep", kind: "file", mime: "application/octet-stream", url: "/api/app/attachments/att_keep", name: "kept.bin", sizeBytes: 4 }] });
+      now = new Date("2026-03-01T00:00:00.000Z");
+      const result = store.cleanupRetention({ now, messagesDays: 30, attachmentsDays: 30 });
+      assert.equal(result.attachments, 0);
+      assert.ok(store.getAttachment("att_keep"));
+      assert.equal(fs.existsSync(keptFile), true);
+      now = new Date("2026-04-01T00:00:00.000Z");
+      const afterMessageExpiry = store.cleanupRetention({ now, messagesDays: 30, attachmentsDays: 0 });
+      assert.equal(afterMessageExpiry.messages, 1);
+      assert.equal(afterMessageExpiry.attachments, 1);
+      assert.equal(store.getAttachment("att_keep"), null);
+      assert.equal(fs.existsSync(keptFile), false);
+    } finally {
+      store.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("SecretaryStore retention: voice/messages/turns/attachments and indexes (R-24)", () => {
   it("removes expired voice assets with their files, old messages/events/turns/attachments", () => {
     let now = new Date("2026-01-01T00:00:00.000Z");

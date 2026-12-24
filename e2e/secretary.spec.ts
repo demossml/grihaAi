@@ -389,19 +389,24 @@ test("shows uploaded photos inline with grid and lightbox", async ({ page }) => 
   await page.locator("#attachment-input").setInputFiles([
     { name: "one.png", mimeType: "image/png", buffer: png },
     { name: "two.png", mimeType: "image/png", buffer: png },
+    { name: "icon.svg", mimeType: "image/svg+xml", buffer: Buffer.from("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>") },
   ]);
   await expect(page.locator(".pending-thumb")).toHaveCount(2);
+  await expect(page.locator(".composer-card .attachment-chip").filter({ hasText: "icon.svg" })).toBeVisible();
   await page.locator("#composer-input").fill("Два фото");
   await page.locator("#send-btn").click();
 
   const images = page.locator(".msg-images .msg-image");
   await expect(images).toHaveCount(2, { timeout: 10_000 });
   await expect(page.locator(".msg-images.multi")).toBeVisible();
+  await expect(page.locator(".msg-attachments .attachment-chip")).toContainText("icon.svg");
   expect(await images.first().getAttribute("src")).toContain("variant=thumb");
   await page.locator(".msg-images .msg-image-btn").first().click();
   await expect(page.locator(".image-lightbox-panel img")).toBeVisible();
+  await expect(page.locator("body")).toHaveClass(/lightbox-open/);
   await page.locator('.image-lightbox-actions [data-action="close-image-lightbox"]').click();
   await expect(page.locator(".image-lightbox")).toHaveCount(0);
+  await expect(page.locator("body")).not.toHaveClass(/lightbox-open/);
   expect(pageErrors).toEqual([]);
 });
 

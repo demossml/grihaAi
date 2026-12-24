@@ -1,0 +1,69 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { roomThreadScreenHtml, threadComposerScreenHtml, type ThreadAttachment } from "./thread.js";
+
+function renderAttachments(attachments: ThreadAttachment[]): string {
+  return roomThreadScreenHtml({
+    thread: {
+      rootId: "root",
+      root: { id: "root", role: "user", content: "", createdAt: "2026-01-01T00:00:00.000Z", attachments },
+      replies: [],
+    },
+    currentUserId: undefined,
+    currentUserDisplayName: undefined,
+  });
+}
+
+describe("thread image rendering", () => {
+  it("renders only inline-safe images as img and keeps svg/heic as files", () => {
+    const html = renderAttachments([
+      { id: "1", name: "photo.jpg", kind: "image", mime: "image/jpeg", url: "/api/app/attachments/1", width: 10, height: 20 },
+      { id: "2", name: "icon.svg", kind: "image", mime: "image/svg+xml", url: "/api/app/attachments/2" },
+      { id: "3", name: "photo.heic", kind: "image", mime: "image/heic", url: "/api/app/attachments/3" },
+    ]);
+    assert.match(html, /<img class="msg-image" width="10" height="20"/);
+    assert.equal((html.match(/class="msg-image"/g) ?? []).length, 1);
+    assert.match(html, /attachment-chip[^>]*>icon\.svg/);
+    assert.match(html, /attachment-chip[^>]*>photo\.heic/);
+    assert.equal(html.includes("/api/app/attachments/2?variant=thumb"), false);
+  });
+
+  it("shows pending preview only for inline-safe images", () => {
+    const html = threadComposerScreenHtml({
+      viewer: false,
+      activeRoomId: null,
+      roomCanReply: true,
+      roomArchived: false,
+      sending: false,
+      turnId: null,
+      recording: false,
+      voiceTranscribing: false,
+      liveVoice: false,
+      voiceTimerLabel: "0:00",
+      continuousVoiceActive: false,
+      continuousVoiceAvailable: false,
+      voiceActive: false,
+      composerText: "",
+      pendingAttachments: [
+        { id: "1", name: "icon.svg", kind: "image", mime: "image/svg+xml", url: "/api/app/attachments/1" },
+        { id: "2", name: "photo.png", kind: "image", mime: "image/png", url: "/api/app/attachments/2" },
+      ],
+      shareInviteUrl: null,
+      shareTelegramUrl: null,
+      replyToPreview: null,
+      roomThread: false,
+      slashHelp: false,
+      microphoneError: null,
+      outboxCount: 0,
+      online: true,
+      isGroup: false,
+      isRoom: false,
+      dialogueMode: "auto",
+      realtimeVoice: false,
+      modelLabel: "test",
+    });
+    assert.equal((html.match(/class="pending-thumb"/g) ?? []).length, 1);
+    assert.match(html, /photo\.png/);
+    assert.match(html, /icon\.svg/);
+  });
+});

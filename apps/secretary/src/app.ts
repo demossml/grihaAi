@@ -2521,6 +2521,7 @@ function renderThread(app: HTMLElement): void {
     ? `<div class="skeleton"></div><div class="skeleton short"></div>`
     : threadTimelineScreenHtml(threadTimelineModel());
   const preview = state.imagePreview;
+  document.body.classList.toggle("lightbox-open", Boolean(preview));
   const previewQuery = preview ? (preview.url.includes("?") ? "&" : "?") : "";
   const lightbox = preview
     ? `<div class="image-lightbox" role="dialog" aria-modal="true" aria-label="Просмотр изображения">
@@ -2608,7 +2609,11 @@ async function uploadAttachmentFiles(files: FileList | null): Promise<void> {
       const form = new FormData();
       form.append("file", file, file.name);
       const thumbnail = await createImageThumbnail(file);
-      if (thumbnail) form.append("thumbnail", thumbnail, "thumb.jpg");
+      if (thumbnail) {
+        form.append("thumbnail", thumbnail.blob, "thumb.jpg");
+        form.append("width", String(thumbnail.width));
+        form.append("height", String(thumbnail.height));
+      }
       const res = await apiFetch<{ attachment: AttachmentMeta }>("/attachments", { method: "POST", body: form });
       state.pendingAttachments.push(res.attachment);
       render();
@@ -2875,6 +2880,7 @@ function screenBodyHtml(): string {
 function render(): void {
   const app = document.getElementById("app");
   if (!app) return;
+  document.body.classList.remove("lightbox-open");
   if (!state.me) {
     app.innerHTML = loginHtml();
     return;

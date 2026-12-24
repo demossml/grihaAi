@@ -709,8 +709,10 @@ CREATE TABLE IF NOT EXISTS attachments (
  name TEXT NOT NULL,
  mime TEXT NOT NULL,
  kind TEXT NOT NULL,
- size_bytes INTEGER NOT NULL,
- path TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  width INTEGER,
+  height INTEGER,
+  path TEXT NOT NULL,
  text_content TEXT,
  created_at TEXT NOT NULL,
  expires_at TEXT
@@ -1454,8 +1456,10 @@ function rowToAttachment(row: Record<string, unknown>): AttachmentRecord {
  name: String(row.name),
  mime: String(row.mime),
  kind: String(row.kind),
- sizeBytes: Number(row.size_bytes ?? 0),
- path: String(row.path),
+    sizeBytes: Number(row.size_bytes ?? 0),
+    ...(typeof row.width === "number" && row.width > 0 ? { width: row.width } : {}),
+    ...(typeof row.height === "number" && row.height > 0 ? { height: row.height } : {}),
+    path: String(row.path),
  ...(row.text_content ? { textContent: String(row.text_content) } : {}),
  ...(row.conversation_id ? { conversationId: String(row.conversation_id) } : {}),
  ...(row.message_id ? { messageId: String(row.message_id) } : {}),
@@ -1794,6 +1798,8 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_turns_thread_root ON turns(thread_root_id)");
     this.ensureColumn("attachments", "conversation_id", "TEXT");
     this.ensureColumn("attachments", "message_id", "TEXT");
+    this.ensureColumn("attachments", "width", "INTEGER");
+    this.ensureColumn("attachments", "height", "INTEGER");
     this.ensureColumn("attachments", "status", "TEXT NOT NULL DEFAULT 'pending'");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_attachments_conversation ON attachments(tenant_id, conversation_id, message_id)");
     for (const [column, ddl] of [
@@ -6257,18 +6263,20 @@ this.ensureColumn("messages", "ui_json", "TEXT");
  const id = input.id ?? shortId("att");
  this.db
  .prepare(
- `INSERT INTO attachments (id, tenant_id, user_id, name, mime, kind, size_bytes, path, text_content, conversation_id, message_id, status, created_at, expires_at)
- VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
- )
- .run(
- id,
- input.tenantId,
- input.userId,
- input.name,
- input.mime,
- input.kind,
- input.sizeBytes,
- input.path,
+    `INSERT INTO attachments (id, tenant_id, user_id, name, mime, kind, size_bytes, width, height, path, text_content, conversation_id, message_id, status, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+  .run(
+    id,
+    input.tenantId,
+    input.userId,
+    input.name,
+    input.mime,
+    input.kind,
+    input.sizeBytes,
+    input.width ?? null,
+    input.height ?? null,
+    input.path,
  input.textContent ?? null,
  input.conversationId ?? null,
  input.messageId ?? null,
@@ -6279,10 +6287,17 @@ this.ensureColumn("messages", "ui_json", "TEXT");
  return this.getAttachment(id)!;
  }
 
- getAttachment(id: string): AttachmentRecord | null {
- const row = this.db.prepare(`SELECT * FROM attachments WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
- return row ? rowToAttachment(row) : null;
- }
+  getAttachment(id: string): AttachmentRecord | null {
+    const row = this.db.prepare(`SELECT * FROM attachments WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? rowToAttachment(row) : null;
+  }
+
+  sumAttachmentBytesForUser(tenantId: string, userId: string): number {
+    const row = this.db
+      .prepare(`SELECT COALESCE(SUM(size_bytes), 0) AS total FROM attachments WHERE tenant_id = ? AND user_id = ? AND status != 'deleted'`)
+      .get(tenantId, userId) as { total?: number } | undefined;
+    return Number(row?.total ?? 0);
+  }
 
  deleteAttachment(id: string, tenantId: string, userId: string): boolean {
  return this.db.prepare(`DELETE FROM attachments WHERE id = ? AND tenant_id = ? AND user_id = ?`).run(id, tenantId, userId).changes > 0;
@@ -7523,23 +7538,27 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const expiredVoice = this.db
       .prepare(`SELECT id, path FROM voice_assets WHERE expires_at IS NOT NULL AND expires_at < ?`)
       .all(nowIso) as Array<{ id?: string; path?: string }>;
-    const expiredAttachments = attachmentsDays > 0
-      ? (this.db.prepare(`SELECT id, path FROM attachments WHERE COALESCE(expires_at, created_at) < ?`).all(cutoff(attachmentsDays)) as Array<{ id?: string; path?: string }>)
-      : [];
+    let expiredAttachments: Array<{ id?: string; path?: string }> = [];
     const tx = this.db.transaction(() => {
-      const turnEvents = this.db
-        .prepare(
-          `DELETE FROM turn_events WHERE created_at < ? AND turn_id IN (SELECT id FROM turns WHERE status IN ('completed','failed','cancelled'))`,
-        )
-        .run(cutoff(turnEventsDays)).changes;
-      const auditEvents = this.db.prepare(`DELETE FROM audit_events WHERE created_at < ?`).run(cutoff(auditDays)).changes;
-      const providerUsage = this.db.prepare(`DELETE FROM provider_usage WHERE created_at < ?`).run(cutoff(usageDays)).changes;
-      const backgroundJobs = this.db
-        .prepare(`DELETE FROM background_jobs WHERE created_at < ? AND status IN ('completed','failed','cancelled')`)
-        .run(cutoff(jobsDays)).changes;
-      const notifications = this.db
-        .prepare(`DELETE FROM notifications WHERE created_at < ? AND status IN ('delivered','failed','cancelled')`)
-        .run(cutoff(notificationsDays)).changes;
+      const turnEvents = turnEventsDays > 0
+        ? this.db
+            .prepare(
+              `DELETE FROM turn_events WHERE created_at < ? AND turn_id IN (SELECT id FROM turns WHERE status IN ('completed','failed','cancelled'))`,
+            )
+            .run(cutoff(turnEventsDays)).changes
+        : 0;
+      const auditEvents = auditDays > 0 ? this.db.prepare(`DELETE FROM audit_events WHERE created_at < ?`).run(cutoff(auditDays)).changes : 0;
+      const providerUsage = usageDays > 0 ? this.db.prepare(`DELETE FROM provider_usage WHERE created_at < ?`).run(cutoff(usageDays)).changes : 0;
+      const backgroundJobs = jobsDays > 0
+        ? this.db
+            .prepare(`DELETE FROM background_jobs WHERE created_at < ? AND status IN ('completed','failed','cancelled')`)
+            .run(cutoff(jobsDays)).changes
+        : 0;
+      const notifications = notificationsDays > 0
+        ? this.db
+            .prepare(`DELETE FROM notifications WHERE created_at < ? AND status IN ('delivered','failed','cancelled')`)
+            .run(cutoff(notificationsDays)).changes
+        : 0;
       const oauthStates = this.db.prepare(`DELETE FROM oauth_states WHERE expires_at < ?`).run(nowIso).changes;
       const voiceAssets = expiredVoice.length;
       if (voiceAssets > 0) {
@@ -7556,10 +7575,24 @@ this.ensureColumn("messages", "ui_json", "TEXT");
             .prepare(`DELETE FROM turns WHERE created_at < ? AND status IN ('completed','failed','cancelled','interrupted')`)
             .run(cutoff(turnsDays)).changes
         : 0;
-      const attachments = attachmentsDays > 0
+      const attachmentsCutoff = cutoff(attachmentsDays > 0 ? attachmentsDays : 1);
+      expiredAttachments = this.db
+        .prepare(
+          `SELECT id, path FROM attachments
+           WHERE (message_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = attachments.message_id))
+              OR (? > 0 AND COALESCE(expires_at, created_at) < ? AND (message_id IS NULL OR NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = attachments.message_id)))
+              OR (expires_at IS NOT NULL AND expires_at < ?)`,
+        )
+        .all(attachmentsDays, attachmentsCutoff, nowIso) as Array<{ id?: string; path?: string }>;
+      const attachments = expiredAttachments.length > 0
         ? this.db
-            .prepare(`DELETE FROM attachments WHERE COALESCE(expires_at, created_at) < ?`)
-            .run(cutoff(attachmentsDays)).changes
+            .prepare(
+              `DELETE FROM attachments
+               WHERE (message_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = attachments.message_id))
+                  OR (? > 0 AND COALESCE(expires_at, created_at) < ? AND (message_id IS NULL OR NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = attachments.message_id)))
+                  OR (expires_at IS NOT NULL AND expires_at < ?)`,
+            )
+            .run(attachmentsDays, attachmentsCutoff, nowIso).changes
         : 0;
       return { turnEvents, auditEvents, providerUsage, backgroundJobs, notifications, oauthStates, voiceAssets, messages, conversationEvents, turns, attachments };
     });

@@ -13,6 +13,7 @@ export interface SecretaryAppConfig {
   voiceDir: string;
   attachmentsDir: string;
   maxAttachmentBytes: number;
+  attachmentUserQuotaBytes: number;
   maxAudioBytes: number;
  voiceDailyBytes: number;
   ttsDailyChars: number;
@@ -31,6 +32,7 @@ export interface SecretaryConfigOverrides {
   voiceDir?: string;
   attachmentsDir?: string;
   maxAttachmentBytes?: number;
+  attachmentUserQuotaBytes?: number;
   maxAudioBytes?: number;
  voiceDailyBytes?: number;
   ttsDailyChars?: number;
@@ -80,6 +82,10 @@ export function resolveSecretaryConfig(overrides: SecretaryConfigOverrides = {})
     voiceDir: overrides.voiceDir ?? process.env.GRIHA_VOICE_DIR ?? path.join(dir, "voice"),
     attachmentsDir: overrides.attachmentsDir ?? process.env.GRIHA_ATTACHMENT_DIR ?? path.join(dir, "attachments"),
     maxAttachmentBytes: overrides.maxAttachmentBytes ?? Number(process.env.GRIHA_MAX_ATTACHMENT_BYTES ?? 20 * 1024 * 1024),
+    attachmentUserQuotaBytes: (() => {
+      const raw = overrides.attachmentUserQuotaBytes ?? Number(process.env.GRIHA_ATTACHMENT_USER_QUOTA_BYTES ?? 1024 * 1024 * 1024);
+      return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+    })(),
     maxAudioBytes: overrides.maxAudioBytes ?? 25 * 1024 * 1024,
     voiceDailyBytes: overrides.voiceDailyBytes ?? Number(process.env.GRIHA_VOICE_DAILY_BYTES ?? 50 * 1024 * 1024),
     ttsDailyChars: overrides.ttsDailyChars ?? (Number(process.env.GRIHA_TTS_DAILY_CHARS ?? "") > 0 ? Math.floor(Number(process.env.GRIHA_TTS_DAILY_CHARS)) : 20_000),

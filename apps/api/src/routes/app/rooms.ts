@@ -518,6 +518,8 @@ export function createRoomRoutes(
         url: `/api/app/attachments/${record.id}`,
         name: record.name,
         sizeBytes: record.sizeBytes,
+        ...(record.width ? { width: record.width } : {}),
+        ...(record.height ? { height: record.height } : {}),
       }));
       const text = textRaw ? redactSecretTokens(textRaw).text : "";
       const idempotencyKey = c.req.header("Idempotency-Key")?.trim() || parsed.data.clientMessageId || crypto.randomUUID();

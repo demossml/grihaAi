@@ -289,6 +289,8 @@ export function createChatRoutes(
         url: `/api/app/attachments/${record.id}`,
         name: record.name,
         sizeBytes: record.sizeBytes,
+        ...(record.width ? { width: record.width } : {}),
+        ...(record.height ? { height: record.height } : {}),
       }));
       const rawMode = parsed.data.mode ?? "normal";
       const mode = rawMode === "queue" || rawMode === "steer" || rawMode === "interrupt" ? rawMode : "normal";

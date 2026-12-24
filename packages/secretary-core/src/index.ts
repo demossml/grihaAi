@@ -331,6 +331,8 @@ export interface AttachmentRecord {
   mime: string;
   kind: string;
   sizeBytes: number;
+  width?: number;
+  height?: number;
   path: string;
   textContent?: string;
   conversationId?: string;

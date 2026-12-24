@@ -22,6 +22,8 @@ export interface ThreadAttachment {
   kind?: string;
   mime?: string;
   sizeBytes?: number;
+  width?: number;
+  height?: number;
   url?: string;
 }
 
@@ -108,10 +110,21 @@ function attachmentBaseUrl(attachment: ThreadAttachment): string {
 }
 
 
+const INLINE_IMAGE_MIMES: Record<string, true> = {
+  "image/jpeg": true,
+  "image/jpg": true,
+  "image/png": true,
+  "image/webp": true,
+  "image/gif": true,
+  "image/avif": true,
+};
+
+function isInlineImageMime(mime?: string): boolean {
+  return INLINE_IMAGE_MIMES[(mime ?? "").toLowerCase()] === true;
+}
+
 function isImageAttachment(attachment: ThreadAttachment): boolean {
-  const mime = attachment.mime?.toLowerCase() ?? "";
-  if (mime === "image/svg+xml") return false;
-  return attachment.kind === "image" || mime.startsWith("image/");
+  return isInlineImageMime(attachment.mime);
 }
 
 function attachmentsHtml(attachments: readonly ThreadAttachment[] | undefined): string {
@@ -123,7 +136,8 @@ function attachmentsHtml(attachments: readonly ThreadAttachment[] | undefined): 
         .map((attachment) => {
           const label = attachment.name ?? "Изображение";
           const base = attachmentBaseUrl(attachment);
-          return `<button class="msg-image-btn" type="button" data-action="open-image" data-src="${esc(base)}" data-name="${esc(label)}"><img class="msg-image" src="${esc(`${base}${base.includes("?") ? "&" : "?"}variant=thumb`)}" loading="lazy" decoding="async" alt="${esc(label)}" /></button>`;
+          const dimensions = attachment.width && attachment.height ? ` width="${attachment.width}" height="${attachment.height}"` : "";
+          return `<button class="msg-image-btn" type="button" data-action="open-image" data-src="${esc(base)}" data-name="${esc(label)}"><img class="msg-image"${dimensions} src="${esc(`${base}${base.includes("?") ? "&" : "?"}variant=thumb`)}" loading="lazy" decoding="async" alt="${esc(label)}" /></button>`;
         })
         .join("")}</div>`
     : "";
@@ -193,7 +207,7 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
     <form id="composer-form" class="composer-card" autocomplete="off" data-form="composer">
       ${input.replyToPreview !== null ? `<div class="reply-banner"><span>${input.roomThread ? "Ответ в ветке" : "Ответ"}: «${esc(input.replyToPreview)}»</span><button type="button" class="icon-btn" data-action="cancel-reply" aria-label="Отменить ответ">×</button></div>` : ""}
       ${input.pendingAttachments.length ? `<div class="attachment-chips">${input.pendingAttachments.map((a) => {
-        const preview = (a.kind === "image" || a.mime?.toLowerCase().startsWith("image/")) && a.url
+        const preview = isInlineImageMime(a.mime) && a.url
           ? `<img class="pending-thumb" src="${esc(`${a.url}${a.url.includes("?") ? "&" : "?"}variant=thumb`)}" loading="lazy" decoding="async" alt="" />`
           : "";
         return `<span class="attachment-chip${preview ? " image-chip" : ""}">${preview}${esc(a.name ?? "")}<button type="button" data-action="remove-attachment" data-id="${esc(a.id)}" aria-label="Удалить вложение">×</button></span>`;
