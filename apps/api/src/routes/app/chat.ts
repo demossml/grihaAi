@@ -1,10 +1,12 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { AppSecretVault, captureAndStoreSecrets, createSqliteRepositories, type Repositories, type SecretaryStore } from "@griha/secretary-data";
-import { captureSecretsInText, detectGrishaAddress, redactSecretTokens } from "@griha/secretary-core";
+import { captureSecretsInText, detectGrishaAddress, redactSecretTokens, type Message, type Turn } from "@griha/secretary-core";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 import { addStreamPayload, createStreamBudget } from "../../app/turns/stream-budget.js";
+import { assertRoomAccess, getRoomAccess } from "../../app/room-access.js";
+import { notifyRoomMessage as notifyRoom } from "../../app/rooms/notifications.js";
 
 const MessageSchema = z.object({
   text: z.string().trim().max(20_000).optional(),
@@ -76,9 +78,58 @@ export function createChatRoutes(
   const activeStreams = new Map<string, number>();
   const maxStreamsPerUser = Math.max(1, Number(process.env.GRIHA_APP_MAX_SSE_PER_USER ?? 5) || 5);
 
+  const notifyRoomMessage = (conv: { id: string; tenantId: string; roomKey?: string; title?: string; roomIcon?: string; spaceId?: string; visibility?: string; postingMode?: string; aiMode?: string; converted?: boolean }, authorId: string, content: string, messageId: string, threadRootId?: string): void => {
+    const author = store.getUser(authorId);
+    const room = store.getRoom(conv.id, conv.tenantId);
+    if (!room) return;
+    const message = store.getMessage(messageId);
+    if (!message) return;
+    notifyRoom(store, {
+      tenantId: conv.tenantId,
+      room,
+      message: { ...message, authorType: message.authorType ?? "user" },
+      actorUserId: authorId,
+      ...(author?.displayName ? { actorDisplayName: author.displayName } : {}),
+      ...(threadRootId ? { threadRootId } : {}),
+      mentionedUserIds: [],
+    });
+  };
+
   app.get("/", (c) => {
     const user = appUser(c);
-    return c.json({ ok: true, conversations: conversations.list(user.tenantId, user.id) });
+    return c.json({ ok: true, conversations: conversations.list(user.tenantId, user.id, 200) });
+  });
+
+  app.post("/rooms", async (c) => {
+    try {
+      const user = appUser(c);
+      if (user.role !== "owner" && user.role !== "admin") throw new AppError(403, "conversation_manage_forbidden");
+      const parsed = z.object({
+        title: z.string().trim().min(1).max(80),
+        icon: z.string().trim().max(8).optional(),
+        description: z.string().trim().max(240).optional(),
+        announcementsOnly: z.boolean().optional(),
+      }).safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const room = conversations.create({
+        tenantId: user.tenantId,
+        userId: user.id,
+        channel: "pwa",
+        title: redactSecretTokens(parsed.data.title).text,
+        kind: "group",
+        roomKey: `custom-${crypto.randomUUID().slice(0, 8)}`,
+        roomIcon: parsed.data.icon || "💬",
+        ...(parsed.data.description ? { roomDescription: redactSecretTokens(parsed.data.description).text } : {}),
+        announcementsOnly: parsed.data.announcementsOnly === true,
+        aiMode: "mention_only",
+        proactiveReminders: true,
+        createdBy: user.id,
+      });
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "room.created", targetType: "conversation", targetId: room.id });
+      return c.json({ ok: true, conversation: room }, 201);
+    } catch (error) {
+      return appErrorResponse(error);
+    }
   });
 
   app.post("/", async (c) => {
@@ -133,6 +184,12 @@ export function createChatRoutes(
     }
   });
 
+  const withAuthor = (message: Message) => {
+    if (!message.authorId) return message;
+    const author = store.getUser(message.authorId);
+    return author?.displayName ? { ...message, authorName: author.displayName } : message;
+  };
+
   app.get("/:id/messages", (c) => {
     try {
       const user = appUser(c);
@@ -140,19 +197,45 @@ export function createChatRoutes(
       if (!conv || conv.tenantId !== user.tenantId || !conversations.canAccess(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
       const limit = Number(c.req.query("limit") ?? "50");
       const before = c.req.query("before");
-      const rows = messages.list(conv.id, { limit: Number.isFinite(limit) ? limit : 50, ...(before ? { before } : {}) }).map((message) => {
-        if (!message.authorId) return message;
-        const author = store.getUser(message.authorId);
-        return author?.displayName ? { ...message, authorName: author.displayName } : message;
-      });
+      const rootOnly = c.req.query("rootOnly") === "1";
+      const rows = messages
+        .list(conv.id, { limit: Number.isFinite(limit) ? limit : 50, ...(before ? { before } : {}), ...(rootOnly ? { rootOnly: true } : {}) })
+        .map((message) => {
+          const enriched = withAuthor(message);
+          return rootOnly && !message.threadRootId ? { ...enriched, replyCount: messages.countThreadReplies(message.id) } : enriched;
+        });
       const role = conversations.role(conv.id, user.id);
-      return c.json({ ok: true, conversation: conv, conversationRole: role, messages: rows });
+      const active = activeTurn(conv.id);
+      return c.json({
+        ok: true,
+        conversation: conv,
+        conversationRole: role,
+        messages: rows,
+        ...(active ? { activeTurn: { id: active.id, status: active.status } } : {}),
+      });
     } catch (error) {
       return appErrorResponse(error);
     }
   });
 
-  function activeTurn(conversationId: string): import("@griha/secretary-core").Turn | undefined {
+  app.get("/:id/messages/:messageId/thread", (c) => {
+    try {
+      const user = appUser(c);
+      const conv = conversations.get(c.req.param("id"));
+      if (!conv || conv.tenantId !== user.tenantId || !conversations.canAccess(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      const target = messages.get(c.req.param("messageId"));
+      if (!target || target.conversationId !== conv.id) throw new AppError(404, "message_not_found");
+      const rootId = target.threadRootId ?? target.id;
+      const root = messages.get(rootId);
+      if (!root || root.conversationId !== conv.id) throw new AppError(404, "message_not_found");
+      const replies = messages.listThreadReplies(rootId).map(withAuthor);
+      return c.json({ ok: true, root: withAuthor(root), replies, replyCount: replies.length });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  function activeTurn(conversationId: string): Turn | undefined {
     return store
       .listTurns(conversationId, 50)
       .find((turn) => turn.status === "queued" || turn.status === "running" || turn.status === "waiting_approval");
@@ -177,11 +260,14 @@ export function createChatRoutes(
       const user = appUser(c);
       const conv = conversations.get(c.req.param("id"));
       if (!conv || conv.tenantId !== user.tenantId || !conversations.canAccess(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      const isGroup = conv.kind === "group";
       const convRole = conversations.role(conv.id, user.id);
-      if (user.role === "viewer" || convRole === "viewer") throw new AppError(403, "conversation_read_only");
-      // R-38: access via a chat grant is read-only unless the grant is read_write.
-      if (convRole === null && store.grantPermission({ tenantId: user.tenantId, resourceType: "chat", resourceId: conv.id, subjectId: user.id }) !== "read_write") {
-        throw new AppError(403, "conversation_read_only");
+      if (!isGroup) {
+        if (user.role === "viewer" || convRole === "viewer") throw new AppError(403, "conversation_read_only");
+        // R-38: access via a chat grant is read-only unless the grant is read_write.
+        if (convRole === null && store.grantPermission({ tenantId: user.tenantId, resourceType: "chat", resourceId: conv.id, subjectId: user.id }) !== "read_write") {
+          throw new AppError(403, "conversation_read_only");
+        }
       }
       const body = await c.req.json().catch(() => null);
       const parsed = MessageSchema.safeParse(body);
@@ -205,25 +291,33 @@ export function createChatRoutes(
       const rawMode = parsed.data.mode ?? "normal";
       const mode = rawMode === "queue" || rawMode === "steer" || rawMode === "interrupt" ? rawMode : "normal";
       const replyToMessageId = parsed.data.replyToMessageId;
-      const parentMessage = replyToMessageId ? conversations.get(c.req.param("id")) ? messages.list(conv.id, { limit: 200 }).find((m) => m.id === replyToMessageId) : undefined : undefined;
+      const parentMessage = replyToMessageId ? messages.get(replyToMessageId) : undefined;
+      if (replyToMessageId && (!parentMessage || parentMessage.conversationId !== conv.id)) throw new AppError(404, "reply_message_not_found");
+      if (isGroup) {
+        assertRoomAccess(store, user, conv.id, replyToMessageId ? "reply" : "post_root");
+        if (user.role === "viewer") throw new AppError(403, "conversation_read_only");
+      }
+      const idempotencyKey = c.req.header("Idempotency-Key")?.trim() || parsed.data.clientMessageId || crypto.randomUUID();
       const address = detectGrishaAddress(text);
       const replyToGrisha = Boolean(parentMessage && parentMessage.role === "assistant");
-      const isGroup = conv.kind === "group";
       const addressed = !isGroup || conv.aiMode === "always" || (conv.aiMode !== "silent" && (address.addressed || replyToGrisha));
       if (!addressed) {
-        if (replyToMessageId && !parentMessage) throw new AppError(404, "reply_message_not_found");
         const message = messages.append({
           conversationId: conv.id,
           role: "user",
           authorId: user.id,
           content: text,
           addressedToAi: false,
+          idempotencyKey,
           ...(replyToMessageId ? { replyToMessageId } : {}),
           ...(messageAttachments.length ? { attachments: messageAttachments } : {}),
         });
+        if (isGroup && messageAttachments.length) {
+          store.bindRoomAttachments({ tenantId: user.tenantId, roomId: conv.id, messageId: message.id, uploaderId: user.id, attachmentIds: messageAttachments.map((item) => item.id) });
+        }
+        notifyRoomMessage(conv, user.id, text, message.id, message.threadRootId);
         return c.json({ ok: true, stored: true, aiTriggered: false, conversationId: conv.id, message }, 202);
       }
-      if (replyToMessageId && !parentMessage) throw new AppError(404, "reply_message_not_found");
       const dialogueMode = parsed.data.dialogueMode ?? (rawMode === "chat" || rawMode === "agent" || rawMode === "auto" ? rawMode : undefined);
       const active = activeTurn(conv.id);
       if (mode === "steer" && active) {
@@ -239,7 +333,7 @@ export function createChatRoutes(
           }
         }
       }
-      const idempotencyKey = c.req.header("Idempotency-Key")?.trim() || parsed.data.clientMessageId || crypto.randomUUID();
+      const threadRootId = isGroup && parentMessage ? (parentMessage.threadRootId ?? parentMessage.id) : undefined;
       const created = turns.create({
         conversationId: conv.id,
         userId: user.id,
@@ -248,9 +342,14 @@ export function createChatRoutes(
         sessionId: c.get("appSession")?.id,
         idempotencyKey,
         ...(dialogueMode ? { mode: dialogueMode } : {}),
+        ...(threadRootId ? { threadRootId } : {}),
       });
       if (created.created) {
-        messages.append({ conversationId: conv.id, turnId: created.turn.id, role: "user", authorId: user.id, content: text, addressedToAi: true, ...(replyToMessageId ? { replyToMessageId } : {}), ...(messageAttachments.length ? { attachments: messageAttachments } : {}) });
+        const stored = messages.append({ conversationId: conv.id, turnId: created.turn.id, role: "user", authorId: user.id, content: text, addressedToAi: true, ...(replyToMessageId ? { replyToMessageId } : {}), ...(messageAttachments.length ? { attachments: messageAttachments } : {}) });
+        if (isGroup && messageAttachments.length) {
+          store.bindRoomAttachments({ tenantId: user.tenantId, roomId: conv.id, messageId: stored.id, uploaderId: user.id, attachmentIds: messageAttachments.map((item) => item.id) });
+        }
+        notifyRoomMessage(conv, user.id, text, stored.id, stored.threadRootId);
         turns.appendEvent(created.turn.id, "turn.queued", { conversationId: conv.id, mode, ...(dialogueMode ? { dialogueMode } : {}) });
         store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.created", targetType: "turn", targetId: created.turn.id });
       }
@@ -505,9 +604,16 @@ export function createChatRoutes(
         tokenBudgetDaily: z.number().int().nonnegative().optional(),
         pinned: z.boolean().optional(),
         archived: z.boolean().optional(),
+        roomIcon: z.string().trim().max(8).optional(),
+        roomDescription: z.string().trim().max(240).optional(),
+        announcementsOnly: z.boolean().optional(),
       }).safeParse(await c.req.json().catch(() => ({})));
       if (!parsed.success) throw new AppError(400, "validation_error");
-      const settingsPatch = parsed.data.title ? { ...parsed.data, title: redactSecretTokens(parsed.data.title).text } : parsed.data;
+      const settingsPatch = {
+        ...parsed.data,
+        ...(parsed.data.title ? { title: redactSecretTokens(parsed.data.title).text } : {}),
+        ...(parsed.data.roomDescription ? { roomDescription: redactSecretTokens(parsed.data.roomDescription).text } : {}),
+      };
       const updated = store.updateConversationSettings(conv.id, user.tenantId, settingsPatch);
       if (!updated) throw new AppError(404, "conversation_not_found");
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "conversation.settings.update", targetType: "conversation", targetId: conv.id, meta: settingsPatch });
@@ -641,11 +747,21 @@ export function createChatRoutes(
           controller.enqueue(encoder.encode("retry: 2000\n\n"));
           try {
             while (!closed) {
+              if (conv.kind === "group" && !getRoomAccess(store, user, conv.id)) {
+                controller.enqueue(encoder.encode("event: room.access_revoked\ndata: {}\n\n"));
+                break;
+              }
               const events = store.listConversationEvents(conv.id, seq);
               for (const event of events) {
+                if (conv.kind === "group" && !getRoomAccess(store, user, conv.id)) {
+                  controller.enqueue(encoder.encode("event: room.access_revoked\ndata: {}\n\n"));
+                  closed = true;
+                  break;
+                }
                 controller.enqueue(encoder.encode(`id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event.payload)}\n\n`));
                 seq = event.seq;
               }
+              if (closed) break;
               if (Date.now() - lastPing > 20_000) {
                 controller.enqueue(encoder.encode(": ping\n\n"));
                 lastPing = Date.now();

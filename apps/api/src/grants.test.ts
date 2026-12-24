@@ -134,7 +134,7 @@ describe("resource grants (R-38)", () => {
     const ctx = await setup();
     try {
       const owner = ctx.store.getUser(ctx.ownerId)!;
-      const conv = ctx.store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", kind: "group", title: "Owner chat" });
+      const conv = ctx.store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "Owner chat" });
       ctx.store.appendMessage({ conversationId: conv.id, role: "user", authorId: owner.id, content: "Сообщение владельца" });
 
       const noAccess = await ctx.app.request(`/api/app/chat/${conv.id}/messages`, { headers: { Cookie: ctx.employeeCookie } });

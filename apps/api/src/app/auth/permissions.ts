@@ -52,6 +52,9 @@ const RULES: CapabilityRule[] = [
   { method: "DELETE", pattern: /^\/providers\/[^/]+$/, capability: "providers.manage" },
   { method: "POST", pattern: /^\/providers\/[^/]+\/(?:test|activate)$/, capability: "providers.manage" },
   { method: "*", pattern: /^\/chat(?:\/|$)/, capability: "chat" },
+  { method: "*", pattern: /^\/spaces(?:\/|$)/, capability: "chat" },
+  { method: "*", pattern: /^\/rooms(?:\/|$)/, capability: "chat" },
+  { method: "*", pattern: /^\/room-invites(?:\/|$)/, capability: "chat" },
   { method: "*", pattern: /^\/sync(?:\/|$)/, capability: "chat" },
   { method: "GET", pattern: /^\/knowledge(?:\/|$)/, capability: "memory.read" },
   { method: "*", pattern: /^\/knowledge(?:\/|$)/, capability: "memory.write" },
@@ -129,7 +132,7 @@ export function sessionScopeAllowsRequest(method: string, fullPath: string, scop
   if (path.startsWith("/knowledge") || path.startsWith("/memory")) {
     return read ? scopes.includes("read") || scopes.includes("memory:read") : scopes.includes("write") || scopes.includes("memory:write");
   }
-  if (path.startsWith("/chat") || path.startsWith("/sync") || path.startsWith("/workflows")) {
+  if (path.startsWith("/chat") || path.startsWith("/sync") || path.startsWith("/workflows") || path.startsWith("/spaces") || path.startsWith("/rooms") || path.startsWith("/room-invites")) {
     return read ? scopes.includes("read") || scopes.includes("chat:read") : scopes.includes("write") || scopes.includes("chat:write");
   }
   return read ? scopes.includes("read") : scopes.includes("write") || scopes.includes("chat:write");

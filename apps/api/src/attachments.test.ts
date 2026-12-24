@@ -78,8 +78,16 @@ describe("PWA attachments and skills API", () => {
     assert.ok(attached && typeof attached === "object" && "id" in attached && attached.id === attachment.id);
 
     const del = await app.request(`/api/app/attachments/${attachment.id}`, { method: "DELETE", headers: { Cookie: cookie } });
-    assert.equal(del.status, 200);
-    const gone = await app.request(`/api/app/attachments/${attachment.id}`, { headers: { Cookie: cookie } });
+    assert.equal(del.status, 409);
+    assert.equal(((await del.json()) as { error: string }).error, "attachment_in_use");
+
+    const pendingForm = new FormData();
+    pendingForm.append("file", new File(["pending"], "pending.txt", { type: "text/plain" }));
+    const pendingUpload = await app.request("/api/app/attachments", { method: "POST", headers: { Cookie: cookie }, body: pendingForm });
+    const pendingBody = (await pendingUpload.json()) as { attachment: { id: string } };
+    const pendingDel = await app.request(`/api/app/attachments/${pendingBody.attachment.id}`, { method: "DELETE", headers: { Cookie: cookie } });
+    assert.equal(pendingDel.status, 200);
+    const gone = await app.request(`/api/app/attachments/${pendingBody.attachment.id}`, { headers: { Cookie: cookie } });
     assert.equal(gone.status, 404);
   });
 

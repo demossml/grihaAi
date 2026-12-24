@@ -1,0 +1,705 @@
+import { Hono } from "hono";
+import { z } from "zod";
+import { detectGrishaAddress, redactSecretTokens, type Message, type RoomMessage, type RoomAiMode } from "@griha/secretary-core";
+import { createSqliteRepositories, type Repositories, type SecretaryStore } from "@griha/secretary-data";
+import { AppError, appErrorResponse } from "../../app/errors.js";
+import { appUser } from "../../app/auth/middleware.js";
+import { assertRoomAccess, assertSpaceAccess, getRoomAccess } from "../../app/room-access.js";
+import { notifyRoomMessage } from "../../app/rooms/notifications.js";
+import { resolveInitialEventSeq } from "./chat.js";
+
+const CreateRoomSchema = z.object({
+  title: z.string().trim().min(1).max(80),
+  icon: z.string().trim().max(8).optional(),
+  description: z.string().trim().max(240).optional(),
+  visibility: z.enum(["members", "space"]).optional(),
+  postingMode: z.enum(["all_members", "owners_only"]).optional(),
+  aiMode: z.enum(["off", "mention_only", "always"]).optional(),
+  memberIds: z.array(z.string().min(1)).max(200).optional(),
+});
+const UpdateRoomSchema = z.object({
+  title: z.string().trim().min(1).max(80).optional(),
+  icon: z.string().trim().max(8).optional(),
+  description: z.string().trim().max(240).optional(),
+  visibility: z.enum(["members", "space"]).optional(),
+  postingMode: z.enum(["all_members", "owners_only"]).optional(),
+  aiMode: z.enum(["off", "mention_only", "always"]).optional(),
+});
+const MemberSchema = z.object({
+  userId: z.string().min(1),
+  role: z.enum(["owner", "editor", "viewer"]).optional(),
+});
+const UpdateMemberSchema = z.object({ role: z.enum(["owner", "editor", "viewer"]) });
+const MessageSchema = z.object({
+  text: z.string().trim().max(20_000).optional(),
+  replyToMessageId: z.string().min(1).optional(),
+  attachments: z.array(z.object({ id: z.string().min(1) })).max(5).optional(),
+  mentionedUserIds: z.array(z.string().min(1)).max(50).optional(),
+  clientMessageId: z.string().max(120).optional(),
+  mode: z.enum(["normal", "queue", "steer", "interrupt"]).optional(),
+});
+const InviteSchema = z.object({
+  role: z.enum(["editor", "viewer"]),
+  maxUses: z.number().int().min(1).max(1000).optional(),
+  expiresInDays: z.number().int().min(1).max(365).optional(),
+});
+const ReadSchema = z.object({ seq: z.number().int().min(0).optional() });
+const NotificationSettingsSchema = z.object({ mode: z.enum(["all", "mentions", "muted"]) });
+
+function mapStoreError(error: unknown): never {
+  const message = error instanceof Error ? error.message : "";
+  if (message === "room_not_found") throw new AppError(404, "room_not_found");
+  if (message === "user_not_in_space") throw new AppError(400, "user_not_in_space");
+  if (message === "user_not_found") throw new AppError(404, "user_not_found");
+  if (message === "direct_member_limit") throw new AppError(409, "direct_member_limit");
+  if (message === "direct_self") throw new AppError(400, "direct_self");
+  if (message === "attachment_not_found") throw new AppError(404, "attachment_not_found");
+  if (message === "attachment_already_bound") throw new AppError(409, "attachment_already_bound");
+  throw error;
+}
+
+function toRoomMessage(message: Message, mentionedUserIds?: string[]): RoomMessage {
+  return {
+    ...message,
+    authorType: message.authorType ?? "user",
+    ...(mentionedUserIds?.length ? { mentionedUserIds } : {}),
+  };
+}
+
+function activeTurn(store: SecretaryStore, conversationId: string) {
+  return store
+    .listTurns(conversationId, 50)
+    .find((turn) => turn.status === "queued" || turn.status === "running" || turn.status === "waiting_approval");
+}
+
+export function createSpaceRoomRoutes(
+  store: SecretaryStore,
+  _repositories: Repositories = createSqliteRepositories(store),
+): Hono {
+  const app = new Hono();
+
+  app.get("/:spaceId/rooms", (c) => {
+    try {
+      const user = appUser(c);
+      assertSpaceAccess(store, user, c.req.param("spaceId"), "read");
+      const includeArchived = c.req.query("includeArchived") === "1" || c.req.query("includeArchived") === "true";
+      const rooms = store.listRoomsForUser({
+        tenantId: user.tenantId,
+        spaceId: c.req.param("spaceId"),
+        userId: user.id,
+        includeArchived,
+      });
+      return c.json({ ok: true, rooms });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/:spaceId/rooms", async (c) => {
+    try {
+      const user = appUser(c);
+      assertSpaceAccess(store, user, c.req.param("spaceId"), "create_room");
+      const parsed = CreateRoomSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const room = store.createRoom({
+        tenantId: user.tenantId,
+        spaceId: c.req.param("spaceId"),
+        creatorId: user.id,
+        title: redactSecretTokens(parsed.data.title).text,
+        ...(parsed.data.icon ? { icon: parsed.data.icon } : {}),
+        ...(parsed.data.description ? { description: redactSecretTokens(parsed.data.description).text } : {}),
+        ...(parsed.data.visibility ? { visibility: parsed.data.visibility } : {}),
+        ...(parsed.data.postingMode ? { postingMode: parsed.data.postingMode } : {}),
+        ...(parsed.data.aiMode ? { aiMode: parsed.data.aiMode } : {}),
+        ...(parsed.data.memberIds ? { memberIds: parsed.data.memberIds } : {}),
+      });
+      return c.json({ ok: true, room }, 201);
+    } catch (error) {
+      try {
+        mapStoreError(error);
+      } catch (mapped) {
+        return appErrorResponse(mapped);
+      }
+    }
+  });
+
+  app.post("/:spaceId/direct", async (c) => {
+    try {
+      const user = appUser(c);
+      assertSpaceAccess(store, user, c.req.param("spaceId"), "create_room");
+      const parsed = z.object({ userId: z.string().min(1) }).safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const result = store.findOrCreateDirectRoom({ tenantId: user.tenantId, spaceId: c.req.param("spaceId"), creatorId: user.id, targetUserId: parsed.data.userId });
+      return c.json({ ok: true, room: result.room, created: result.created });
+    } catch (error) {
+      try {
+        mapStoreError(error);
+      } catch (mapped) {
+        return appErrorResponse(mapped);
+      }
+    }
+  });
+
+  app.post("/:spaceId/room-templates", async (c) => {
+    try {
+      const user = appUser(c);
+      assertSpaceAccess(store, user, c.req.param("spaceId"), "create_room");
+      const parsed = z.object({ template: z.enum(["business", "family", "personal"]) }).safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const rooms = store.createDefaultRoomsForSpace({
+        tenantId: user.tenantId,
+        spaceId: c.req.param("spaceId"),
+        creatorId: user.id,
+        template: parsed.data.template,
+      });
+      return c.json({ ok: true, rooms });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  return app;
+}
+
+export function createRoomRoutes(
+  store: SecretaryStore,
+  _repositories: Repositories = createSqliteRepositories(store),
+): Hono {
+  const app = new Hono();
+  const activeStreams = new Map<string, number>();
+  const maxStreamsPerUser = Math.max(1, Number(process.env.GRIHA_APP_MAX_SSE_PER_USER ?? 5) || 5);
+
+  app.get("/:id", (c) => {
+    try {
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "read");
+      return c.json({
+        ok: true,
+        room: access.room,
+        access: {
+          role: access.roomRole,
+          spaceRole: access.spaceRole,
+          canPostRoot: access.canPostRoot,
+          canReply: access.canReply,
+          canManageMembers: access.canManageMembers,
+          canManageRoom: access.canManageRoom,
+        },
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.patch("/:id", async (c) => {
+    try {
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "manage_room");
+      const parsed = UpdateRoomSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const room = store.updateRoom(access.room.id, user.tenantId, {
+        ...(parsed.data.title !== undefined ? { title: redactSecretTokens(parsed.data.title).text } : {}),
+        ...(parsed.data.icon !== undefined ? { icon: parsed.data.icon } : {}),
+        ...(parsed.data.description !== undefined ? { description: redactSecretTokens(parsed.data.description).text } : {}),
+        ...(parsed.data.visibility !== undefined ? { visibility: parsed.data.visibility } : {}),
+        ...(parsed.data.postingMode !== undefined ? { postingMode: parsed.data.postingMode } : {}),
+        ...(parsed.data.aiMode !== undefined ? { aiMode: parsed.data.aiMode as RoomAiMode } : {}),
+      });
+      if (!room) throw new AppError(404, "room_not_found");
+      store.appendConversationEvent(room.id, "room.updated", { roomId: room.id, changed: Object.keys(parsed.data) });
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "room.updated", targetType: "room", targetId: room.id, meta: parsed.data });
+      return c.json({ ok: true, room });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.delete("/:id", (c) => {
+    try {
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "read");
+      const allowed = access.roomRole === "owner" || access.spaceRole === "space_owner" || access.spaceRole === "space_admin";
+      if (!allowed) throw new AppError(403, "room_manage_forbidden");
+      const archived = store.archiveRoom(access.room.id, user.tenantId, user.id);
+      if (!archived) throw new AppError(404, "room_not_found");
+      return c.json({ ok: true, archived: true });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/:id/leave", (c) => {
+    try {
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "read");
+      const result = store.leaveRoom({ roomId: access.room.id, tenantId: user.tenantId, userId: user.id });
+      if (!result.ok) {
+        if (result.reason === "last_owner") throw new AppError(409, "last_room_owner");
+        throw new AppError(404, "room_not_found");
+      }
+      return c.json({ ok: true, ...(result.archived ? { archived: true } : {}) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/:id/members", (c) => {
+    try {
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "read");
+      const members = store.listRoomMembers(access.room.id).map((member) => {
+        const canSeeTelegramIds = access.roomRole === "owner" || access.spaceRole === "space_owner" || access.spaceRole === "space_admin" || member.userId === user.id;
+        if (canSeeTelegramIds) return member;
+        const { telegramId: _telegramId, ...rest } = member;
+        return rest;
+      });
+      return c.json({ ok: true, members, role: access.roomRole });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/:id/members", async (c) => {
+    try {
+      const user = appUser(c);
+      const readAccess = assertRoomAccess(store, user, c.req.param("id"), "read");
+      if (readAccess.room.type === "direct") throw new AppError(409, "direct_member_limit");
+      const access = assertRoomAccess(store, user, c.req.param("id"), "manage_members");
+      const parsed = MemberSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const member = store.addRoomMember({
+        roomId: access.room.id,
+        tenantId: user.tenantId,
+        userId: parsed.data.userId,
+        role: parsed.data.role ?? "editor",
+        addedBy: user.id,
+      });
+      return c.json({ ok: true, member }, 201);
+    } catch (error) {
+      try {
+        mapStoreError(error);
+      } catch (mapped) {
+        return appErrorResponse(mapped);
+      }
+    }
+  });
+
+  app.patch("/:id/members/:userId", async (c) => {
+    try {
+      const user = appUser(c);
+      const readAccess = assertRoomAccess(store, user, c.req.param("id"), "read");
+      if (readAccess.room.type === "direct") throw new AppError(409, "direct_member_limit");
+      const access = assertRoomAccess(store, user, c.req.param("id"), "manage_members");
+      const parsed = UpdateMemberSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const targetId = c.req.param("userId");
+      const existing = store.getRoomMember(access.room.id, targetId);
+      if (!existing) throw new AppError(404, "member_not_found");
+      const updated = store.updateRoomMemberRole({ roomId: access.room.id, tenantId: user.tenantId, userId: targetId, role: parsed.data.role });
+      if (!updated) throw new AppError(409, "last_room_owner");
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "room.member.role", targetType: "room", targetId: access.room.id, meta: { userId: targetId, role: parsed.data.role } });
+      return c.json({ ok: true, member: updated });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.delete("/:id/members/:userId", (c) => {
+    try {
+      const user = appUser(c);
+      const readAccess = assertRoomAccess(store, user, c.req.param("id"), "read");
+      if (readAccess.room.type === "direct") throw new AppError(409, "direct_member");
+      const access = assertRoomAccess(store, user, c.req.param("id"), "manage_members");
+      const targetId = c.req.param("userId");
+      const result = store.removeRoomMember({ roomId: access.room.id, tenantId: user.tenantId, actorId: user.id, userId: targetId });
+      if (!result.ok) {
+        if (result.reason === "last_owner") throw new AppError(409, "last_room_owner");
+        if (result.reason === "direct_member") throw new AppError(409, "direct_member");
+        throw new AppError(404, "member_not_found");
+      }
+      return c.json({ ok: true });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/:id/messages", (c) => {
+    try {
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "read");
+      const limitRaw = Number(c.req.query("limit") ?? "50");
+      const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(Math.floor(limitRaw), 1), 200) : 50;
+      const before = c.req.query("before");
+      const rootOnly = c.req.query("rootOnly") === "0" || c.req.query("rootOnly") === "false" ? false : true;
+      const fetched = store.listRoomMessages({ roomId: access.room.id, limit: limit + 1, ...(before ? { before } : {}), rootOnly });
+      const hasMore = fetched.length > limit;
+      const messages = hasMore ? fetched.slice(fetched.length - limit) : fetched;
+      return c.json({ ok: true, messages, hasMore });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/:id/messages/:messageId/thread", (c) => {
+    try {
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "read");
+      const target = store.getMessage(c.req.param("messageId"));
+      if (!target || target.conversationId !== access.room.id) throw new AppError(404, "message_not_found");
+      const rootId = target.threadRootId ?? target.id;
+      const root = store.getMessage(rootId);
+      if (!root || root.conversationId !== access.room.id) throw new AppError(404, "message_not_found");
+      const limitRaw = Number(c.req.query("limit") ?? "200");
+      const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(Math.floor(limitRaw), 1), 500) : 200;
+      const fetched = store.listThreadRepliesForRoom(rootId, limit + 1);
+      const hasMore = fetched.length > limit;
+      const replies = hasMore ? fetched.slice(0, limit) : fetched;
+      return c.json({
+        ok: true,
+        root: toRoomMessage(root),
+        replies,
+        hasMore,
+        replyCount: store.countThreadReplies(rootId),
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/:id/messages", async (c) => {
+    let createdMessage: Message | null = null;
+    try {
+      const user = appUser(c);
+      const roomId = c.req.param("id");
+      assertRoomAccess(store, user, roomId, "read");
+      const parsed = MessageSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const textRaw = parsed.data.text ?? "";
+      const attachmentIds = (parsed.data.attachments ?? []).map((item) => item.id);
+      if (!textRaw && attachmentIds.length === 0) throw new AppError(400, "validation_error");
+      const replyToMessageId = parsed.data.replyToMessageId;
+      const parent = replyToMessageId ? store.getMessage(replyToMessageId) : undefined;
+      if (replyToMessageId && (!parent || parent.conversationId !== roomId)) throw new AppError(404, "reply_message_not_found");
+      const effectiveAction = replyToMessageId ? "reply" : "post_root";
+      const writeAccess = assertRoomAccess(store, user, roomId, effectiveAction);
+      if (user.role === "viewer" || writeAccess.roomRole === "viewer") throw new AppError(403, "conversation_read_only");
+      const mentionedUserIds = [...new Set(parsed.data.mentionedUserIds ?? [])];
+      for (const id of mentionedUserIds) {
+        const target = store.getUser(id);
+        if (!target || target.tenantId !== user.tenantId || !getRoomAccess(store, target, roomId)) {
+          throw new AppError(400, "mentioned_user_not_found");
+        }
+      }
+      const attachmentRecords = attachmentIds.map((id) => {
+        const record = store.getAttachment(id);
+        if (!record || record.tenantId !== user.tenantId || record.userId !== user.id) throw new AppError(404, "attachment_not_found");
+        if (record.status === "attached" && record.conversationId !== roomId) throw new AppError(409, "attachment_already_bound");
+        return record;
+      });
+      const messageAttachments = attachmentRecords.map((record) => ({
+        id: record.id,
+        kind: record.kind,
+        mime: record.mime,
+        url: `/api/app/attachments/${record.id}`,
+        name: record.name,
+        sizeBytes: record.sizeBytes,
+      }));
+      const text = textRaw ? redactSecretTokens(textRaw).text : "";
+      const idempotencyKey = c.req.header("Idempotency-Key")?.trim() || parsed.data.clientMessageId || crypto.randomUUID();
+      const mode = parsed.data.mode ?? "normal";
+      const active = activeTurn(store, roomId);
+      if (mode === "steer" && active) {
+        const steer = store.addSteering(active.id, user.id, text);
+        store.appendEvent(active.id, "steer.queued", { id: steer.id, text });
+        return c.json({ ok: true, steered: true, turnId: active.id, conversationId: roomId, status: active.status }, 202);
+      }
+      if (mode === "interrupt") {
+        for (const turn of store.listTurns(roomId, 50)) {
+          if (turn.status === "queued" || turn.status === "running" || turn.status === "waiting_approval") store.cancelTurn(turn.id);
+        }
+      }
+      const address = detectGrishaAddress(text);
+      const replyToAssistant = Boolean(parent && parent.role === "assistant");
+      const addressed = writeAccess.room.aiMode === "always" || (writeAccess.room.aiMode !== "off" && (address.addressed || replyToAssistant));
+      const threadRootId = parent ? (parent.threadRootId ?? parent.id) : undefined;
+      if (!addressed) {
+        const message = store.appendMessage({
+          conversationId: roomId,
+          role: "user",
+          authorId: user.id,
+          authorType: "user",
+          content: text,
+          addressedToAi: false,
+          idempotencyKey,
+          ...(replyToMessageId ? { replyToMessageId } : {}),
+          ...(messageAttachments.length ? { attachments: messageAttachments } : {}),
+          ...(mentionedUserIds.length ? { mentionedUserIds } : {}),
+        });
+        createdMessage = message;
+        if (attachmentIds.length) store.bindRoomAttachments({ tenantId: user.tenantId, roomId, messageId: message.id, uploaderId: user.id, attachmentIds });
+        notifyRoomMessage(store, {
+          tenantId: user.tenantId,
+          room: { ...writeAccess.room, tenantId: user.tenantId },
+          message: toRoomMessage(message, mentionedUserIds),
+          actorUserId: user.id,
+          ...(user.displayName ? { actorDisplayName: user.displayName } : {}),
+          ...(message.threadRootId ? { threadRootId: message.threadRootId } : {}),
+          mentionedUserIds,
+        });
+        return c.json({ ok: true, stored: true, aiTriggered: false, conversationId: roomId, message: toRoomMessage(message, mentionedUserIds) }, 202);
+      }
+      const created = store.createTurn({
+        conversationId: roomId,
+        userId: user.id,
+        tenantId: user.tenantId,
+        channel: "pwa",
+        idempotencyKey,
+        ...(c.get("appSession")?.id ? { sessionId: c.get("appSession")!.id } : {}),
+        ...(threadRootId ? { threadRootId } : {}),
+      });
+      const stored = store.appendMessage({
+        conversationId: roomId,
+        turnId: created.turn.id,
+        role: "user",
+        authorId: user.id,
+        authorType: "user",
+        content: text,
+        addressedToAi: true,
+        idempotencyKey,
+        ...(replyToMessageId ? { replyToMessageId } : {}),
+        ...(messageAttachments.length ? { attachments: messageAttachments } : {}),
+        ...(mentionedUserIds.length ? { mentionedUserIds } : {}),
+      });
+      createdMessage = stored;
+      if (attachmentIds.length) store.bindRoomAttachments({ tenantId: user.tenantId, roomId, messageId: stored.id, uploaderId: user.id, attachmentIds });
+      if (created.created) {
+        store.appendEvent(created.turn.id, "turn.queued", { conversationId: roomId, mode, ...(threadRootId ? { threadRootId } : {}) });
+        store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.created", targetType: "turn", targetId: created.turn.id, meta: { roomId } });
+      }
+      notifyRoomMessage(store, {
+        tenantId: user.tenantId,
+        room: { ...writeAccess.room, tenantId: user.tenantId },
+        message: toRoomMessage(stored, mentionedUserIds),
+        actorUserId: user.id,
+        ...(user.displayName ? { actorDisplayName: user.displayName } : {}),
+        ...(stored.threadRootId ? { threadRootId: stored.threadRootId } : {}),
+        mentionedUserIds,
+      });
+      return c.json({
+        ok: true,
+        stored: true,
+        aiTriggered: true,
+        turnId: created.turn.id,
+        conversationId: roomId,
+        status: created.turn.status,
+        idempotent: !created.created,
+        queued: Boolean(active && mode !== "interrupt"),
+        message: toRoomMessage(stored, mentionedUserIds),
+      }, 202);
+    } catch (error) {
+      if (createdMessage) {
+        try { store.deleteMessage(createdMessage.id); } catch { /* ignore */ }
+      }
+      try {
+        mapStoreError(error);
+      } catch (mapped) {
+        return appErrorResponse(mapped);
+      }
+    }
+  });
+
+  app.delete("/:id/messages/:messageId", (c) => {
+    try {
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "read");
+      const message = store.getMessage(c.req.param("messageId"));
+      if (!message || message.conversationId !== access.room.id) throw new AppError(404, "message_not_found");
+      const allowed = access.roomRole === "owner" || (access.roomRole === "editor" && message.authorId === user.id);
+      if (!allowed) throw new AppError(403, "room_manage_forbidden");
+      const deleted = store.softDeleteMessage({ messageId: message.id, tenantId: user.tenantId, actorId: user.id });
+      if (!deleted) throw new AppError(404, "message_not_found");
+      return c.json({ ok: true });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/:id/read", async (c) => {
+    try {
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "read");
+      const parsed = ReadSchema.safeParse(await c.req.json().catch(() => ({})));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const state = store.markRoomRead({
+        roomId: access.room.id,
+        tenantId: user.tenantId,
+        userId: user.id,
+        ...(parsed.data.seq !== undefined ? { seq: parsed.data.seq } : {}),
+      });
+      return c.json({ ok: true, lastReadSeq: state.lastReadSeq });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.patch("/:id/notification-settings", async (c) => {
+    try {
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "read");
+      const parsed = NotificationSettingsSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const state = store.upsertRoomUserState({
+        roomId: access.room.id,
+        tenantId: user.tenantId,
+        userId: user.id,
+        notificationMode: parsed.data.mode,
+      });
+      return c.json({ ok: true, state });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/:id/invites", async (c) => {
+    try {
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "manage_members");
+      const parsed = InviteSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const ttlMs = (parsed.data.expiresInDays ?? 7) * 86_400_000;
+      const created = store.createRoomInvite({
+        tenantId: user.tenantId,
+        spaceId: access.room.spaceId,
+        roomId: access.room.id,
+        createdBy: user.id,
+        role: parsed.data.role,
+        ttlMs,
+        ...(parsed.data.maxUses !== undefined ? { maxUses: parsed.data.maxUses } : {}),
+      });
+      return c.json({ ok: true, invite: created.invite, token: created.token, url: created.url }, 201);
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/:id/invites", (c) => {
+    try {
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "manage_members");
+      return c.json({ ok: true, invites: store.listRoomInvites(access.room.id) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.delete("/:id/invites/:inviteId", (c) => {
+    try {
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "manage_members");
+      const revoked = store.revokeRoomInvite({ roomId: access.room.id, inviteId: c.req.param("inviteId"), actorId: user.id });
+      if (!revoked) throw new AppError(404, "room_invite_not_found");
+      return c.json({ ok: true });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/:id/events", (c) => {
+    try {
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "read");
+      const streamKey = `${user.id}:room-events`;
+      const activeCount = activeStreams.get(streamKey) ?? 0;
+      if (activeCount >= maxStreamsPerUser) return c.json({ ok: false, error: "too_many_streams" }, 429);
+      activeStreams.set(streamKey, activeCount + 1);
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        const left = (activeStreams.get(streamKey) ?? 1) - 1;
+        if (left <= 0) activeStreams.delete(streamKey);
+        else activeStreams.set(streamKey, left);
+      };
+      const initialSeq = resolveInitialEventSeq(c.req.query("afterSeq"), c.req.header("Last-Event-ID"));
+      const encoder = new TextEncoder();
+      let closed = false;
+      const stream = new ReadableStream<Uint8Array>({
+        start: async (controller) => {
+          let seq = initialSeq;
+          let lastPing = Date.now();
+          controller.enqueue(encoder.encode("retry: 2000\n\n"));
+          try {
+            while (!closed) {
+              if (!getRoomAccess(store, user, access.room.id)) {
+                controller.enqueue(encoder.encode("event: room.access_revoked\ndata: {}\n\n"));
+                break;
+              }
+              const events = store.listConversationEvents(access.room.id, seq);
+              for (const event of events) {
+                if (!getRoomAccess(store, user, access.room.id)) {
+                  controller.enqueue(encoder.encode("event: room.access_revoked\ndata: {}\n\n"));
+                  closed = true;
+                  break;
+                }
+                controller.enqueue(encoder.encode(`id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event.payload)}\n\n`));
+                seq = event.seq;
+              }
+              if (closed) break;
+              if (Date.now() - lastPing > 20_000) {
+                controller.enqueue(encoder.encode(": ping\n\n"));
+                lastPing = Date.now();
+              }
+              await new Promise<void>((resolve) => {
+                let settled = false;
+                const finish = () => {
+                  if (settled) return;
+                  settled = true;
+                  clearTimeout(timer);
+                  unsubscribe();
+                  resolve();
+                };
+                const timer = setTimeout(finish, 500);
+                const unsubscribe = store.onConversationEvent(access.room.id, finish);
+              });
+            }
+            controller.close();
+          } catch (err) {
+            controller.error(err);
+          } finally {
+            release();
+          }
+        },
+        cancel() {
+          closed = true;
+          release();
+        },
+      });
+      return new Response(stream, {
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-store, no-transform",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        },
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  return app;
+}
+
+export function createRoomInviteRoutes(store: SecretaryStore): Hono {
+  const app = new Hono();
+  app.post("/:token/accept", (c) => {
+    try {
+      const user = appUser(c);
+      const result = store.redeemRoomInvite({ token: c.req.param("token"), userId: user.id, tenantId: user.tenantId });
+      return c.json({ ok: true, room: result.room, alreadyMember: result.alreadyMember, spaceMembershipCreated: result.spaceMembershipCreated });
+    } catch (error) {
+      if (error instanceof Error && error.message === "room_invite_invalid") return appErrorResponse(new AppError(410, "room_invite_invalid"));
+      return appErrorResponse(error);
+    }
+  });
+  return app;
+}

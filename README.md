@@ -6,7 +6,7 @@
 
 ## Что умеет Гриша
 
-- **Диалог и задачи** через PWA и Telegram: чат, голос, вложения, напоминания, календарь, задачи, расходы, счета, CRM, документы.
+- **Диалог и задачи** через PWA и Telegram: чат, пространства и комнаты с ролями, приватностью, приглашениями, ветками обсуждений и read state, голос, вложения, напоминания, календарь, задачи, расходы, счета, CRM, документы.
 - **Единый каталог инструментов** (`@griha/tool-catalog`) и маршрутизация (`@griha/decision-core`): PWA и Telegram используют общие контракты инструментов и capability-политики.
 - **Память и база знаний в одной SQLite**:
   - `memory_items` + FTS5 (`memory_fts`);
@@ -374,7 +374,7 @@ Workflow выполняет фоновый `TurnWorker`; состояние со
   - мобильный: compact layout + bottomnav;
   - широкий экран (`>=900px`): sidebar;
   - `>=1280px`: sidebar + content + inspector.
-- Страницы/разделы: чат, задачи, память, провайдеры, виджеты, approvals, jobs, connectors, environments, skills, finance, members, assignments, search, digest, devices, workflows, host/self-changes, settings.
+- Страницы/разделы: чат, пространства и комнаты (роли, приглашения, ветки, read state), задачи, память, провайдеры, виджеты, approvals, jobs, connectors, environments, skills, finance, members, assignments, search, digest, devices, workflows, host/self-changes, settings.
 - Мобильные e2e: `npx playwright test e2e/mobile.spec.ts`.
 
 ## Конфигурация (основные переменные)

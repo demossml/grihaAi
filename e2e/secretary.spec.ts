@@ -255,6 +255,43 @@ test("live voice button opens authenticated websocket session", async ({ page })
   expect(pageErrors).toEqual([]);
 });
 
+test("thematic rooms support root posts and thread replies in the PWA", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await page.locator('.thread-appbar [data-action="nav"][data-screen="rooms"]').click();
+  await expect(page.locator(".rooms-page")).toBeVisible();
+  if ((await page.locator(".room-card").count()) === 0) {
+    await page.locator('[data-action="create-room-templates"]').click();
+  }
+  await expect(page.locator(".room-card")).toHaveCount(5);
+  await page.locator(".room-card", { hasText: "Бариста" }).click();
+  await expect(page.locator(".thread-mode")).toBeVisible();
+  await expect(page.locator(".room-title-line")).toContainText("Бариста");
+
+  await page.locator("#composer-input").fill("Кто пробовал новый эспрессо-профиль?");
+  await page.locator("#send-btn").click();
+  const root = page.locator(".msg.user", { hasText: "Кто пробовал новый эспрессо-профиль?" });
+  await expect(root).toBeVisible({ timeout: 5_000 });
+
+  await root.locator('[data-action="open-thread"]').click();
+  await expect(page.locator(".room-thread-panel")).toBeVisible();
+  await page.locator("#composer-input").fill("Я пробовал, получилось вкусно");
+  await page.locator("#send-btn").click();
+  await expect(page.locator(".room-thread-panel")).toContainText("Я пробовал, получилось вкусно", { timeout: 5_000 });
+  await expect(root.locator('[data-action="open-thread"]')).toContainText("Ветка · 1", { timeout: 5_000 });
+
+  await page.reload();
+  await expect(page.locator(".thread-mode")).toBeVisible({ timeout: 5_000 });
+  await page.locator('.thread-appbar [data-action="nav"][data-screen="rooms"]').click();
+  await page.locator(".room-card", { hasText: "Бариста" }).click();
+  const persistedRoot = page.locator(".msg.user", { hasText: "Кто пробовал новый эспрессо-профиль?" });
+  await expect(persistedRoot).toBeVisible({ timeout: 5_000 });
+  await persistedRoot.locator('[data-action="open-thread"]').click();
+  await expect(page.locator(".room-thread-panel")).toContainText("Я пробовал, получилось вкусно", { timeout: 5_000 });
+  expect(pageErrors).toEqual([]);
+});
+
 test("finance screen records expense in the canonical ledger", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));

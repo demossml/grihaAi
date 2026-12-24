@@ -92,7 +92,7 @@ describe("SecretaryStore extended behavior", () => {
         proactiveReminders: false,
         tokenBudgetDaily: 123,
       });
-      assert.equal(group.visibility, "shared");
+      assert.equal(group.visibility ?? "private", "private");
       assert.equal(group.aiMode, "mention_only");
       assert.equal(group.passiveContext, false);
       assert.equal(group.proactiveReminders, false);
@@ -113,7 +113,7 @@ describe("SecretaryStore extended behavior", () => {
       assert.equal(store.canAccessConversation(conv.id, owner.tenantId, other.id), true);
       assert.equal(store.removeConversationMember(conv.id, owner.tenantId, owner.id), false);
       assert.equal(store.removeConversationMember(conv.id, owner.tenantId, other.id), true);
-      assert.equal(store.getConversation(conv.id)?.visibility, "shared");
+      assert.equal(store.getConversation(conv.id)?.visibility ?? "private", "private");
 
       const grant = store.createGrant({
         tenantId: owner.tenantId,

@@ -38,7 +38,10 @@ export interface MessageInput {
 
 export interface MessageRepository {
   append(input: MessageInput): Message;
-  list(conversationId: string, opts?: { limit?: number; before?: string }): Message[];
+  list(conversationId: string, opts?: { limit?: number; before?: string; rootOnly?: boolean }): Message[];
+  get(id: string): Message | null;
+  countThreadReplies(rootMessageId: string): number;
+  listThreadReplies(rootMessageId: string, limit?: number): Message[];
 }
 
 export interface ConversationRepository {
@@ -49,8 +52,14 @@ export interface ConversationRepository {
     channel: Conversation["channel"];
     title?: string;
     kind?: "personal" | "group";
+    roomKey?: string;
+    roomIcon?: string;
+    roomDescription?: string;
+    announcementsOnly?: boolean;
     aiMode?: "always" | "mention_only" | "silent";
     visibility?: "private" | "shared";
+    passiveContext?: boolean;
+    proactiveReminders?: boolean;
     tokenBudgetDaily?: number;
     createdBy?: string;
   }): Conversation;
@@ -141,6 +150,9 @@ export function createSqliteRepositories(store: SecretaryStore): Repositories {
     messages: {
       append: (input) => store.appendMessage(input),
       list: (conversationId, opts) => store.listMessages(conversationId, opts),
+      get: (id) => store.getMessage(id),
+      countThreadReplies: (rootMessageId) => store.countThreadReplies(rootMessageId),
+      listThreadReplies: (rootMessageId, limit) => store.listThreadReplies(rootMessageId, limit),
     },
     turns: {
       create: (input) => store.createTurn(input),

@@ -649,6 +649,36 @@ input:focus, select:focus, textarea:focus, .search:focus { border-color: var(--r
 .calendar-event-hours, .calendar-event-sub { color: var(--muted-foreground); font-size: 9.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .calendar-more { font-size: 9.5px; color: var(--muted-foreground); }
 
+/* ---------- Thematic rooms and threads ---------- */
+.rooms-page { display: flex; flex-direction: column; gap: 12px; padding-bottom: 20px; }
+.rooms-intro { display: flex; flex-direction: column; gap: 4px; }
+.rooms-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.room-card { display: flex; align-items: flex-start; gap: 11px; width: 100%; text-align: left; border: 1px solid var(--border); border-radius: 14px; padding: 12px; background: var(--card); color: var(--card-foreground); transition: background .15s, border-color .15s; }
+.room-card:hover { background: var(--accent); border-color: color-mix(in oklab, var(--primary) 25%, var(--border)); }
+.room-card-icon { font-size: 22px; line-height: 1.2; flex: 0 0 auto; }
+.room-card-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.room-card-title { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.room-card-desc { font-size: 12px; color: var(--muted-foreground); line-height: 1.35; }
+.room-card-meta { font-size: 10.5px; color: var(--muted-foreground); }
+.room-create-row { display: flex; gap: 8px; align-items: center; }
+.room-create-row input:first-child { text-align: center; }
+.room-title-line { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 15px; }
+.room-title-line b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-title-icon { font-size: 17px; line-height: 1; }
+.thread-link { border: 1px solid var(--border); border-radius: 999px; padding: 2px 7px; font-size: 10.5px; background: var(--card); color: var(--foreground); }
+.thread-link:hover { background: var(--accent); }
+.room-thread-panel { flex: 0 0 auto; max-height: 46%; overflow-y: auto; border-top: 1px solid var(--border); background: var(--card); padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)); z-index: 18; }
+.room-thread-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.room-thread-body { padding-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+.thread-msg { border: 1px solid var(--border); border-radius: 12px; padding: 8px 10px; background: var(--background); font-size: 13px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
+.thread-msg.root { border-color: color-mix(in oklab, var(--primary) 25%, var(--border)); }
+.thread-author { color: var(--muted-foreground); margin-bottom: 3px; }
+.thread-replies { display: flex; flex-direction: column; gap: 8px; }
+@media (max-width: 480px) {
+  .rooms-grid { grid-template-columns: 1fr; }
+  .room-thread-panel { max-height: 52%; }
+}
+
 /* ---------- In-chat generative widgets ---------- */
 .griha-ui-mount { margin-top: 10px; width: 100%; }
 .griha-ui-mount.mounted { display: block; }

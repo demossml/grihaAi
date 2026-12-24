@@ -156,7 +156,12 @@ Telegram CLI (tgcli) настраивается только через диал
 }
 
 function historyMessages(store: SecretaryStore, turn: Turn, userMessage: string, budget: DialogueContextBudget): { messages: Message[]; tokens: number } {
-  const all = store.listMessages(turn.conversationId, { limit: Math.max(budget.maxRecentMessages + 4, 16) });
+  const all = turn.threadRootId
+    ? [
+        ...(store.getMessage(turn.threadRootId) ? [store.getMessage(turn.threadRootId)!] : []),
+        ...store.listThreadReplies(turn.threadRootId, Math.max(budget.maxRecentMessages + 4, 16)),
+      ]
+    : store.listMessages(turn.conversationId, { limit: Math.max(budget.maxRecentMessages + 4, 16) });
   // R-21: exclude the current turn's user message by turnId (the old string comparison
   // broke as soon as attachments appended a "[Вложение…]" marker and duplicated the message).
   const withoutCurrent = all.filter((m) => {

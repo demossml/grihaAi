@@ -21,6 +21,7 @@ export const CROSS_DB_ALLOWLIST: readonly CrossDbAllowlistEntry[] = [
   { file: "telegram.sqlite", purpose: "settings screen (readonly) + mini-app chat rules table (temporary readwrite exception, ADR-001)", module: "settings.ts, mini-app/provider.ts", mode: "readwrite" },
   { file: "rules.sqlite", purpose: "mini-app: legacy chat rules DB (agent legacy path, temporary readwrite exception)", module: "mini-app/provider.ts", mode: "readwrite" },
   { file: "group-memory.sqlite", purpose: "settings diagnostics + mini-app approval actions (temporary readwrite exception, ADR-001)", module: "settings.ts, mini-app/provider.ts", mode: "readwrite" },
+  { file: "traces.sqlite", purpose: "observability: read-only working-chat traces written by the Telegram agent", module: "app/observability/trace-reader.ts", mode: "readonly" },
 ];
 
 export function crossDbEntry(filePath: string): CrossDbAllowlistEntry | undefined {

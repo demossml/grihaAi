@@ -10,7 +10,7 @@ const API_BASE = (() => {
   return "/api/app";
 })();
 
-type Screen = "chat" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "host" | "devices" | "workflows" | "more" | "settings";
+type Screen = "chat" | "rooms" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "host" | "devices" | "workflows" | "traces" | "more" | "settings";
 
 interface AppUser {
   id: string;
@@ -52,6 +52,10 @@ interface Conversation {
   channel: string;
   visibility?: "private" | "shared";
   kind?: "personal" | "group";
+  roomKey?: string;
+  roomIcon?: string;
+  roomDescription?: string;
+  announcementsOnly?: boolean;
   aiMode?: "always" | "mention_only" | "silent";
   passiveContext?: boolean;
   proactiveReminders?: boolean;
@@ -61,6 +65,11 @@ interface Conversation {
   updatedAt: string;
 }
 interface MemberSummary { id: string; displayName?: string; telegramId?: string; role: string; dailyTokenBudget?: number; usageToday?: { totalTokens: number; costUsd: number; calls: number }; usageMonth?: { totalTokens: number; costUsd: number; calls: number }; }
+interface SpaceItem { id: string; name: string; kind: string; icon?: string; createdBy: string; createdAt: string; updatedAt: string; role?: string; roomCount?: number; unreadCount?: number; settings?: { adminSeesAll?: boolean } }
+interface SpaceMemberItem { spaceId: string; userId: string; role: string; displayName?: string; telegramId?: string; createdAt: string }
+interface RoomItem { id: string; spaceId: string; type: "group" | "direct"; visibility: "members" | "space"; title: string; icon?: string; description?: string; postingMode: "all_members" | "owners_only"; aiMode: "off" | "mention_only" | "always"; createdBy: string; createdAt: string; updatedAt: string; archivedAt?: string; role?: string | null; unreadCount?: number; lastReadSeq?: number; lastMessage?: { id: string; authorId?: string; authorType: string; preview: string; createdAt: string } }
+interface RoomMemberItem { roomId: string; userId: string; role: string; displayName?: string; telegramId?: string; createdAt: string }
+interface RoomInviteItem { id: string; role: string; expiresAt: string; maxUses: number; usedCount: number; revokedAt?: string; createdAt: string; url?: string; token?: string }
 interface AssignmentSummary { id: string; title: string; instructions: string; status: string; allowedTools: string[]; assigneeUserId: string; assigneeName?: string; eventsCount?: number; createdAt: string; updatedAt: string; }
 interface AssignmentEvent { id: number; type: string; actorUserId: string; payload: Record<string, unknown>; createdAt: string; }
 interface AttachmentMeta { id: string; name: string; mime?: string; kind?: string; sizeBytes?: number; url?: string; }
@@ -75,6 +84,8 @@ interface ChatMessage {
   authorName?: string;
   addressedToAi?: boolean;
   replyToMessageId?: string;
+  threadRootId?: string;
+  replyCount?: number;
   attachments?: AttachmentMeta[];
   ui?: unknown;
 }
@@ -132,6 +143,44 @@ interface WidgetBlock {
   tabs?: Array<{ label: string; blocks: WidgetBlock[] }>;
 }
 interface WidgetDetail extends WidgetSummary { document: { blocks: WidgetBlock[]; title: string; description?: string } }
+interface WorkingChatSummary {
+  key: string;
+  chatId?: string;
+  sessionId: string;
+  title?: string;
+  conversationId?: string;
+  channel: string;
+  traceCount: number;
+  lastTraceId: string;
+  lastStartedAt: string;
+  lastStatus: string;
+  lastErrorCode?: string;
+}
+interface TraceStepRecord {
+  stepId: string;
+  sequence: number;
+  type: string;
+  status: string;
+  startedAt: string;
+  finishedAt?: string;
+  durationMs?: number;
+  metadata?: Record<string, unknown>;
+}
+interface WorkingTrace {
+  traceId: string;
+  sessionId: string;
+  chatId?: string;
+  agentVersion: string;
+  status: string;
+  startedAt: string;
+  finishedAt?: string;
+  durationMs?: number;
+  stepCount: number;
+  retryCount: number;
+  errorCode?: string;
+  taskOutcome?: string;
+  steps: TraceStepRecord[];
+}
 
 class ApiError extends Error {
   status: number;
@@ -279,8 +328,24 @@ interface AppState {
   searchQuery: string;
   searchResults: SearchResults | null;
   digest: DigestData | null;
+  workingChats: WorkingChatSummary[];
+  selectedTrace: WorkingTrace | null;
+  roomThread: { rootId: string; root: ChatMessage | null; replies: ChatMessage[] } | null;
   chatMenuOpen: boolean;
   slashHelp: boolean;
+  spaces: SpaceItem[];
+  activeSpaceId: string | null;
+  rooms: RoomItem[];
+  roomPanel: "members" | "invite" | null;
+  activeRoomId: string | null;
+  activeRoom: RoomItem | null;
+  roomAccess: { role: string | null; spaceRole?: string; canPostRoot: boolean; canReply: boolean; canManageMembers: boolean; canManageRoom: boolean } | null;
+  roomMessages: ChatMessage[];
+  roomMembers: RoomMemberItem[];
+  spaceMembers: SpaceMemberItem[];
+  roomInvites: RoomInviteItem[];
+  spacesLoading: boolean;
+  roomsLoading: boolean;
 }
 
 const state: AppState = {
@@ -361,8 +426,24 @@ const state: AppState = {
   searchQuery: "",
   searchResults: null,
   digest: null,
+  workingChats: [],
+  selectedTrace: null,
+  roomThread: null,
   chatMenuOpen: false,
   slashHelp: false,
+  spaces: [],
+  activeSpaceId: null,
+  rooms: [],
+  roomPanel: null,
+  activeRoomId: null,
+  activeRoom: null,
+  roomAccess: null,
+  roomMessages: [],
+  roomMembers: [],
+  spaceMembers: [],
+  roomInvites: [],
+  spacesLoading: false,
+  roomsLoading: false,
 };
 
 function esc(value: unknown): string {
@@ -545,7 +626,10 @@ function errorText(error: unknown): string {
       conversation_read_only: "Чат доступен только для чтения",
       conversation_manage_forbidden: "Управлять чатом может только владелец или администратор",
       conversation_share_forbidden: "Поделиться чатом может только владелец или администратор",
-      conversation_not_found: "Чат не найден",
+      conversation_not_found: "Чат или комната не найдены",
+      room_announcements_only: "В этой комнате новые сообщения могут публиковать только владелец и админы. Ответы в ветках доступны.",
+      message_not_found: "Сообщение не найдено",
+      reply_message_not_found: "Сообщение для ответа не найдено",
       turn_not_active: "Ход уже завершён",
       turn_not_found: "Ход не найден",
       attachment_not_found: "Вложение не найдено или недоступно",
@@ -617,6 +701,38 @@ async function boot(): Promise<void> {
     state.dailyTokenBudget = me.dailyTokenBudget ?? 0;
     state.authError = null;
     state.booting = false;
+    if (state.inviteCode) {
+      try {
+        const accepted = await apiFetch<{ room: RoomItem; spaceMembershipCreated?: boolean }>(`/room-invites/${encodeURIComponent(state.inviteCode)}/accept`, { method: "POST", body: "{}" });
+        state.inviteCode = "";
+        const url = new URL(location.href);
+        url.searchParams.delete("invite");
+        history.replaceState(null, "", url.toString());
+        state.activeSpaceId = accepted.room.spaceId;
+        state.screen = "rooms";
+        await loadRooms();
+        await openRoom(accepted.room.id);
+        return;
+      } catch {
+        /* not a room invite; keep for legacy invite claim */
+      }
+    }
+    const params = new URLSearchParams(location.search);
+    const deepSpace = params.get("space");
+    const deepRoom = params.get("room");
+    const deepThread = params.get("thread");
+    if (deepSpace) state.activeSpaceId = deepSpace;
+    if (deepRoom) {
+      state.screen = "rooms";
+      await loadRooms();
+      if (deepSpace) await selectSpace(deepSpace);
+      await openRoom(deepRoom);
+      if (deepThread) {
+        try { await loadRoomThread(deepThread); } catch { /* ignore */ }
+      }
+      render();
+      return;
+    }
     await loadCurrent();
     render();
   } catch (error) {
@@ -631,6 +747,16 @@ async function boot(): Promise<void> {
 async function openScreen(screen: Screen): Promise<void> {
   if (screen === "chat" && state.screen !== "chat") state.chatReturnScreen = state.screen;
   if (state.screen === "chat" && screen !== "chat") cleanupVoice();
+  if (screen !== "chat" && state.activeRoomId) {
+    state.activeRoomId = null;
+    state.activeRoom = null;
+    state.roomAccess = null;
+    state.roomMessages = [];
+    state.roomMembers = [];
+    state.roomPanel = null;
+    state.conversationEvents?.close();
+    state.conversationEvents = null;
+  }
   state.screen = screen;
   state.error = null;
   render();
@@ -643,6 +769,7 @@ async function loadCurrent(): Promise<void> {
   state.error = null;
   try {
     if (state.screen === "chat") await loadChat();
+    else if (state.screen === "rooms") await loadRooms();
     else if (state.screen === "tasks") await loadTasks();
     else if (state.screen === "memory") await loadMemory();
     else if (state.screen === "providers") await loadProviders();
@@ -661,16 +788,125 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "host") await loadHost();
     else if (state.screen === "devices") await loadDevices();
     else if (state.screen === "workflows") await loadWorkflows();
+    else if (state.screen === "traces") await loadWorkingChats();
   } catch (error) {
     handleError(error);
   }
 }
 
 // ---------- chat ----------
+async function loadRooms(): Promise<void> {
+  state.spacesLoading = true;
+  try {
+    const res = await apiFetch<{ spaces: SpaceItem[] }>("/spaces");
+    state.spaces = res.spaces;
+    const saved = localStorage.getItem("griha_active_space");
+    const preferred = res.spaces.find((space) => space.id === saved) ?? res.spaces[0];
+    state.activeSpaceId = preferred?.id ?? null;
+    if (state.activeSpaceId) {
+      localStorage.setItem("griha_active_space", state.activeSpaceId);
+      const roomsRes = await apiFetch<{ rooms: RoomItem[] }>(`/spaces/${encodeURIComponent(state.activeSpaceId)}/rooms`);
+      state.rooms = roomsRes.rooms;
+      try {
+        const membersRes = await apiFetch<{ members: SpaceMemberItem[] }>(`/spaces/${encodeURIComponent(state.activeSpaceId)}/members`);
+        state.spaceMembers = membersRes.members;
+      } catch {
+        state.spaceMembers = [];
+      }
+    } else {
+      state.rooms = [];
+      state.spaceMembers = [];
+    }
+  } finally {
+    state.spacesLoading = false;
+  }
+}
+
+async function selectSpace(spaceId: string): Promise<void> {
+  state.activeSpaceId = spaceId;
+  localStorage.setItem("griha_active_space", spaceId);
+  const roomsRes = await apiFetch<{ rooms: RoomItem[] }>(`/spaces/${encodeURIComponent(spaceId)}/rooms`);
+  state.rooms = roomsRes.rooms;
+  try {
+    const membersRes = await apiFetch<{ members: SpaceMemberItem[] }>(`/spaces/${encodeURIComponent(spaceId)}/members`);
+    state.spaceMembers = membersRes.members;
+  } catch {
+    state.spaceMembers = [];
+  }
+  render();
+}
+
+async function createSpace(input: { name: string; kind: string; icon?: string; withDefaultRooms?: boolean }): Promise<void> {
+  const res = await apiFetch<{ space: SpaceItem }>("/spaces", { method: "POST", body: JSON.stringify(input) });
+  state.spaces.unshift(res.space);
+  state.activeSpaceId = res.space.id;
+  localStorage.setItem("griha_active_space", res.space.id);
+  await loadRooms();
+  render();
+}
+
+async function createRoom(input: { title: string; icon?: string; description?: string; visibility?: string; postingMode?: string; aiMode?: string }): Promise<void> {
+  if (!state.activeSpaceId) return;
+  const res = await apiFetch<{ room: RoomItem }>(`/spaces/${encodeURIComponent(state.activeSpaceId)}/rooms`, { method: "POST", body: JSON.stringify(input) });
+  state.rooms.unshift(res.room);
+  await openRoom(res.room.id);
+}
+
+async function openDirectRoom(userId: string): Promise<void> {
+  if (!state.activeSpaceId) return;
+  const res = await apiFetch<{ room: RoomItem }>(`/spaces/${encodeURIComponent(state.activeSpaceId)}/direct`, { method: "POST", body: JSON.stringify({ userId }) });
+  await loadRooms();
+  await openRoom(res.room.id);
+}
+
+async function openRoom(roomId: string): Promise<void> {
+  state.activeRoomId = roomId;
+  state.roomThread = null;
+  state.replyTo = null;
+  state.conversationId = roomId;
+  state.screen = "chat";
+  render();
+  await loadActiveRoom();
+  render();
+}
+
+async function loadActiveRoom(): Promise<void> {
+  const roomId = state.activeRoomId;
+  if (!roomId) return;
+  const res = await apiFetch<{ room: RoomItem; access: AppState["roomAccess"] }>(`/rooms/${encodeURIComponent(roomId)}`);
+  if (state.activeRoomId !== roomId) return;
+  state.activeRoom = res.room;
+  state.roomAccess = res.access;
+  const messagesRes = await apiFetch<{ messages: ChatMessage[] }>(`/rooms/${encodeURIComponent(roomId)}/messages?rootOnly=1&limit=100`);
+  if (state.activeRoomId !== roomId) return;
+  state.roomMessages = messagesRes.messages;
+  state.messages = messagesRes.messages;
+  state.chatPinnedToBottom = true;
+  try {
+    const membersRes = await apiFetch<{ members: RoomMemberItem[] }>(`/rooms/${encodeURIComponent(roomId)}/members`);
+    state.roomMembers = membersRes.members;
+  } catch {
+    state.roomMembers = [];
+  }
+  try {
+    await apiFetch(`/rooms/${encodeURIComponent(roomId)}/read`, { method: "POST", body: "{}" });
+  } catch { /* best effort */ }
+  subscribeConversation(roomId);
+}
+
 async function loadChat(): Promise<void> {
+  if (state.activeRoomId) {
+    await loadActiveRoom();
+    await Promise.allSettled([loadProviders(), loadApprovals()]);
+    return;
+  }
   const res = await apiFetch<{ conversations: Conversation[] }>("/chat");
   state.conversations = res.conversations;
-  if (!state.conversationId && res.conversations.length > 0) state.conversationId = res.conversations[0]!.id;
+  if (!state.conversationId) {
+    // Keep the default chat as a regular conversation; rooms are opened from the Rooms screen.
+    const preferred = res.conversations.find((c) => !c.roomKey && c.kind !== "group");
+    if (preferred) state.conversationId = preferred.id;
+  }
   state.chatPinnedToBottom = true;
   if (state.conversationId) {
     await loadMessages();
@@ -679,10 +915,43 @@ async function loadChat(): Promise<void> {
   await Promise.allSettled([loadProviders(), loadApprovals()]);
 }
 
+async function loadRoomThread(rootId: string): Promise<void> {
+  const conversationId = state.activeRoomId ?? state.conversationId;
+  if (!conversationId) return;
+  if (state.activeRoomId) {
+    const res = await apiFetch<{ root: ChatMessage; replies: ChatMessage[] }>(`/rooms/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(rootId)}/thread`);
+    if (state.activeRoomId !== conversationId) return;
+    state.roomThread = { rootId, root: res.root, replies: res.replies };
+    render();
+    return;
+  }
+  const res = await apiFetch<{ root: ChatMessage; replies: ChatMessage[] }>(`/chat/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(rootId)}/thread`);
+  if (state.conversationId !== conversationId) return;
+  state.roomThread = { rootId, root: res.root, replies: res.replies };
+  render();
+}
+
 async function loadMessages(): Promise<void> {
   const conversationId = state.conversationId;
   if (!conversationId) {
     state.messages = [];
+    return;
+  }
+  if (state.activeRoomId) {
+    const res = await apiFetch<{ messages: ChatMessage[] }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/messages?rootOnly=1&limit=100`);
+    if (state.activeRoomId !== conversationId) return;
+    state.roomMessages = res.messages;
+    state.messages = res.messages;
+    return;
+  }
+  if (activeConversation()?.roomKey) {
+    const res = await apiFetch<{ messages: ChatMessage[]; activeTurn?: { id: string; status: string } }>(`/chat/${encodeURIComponent(conversationId)}/messages?rootOnly=1&limit=100`);
+    if (state.conversationId !== conversationId) return;
+    state.messages = res.messages;
+    if (res.activeTurn) {
+      state.turnId = res.activeTurn.id;
+      state.sending = true;
+    }
     return;
   }
   const sync = getSyncClient();
@@ -716,7 +985,41 @@ function subscribeConversation(conversationId: string | null): void {
     state.conversationEvents.close();
     state.conversationEvents = null;
   }
-  const sync = getSyncClient();
+  if (state.activeRoomId && conversationId) {
+    const es = new EventSource(`${API_BASE}/rooms/${encodeURIComponent(conversationId)}/events`);
+    state.conversationEvents = es;
+    let pendingReload: number | null = null;
+    const scheduleReload = (): void => {
+      if (pendingReload !== null) return;
+      pendingReload = window.setTimeout(() => {
+        pendingReload = null;
+        if (state.activeRoomId !== conversationId) return;
+        void loadMessages()
+          .then(async () => {
+            if (state.roomThread) await loadRoomThread(state.roomThread.rootId);
+            render();
+            if (state.chatPinnedToBottom) scrollThreadToBottom(false);
+          })
+          .catch(() => undefined);
+      }, 200);
+    };
+    for (const type of ["message.created", "room.member.added", "room.member.removed", "room.updated", "room.archived", "room.message.deleted"]) {
+      es.addEventListener(type, scheduleReload);
+    }
+    es.addEventListener("room.access_revoked", () => {
+      es.close();
+      state.conversationEvents = null;
+      state.error = "Доступ к комнате отозван";
+      render();
+    });
+    return;
+  }
+  const room = Boolean(activeConversation()?.roomKey);
+  if (room && syncConversationId && syncClient) {
+    syncClient.unsubscribe(syncConversationId);
+    syncConversationId = null;
+  }
+  const sync = room ? null : getSyncClient();
   if (sync) {
     if (syncConversationId && syncConversationId !== conversationId) sync.unsubscribe(syncConversationId);
     if (!conversationId) {
@@ -738,7 +1041,8 @@ function subscribeConversation(conversationId: string | null): void {
       pendingReload = null;
       if (state.conversationId !== conversationId) return;
       void loadMessages()
-        .then(() => {
+        .then(async () => {
+          if (state.roomThread) await loadRoomThread(state.roomThread.rootId);
           render();
           if (state.chatPinnedToBottom) scrollThreadToBottom(false);
         })
@@ -893,6 +1197,10 @@ async function sendMessage(): Promise<void> {
     return;
   }
   const wantsVoice = state.speakNextReply || state.voiceActive || state.continuousVoice;
+  const room = Boolean(state.activeRoomId || activeConversation()?.roomKey);
+  const replyTarget = state.replyTo ?? (state.roomThread
+    ? { id: state.roomThread.rootId, preview: state.roomThread.root?.content.slice(0, 80) ?? "" }
+    : null);
   stopSpeech();
   state.sending = true;
   state.error = null;
@@ -909,22 +1217,28 @@ async function sendMessage(): Promise<void> {
       state.conversationId = conv.conversation.id;
       subscribeConversation(state.conversationId);
     }
-    const res = await apiFetch<{ turnId?: string; aiTriggered?: boolean; stored?: boolean; storedText?: string }>(`/chat/${encodeURIComponent(state.conversationId)}/messages`, {
+    const endpoint = state.activeRoomId
+      ? `/rooms/${encodeURIComponent(state.activeRoomId)}/messages`
+      : `/chat/${encodeURIComponent(state.conversationId)}/messages`;
+    const res = await apiFetch<{ turnId?: string; aiTriggered?: boolean; stored?: boolean; storedText?: string; message?: ChatMessage }>(endpoint, {
       method: "POST",
       headers: { "Idempotency-Key": makeIdempotencyKey() },
       body: JSON.stringify({
         text,
-        dialogueMode: state.dialogueMode,
-        ...(state.replyTo ? { replyToMessageId: state.replyTo.id } : {}),
+        ...(state.activeRoomId ? {} : { dialogueMode: state.dialogueMode }),
+        ...(replyTarget ? { replyToMessageId: replyTarget.id } : {}),
         ...(pendingAttachments.length ? { attachments: pendingAttachments.map((a) => ({ id: a.id })) } : {}),
       }),
     });
     state.replyTo = null;
-    if (getSyncClient()) {
+    if (room || getSyncClient()) {
       await loadMessages();
     } else {
       state.messages.push({ id: `local-${Date.now()}`, role: "user", content: res.storedText ?? text, createdAt: new Date().toISOString(), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}) });
       localUserAdded = true;
+    }
+    if (room && replyTarget) {
+      try { await loadRoomThread(replyTarget.id); } catch { /* thread will refresh on next event */ }
     }
     if (res.aiTriggered === false || !res.turnId) {
       state.sending = false;
@@ -1093,6 +1407,7 @@ function subscribeTurn(turnId: string): void {
 async function finishTurnRefresh(): Promise<void> {
   try {
     await loadMessages();
+    if (state.roomThread) await loadRoomThread(state.roomThread.rootId);
   } catch {
     /* keep optimistic */
   }
@@ -1128,7 +1443,12 @@ function newChat(): void {
   state.conversationEvents?.close();
   state.conversationEvents = null;
   state.replyTo = null;
+  state.roomThread = null;
   state.conversationId = null;
+  state.activeRoomId = null;
+  state.activeRoom = null;
+  state.roomAccess = null;
+  state.roomMessages = [];
   state.messages = [];
   state.streamingText = "";
   state.activity = null;
@@ -2126,6 +2446,7 @@ function canUse(capability?: string): boolean {
 
 const NAV: Array<{ screen: Screen; label: string; icon: string; capability?: string }> = [
   { screen: "chat", label: "Чат", icon: "chat", capability: "chat" },
+  { screen: "rooms", label: "Комнаты", icon: "chat", capability: "chat" },
   { screen: "tasks", label: "Задачи", icon: "tasks", capability: "tasks" },
   { screen: "memory", label: "Память", icon: "memory", capability: "memory.read" },
   { screen: "more", label: "Ещё", icon: "more" },
@@ -2138,7 +2459,7 @@ function navButtonsHtml(): string {
       const active =
         state.screen === item.screen ||
         (item.screen === "more" &&
-          ["providers", "widgets", "approvals", "jobs", "connectors", "environments", "skills", "finance", "members", "assignments", "search", "digest"].includes(state.screen));
+          ["providers", "widgets", "approvals", "jobs", "connectors", "environments", "skills", "finance", "members", "assignments", "search", "digest", "traces"].includes(state.screen));
       return `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
     })
     .join("");
@@ -2174,6 +2495,7 @@ function sidebarHtml(): string {
 function screenTitle(): string {
   const map: Record<Screen, string> = {
     chat: "Гриша-Секретарь",
+    rooms: "Комнаты",
     tasks: "Задачи и напоминания",
     memory: "Память",
     providers: "Провайдеры",
@@ -2191,6 +2513,7 @@ function screenTitle(): string {
     host: "Доступ к машине",
     devices: "Устройства",
     workflows: "Workflows",
+    traces: "Рабочие чаты и трейсы",
     more: "Ещё",
     settings: "Настройки",
   };
@@ -2230,24 +2553,118 @@ function activeModelLabel(): string {
 }
 
 function activeConversation(): Conversation | undefined {
+  if (state.activeRoomId && state.activeRoom) {
+    const room = state.activeRoom;
+    return {
+      id: room.id,
+      title: room.title,
+      channel: "pwa",
+      kind: "group",
+      visibility: room.visibility === "space" ? "shared" : "private",
+      roomKey: room.id,
+      roomIcon: room.icon ?? "💬",
+      roomDescription: room.description ?? "",
+      announcementsOnly: room.postingMode === "owners_only",
+      aiMode: room.aiMode === "off" ? "silent" : room.aiMode,
+      updatedAt: room.updatedAt,
+    };
+  }
   return state.conversations.find((c) => c.id === state.conversationId);
+}
+
+function roomsHtml(): string {
+  const spaces = state.spaces;
+  const rooms = [...state.rooms].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  const activeSpace = spaces.find((space) => space.id === state.activeSpaceId);
+  const canCreate = activeSpace?.role === "space_owner" || activeSpace?.role === "space_admin" || activeSpace?.role === "member";
+  const canManageSpace = activeSpace?.role === "space_owner" || activeSpace?.role === "space_admin";
+  const spaceOptions = spaces
+    .map((space) => `<option value="${esc(space.id)}" ${space.id === state.activeSpaceId ? "selected" : ""}>${esc(space.icon || "🏠")} ${esc(space.name)}${space.role === "guest" ? " (гость)" : ""}</option>`)
+    .join("");
+  const cards = rooms.length
+    ? rooms
+        .map((room) => `<button class="room-card" type="button" data-action="open-room" data-id="${esc(room.id)}">
+          <span class="room-card-icon">${esc(room.icon || "💬")}</span>
+          <span class="room-card-body">
+            <span class="room-card-title">${esc(room.title)}${room.type === "direct" ? ` <span class="chip">личная</span>` : ""}${room.postingMode === "owners_only" ? ` <span class="chip">объявления</span>` : ""}${room.unreadCount ? ` <span class="chip warn">${room.unreadCount}</span>` : ""}${room.role ? ` <span class="chip">${esc(room.role)}</span>` : ""}</span>
+            <span class="room-card-desc">${esc(room.lastMessage?.preview || room.description || "Рабочая комната")}</span>
+            <span class="room-card-meta">${esc(fmtDate(room.updatedAt))}</span>
+          </span>
+        </button>`)
+        .join("")
+    : `<div class="empty"><div class="tiny">Комнат пока нет</div></div>`;
+  const memberOptions = state.spaceMembers
+    .filter((member) => member.userId !== state.me?.user.id && member.role !== "guest")
+    .map((member) => `<option value="${esc(member.userId)}">${esc(member.displayName || member.userId)}</option>`)
+    .join("");
+  return `<div class="rooms-page">
+    <div class="rooms-intro">
+      <div class="card-title">Пространства и комнаты</div>
+      <div class="tiny">Пространство объединяет комнаты. Внутри комнаты можно отвечать в ветке, прикреплять файлы и звать Гришу через «Гриша, ...».</div>
+      <div class="btn-row" style="margin-top:8px">
+        <select id="space-select" data-change="select-space" aria-label="Пространство" ${spaces.length ? "" : "disabled"}>${spaceOptions || `<option value="">Нет пространств</option>`}</select>
+      </div>
+    </div>
+    ${state.spacesLoading ? `<div class="skeleton short"></div>` : ""}
+    <div class="rooms-grid">${cards}</div>
+    ${canCreate ? `<div class="card">
+      <div class="card-title">Новая комната</div>
+      <div class="room-create-row">
+        <input id="room-icon" type="text" maxlength="8" placeholder="💬" aria-label="Иконка" style="max-width:72px" />
+        <input id="room-title" type="text" maxlength="80" placeholder="Название комнаты" aria-label="Название" />
+      </div>
+      <input id="room-description" type="text" maxlength="240" placeholder="Для чего эта комната" aria-label="Описание" style="margin-top:8px" />
+      <div class="room-create-row" style="margin-top:8px">
+        <select id="room-visibility" aria-label="Видимость"><option value="members">Только участники</option><option value="space">Всё пространство</option></select>
+        <select id="room-posting" aria-label="Публикация"><option value="all_members">Все участники</option><option value="owners_only">Только владельцы</option></select>
+        <select id="room-ai" aria-label="Гриша"><option value="mention_only">По упоминанию</option><option value="always">Всегда</option><option value="off">Выкл</option></select>
+      </div>
+      <div class="btn-row" style="margin-top:8px"><button class="btn small" type="button" data-action="create-room">Создать комнату</button></div>
+    </div>` : ""}
+    ${canCreate && memberOptions ? `<div class="card">
+      <div class="card-title">Личная комната</div>
+      <div class="room-create-row"><select id="direct-user" aria-label="Сотрудник">${memberOptions}</select><button class="btn small sec" type="button" data-action="create-direct">Написать</button></div>
+    </div>` : ""}
+    <div class="card">
+      <div class="card-title">Новое пространство</div>
+      <div class="room-create-row">
+        <input id="space-icon" type="text" maxlength="8" placeholder="🏠" aria-label="Иконка" style="max-width:72px" />
+        <input id="space-name" type="text" maxlength="80" placeholder="Название пространства" aria-label="Название" />
+      </div>
+      <div class="room-create-row" style="margin-top:8px">
+        <select id="space-kind" aria-label="Тип"><option value="business">Бизнес</option><option value="family">Семья</option><option value="personal">Личное</option><option value="other">Другое</option></select>
+        <label class="tiny" style="display:flex;align-items:center;gap:6px"><input id="space-default-rooms" type="checkbox" checked /> Создать базовые комнаты</label>
+        <button class="btn small" type="button" data-action="create-space">Создать пространство</button>
+      </div>
+      ${canManageSpace && state.activeSpaceId ? `<div class="btn-row" style="margin-top:8px"><button class="btn small sec" type="button" data-action="create-room-templates">Добавить шаблонные комнаты</button></div>` : ""}
+    </div>
+  </div>`;
 }
 
 function threadAppBarHtml(): string {
   const conv = activeConversation();
   const group = conv?.kind === "group";
+  const isRoom = Boolean(conv?.roomKey);
   const modeLabel = conv?.aiMode === "always" ? "Гриша: всегда" : conv?.aiMode === "silent" ? "Гриша: выкл" : "Гриша: по имени";
   const convOptions = state.conversations
-    .map((c) => `<option value="${esc(c.id)}" ${c.id === state.conversationId ? "selected" : ""}>${c.visibility === "shared" ? "[общий] " : ""}${esc(c.title || `Чат от ${fmtDate(c.updatedAt)}`)}</option>`)
+    .map((c) => `<option value="${esc(c.id)}" ${c.id === state.conversationId ? "selected" : ""}>${c.roomKey ? `${c.roomIcon || "💬"} ` : c.visibility === "shared" ? "[общий] " : ""}${esc(c.title || `Чат от ${fmtDate(c.updatedAt)}`)}</option>`)
     .join("");
+  const titleBlock = isRoom && conv
+    ? `<div class="thread-title-wrap">
+        <div class="room-title-line"><span class="room-title-icon">${esc(conv.roomIcon || "💬")}</span><b>${esc(conv.title || "Комната")}</b>${conv.announcementsOnly ? `<span class="chip">объявления</span>` : ""}</div>
+        <div class="thread-subtitle">${esc(conv.roomDescription || activeModelLabel())}${group ? ` · ${esc(modeLabel)}` : ""}</div>
+      </div>`
+    : `<div class="thread-title-wrap">
+        <select id="conv-select" class="thread-conv-select" data-change="select-conversation" aria-label="Диалог">
+          ${state.conversations.length ? convOptions : `<option value="">Новый чат</option>`}
+        </select>
+        <div class="thread-subtitle">${esc(activeModelLabel())}${group ? ` · ${esc(modeLabel)}` : ""}</div>
+      </div>`;
   return `<header class="thread-appbar">
     <button class="icon-btn" type="button" data-action="chat-back" aria-label="Назад">${icon("back")}</button>
-    <div class="thread-title-wrap">
-      <select id="conv-select" class="thread-conv-select" data-change="select-conversation" aria-label="Диалог">
-        ${state.conversations.length ? convOptions : `<option value="">Новый чат</option>`}
-      </select>
-      <div class="thread-subtitle">${esc(activeModelLabel())}${group ? ` · ${esc(modeLabel)}` : ""}</div>
-    </div>
+    ${titleBlock}
+    <button class="icon-btn" type="button" data-action="nav" data-screen="rooms" aria-label="Комнаты" title="Комнаты">${icon("chat")}</button>
+    ${state.activeRoomId ? `<button class="icon-btn" type="button" data-action="room-members" aria-label="Участники" title="Участники">👥</button><button class="icon-btn" type="button" data-action="room-invite" aria-label="Приглашение" title="Приглашение">🔗</button>` : ""}
     ${group ? `<button class="icon-btn" type="button" data-action="cycle-chat-ai-mode" aria-label="Режим Гриши" title="${esc(modeLabel)}">${icon("more")}</button>` : ""}
     ${state.conversationId ? `<button class="icon-btn thread-share-btn" type="button" data-action="share-chat" aria-label="Поделиться" title="Поделиться чатом">${icon("copy")}</button>` : ""}
     <button class="icon-btn" type="button" data-action="chat-menu" aria-label="Меню чата">${icon("more")}</button>
@@ -2275,6 +2692,9 @@ function threadComposerHtml(): string {
   if (state.me?.user.role === "viewer") {
     return `<div class="composer-dock" id="composer-dock"><div class="card flat"><div class="muted">Режим «только чтение»: вы можете просматривать чат, но не писать сообщения. Писать могут участники с ролью editor и выше.</div></div></div>`;
   }
+  if (state.activeRoomId && state.roomAccess && !state.roomAccess.canReply) {
+    return `<div class="composer-dock" id="composer-dock"><div class="card flat"><div class="muted">${state.activeRoom?.archivedAt ? "Комната архивирована. Можно просматривать историю." : "В этой комнате вы можете только читать сообщения."}</div></div></div>`;
+  }
   const streaming = state.sending && Boolean(state.turnId);
   const disabled = composerSendDisabled();
   const voiceStatus = state.liveVoice
@@ -2288,10 +2708,11 @@ function threadComposerHtml(): string {
         : "";
   const active = activeConversation();
   const isGroup = active?.kind === "group";
+  const isRoom = Boolean(active?.roomKey);
   return `<div class="composer-dock" id="composer-dock">
     ${state.shareInviteUrl ? `<div class="share-banner"><span>Приглашение:</span><code>${esc(state.shareInviteUrl)}</code>${state.shareTelegramUrl ? `<a class="btn small sec" href="${esc(state.shareTelegramUrl)}" target="_blank" rel="noopener">Telegram</a>` : ""}<button type="button" class="btn small" data-action="copy-share">Копировать</button><button type="button" class="icon-btn" data-action="dismiss-share" aria-label="Закрыть">×</button></div>` : ""}
     <form id="composer-form" class="composer-card" autocomplete="off" data-form="composer">
-      ${state.replyTo ? `<div class="reply-banner"><span>Ответ: «${esc(state.replyTo.preview)}»</span><button type="button" class="icon-btn" data-action="cancel-reply" aria-label="Отменить ответ">×</button></div>` : ""}
+      ${state.replyTo ? `<div class="reply-banner"><span>${state.roomThread ? "Ответ в ветке" : "Ответ"}: «${esc(state.replyTo.preview)}»</span><button type="button" class="icon-btn" data-action="cancel-reply" aria-label="Отменить ответ">×</button></div>` : ""}
       ${state.pendingAttachments.length ? `<div class="attachment-chips">${state.pendingAttachments.map((a) => `<span class="attachment-chip">${esc(a.name)}<button type="button" data-action="remove-attachment" data-id="${esc(a.id)}" aria-label="Удалить вложение">×</button></span>`).join("")}</div>` : ""}
       ${state.slashHelp ? `<div class="slash-panel" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/task ">/task &lt;задача&gt;</button>
@@ -2301,7 +2722,7 @@ function threadComposerHtml(): string {
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/search ">/search &lt;запрос&gt;</button>
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/help">/help</button>
       </div>` : ""}
-      <textarea id="composer-input" rows="1" placeholder="${isGroup ? "Сообщение... (Гриша, ...)" : "Сообщение..."}" data-input="composer" aria-label="Сообщение">${esc(state.composerText)}</textarea>
+      <textarea id="composer-input" rows="1" placeholder="${state.roomThread ? "Ответить в ветке..." : isRoom ? "Написать в комнату... (Гриша, ...)" : isGroup ? "Сообщение... (Гриша, ...)" : "Сообщение..."}" data-input="composer" aria-label="Сообщение">${esc(state.composerText)}</textarea>
       ${voiceStatus}
       ${state.microphoneError ? `<div class="error-banner" role="alert" style="margin-bottom:6px">${esc(state.microphoneError)} <button type="button" class="icon-btn" data-action="clear-microphone-error" aria-label="Скрыть">×</button></div>` : ""}
       <div class="composer-toolbar">
@@ -2325,18 +2746,26 @@ function threadComposerHtml(): string {
 }
 
 function threadTimelineHtml(): string {
+  const active = activeConversation();
+  const isRoom = Boolean(active?.roomKey);
   const messages = state.messages
     .map((m, idx) => {
       const role = m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "system";
       const attachments = (m.attachments ?? []).map((a) => `<a class="attachment-chip" href="${esc(a.url ?? `/api/app/attachments/${a.id}`)}" target="_blank" rel="noopener">${esc(a.name ?? a.kind ?? "Файл")}</a>`).join("");
-      const authorLabel = role === "user" && m.authorName && m.authorId !== state.me?.user.id ? `<div class="tiny" style="margin-bottom:4px;color:var(--muted-foreground)">${esc(m.authorName)}</div>` : "";
+      const authorLabel = role === "user" && (isRoom || (m.authorName && m.authorId !== state.me?.user.id)) ? `<div class="tiny" style="margin-bottom:4px;color:var(--muted-foreground)">${esc(m.authorName || (m.authorId === state.me?.user.id ? state.me?.user.displayName || "Вы" : "Сотрудник"))}</div>` : "";
       const quoted = m.replyToMessageId ? state.messages.find((candidate) => candidate.id === m.replyToMessageId) : undefined;
       const quote = m.replyToMessageId
         ? `<div class="reply-quote">↪ ${esc(quoted ? quoted.content.slice(0, 120) : "сообщение")}</div>`
         : "";
       const widget = m.ui ? `<div class="griha-ui-mount" data-griha-ui="${esc(JSON.stringify(m.ui))}"></div>` : "";
+      const replyButton = isRoom || role === "user"
+        ? `<button type="button" data-action="reply" data-index="${idx}" aria-label="Ответить в ветке" title="Ответить">↪</button>`
+        : "";
+      const threadButton = isRoom && !m.threadRootId
+        ? `<button type="button" class="thread-link" data-action="open-thread" data-id="${esc(m.id)}" aria-label="Открыть ветку">Ветка${m.replyCount ? ` · ${m.replyCount}` : ""}</button>`
+        : "";
       return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content">${authorLabel}${quote}${m.content ? esc(m.content) : ""}${widget}${attachments ? `<div class="msg-attachments">${attachments}</div>` : ""}</div>
-        <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${role === "user" ? `<button type="button" data-action="reply" data-index="${idx}" aria-label="Ответить">↪</button>` : ""}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === state.messages.length - 1 && !state.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">↻</button>` : ""}` : ""}</span></div></div>`;
+        <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${replyButton}${threadButton}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === state.messages.length - 1 && !state.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">↻</button>` : ""}` : ""}</span></div></div>`;
     })
     .join("");
   const streaming = state.sending || state.streamingText
@@ -2354,17 +2783,72 @@ function threadTimelineHtml(): string {
     </div>`)
     .join("");
   const empty = !state.messages.length && !streaming && !approvals
-    ? `<div class="thread-empty">
-        <div class="big">Гриша</div>
-        <div class="muted">Спросите текстом или скажите голосом.</div>
-        <div class="thread-suggestions">
-          <button type="button" class="suggestion-chip" data-action="suggest" data-text="Напомни завтра в 10 позвонить Ивану">Напомни завтра в 10 позвонить Ивану</button>
-          <button type="button" class="suggestion-chip" data-action="suggest" data-text="Что у меня в задачах?">Что у меня в задачах?</button>
-        </div>
-      </div>`
+    ? isRoom
+      ? `<div class="thread-empty">
+          <div class="big">${esc(active?.roomIcon || "💬")} ${esc(active?.title || "Комната")}</div>
+          <div class="muted">${esc(active?.roomDescription || "Начните обсуждение в этой комнате.")}</div>
+          <div class="tiny">Напишите сообщение ниже. Чтобы обсудить детали — ответьте в ветке.</div>
+        </div>`
+      : `<div class="thread-empty">
+          <div class="big">Гриша</div>
+          <div class="muted">Спросите текстом или скажите голосом.</div>
+          <div class="thread-suggestions">
+            <button type="button" class="suggestion-chip" data-action="suggest" data-text="Напомни завтра в 10 позвонить Ивану">Напомни завтра в 10 позвонить Ивану</button>
+            <button type="button" class="suggestion-chip" data-action="suggest" data-text="Что у меня в задачах?">Что у меня в задачах?</button>
+          </div>
+        </div>`
     : "";
   const error = state.error ? `<div class="error-banner"><span>${esc(state.error)}</span><button class="btn small sec" type="button" data-action="retry" style="margin-left:8px">Повторить</button></div>` : "";
   return `<div id="message-list" class="message-list">${error}${messages}${approvals}${streaming}${empty}</div>`;
+}
+
+function roomPanelHtml(): string {
+  if (!state.activeRoomId || !state.roomPanel) return "";
+  if (state.roomPanel === "members") {
+    const canManage = state.roomAccess?.canManageMembers === true;
+    const options = state.spaceMembers
+      .filter((member) => !state.roomMembers.some((existing) => existing.userId === member.userId))
+      .map((member) => `<option value="${esc(member.userId)}">${esc(member.displayName || member.userId)}</option>`)
+      .join("");
+    return `<section class="card" style="margin:8px 12px">
+      <div class="row between"><b>Участники комнаты</b><button class="icon-btn" type="button" data-action="room-panel-close">×</button></div>
+      ${state.roomMembers.map((member) => `<div class="kv-line"><span>${esc(member.displayName || member.userId)}</span><span>${esc(member.role)}${canManage && member.role !== "owner" ? ` <button class="btn small sec" data-action="room-member-remove" data-id="${esc(member.userId)}">Удалить</button>` : ""}</span></div>`).join("")}
+      ${canManage && options ? `<div class="room-create-row" style="margin-top:8px"><select id="room-member-select">${options}</select><select id="room-member-role"><option value="editor">editor</option><option value="viewer">viewer</option></select><button class="btn small" type="button" data-action="room-member-add">Добавить</button></div>` : ""}
+    </section>`;
+  }
+  const canInvite = state.roomAccess?.canManageMembers === true;
+  return `<section class="card" style="margin:8px 12px">
+    <div class="row between"><b>Приглашения</b><button class="icon-btn" type="button" data-action="room-panel-close">×</button></div>
+    ${canInvite ? `<div class="room-create-row" style="margin-top:8px"><select id="room-invite-role"><option value="editor">editor</option><option value="viewer">viewer</option></select><input id="room-invite-max" type="number" min="1" value="1" style="max-width:90px" /><button class="btn small" type="button" data-action="room-invite-create">Создать ссылку</button></div>` : ""}
+    ${state.roomInvites.map((invite) => `<div class="kv-line"><span>${esc(invite.role)} · ${invite.usedCount}/${invite.maxUses} · до ${esc(fmtDate(invite.expiresAt))}${invite.revokedAt ? " · отозвано" : ""}</span><span>${invite.url ? `<code>${esc(invite.url)}</code>` : ""}${!invite.revokedAt ? ` <button class="btn small sec" data-action="room-invite-revoke" data-id="${esc(invite.id)}">Отозвать</button>` : ""}</span></div>`).join("")}
+  </section>`;
+}
+
+function roomThreadHtml(): string {
+  const thread = state.roomThread;
+  if (!thread) return "";
+  const renderMessage = (m: ChatMessage, root = false): string => {
+    const attachments = (m.attachments ?? []).map((a) => `<a class="attachment-chip" href="${esc(a.url ?? `/api/app/attachments/${a.id}`)}" target="_blank" rel="noopener">${esc(a.name ?? a.kind ?? "Файл")}</a>`).join("");
+    const author = m.authorName || (m.role === "assistant" ? "Гриша" : m.authorId === state.me?.user.id ? state.me?.user.displayName || "Вы" : "Сотрудник");
+    return `<div class="thread-msg ${root ? "root" : ""}">
+      <div class="tiny thread-author">${esc(author)} · ${esc(fmtDate(m.createdAt))}</div>
+      <div class="thread-msg-content">${m.content ? esc(m.content) : ""}</div>
+      ${attachments ? `<div class="msg-attachments">${attachments}</div>` : ""}
+    </div>`;
+  };
+  const replies = thread.replies.length
+    ? thread.replies.map((m) => renderMessage(m, false)).join("")
+    : `<div class="tiny" style="padding:12px 0">Ответов пока нет. Напишите первый ответ ниже.</div>`;
+  return `<section class="room-thread-panel" aria-label="Ветка обсуждения">
+    <header class="room-thread-head">
+      <div><b>Ветка</b><div class="tiny">${thread.replies.length} ${thread.replies.length === 1 ? "ответ" : "ответов"}</div></div>
+      <button class="icon-btn" type="button" data-action="close-thread" aria-label="Закрыть ветку">×</button>
+    </header>
+    <div class="room-thread-body">
+      ${thread.root ? renderMessage(thread.root, true) : ""}
+      <div class="thread-replies">${replies}</div>
+    </div>
+  </section>`;
 }
 
 function isThreadPinnedToBottom(scroll: HTMLElement | null): boolean {
@@ -2488,7 +2972,9 @@ function renderThread(app: HTMLElement): void {
     ${sidebarHtml()}
     <div class="app-main thread-main">
       ${threadAppBarHtml()}
+      ${roomPanelHtml()}
       <main id="thread-scroll" class="thread-scroll">${body}</main>
+      ${roomThreadHtml()}
       <button class="scroll-bottom-btn" id="scroll-bottom" type="button" data-action="scroll-bottom" hidden aria-label="Вниз">↓</button>
       ${state.booting ? "" : threadComposerHtml()}
       ${state.toast ? `<div class="toast ${state.toast.kind === "error" ? "error" : ""}"><span>${esc(state.toast.text)}</span></div>` : ""}
@@ -2866,6 +3352,16 @@ async function loadDevices(): Promise<void> {
   state.devices = res.devices;
 }
 
+async function loadWorkingChats(): Promise<void> {
+  const res = await apiFetch<{ chats: WorkingChatSummary[] }>("/observability/chats");
+  state.workingChats = res.chats;
+}
+
+async function loadTrace(traceId: string): Promise<void> {
+  const res = await apiFetch<{ trace: WorkingTrace }>(`/observability/traces/${encodeURIComponent(traceId)}`);
+  state.selectedTrace = res.trace;
+}
+
 async function loadWorkflows(): Promise<void> {
   const res = await apiFetch<{ workflows: typeof workflowRuns }>("/workflows");
   workflowRuns = res.workflows;
@@ -2911,6 +3407,33 @@ function hostHtml(): string {
   return `<div class="section-title">Workflows</div><div class="card">${workflows}</div><div class="section-title">Self-changes</div><div class="card">${proposals}</div><div class="section-title">Операции на машине</div><div class="card">${operations}</div>`;
 }
 
+function tracesHtml(): string {
+  const rows = state.workingChats
+    .map((chat) => {
+      const title = chat.title || chat.chatId || chat.sessionId;
+      return `<div class="card flat" style="margin-bottom:8px">
+        <div class="row between"><b>${esc(title)}</b><span class="chip ${chat.lastStatus === "failed" ? "warn" : "ok"}">${esc(chat.lastStatus)}</span></div>
+        <div class="tiny">${esc(chat.channel)} · ${esc(chat.chatId || chat.sessionId)} · трейсов: ${chat.traceCount}</div>
+        <div class="tiny">${esc(fmtDate(chat.lastStartedAt))}${chat.lastErrorCode ? ` · ${esc(chat.lastErrorCode)}` : ""}</div>
+        <div class="row-actions" style="margin-top:8px"><button class="btn small sec" data-action="open-trace" data-id="${esc(chat.lastTraceId)}">Открыть трейс</button></div>
+      </div>`;
+    })
+    .join("");
+  const trace = state.selectedTrace;
+  const detail = trace
+    ? `<div class="card"><div class="card-title">Трейс ${esc(trace.traceId)}</div>
+        <div class="kv-line"><span>Чат / сессия</span><span>${esc(trace.chatId || trace.sessionId)}</span></div>
+        <div class="kv-line"><span>Статус</span><span>${esc(trace.status)}</span></div>
+        <div class="kv-line"><span>Шагов</span><span>${trace.stepCount}${trace.durationMs !== undefined ? ` · ${trace.durationMs} ms` : ""}</span></div>
+        ${trace.errorCode ? `<div class="kv-line"><span>Ошибка</span><span>${esc(trace.errorCode)}</span></div>` : ""}
+        ${trace.taskOutcome ? `<div class="kv-line"><span>Итог</span><span>${esc(trace.taskOutcome)}</span></div>` : ""}
+        <div class="section-title" style="margin-top:10px">Шаги</div>
+        ${trace.steps.map((step) => `<div class="kv-line"><span>${esc(step.type)} · ${esc(step.status)}</span><span>${step.durationMs !== undefined ? `${step.durationMs} ms` : esc(fmtDate(step.startedAt))}</span></div>`).join("") || `<div class="tiny">Шаги не записаны</div>`}
+      </div>`
+    : "";
+  return `<div class="card flat"><div class="tiny">Трейсы рабочих чатов: каждый AI-ход из Telegram и PWA. Нажмите «Открыть трейс», чтобы увидеть шаги хода.</div></div>${detail}<div class="section-title">Рабочие чаты</div>${rows || `<div class="empty"><div class="tiny">Трейсов пока нет — напишите Грише в Telegram или PWA.</div></div>`}`;
+}
+
 function moreHtml(): string {
   // R-33: hide sections the role cannot use.
   const button = (capability: string | undefined, attrs: string, label: string): string =>
@@ -2923,6 +3446,7 @@ function moreHtml(): string {
       ${button("tasks", 'data-action="go-screen" data-screen="digest"', "Сводка дня")}
       ${button("widgets.read", 'data-action="go-screen" data-screen="widgets"', "Виджеты")}
       ${button("jobs.read", 'data-action="go-screen" data-screen="jobs"', "Фоновые задачи")}
+      ${button("usage.read", 'data-action="go-screen" data-screen="traces"', "Рабочие чаты и трейсы")}
       ${button("finance.read", 'data-action="go-screen" data-screen="finance"', "Финансы")}
       ${button("integrations", 'data-action="go-screen" data-screen="connectors"', "Коннекторы (календарь/почта)")}
       ${button("remote.control", 'data-action="go-screen" data-screen="environments"', "Окружения и MCP")}
@@ -3355,6 +3879,7 @@ function screenHtml(): string {
 function screenBodyHtml(): string {
   switch (state.screen) {
     case "chat": return threadTimelineHtml();
+    case "rooms": return roomsHtml();
     case "tasks": return tasksHtml();
     case "memory": return memoryHtml();
     case "providers": return providersHtml();
@@ -3371,8 +3896,9 @@ function screenBodyHtml(): string {
   case "digest": return digestHtml();
   case "host": return hostHtml();
   case "devices": return devicesHtml();
-  case "workflows": return workflowsHtml();
-  case "settings": return settingsHtml();
+    case "workflows": return workflowsHtml();
+    case "traces": return tracesHtml();
+    case "settings": return settingsHtml();
     case "more": return moreHtml();
   }
 }
@@ -3595,6 +4121,13 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         if (screen) await openScreen(screen);
         return;
       }
+      case "open-trace": {
+        const id = el.dataset.id;
+        if (!id) return;
+        await loadTrace(id);
+        render();
+        return;
+      }
       case "retry": {
         state.error = null;
         await loadCurrent();
@@ -3801,7 +4334,162 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         return;
       }
       case "chat-back": {
+        if (state.activeRoomId) {
+          state.activeRoomId = null;
+          state.activeRoom = null;
+          state.roomAccess = null;
+          state.roomMessages = [];
+          state.roomMembers = [];
+          state.conversationEvents?.close();
+          state.conversationEvents = null;
+          await openScreen("rooms");
+          return;
+        }
+        if (activeConversation()?.roomKey) {
+          await openScreen("rooms");
+          return;
+        }
         await openScreen(state.chatReturnScreen || "more");
+        return;
+      }
+      case "open-room": {
+        const id = el.dataset.id;
+        if (!id) return;
+        state.chatReturnScreen = "rooms";
+        await openRoom(id);
+        return;
+      }
+      case "create-room": {
+        const title = readValue("room-title").trim();
+        if (!title) {
+          toast("Укажите название комнаты", "error");
+          return;
+        }
+        if (!state.activeSpaceId) {
+          toast("Сначала создайте пространство", "error");
+          return;
+        }
+        const icon = readValue("room-icon").trim() || "💬";
+        const description = readValue("room-description").trim();
+        const visibility = (document.getElementById("room-visibility") as HTMLSelectElement | null)?.value || "members";
+        const postingMode = (document.getElementById("room-posting") as HTMLSelectElement | null)?.value || "all_members";
+        const aiMode = (document.getElementById("room-ai") as HTMLSelectElement | null)?.value || "mention_only";
+        await createRoom({ title, icon, ...(description ? { description } : {}), visibility, postingMode, aiMode });
+        toast("Комната создана");
+        return;
+      }
+      case "create-direct": {
+        const userId = (document.getElementById("direct-user") as HTMLSelectElement | null)?.value ?? "";
+        if (!userId) return;
+        await openDirectRoom(userId);
+        return;
+      }
+      case "create-space": {
+        const name = readValue("space-name").trim();
+        if (!name) {
+          toast("Укажите название пространства", "error");
+          return;
+        }
+        const icon = readValue("space-icon").trim() || "🏠";
+        const kind = (document.getElementById("space-kind") as HTMLSelectElement | null)?.value || "other";
+        const withDefaultRooms = Boolean((document.getElementById("space-default-rooms") as HTMLInputElement | null)?.checked);
+        await createSpace({ name, kind, icon, withDefaultRooms });
+        toast("Пространство создано");
+        return;
+      }
+      case "create-room-templates": {
+        if (!state.activeSpaceId) return;
+        await apiFetch(`/spaces/${encodeURIComponent(state.activeSpaceId)}/room-templates`, { method: "POST", body: JSON.stringify({ template: "business" }) });
+        await loadRooms();
+        render();
+        toast("Базовые комнаты добавлены");
+        return;
+      }
+      case "room-members": {
+        if (!state.activeRoomId) return;
+        const membersRes = await apiFetch<{ members: RoomMemberItem[] }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/members`);
+        state.roomMembers = membersRes.members;
+        if (state.activeRoom?.spaceId) {
+          try {
+            const spaceRes = await apiFetch<{ members: SpaceMemberItem[] }>(`/spaces/${encodeURIComponent(state.activeRoom.spaceId)}/members`);
+            state.spaceMembers = spaceRes.members;
+          } catch { /* guest */ }
+        }
+        state.roomPanel = "members";
+        render();
+        return;
+      }
+      case "room-invite": {
+        if (!state.activeRoomId) return;
+        const invitesRes = await apiFetch<{ invites: RoomInviteItem[] }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/invites`);
+        state.roomInvites = invitesRes.invites;
+        state.roomPanel = "invite";
+        render();
+        return;
+      }
+      case "room-panel-close": {
+        state.roomPanel = null;
+        render();
+        return;
+      }
+      case "room-member-add": {
+        if (!state.activeRoomId) return;
+        const userId = (document.getElementById("room-member-select") as HTMLSelectElement | null)?.value ?? "";
+        const role = (document.getElementById("room-member-role") as HTMLSelectElement | null)?.value ?? "editor";
+        if (!userId) return;
+        await apiFetch(`/rooms/${encodeURIComponent(state.activeRoomId)}/members`, { method: "POST", body: JSON.stringify({ userId, role }) });
+        const membersRes = await apiFetch<{ members: RoomMemberItem[] }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/members`);
+        state.roomMembers = membersRes.members;
+        render();
+        toast("Участник добавлен");
+        return;
+      }
+      case "room-member-remove": {
+        if (!state.activeRoomId) return;
+        const userId = el.dataset.id ?? "";
+        if (!userId) return;
+        await apiFetch(`/rooms/${encodeURIComponent(state.activeRoomId)}/members/${encodeURIComponent(userId)}`, { method: "DELETE" });
+        state.roomMembers = state.roomMembers.filter((member) => member.userId !== userId);
+        render();
+        toast("Участник удалён");
+        return;
+      }
+      case "room-invite-create": {
+        if (!state.activeRoomId) return;
+        const role = (document.getElementById("room-invite-role") as HTMLSelectElement | null)?.value ?? "editor";
+        const maxUses = Number((document.getElementById("room-invite-max") as HTMLInputElement | null)?.value ?? "1") || 1;
+        const res = await apiFetch<{ invite: RoomInviteItem; url: string; token: string }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/invites`, { method: "POST", body: JSON.stringify({ role, maxUses }) });
+        state.roomInvites.unshift({ ...res.invite, url: res.url, token: res.token });
+        state.shareInviteUrl = `${location.origin}${res.url}`;
+        render();
+        toast("Ссылка-приглашение создана");
+        return;
+      }
+      case "room-invite-revoke": {
+        if (!state.activeRoomId) return;
+        const inviteId = el.dataset.id ?? "";
+        if (!inviteId) return;
+        await apiFetch(`/rooms/${encodeURIComponent(state.activeRoomId)}/invites/${encodeURIComponent(inviteId)}`, { method: "DELETE" });
+        state.roomInvites = state.roomInvites.map((invite) => invite.id === inviteId ? { ...invite, revokedAt: new Date().toISOString() } : invite);
+        render();
+        return;
+      }
+      case "open-thread": {
+        const id = el.dataset.id;
+        if (!id) return;
+        await loadRoomThread(id);
+        const root = state.roomThread?.root;
+        if (root) {
+          state.replyTo = { id: root.id, preview: root.content.slice(0, 80) };
+          render();
+          focusComposer();
+        }
+        return;
+      }
+      case "close-thread": {
+        state.roomThread = null;
+        if (state.replyTo) state.replyTo = null;
+        render();
         return;
       }
       case "scroll-bottom": {
@@ -3817,8 +4505,14 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       case "reply": {
         const idx = Number(el.dataset.index ?? "-1");
         const msg = state.messages[idx];
-        if (!msg || msg.role !== "user") return;
+        if (!msg) return;
+        if (!activeConversation()?.roomKey && msg.role !== "user") return;
         state.replyTo = { id: msg.id, preview: msg.content.slice(0, 80) };
+        if (activeConversation()?.roomKey) {
+          if (!state.roomThread || state.roomThread.rootId !== msg.id) {
+            try { await loadRoomThread(msg.id); } catch { /* ignore */ }
+          }
+        }
         render();
         focusComposer();
         return;
@@ -4147,11 +4841,20 @@ function handleChange(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaEle
     return;
   }
   const kind = el.dataset.change;
+  if (kind === "select-space" && el instanceof HTMLSelectElement) {
+    if (el.value) void selectSpace(el.value).catch(handleError);
+    return;
+  }
   if (kind === "select-conversation" && el instanceof HTMLSelectElement) {
     const id = el.value;
     if (id) {
+      state.activeRoomId = null;
+      state.activeRoom = null;
+      state.roomAccess = null;
       state.conversationId = id;
       state.chatPinnedToBottom = true;
+      state.roomThread = null;
+      state.replyTo = null;
       subscribeConversation(id);
       void loadMessages()
         .then(() => {

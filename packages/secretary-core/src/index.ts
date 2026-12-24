@@ -64,6 +64,137 @@ export type ConversationMemberRole = "owner" | "editor" | "viewer";
 
 export type ConversationAiMode = "always" | "mention_only" | "silent";
 
+export type SpaceKind = "business" | "family" | "personal" | "other";
+export type SpaceRole = "space_owner" | "space_admin" | "member" | "viewer" | "guest";
+
+export interface SpaceSettings {
+  adminSeesAll: boolean;
+}
+
+export interface Space {
+  id: string;
+  tenantId: string;
+  name: string;
+  kind: SpaceKind;
+  icon?: string;
+  createdBy: string;
+  settings: SpaceSettings;
+  createdAt: string;
+  updatedAt: string;
+  archivedAt?: string;
+}
+
+export interface SpaceMember {
+  spaceId: string;
+  tenantId: string;
+  userId: string;
+  role: SpaceRole;
+  addedBy?: string;
+  displayName?: string;
+  telegramId?: string;
+  createdAt: string;
+}
+
+export type RoomType = "group" | "direct";
+export type RoomVisibility = "members" | "space";
+export type RoomPostingMode = "all_members" | "owners_only";
+export type RoomAiMode = "off" | "mention_only" | "always";
+export type RoomMemberRole = "owner" | "editor" | "viewer";
+export type RoomNotificationMode = "all" | "mentions" | "muted";
+export type MessageAuthorType = "user" | "assistant" | "system" | "tool" | "telegram";
+
+export interface Room {
+  id: string;
+  tenantId: string;
+  spaceId: string;
+  type: RoomType;
+  visibility: RoomVisibility;
+  title: string;
+  icon?: string;
+  description?: string;
+  postingMode: RoomPostingMode;
+  aiMode: RoomAiMode;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  archivedAt?: string;
+}
+
+export interface RoomSummary extends Room {
+  role: RoomMemberRole | null;
+  unreadCount: number;
+  lastReadSeq: number;
+  lastMessage?: {
+    id: string;
+    authorId?: string;
+    authorType: MessageAuthorType;
+    preview: string;
+    createdAt: string;
+  };
+}
+
+export interface RoomMember {
+  roomId: string;
+  tenantId: string;
+  userId: string;
+  role: RoomMemberRole;
+  addedBy?: string;
+  displayName?: string;
+  telegramId?: string;
+  createdAt: string;
+}
+
+export interface RoomUserState {
+  roomId: string;
+  tenantId: string;
+  userId: string;
+  notificationMode: RoomNotificationMode;
+  lastReadSeq: number;
+  updatedAt: string;
+}
+
+export interface RoomInvite {
+  id: string;
+  tenantId: string;
+  spaceId: string;
+  roomId: string;
+  role: "editor" | "viewer";
+  createdBy: string;
+  expiresAt: string;
+  maxUses: number;
+  usedCount: number;
+  revokedAt?: string;
+  createdAt: string;
+}
+
+export interface RoomInviteCreated {
+  invite: RoomInvite;
+  token: string;
+  url: string;
+}
+
+export interface RoomMessage extends Message {
+  authorType: MessageAuthorType;
+  threadRootId?: string;
+  replyCount?: number;
+  deletedAt?: string;
+  mentionedUserIds?: string[];
+}
+
+export interface RoomAccess {
+  user: User;
+  space: Space;
+  room: Room;
+  spaceRole: SpaceRole;
+  roomRole: RoomMemberRole | null;
+  explicitRoomRole: RoomMemberRole | null;
+  canRead: boolean;
+  canPostRoot: boolean;
+  canReply: boolean;
+  canManageMembers: boolean;
+  canManageRoom: boolean;
+}
+
 export interface Conversation {
   id: string;
   tenantId: string;
@@ -73,6 +204,12 @@ export interface Conversation {
   title?: string;
   visibility?: ConversationVisibility;
   kind?: "personal" | "group";
+  /** Topic room: shared across the whole tenant, with its own icon/description. */
+  roomKey?: string;
+  roomIcon?: string;
+  roomDescription?: string;
+  /** Only owner/admin can start new root posts; thread replies remain allowed. */
+  announcementsOnly?: boolean;
   aiMode?: ConversationAiMode;
   passiveContext?: boolean;
   proactiveReminders?: boolean;
@@ -80,6 +217,13 @@ export interface Conversation {
   pinned?: boolean;
   archived?: boolean;
   createdBy?: string;
+  spaceId?: string;
+  roomType?: RoomType;
+  roomVisibility?: RoomVisibility;
+  postingMode?: RoomPostingMode;
+  archivedAt?: string;
+  directKey?: string;
+  updatedBy?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -89,6 +233,7 @@ export interface ConversationMember {
   tenantId: string;
   userId: string;
   role: ConversationMemberRole;
+  addedBy?: string;
   displayName?: string;
   telegramId?: string;
   createdAt: string;
@@ -102,9 +247,15 @@ export interface Message {
   kind?: "text" | "reminder" | "system";
   authorId?: string;
   authorName?: string;
+  authorType?: MessageAuthorType;
   content: string;
   addressedToAi?: boolean;
   replyToMessageId?: string;
+  /** Root message of a Threads-style discussion; replies always point at the root. */
+  threadRootId?: string;
+  /** Number of replies in the thread (present on root messages in room timelines). */
+  replyCount?: number;
+  deletedAt?: string;
   attachments?: Array<{ id: string; kind: string; mime?: string; url?: string; name?: string; sizeBytes?: number }>;
   /** Serializable in-chat generative UI spec (validated server-side). */
   ui?: unknown;
@@ -121,6 +272,9 @@ export interface AttachmentRecord {
   sizeBytes: number;
   path: string;
   textContent?: string;
+  conversationId?: string;
+  messageId?: string;
+  status?: "pending" | "attached";
   createdAt: string;
   expiresAt?: string;
 }
@@ -135,6 +289,7 @@ export interface Turn {
   channel: Channel;
   sessionId?: string;
   mode?: DialogueMode;
+  threadRootId?: string;
   status: TurnStatus;
   idempotencyKey: string;
   modelConfigId?: string;

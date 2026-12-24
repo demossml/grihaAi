@@ -30,6 +30,7 @@ PWA — устанавливаемый web-клиент Гриши: чат, го
 - Auth: `POST /auth/pair/create` (owner/admin, опционально `deviceId`/`scopes`), `POST /auth/pair/claim`, `POST /auth/dev-login` (только dev), `GET /auth/sessions`, `POST /auth/logout`.
 - Устройства: `GET/POST /devices`, `DELETE /devices/:id`; device scopes проверяются middleware.
 - Чат: `GET/POST /chat`, `GET/POST /chat/:id/messages`, `GET /chat/:id/events` (SSE), cancel/regenerate.
+- Пространства и комнаты: `GET/POST /spaces`, `GET/PATCH/DELETE /spaces/:id`, `GET/POST /spaces/:id/members`, `GET/POST/PATCH/DELETE /spaces/:id/rooms`, `POST /spaces/:id/direct`, `POST /spaces/:id/room-templates`; комнаты: `GET/PATCH/DELETE /rooms/:id`, `POST /rooms/:id/leave`, участники и приглашения `/rooms/:id/members|invites`, сообщения `GET/POST /rooms/:id/messages`, ветка `GET /rooms/:id/messages/:messageId/thread`, read state `POST /rooms/:id/read`, настройки уведомлений `PATCH /rooms/:id/notification-settings`, SSE `GET /rooms/:id/events`, принятие приглашения `POST /room-invites/:token/accept`. Старый `/chat` остаётся для личного чата и совместимости.
 - Sync: `GET /sync/snapshot/:conversationId`, `GET /sync/stream/:conversationId` (SSE с `afterSeq`/`Last-Event-ID`), `POST /sync/commands` (`send_message`, `cancel_turn`, idempotency key).
 - Knowledge: `GET /knowledge?q=`, `POST /knowledge`, `GET/DELETE /knowledge/:id`.
 - Workflows: `GET /workflows`, `GET /workflows/:id`, `POST /workflows/:id/cancel|signal`, `GET/POST /workflows/schedules`.

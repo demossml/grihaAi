@@ -3,6 +3,8 @@ import { z } from "zod";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
+import type { User } from "@griha/secretary-core";
+import { TraceReader, type WorkingTraceSummary } from "../../app/observability/trace-reader.js";
 
 const FeedbackSchema = z.object({
   rating: z.union([z.literal(-1), z.literal(0), z.literal(1)]),
@@ -41,8 +43,34 @@ export function createFeedbackRoutes(store: SecretaryStore): Hono {
   return app;
 }
 
-export function createObservabilityRoutes(store: SecretaryStore): Hono {
+export function createObservabilityRoutes(
+  store: SecretaryStore,
+  traceReader: TraceReader = new TraceReader(),
+): Hono {
   const app = new Hono();
+  const resolveTraceScope = (c: Context, actor: User): { userIds: string[] } => {
+    const requested = c.req.query("userId")?.trim();
+    if (requested) {
+      const target = store.getUser(requested);
+      if (!target) throw new AppError(404, "user_not_found");
+      if (target.id !== actor.id) {
+        if (actor.role !== "owner" && actor.role !== "admin") throw new AppError(403, "forbidden");
+        if (target.tenantId !== actor.tenantId) throw new AppError(403, "forbidden");
+      }
+      return { userIds: [target.id] };
+    }
+    if (actor.role === "owner" || actor.role === "admin") {
+      const tenantUsers = store.listUsers(actor.tenantId).map((user) => user.id);
+      return { userIds: tenantUsers.length > 0 ? tenantUsers : [actor.id] };
+    }
+    return { userIds: [actor.id] };
+  };
+  const parseLimit = (raw: string | undefined, fallback = 50): number | undefined => {
+    if (raw === undefined) return fallback;
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isFinite(parsed) || parsed <= 0) throw new AppError(400, "validation_error");
+    return Math.min(parsed, 200);
+  };
   const summary = (c: Context) => {
     try {
       const user = appUser(c);
@@ -60,6 +88,101 @@ export function createObservabilityRoutes(store: SecretaryStore): Hono {
     }
   };
   app.get("/summary", summary);
-  app.get("/traces", summary);
+  app.get("/traces", (c) => {
+    try {
+      const actor = appUser(c);
+      const scope = resolveTraceScope(c, actor);
+      const traces = traceReader.list({
+        userIds: scope.userIds,
+        ...(c.req.query("chatId")?.trim() ? { chatId: c.req.query("chatId")!.trim() } : {}),
+        ...(c.req.query("sessionId")?.trim() ? { sessionId: c.req.query("sessionId")!.trim() } : {}),
+        ...(c.req.query("since")?.trim() ? { since: c.req.query("since")!.trim() } : {}),
+        ...(c.req.query("until")?.trim() ? { until: c.req.query("until")!.trim() } : {}),
+        limit: parseLimit(c.req.query("limit")),
+      });
+      return c.json({ ok: true, traces });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+  app.get("/traces/:traceId", (c) => {
+    try {
+      const actor = appUser(c);
+      const trace = traceReader.get(c.req.param("traceId"));
+      if (!trace) throw new AppError(404, "trace_not_found");
+      if (trace.userId) {
+        if (trace.userId !== actor.id) {
+          const owner = store.getUser(trace.userId);
+          if (!owner || owner.tenantId !== actor.tenantId || (actor.role !== "owner" && actor.role !== "admin")) {
+            throw new AppError(403, "forbidden");
+          }
+        }
+      } else if (actor.role !== "owner" && actor.role !== "admin") {
+        throw new AppError(403, "forbidden");
+      }
+      return c.json({ ok: true, trace });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+  app.get("/chats", (c) => {
+    try {
+      const actor = appUser(c);
+      const scope = resolveTraceScope(c, actor);
+      const traces = traceReader.list({ userIds: scope.userIds, limit: 500 });
+      const conversations = scope.userIds.flatMap((userId) =>
+        store.listConversations(actor.tenantId, userId, 200),
+      );
+      const byChatId = new Map<string, (typeof conversations)[number]>();
+      const byConversationId = new Map<string, (typeof conversations)[number]>();
+      for (const conversation of conversations) {
+        byConversationId.set(conversation.id, conversation);
+        if (conversation.chatId) byChatId.set(conversation.chatId, conversation);
+      }
+      const groups = new Map<string, WorkingChat>();
+      for (const trace of traces) {
+        const key = trace.chatId ? `chat:${trace.chatId}` : `session:${trace.sessionId}`;
+        const existing = groups.get(key);
+        if (existing) {
+          existing.traceCount += 1;
+          continue;
+        }
+        const conversation = trace.chatId
+          ? byChatId.get(trace.chatId)
+          : byConversationId.get(trace.sessionId);
+        groups.set(key, {
+          key,
+          ...(trace.chatId ? { chatId: trace.chatId } : {}),
+          sessionId: trace.sessionId,
+          ...(conversation?.title ? { title: conversation.title } : {}),
+          ...(conversation ? { conversationId: conversation.id } : {}),
+          channel: conversation?.channel ?? (trace.sessionId.startsWith("tg:") ? "telegram" : "unknown"),
+          traceCount: 1,
+          lastTraceId: trace.traceId,
+          lastStartedAt: trace.startedAt,
+          lastStatus: trace.status,
+          ...(trace.errorCode ? { lastErrorCode: trace.errorCode } : {}),
+        });
+      }
+      const chats = [...groups.values()].sort((a, b) => (a.lastStartedAt < b.lastStartedAt ? 1 : -1));
+      return c.json({ ok: true, chats });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
   return app;
+}
+
+interface WorkingChat {
+  key: string;
+  chatId?: string;
+  sessionId: string;
+  title?: string;
+  conversationId?: string;
+  channel: string;
+  traceCount: number;
+  lastTraceId: string;
+  lastStartedAt: string;
+  lastStatus: WorkingTraceSummary["status"];
+  lastErrorCode?: string;
 }

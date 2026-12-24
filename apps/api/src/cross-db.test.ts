@@ -42,7 +42,7 @@ describe("cross-DB access policy (R-37 / ADR-001)", () => {
       .filter((file) => /\bnew Database\(/.test(fs.readFileSync(file, "utf8")))
       .map((file) => path.relative(apiRoot, file).replace(/\\/g, "/"))
       .sort();
-    const allowed = ["src/control.ts", "src/mini-app/provider.ts", "src/settings.ts"];
+    const allowed = ["src/app/observability/trace-reader.ts", "src/control.ts", "src/mini-app/provider.ts", "src/settings.ts"];
     assert.deepEqual(dbOpenFiles, allowed, "add new cross-DB files to the ADR-001 allowlist or use the HTTP API instead");
     for (const file of dbOpenFiles) {
       const source = fs.readFileSync(path.join(apiRoot, file), "utf8");

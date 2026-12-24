@@ -6,6 +6,7 @@ import { createSqliteRepositories, type Repositories, type SecretaryStore } from
 import type { SecretaryAppConfig } from "../../app/config.js";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
+import { assertRoomAttachmentRead } from "../../app/room-access.js";
 
 function attachmentKind(mime: string, name: string): string {
   const lower = name.toLowerCase();
@@ -134,12 +135,7 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
   app.get("/:id", async (c) => {
     try {
       const user = appUser(c);
-      const record = attachments.get(c.req.param("id"));
-      if (!record || record.tenantId !== user.tenantId) throw new AppError(404, "attachment_not_found");
-      // R-36: the uploader or a member of a conversation where the file was shared may read it.
-      const hasGrant = record.userId !== user.id
-        && store.grantPermission({ tenantId: user.tenantId, resourceType: "file", resourceId: record.id, subjectId: user.id }) !== null;
-      if (record.userId !== user.id && !hasGrant && !attachments.canAccess(record.id, user.tenantId, user.id)) throw new AppError(404, "attachment_not_found");
+      const record = assertRoomAttachmentRead(store, user, c.req.param("id"));
       const data = await fs.promises.readFile(record.path).catch(() => null);
       if (!data) throw new AppError(404, "attachment_not_found");
       const encoded = encodeURIComponent(record.name);
@@ -161,6 +157,7 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
       const user = appUser(c);
       const record = attachments.get(c.req.param("id"));
       if (!record || record.tenantId !== user.tenantId || record.userId !== user.id) throw new AppError(404, "attachment_not_found");
+      if (record.status === "attached" || record.conversationId) throw new AppError(409, "attachment_in_use");
       try { if (fs.existsSync(record.path)) fs.unlinkSync(record.path); } catch { /* ignore */ }
       attachments.delete(record.id, user.tenantId, user.id);
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "attachment.delete", targetType: "attachment", targetId: record.id });

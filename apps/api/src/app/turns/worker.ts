@@ -245,6 +245,7 @@ export class TurnWorker {
       if (nowMs - this.lastCleanupAt > 60 * 60_000) {
         this.lastCleanupAt = nowMs;
         this.store.cleanupRetention({ now: this.now() });
+        this.store.cleanupPendingAttachments(this.now().toISOString(), 24 * 60 * 60_000);
         this.store.checkpointWal();
       }
       this.dispatchDueReminders();
