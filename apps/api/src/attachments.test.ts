@@ -10,6 +10,32 @@ import { createSecretaryRuntime, type SecretaryRuntime } from "./app/index.js";
 const OWNER = "777000111";
 const MASTER = Buffer.alloc(32, 12);
 
+function makePdf(pageTexts: string[]): string {
+  const pageCount = pageTexts.length;
+  const fontObj = 3 + pageCount * 2;
+  const objects: string[] = [];
+  objects.push("1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj");
+  objects.push(`2 0 obj<</Type/Pages/Kids[${pageTexts.map((_, index) => `${3 + index * 2} 0 R`).join(" ")}]/Count ${pageCount}>>endobj`);
+  pageTexts.forEach((text, index) => {
+    const pageObj = 3 + index * 2;
+    const contentObj = pageObj + 1;
+    const content = `BT /F1 24 Tf 40 100 Td (${text}) Tj ET`;
+    objects.push(`${pageObj} 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents ${contentObj} 0 R/Resources<</Font<</F1 ${fontObj} 0 R>>>>>>endobj`);
+    objects.push(`${contentObj} 0 obj<</Length ${content.length}>>stream\n${content}\nendstream endobj`);
+  });
+  objects.push(`${fontObj} 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj`);
+  let body = "";
+  const offsets: number[] = [];
+  for (const object of objects) {
+    offsets.push(body.length);
+    body += `${object}\n`;
+  }
+  let pdf = `%PDF-1.4\n${body}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  pdf += `trailer<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${body.length}\n%%EOF`;
+      return pdf;
+}
+
 describe("PWA attachments and skills API", () => {
   let home = "";
   let store: ReturnType<typeof openSecretaryStore>;
@@ -180,6 +206,38 @@ describe("PWA attachments and skills API", () => {
     const quotaRes = await quotaApp.request("/api/app/attachments", { method: "POST", headers: { Cookie: cookie }, body: quotaForm });
     assert.equal(quotaRes.status, 413);
     assert.equal(((await quotaRes.json()) as { error: string }).error, "attachment_quota_exceeded");
+  });
+
+  it("renders PDF pages and exposes page count", async () => {
+    const pdf = makePdf(["Page one", "Page two"]);
+    const form = new FormData();
+    form.append("file", new File([pdf], "report.pdf", { type: "application/pdf" }));
+    const upload = await app.request("/api/app/attachments", { method: "POST", headers: { Cookie: cookie }, body: form });
+    assert.equal(upload.status, 201);
+    const body = (await upload.json()) as { attachment: { id: string; kind: string; pageCount?: number } };
+    assert.equal(body.attachment.kind, "pdf");
+    assert.equal(body.attachment.pageCount, 2);
+
+    const info = await app.request(`/api/app/attachments/${body.attachment.id}/pdf-info`, { headers: { Cookie: cookie } });
+    assert.equal(info.status, 200);
+    assert.deepEqual(await info.json(), { ok: true, pages: 2 });
+
+    const first = await app.request(`/api/app/attachments/${body.attachment.id}/pages/1`, { headers: { Cookie: cookie } });
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get("content-type"), "image/jpeg");
+    const firstBytes = Buffer.from(await first.arrayBuffer());
+    assert.ok(firstBytes.length > 100);
+    const second = await app.request(`/api/app/attachments/${body.attachment.id}/pages/2`, { headers: { Cookie: cookie } });
+    assert.equal(second.status, 200);
+    assert.ok(Buffer.from(await second.arrayBuffer()).length > 100);
+    const missing = await app.request(`/api/app/attachments/${body.attachment.id}/pages/3`, { headers: { Cookie: cookie } });
+    assert.equal(missing.status, 404);
+
+    const record = store.getAttachment(body.attachment.id)!;
+    const deleted = await app.request(`/api/app/attachments/${body.attachment.id}`, { method: "DELETE", headers: { Cookie: cookie } });
+    assert.equal(deleted.status, 200);
+    assert.equal(fs.existsSync(`${record.path}.page-1.jpg`), false);
+    assert.equal(fs.existsSync(`${record.path}.page-2.jpg`), false);
   });
 
   it("lists discovered skills without exposing filesystem paths", async () => {

@@ -9,6 +9,7 @@ export const state: AppState = {
   onboardingDismissed: false,
   outbox: [],
   imagePreview: null,
+  pdfPreview: null,
   screen: "chat",
   error: null,
   authError: null,

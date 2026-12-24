@@ -712,6 +712,7 @@ CREATE TABLE IF NOT EXISTS attachments (
   size_bytes INTEGER NOT NULL,
   width INTEGER,
   height INTEGER,
+  page_count INTEGER,
   path TEXT NOT NULL,
  text_content TEXT,
  created_at TEXT NOT NULL,
@@ -1459,6 +1460,7 @@ function rowToAttachment(row: Record<string, unknown>): AttachmentRecord {
     sizeBytes: Number(row.size_bytes ?? 0),
     ...(typeof row.width === "number" && row.width > 0 ? { width: row.width } : {}),
     ...(typeof row.height === "number" && row.height > 0 ? { height: row.height } : {}),
+    ...(typeof row.page_count === "number" && row.page_count > 0 ? { pageCount: row.page_count } : {}),
     path: String(row.path),
  ...(row.text_content ? { textContent: String(row.text_content) } : {}),
  ...(row.conversation_id ? { conversationId: String(row.conversation_id) } : {}),
@@ -1800,6 +1802,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.ensureColumn("attachments", "message_id", "TEXT");
     this.ensureColumn("attachments", "width", "INTEGER");
     this.ensureColumn("attachments", "height", "INTEGER");
+    this.ensureColumn("attachments", "page_count", "INTEGER");
     this.ensureColumn("attachments", "status", "TEXT NOT NULL DEFAULT 'pending'");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_attachments_conversation ON attachments(tenant_id, conversation_id, message_id)");
     for (const [column, ddl] of [
@@ -6263,8 +6266,8 @@ this.ensureColumn("messages", "ui_json", "TEXT");
  const id = input.id ?? shortId("att");
  this.db
  .prepare(
-    `INSERT INTO attachments (id, tenant_id, user_id, name, mime, kind, size_bytes, width, height, path, text_content, conversation_id, message_id, status, created_at, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO attachments (id, tenant_id, user_id, name, mime, kind, size_bytes, width, height, page_count, path, text_content, conversation_id, message_id, status, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   .run(
     id,
@@ -6276,6 +6279,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     input.sizeBytes,
     input.width ?? null,
     input.height ?? null,
+    input.pageCount ?? null,
     input.path,
  input.textContent ?? null,
  input.conversationId ?? null,
@@ -7610,6 +7614,11 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       try {
         fs.rmSync(attachment.path, { force: true });
         fs.rmSync(`${attachment.path}.thumb.jpg`, { force: true });
+        const dir = path.dirname(attachment.path);
+        const prefix = `${path.basename(attachment.path)}.page-`;
+        for (const name of fs.readdirSync(dir)) {
+          if (name.startsWith(prefix)) fs.rmSync(path.join(dir, name), { force: true });
+        }
       } catch {
         /* file may already be gone */
       }

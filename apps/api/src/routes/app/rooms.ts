@@ -520,6 +520,7 @@ export function createRoomRoutes(
         sizeBytes: record.sizeBytes,
         ...(record.width ? { width: record.width } : {}),
         ...(record.height ? { height: record.height } : {}),
+        ...(record.pageCount ? { pageCount: record.pageCount } : {}),
       }));
       const text = textRaw ? redactSecretTokens(textRaw).text : "";
       const idempotencyKey = c.req.header("Idempotency-Key")?.trim() || parsed.data.clientMessageId || crypto.randomUUID();

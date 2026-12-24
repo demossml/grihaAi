@@ -291,6 +291,7 @@ export function createChatRoutes(
         sizeBytes: record.sizeBytes,
         ...(record.width ? { width: record.width } : {}),
         ...(record.height ? { height: record.height } : {}),
+        ...(record.pageCount ? { pageCount: record.pageCount } : {}),
       }));
       const rawMode = parsed.data.mode ?? "normal";
       const mode = rawMode === "queue" || rawMode === "steer" || rawMode === "interrupt" ? rawMode : "normal";

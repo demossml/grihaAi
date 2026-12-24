@@ -7,6 +7,33 @@ interface UsageSnapshot {
   toolSchemaTokens: number;
 }
 
+function makeTwoPagePdf(): string {
+  const texts = ["Page one", "Page two"];
+  const fontObj = 3 + texts.length * 2;
+  const objects: string[] = [
+    "1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj",
+    `2 0 obj<</Type/Pages/Kids[${texts.map((_, index) => `${3 + index * 2} 0 R`).join(" ")}]/Count ${texts.length}>>endobj`,
+  ];
+  texts.forEach((text, index) => {
+    const pageObj = 3 + index * 2;
+    const contentObj = pageObj + 1;
+    const content = `BT /F1 24 Tf 40 100 Td (${text}) Tj ET`;
+    objects.push(`${pageObj} 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents ${contentObj} 0 R/Resources<</Font<</F1 ${fontObj} 0 R>>>>>>endobj`);
+    objects.push(`${contentObj} 0 obj<</Length ${content.length}>>stream\n${content}\nendstream endobj`);
+  });
+  objects.push(`${fontObj} 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj`);
+  let body = "";
+  const offsets: number[] = [];
+  for (const object of objects) {
+    offsets.push(body.length);
+    body += `${object}\n`;
+  }
+  let pdf = `%PDF-1.4\n${body}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  pdf += `trailer<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${body.length}\n%%EOF`;
+  return pdf;
+}
+
 async function loginDev(page: Page): Promise<void> {
   await page.goto("/app/");
   await page.locator('[data-action="dev-login"]').click();
@@ -393,7 +420,7 @@ test("shows uploaded photos inline with grid and lightbox", async ({ page }) => 
   ]);
   await expect(page.locator(".pending-thumb")).toHaveCount(2);
   await expect(page.locator(".composer-card .attachment-chip").filter({ hasText: "icon.svg" })).toBeVisible();
-  await page.locator("#composer-input").fill("Два фото");
+  await expect(page.locator("#send-btn")).toBeEnabled();
   await page.locator("#send-btn").click();
 
   const images = page.locator(".msg-images .msg-image");
@@ -407,6 +434,41 @@ test("shows uploaded photos inline with grid and lightbox", async ({ page }) => 
   await page.locator('.image-lightbox-actions [data-action="close-image-lightbox"]').click();
   await expect(page.locator(".image-lightbox")).toHaveCount(0);
   await expect(page.locator("body")).not.toHaveClass(/lightbox-open/);
+  await expect(page.locator("#send-btn")).toHaveAttribute("data-mode", "send", { timeout: 15_000 });
+  expect(pageErrors).toEqual([]);
+});
+
+test("sends a photo-only message and opens PDF pages", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await page.locator('[data-action="chat-menu"]').click();
+  await page.locator('.chat-menu [data-action="new-chat"]').click();
+
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+Xh3sAAAAAElFTkSuQmCC", "base64");
+  await page.locator("#attachment-input").setInputFiles({ name: "only.png", mimeType: "image/png", buffer: png });
+  await expect(page.locator(".pending-thumb")).toHaveCount(1);
+  await expect(page.locator("#send-btn")).toBeEnabled();
+  await page.locator("#send-btn").click();
+  await expect(page.locator(".msg-images .msg-image")).toHaveCount(1, { timeout: 10_000 });
+  await expect(page.locator("#send-btn")).toHaveAttribute("data-mode", "send", { timeout: 15_000 });
+
+  const pdf = Buffer.from(makeTwoPagePdf(), "binary");
+  await page.locator("#attachment-input").setInputFiles({ name: "report.pdf", mimeType: "application/pdf", buffer: pdf });
+  await expect(page.locator("#send-btn")).toBeEnabled();
+  await page.locator("#send-btn").click();
+  const pdfPreview = page.locator(".pdf-preview-btn");
+  await expect(pdfPreview).toBeVisible({ timeout: 10_000 });
+  await expect(pdfPreview.locator(".pdf-thumb")).toBeVisible();
+  await pdfPreview.click();
+  await expect(page.locator(".pdf-viewer")).toBeVisible();
+  await expect(page.locator(".pdf-viewer-bar")).toContainText("1 / 2");
+  await page.locator('.pdf-viewer-actions [data-action="pdf-page"][data-delta="1"]').click();
+  await expect(page.locator(".pdf-viewer-bar")).toContainText("2 / 2");
+  expect(await page.locator(".pdf-viewer-stage img").getAttribute("src")).toContain("/pages/2");
+  await page.locator('.pdf-viewer-actions [data-action="close-pdf"]').click();
+  await expect(page.locator(".pdf-viewer")).toHaveCount(0);
+  await expect(page.locator("#send-btn")).toHaveAttribute("data-mode", "send", { timeout: 15_000 });
   expect(pageErrors).toEqual([]);
 });
 
@@ -446,7 +508,7 @@ test("shared chat is mention-only and call-grisha triggers a reply", async ({ pa
   await expect(page.locator("#composer-input")).toHaveValue("Гриша, ");
   await page.locator("#composer-input").fill("Гриша, что нового?");
   await page.locator("#send-btn").click();
-  await expect(page.locator(".msg.assistant")).toContainText("Mock-ответ", { timeout: 10_000 });
+  await expect(page.locator(".msg.assistant:not(.streaming)")).toContainText("Mock-ответ", { timeout: 10_000 });
 });
 
 test("continuous voice is disabled by default", async ({ page }) => {

@@ -95,8 +95,16 @@ export function handleInputElement(
 }
 
 export function handleKeydownEvent(event: KeyboardEvent, ctx: InputEventContext): void {
-  if (event.key === "Escape" && state.imagePreview) {
+  if (event.key === "Escape" && (state.imagePreview || state.pdfPreview)) {
     state.imagePreview = null;
+    state.pdfPreview = null;
+    ctx.render();
+    return;
+  }
+  if (state.pdfPreview && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+    const delta = event.key === "ArrowLeft" ? -1 : 1;
+    const page = Math.min(state.pdfPreview.pages, Math.max(1, state.pdfPreview.page + delta));
+    state.pdfPreview = { ...state.pdfPreview, page };
     ctx.render();
     return;
   }

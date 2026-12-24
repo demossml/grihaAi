@@ -893,6 +893,7 @@ function resetComposerForContext(): void {
   state.replyTo = null;
   state.slashHelp = false;
   state.imagePreview = null;
+  state.pdfPreview = null;
   state.composerText = readDraft(draftKey(state.conversationId, state.activeRoomId));
 }
 
@@ -912,7 +913,7 @@ async function deliverMessage(input: {
   state.chatPinnedToBottom = true;
   try {
     if (!state.conversationId) {
-      const conv = await apiFetch<{ conversation: Conversation }>("/chat", { method: "POST", body: JSON.stringify({ title: text.slice(0, 60) }) });
+      const conv = await apiFetch<{ conversation: Conversation }>("/chat", { method: "POST", body: JSON.stringify({ title: text.slice(0, 60) || attachments[0]?.name.slice(0, 60) || "Новое сообщение" }) });
       state.conversations.unshift(conv.conversation);
       state.conversationId = conv.conversation.id;
       subscribeConversation(state.conversationId);
@@ -2442,7 +2443,7 @@ function updateComposerControlsDOM(): void {
   const send = document.getElementById("send-btn") as HTMLButtonElement | null;
   if (!send) return;
   const streaming = state.sending && Boolean(state.turnId);
-  const disabled = !streaming && (state.recording || state.voiceTranscribing || state.composerText.trim().length === 0);
+  const disabled = !streaming && (state.recording || state.voiceTranscribing || (state.composerText.trim().length === 0 && state.pendingAttachments.length === 0));
   const mode = streaming ? "stop" : "send";
   if (send.dataset.mode !== mode) {
     send.dataset.mode = mode;
@@ -2521,7 +2522,8 @@ function renderThread(app: HTMLElement): void {
     ? `<div class="skeleton"></div><div class="skeleton short"></div>`
     : threadTimelineScreenHtml(threadTimelineModel());
   const preview = state.imagePreview;
-  document.body.classList.toggle("lightbox-open", Boolean(preview));
+  const pdf = state.pdfPreview;
+  document.body.classList.toggle("lightbox-open", Boolean(preview || pdf));
   const previewQuery = preview ? (preview.url.includes("?") ? "&" : "?") : "";
   const lightbox = preview
     ? `<div class="image-lightbox" role="dialog" aria-modal="true" aria-label="Просмотр изображения">
@@ -2531,6 +2533,21 @@ function renderThread(app: HTMLElement): void {
           <div class="image-lightbox-actions">
             <a class="btn small" href="${esc(`${preview.url}${previewQuery}download=1`)}" target="_blank" rel="noopener">Скачать</a>
             <button class="btn small sec" type="button" data-action="close-image-lightbox">Закрыть</button>
+          </div>
+        </div>
+      </div>`
+    : "";
+  const pdfModal = pdf
+    ? `<div class="pdf-viewer" role="dialog" aria-modal="true" aria-label="Просмотр PDF">
+        <button class="image-lightbox-backdrop" type="button" data-action="close-pdf" aria-label="Закрыть"></button>
+        <div class="pdf-viewer-panel">
+          <div class="pdf-viewer-bar"><b>${esc(pdf.name)}</b><span class="tiny">${pdf.page} / ${pdf.pages}</span></div>
+          <div class="pdf-viewer-stage"><img src="/api/app/attachments/${encodeURIComponent(pdf.id)}/pages/${pdf.page}" loading="eager" decoding="async" alt="${esc(pdf.name)}" /></div>
+          <div class="pdf-viewer-actions">
+            <button class="btn small sec" type="button" data-action="pdf-page" data-delta="-1" ${pdf.page <= 1 ? "disabled" : ""}>← Назад</button>
+            <button class="btn small sec" type="button" data-action="pdf-page" data-delta="1" ${pdf.page >= pdf.pages ? "disabled" : ""}>Вперёд →</button>
+            <a class="btn small" href="/api/app/attachments/${encodeURIComponent(pdf.id)}?download=1" target="_blank" rel="noopener">Скачать</a>
+            <button class="btn small" type="button" data-action="close-pdf">Закрыть</button>
           </div>
         </div>
       </div>`
@@ -2558,7 +2575,8 @@ function renderThread(app: HTMLElement): void {
     </div>
     ${inspectorHtml()}
   </div>
-  ${lightbox}`;
+  ${lightbox}
+  ${pdfModal}`;
   afterThreadRender();
 }
 

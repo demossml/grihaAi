@@ -77,7 +77,7 @@ export interface RoomInviteItem { id: string; role: string; expiresAt: string; m
 export interface RoomTelegramBindingItem { chatId: string; mode: "inbound" | "outbound" | "both"; updatedAt?: string }
 export interface RoomTelegramState { enabled: boolean; binding: RoomTelegramBindingItem | null }
 
-export interface AttachmentMeta { id: string; name: string; mime?: string; kind?: string; sizeBytes?: number; width?: number; height?: number; url?: string; }
+export interface AttachmentMeta { id: string; name: string; mime?: string; kind?: string; sizeBytes?: number; width?: number; height?: number; pageCount?: number; url?: string; }
 export interface ChatMessage {
   id: string;
   role: string;
@@ -147,6 +147,7 @@ export interface AppState {
   onboardingDismissed: boolean;
   outbox: OutboxItem[];
   imagePreview: { url: string; name: string } | null;
+  pdfPreview: { id: string; name: string; pages: number; page: number } | null;
   screen: Screen;
   error: string | null;
   authError: string | null;

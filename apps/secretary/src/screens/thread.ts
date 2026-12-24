@@ -24,6 +24,7 @@ export interface ThreadAttachment {
   sizeBytes?: number;
   width?: number;
   height?: number;
+  pageCount?: number;
   url?: string;
 }
 
@@ -127,10 +128,16 @@ function isImageAttachment(attachment: ThreadAttachment): boolean {
   return isInlineImageMime(attachment.mime);
 }
 
+function isPdfAttachment(attachment: ThreadAttachment): boolean {
+  const mime = attachment.mime?.toLowerCase() ?? "";
+  return attachment.kind === "pdf" || mime === "application/pdf" || (attachment.name?.toLowerCase().endsWith(".pdf") ?? false);
+}
+
 function attachmentsHtml(attachments: readonly ThreadAttachment[] | undefined): string {
   if (!attachments?.length) return "";
   const images = attachments.filter(isImageAttachment);
-  const files = attachments.filter((attachment) => !isImageAttachment(attachment));
+  const pdfs = attachments.filter((attachment) => !isImageAttachment(attachment) && isPdfAttachment(attachment));
+  const files = attachments.filter((attachment) => !isImageAttachment(attachment) && !isPdfAttachment(attachment));
   const imagesHtml = images.length
     ? `<div class="msg-images${images.length > 1 ? " multi" : ""}">${images
         .map((attachment) => {
@@ -146,7 +153,17 @@ function attachmentsHtml(attachments: readonly ThreadAttachment[] | undefined): 
         .map((attachment) => `<a class="attachment-chip" href="${esc(attachmentBaseUrl(attachment))}" target="_blank" rel="noopener">${esc(attachment.name ?? attachment.kind ?? "Файл")}</a>`)
         .join("")}</div>`
     : "";
-  return `${imagesHtml}${filesHtml}`;
+  const pdfsHtml = pdfs.length
+    ? `<div class="msg-pdfs">${pdfs
+        .map((pdf) => {
+          const base = attachmentBaseUrl(pdf);
+          const pages = pdf.pageCount && pdf.pageCount > 1 ? ` · ${pdf.pageCount} стр.` : "";
+          const label = `${pdf.name ?? "Документ"}${pages}`;
+          return `<button class="pdf-preview-btn" type="button" data-action="open-pdf" data-id="${esc(pdf.id)}" data-name="${esc(pdf.name ?? "Документ")}" data-pages="${pdf.pageCount ?? 1}"><img class="pdf-thumb" src="${esc(`${base}/pages/1`)}" loading="lazy" decoding="async" alt="${esc(label)}" /><span class="pdf-preview-label">${esc(label)}</span></button>`;
+        })
+        .join("")}</div>`
+    : "";
+  return `${imagesHtml}${pdfsHtml}${filesHtml}`;
 }
 
 export interface ThreadComposerModel {

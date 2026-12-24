@@ -297,6 +297,34 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       render();
       return true;
     }
+    case "open-pdf": {
+      const id = el.dataset.id ?? "";
+      if (!id) return true;
+      let pages = Number(el.dataset.pages ?? "1") || 1;
+      try {
+        const info = await apiFetch<{ pages: number }>(`/attachments/${encodeURIComponent(id)}/pdf-info`);
+        if (info.pages > 0) pages = info.pages;
+      } catch {
+        /* keep optimistic page count */
+      }
+      state.imagePreview = null;
+      state.pdfPreview = { id, name: el.dataset.name || "Документ", pages, page: 1 };
+      render();
+      return true;
+    }
+    case "pdf-page": {
+      if (!state.pdfPreview) return true;
+      const delta = Number(el.dataset.delta ?? "0");
+      const page = Math.min(state.pdfPreview.pages, Math.max(1, state.pdfPreview.page + delta));
+      state.pdfPreview = { ...state.pdfPreview, page };
+      render();
+      return true;
+    }
+    case "close-pdf": {
+      state.pdfPreview = null;
+      render();
+      return true;
+    }
     case "copy": {
       const idx = Number(el.dataset.index ?? "-1");
       const msg = state.messages[idx];

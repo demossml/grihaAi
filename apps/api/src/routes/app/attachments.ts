@@ -86,6 +86,58 @@ function stripImageMetadata(mime: string, data: Buffer): Buffer {
   return data;
 }
 
+const PDF_MAX_RENDER_PAGES = 200;
+
+async function pdfPageCount(data: Buffer): Promise<number | undefined> {
+  try {
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const task = pdfjs.getDocument({ data: new Uint8Array(data), useWorkerFetch: false, stopAtErrors: true });
+    try {
+      const doc = await task.promise;
+      return doc.numPages > 0 ? Math.min(doc.numPages, PDF_MAX_RENDER_PAGES) : undefined;
+    } finally {
+      await task.destroy();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+async function renderPdfPage(data: Buffer, page: number): Promise<Buffer | null> {
+  if (!Number.isInteger(page) || page < 1 || page > PDF_MAX_RENDER_PAGES) return null;
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const { createCanvas } = await import("@napi-rs/canvas");
+  const task = pdfjs.getDocument({ data: new Uint8Array(data), useWorkerFetch: false, stopAtErrors: true });
+  try {
+    const doc = await task.promise;
+    if (page > doc.numPages) return null;
+    const pdfPage = await doc.getPage(page);
+    const base = pdfPage.getViewport({ scale: 1 });
+    const scale = Math.min(2, Math.max(1, 1400 / Math.max(1, base.width)));
+    const viewport = pdfPage.getViewport({ scale });
+    const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+    const context = canvas.getContext("2d");
+    await pdfPage.render({ canvasContext: context, viewport, canvas } as unknown as Parameters<typeof pdfPage.render>[0]).promise;
+    return await canvas.encode("jpeg", 82);
+  } finally {
+    await task.destroy();
+  }
+}
+
+function removeAttachmentFiles(filePath: string): void {
+  try {
+    fs.rmSync(filePath, { force: true });
+    fs.rmSync(thumbnailPath(filePath), { force: true });
+    const dir = path.dirname(filePath);
+    const prefix = `${path.basename(filePath)}.page-`;
+    for (const name of fs.readdirSync(dir)) {
+      if (name.startsWith(prefix)) fs.rmSync(path.join(dir, name), { force: true });
+    }
+  } catch {
+    /* ignore missing files */
+  }
+}
+
 function attachmentKind(mime: string, name: string): string {
   const lower = name.toLowerCase();
   if (mime.startsWith("image/")) return "image";
@@ -142,6 +194,7 @@ function publicAttachment(record: {
   sizeBytes: number;
   width?: number;
   height?: number;
+  pageCount?: number;
   textContent?: string;
 }): Record<string, unknown> {
   return {
@@ -152,6 +205,7 @@ function publicAttachment(record: {
     sizeBytes: record.sizeBytes,
     ...(record.width ? { width: record.width } : {}),
     ...(record.height ? { height: record.height } : {}),
+    ...(record.pageCount ? { pageCount: record.pageCount } : {}),
     url: `/api/app/attachments/${record.id}`,
     ...(record.textContent ? { hasText: true } : {}),
   };
@@ -207,6 +261,7 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
         }
       }
       const textContent = await extractText(mime, name, storedData);
+      const pageCount = kind === "pdf" ? await pdfPageCount(storedData) : undefined;
       let record;
       try {
         record = attachments.create({
@@ -219,14 +274,12 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
           sizeBytes: storedData.length,
           ...(width ? { width } : {}),
           ...(height ? { height } : {}),
+          ...(pageCount ? { pageCount } : {}),
           path: filePath,
           ...(textContent ? { textContent } : {}),
         });
       } catch (error) {
-        try { fs.unlinkSync(filePath); } catch { /* ignore */ }
-        if (thumbnailData) {
-          try { fs.unlinkSync(thumbnailPath(filePath)); } catch { /* ignore */ }
-        }
+        removeAttachmentFiles(filePath);
         throw error;
       }
       store.appendAudit({
@@ -238,6 +291,53 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
         meta: { name: record.name, mime: record.mime, sizeBytes: record.sizeBytes },
       });
       return c.json({ ok: true, attachment: publicAttachment(record) }, 201);
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/:id/pdf-info", async (c) => {
+    try {
+      const user = appUser(c);
+      const record = assertRoomAttachmentRead(store, user, c.req.param("id"));
+      if (record.kind !== "pdf") throw new AppError(400, "not_pdf");
+      let pages = record.pageCount;
+      if (!pages) {
+        const data = await fs.promises.readFile(record.path).catch(() => null);
+        if (!data) throw new AppError(404, "attachment_not_found");
+        pages = await pdfPageCount(data);
+      }
+      return c.json({ ok: true, pages: pages ?? 1 });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/:id/pages/:page", async (c) => {
+    try {
+      const user = appUser(c);
+      const record = assertRoomAttachmentRead(store, user, c.req.param("id"));
+      if (record.kind !== "pdf") throw new AppError(400, "not_pdf");
+      const page = Number(c.req.param("page"));
+      if (!Number.isInteger(page) || page < 1 || page > PDF_MAX_RENDER_PAGES) throw new AppError(400, "validation_error");
+      const cachePath = `${record.path}.page-${page}.jpg`;
+      let data = (await fs.promises.readFile(cachePath).catch(() => null)) as Buffer | null;
+      if (!data) {
+        const source = await fs.promises.readFile(record.path).catch(() => null);
+        if (!source) throw new AppError(404, "attachment_not_found");
+        data = (await renderPdfPage(source, page)) as Buffer | null;
+        if (!data) throw new AppError(404, "pdf_page_not_found");
+        await fs.promises.writeFile(cachePath, data, { mode: 0o600 }).catch(() => undefined);
+      }
+      return new Response(new Uint8Array(data), {
+        headers: {
+          "Content-Type": "image/jpeg",
+          "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(`${record.name}.page-${page}.jpg`)}`,
+          "Cache-Control": "private, max-age=60",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "default-src 'none'; sandbox",
+        },
+      });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -276,12 +376,7 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
       const record = attachments.get(c.req.param("id"));
       if (!record || record.tenantId !== user.tenantId || record.userId !== user.id) throw new AppError(404, "attachment_not_found");
       if (record.status === "attached" || record.conversationId) throw new AppError(409, "attachment_in_use");
-      try {
-        fs.rmSync(record.path, { force: true });
-        fs.rmSync(thumbnailPath(record.path), { force: true });
-      } catch {
-        /* ignore */
-      }
+      removeAttachmentFiles(record.path);
       attachments.delete(record.id, user.tenantId, user.id);
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "attachment.delete", targetType: "attachment", targetId: record.id });
       return c.json({ ok: true });

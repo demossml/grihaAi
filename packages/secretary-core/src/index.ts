@@ -333,6 +333,7 @@ export interface AttachmentRecord {
   sizeBytes: number;
   width?: number;
   height?: number;
+  pageCount?: number;
   path: string;
   textContent?: string;
   conversationId?: string;
