@@ -51,6 +51,7 @@ export function appStaticRoutes(): Hono {
   app.get("/app/", () => serveFile("index.html"));
   app.get("/app/icons/:file", (c) => serveFile(`icons/${c.req.param("file")}`));
   app.get("/app/:file", (c) => serveFile(c.req.param("file")));
+  app.get("/app/*", (c) => serveFile(c.req.path.replace(/^\/app\//, "")));
 
   return app;
 

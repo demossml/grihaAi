@@ -1,5 +1,5 @@
-const CACHE = "griha-secretary-v7";
-const SHELL = ["./", "./index.html", "./app.js", "./styles.css", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png"];
+const CACHE = "griha-secretary-v9";
+const SHELL = ["./", "./index.html", "./app.js", "./lib/html.js", "./pwa/lifecycle.js", "./pwa/outbox.js", "./styles.css", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));

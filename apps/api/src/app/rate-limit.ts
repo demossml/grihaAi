@@ -97,8 +97,16 @@ export interface RateLimiterOptions {
   store?: RateLimitStore;
 }
 
+function effectiveRules(env: NodeJS.ProcessEnv = process.env): RateRule[] {
+  const raw = env.GRIHA_RATE_LIMIT_DEFAULT_PER_MINUTE?.trim();
+  if (!raw) return RULES;
+  const limit = Number(raw);
+  if (!Number.isFinite(limit) || limit <= 0) return RULES;
+  return RULES.map((rule) => (rule.id === "default-app" ? { ...rule, limit: Math.floor(limit) } : rule));
+}
+
 export function createRateLimiter(options: RateLimiterOptions = {}): MiddlewareHandler {
-  const rules = options.rules ?? RULES;
+  const rules = options.rules ?? effectiveRules();
   const now = options.now ?? Date.now;
   const buckets: RateLimitStore = options.store ?? new MemoryRateLimitStore();
   let lastSweep = now();

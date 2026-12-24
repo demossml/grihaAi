@@ -193,4 +193,26 @@ describe("rate limiting helpers", () => {
     assert.equal((await call("/meta")).nextCalls, 1);
     assert.equal((await call("/chat/c1/messages", "GET")).nextCalls, 1);
   });
+
+  it("honors GRIHA_RATE_LIMIT_DEFAULT_PER_MINUTE override", async () => {
+    const previous = process.env.GRIHA_RATE_LIMIT_DEFAULT_PER_MINUTE;
+    process.env.GRIHA_RATE_LIMIT_DEFAULT_PER_MINUTE = "2";
+    try {
+      const limiter = createRateLimiter({ now: () => 1000, store: new MemoryRateLimitStore() });
+      const ctx = {
+        req: { method: "GET", path: "/settings", header: () => undefined },
+        env: { incoming: { socket: { remoteAddress: "5.6.7.8" } } },
+        header: () => {},
+        json: (body: unknown, status: number) => ({ body, status }),
+      };
+      const call = async () =>
+        (limiter as unknown as (c: unknown, next: () => Promise<void>) => Promise<unknown>)(ctx, async () => {});
+      assert.equal(await call(), undefined);
+      assert.equal(await call(), undefined);
+      assert.deepEqual(await call(), { body: { ok: false, error: "rate_limited", retryAfter: 60 }, status: 429 });
+    } finally {
+      if (previous === undefined) delete process.env.GRIHA_RATE_LIMIT_DEFAULT_PER_MINUTE;
+      else process.env.GRIHA_RATE_LIMIT_DEFAULT_PER_MINUTE = previous;
+    }
+  });
 });

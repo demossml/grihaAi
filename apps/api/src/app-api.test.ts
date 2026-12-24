@@ -368,6 +368,11 @@ describe("Secretary tasks, reminders, memory, widgets, voice", () => {
     assert.equal(manifest.status, 200);
     const js = await app.request("/app/app.js");
     assert.equal(js.status, 200);
+    const nested = await app.request("/app/lib/html.js");
+    assert.equal(nested.status, 200);
+    assert.equal(nested.headers.get("content-type"), "text/javascript; charset=utf-8");
+    const traversal = await app.request("/app/lib/../../package.json");
+    assert.equal(traversal.status, 404);
     const icon = await app.request("/app/icons/icon-192.png");
     assert.equal(icon.status, 200);
     const sw = await app.request("/app/sw.js");

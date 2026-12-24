@@ -3,6 +3,15 @@
  * Chat, voice input, tasks/reminders, memory, BYOK providers, widgets, settings.
  */
 import type { ConversationSnapshot, GrihaSyncClient, JoinEvent, SyncTransport } from "@griha/client-runtime";
+import { esc, fmtDate, icon } from "./lib/html.js";
+import { readOutbox, writeOutbox, type OutboxItem } from "./pwa/outbox.js";
+import {
+  createInstallPromptController,
+  dismissOnboarding,
+  isOnboardingDismissed,
+  registerConnectivity,
+  type InstallPromptController,
+} from "./pwa/lifecycle.js";
 
 const API_BASE = (() => {
   const p = location.pathname;
@@ -261,6 +270,7 @@ interface AppState {
   booting: boolean;
   online: boolean;
   onboardingDismissed: boolean;
+  outbox: OutboxItem[];
   screen: Screen;
   error: string | null;
   authError: string | null;
@@ -375,6 +385,7 @@ const state: AppState = {
   booting: true,
   online: true,
   onboardingDismissed: false,
+  outbox: [],
   screen: "chat",
   error: null,
   authError: null,
@@ -477,27 +488,8 @@ const state: AppState = {
   roomsLoading: false,
 };
 
-function esc(value: unknown): string {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
 
-function fmtDate(iso?: string): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (!Number.isFinite(d.getTime())) return iso;
-  return d.toLocaleString("ru-RU", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
-}
-
-interface InstallPromptEvent extends Event {
-  prompt: () => Promise<void>;
-  userChoice?: Promise<{ outcome: string }>;
-}
-let deferredInstallPrompt: InstallPromptEvent | null = null;
+let installPrompt: InstallPromptController | null = null;
 
 function applyTheme(): void {
   const saved = localStorage.getItem("griha_secretary_theme");
@@ -716,7 +708,8 @@ function handleError(error: unknown): void {
 async function boot(): Promise<void> {
   applyTheme();
   state.online = navigator.onLine;
-  state.onboardingDismissed = localStorage.getItem("griha_secretary_onboarding_v1") === "1";
+  state.onboardingDismissed = isOnboardingDismissed();
+  state.outbox = readOutbox();
   state.booting = true;
   state.error = null;
   render();
@@ -975,6 +968,7 @@ async function loadActiveRoom(): Promise<void> {
     });
   } catch { /* best effort */ }
   subscribeConversation(roomId);
+  if (state.online) void flushOutbox();
 }
 
 async function loadChat(): Promise<void> {
@@ -996,6 +990,7 @@ async function loadChat(): Promise<void> {
     subscribeConversation(state.conversationId);
   }
   await Promise.allSettled([loadProviders(), loadApprovals()]);
+  if (state.online) void flushOutbox();
 }
 
 async function loadRoomThread(rootId: string): Promise<void> {
@@ -1300,35 +1295,50 @@ async function handleSlashCommand(input: string): Promise<boolean> {
   return false;
 }
 
-async function sendMessage(): Promise<void> {
+async function sendMessage(fromOutbox = false): Promise<boolean> {
   const text = state.composerText.trim();
   const pendingAttachments = [...state.pendingAttachments];
   // R-33: while a turn is streaming, a new message becomes a steering note for that turn.
   if (state.sending && state.turnId) {
-    if (!text || state.recording || state.voiceTranscribing) return;
+    if (!text || state.recording || state.voiceTranscribing) return false;
     try {
       await apiFetch(`/chat/turns/${encodeURIComponent(state.turnId)}/steer`, { method: "POST", body: JSON.stringify({ text }) });
       state.composerText = "";
       toast("Уточнение отправлено");
       render();
+      return true;
     } catch (error) {
       handleError(error);
+      return false;
     }
-    return;
   }
-  if ((!text && pendingAttachments.length === 0) || state.sending || state.recording || state.voiceTranscribing) return;
+  if ((!text && pendingAttachments.length === 0) || state.sending || state.recording || state.voiceTranscribing) return false;
   if (pendingAttachments.length === 0 && text.startsWith("/") && (await handleSlashCommand(text))) {
     state.composerText = "";
     state.slashHelp = false;
     render();
     focusComposer();
-    return;
+    return true;
   }
   const wantsVoice = state.speakNextReply || state.voiceActive || state.continuousVoice;
   const room = Boolean(state.activeRoomId || activeConversation()?.roomKey);
   const replyTarget = state.replyTo ?? (state.roomThread
     ? { id: state.roomThread.rootId, preview: state.roomThread.root?.content.slice(0, 80) ?? "" }
     : null);
+  if (!fromOutbox && !state.online && text.length > 0 && pendingAttachments.length === 0 && !replyTarget) {
+    state.outbox.push({
+      id: makeIdempotencyKey(),
+      text,
+      conversationId: state.conversationId,
+      activeRoomId: state.activeRoomId,
+      createdAt: new Date().toISOString(),
+    });
+    writeOutbox(state.outbox);
+    state.composerText = "";
+    state.slashHelp = false;
+    toast("Нет сети — сообщение сохранено в очередь");
+    return true;
+  }
   stopSpeech();
   state.sending = true;
   state.error = null;
@@ -1374,7 +1384,7 @@ async function sendMessage(): Promise<void> {
       render();
       scrollThreadToBottom(false);
       focusComposer();
-      return;
+      return true;
     }
     state.turnId = res.turnId;
     render();
@@ -1383,15 +1393,34 @@ async function sendMessage(): Promise<void> {
     if (state.meta?.devLogin) kickDevWorker();
     subscribeTurn(res.turnId);
     if (wantsVoice) scheduleThinkingFiller();
+    return true;
   } catch (error) {
-    if (!localUserAdded) {
+    if (!localUserAdded && !fromOutbox) {
       state.composerText = text;
       state.pendingAttachments = pendingAttachments;
     }
     state.sending = false;
     handleError(error);
-    focusComposer();
+    if (!fromOutbox) focusComposer();
+    return false;
   }
+}
+
+async function flushOutbox(): Promise<void> {
+  if (!state.online || state.sending || state.recording || state.voiceTranscribing) return;
+  let flushed = 0;
+  while (state.online && !state.sending && state.outbox.length > 0) {
+    const item = state.outbox[0]!;
+    if (item.conversationId !== state.conversationId || item.activeRoomId !== state.activeRoomId) break;
+    state.composerText = item.text;
+    const ok = await sendMessage(true);
+    if (!ok) break;
+    state.outbox.shift();
+    writeOutbox(state.outbox);
+    flushed++;
+    render();
+  }
+  if (flushed > 0) toast(`Очередь отправлена: ${flushed}`);
 }
 
 async function kickDevWorker(): Promise<void> {
@@ -2543,27 +2572,6 @@ async function openWidget(id: string): Promise<void> {
 }
 
 // ---------- rendering ----------
-function icon(name: string): string {
-  const paths: Record<string, string> = {
-    chat: '<path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/>',
-    search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
-    tasks: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
-    memory: '<path d="M12 3a6 6 0 0 0-6 6c0 2 1 3 2 4v4h8v-4c1-1 2-2 2-4a6 6 0 0 0-6-6z"/><path d="M9 21h6"/>',
-    more: '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
-    settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.4 1z"/>',
-    send: '<path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/>',
-    mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/>',
-    back: '<path d="M15 5l-7 7 7 7"/>',
-    plus: '<path d="M12 5v14M5 12h14"/>',
-    stop: '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/>',
-    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
-    speak: '<path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
-    attach: '<path d="M21.4 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.2-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
-    moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"/>',
-    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
-  };
-  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[name] ?? ""}</svg>`;
-}
 
 /** R-33: role-UI — a screen is shown only when the user's effective capabilities allow it. */
 function canUse(capability?: string): boolean {
@@ -2798,7 +2806,7 @@ function threadAppBarHtml(): string {
     <button class="icon-btn" type="button" data-action="chat-menu" aria-label="Меню чата">${icon("more")}</button>
     <button class="icon-btn thread-search-btn" type="button" data-action="open-search" aria-label="Поиск">${icon("search")}</button>
     <button class="icon-btn thread-new-chat-btn" type="button" data-action="new-chat" aria-label="Новый чат">${icon("plus")}</button>
-    ${deferredInstallPrompt ? `<button class="icon-btn" type="button" data-action="install-pwa" aria-label="Установить приложение" title="Установить приложение">⤓</button>` : ""}
+    ${installPrompt?.isAvailable() ? `<button class="icon-btn" type="button" data-action="install-pwa" aria-label="Установить приложение" title="Установить приложение">⤓</button>` : ""}
     <button class="icon-btn thread-theme-btn" type="button" data-action="toggle-theme" aria-label="Тема">${state.theme === "dark" ? icon("sun") : icon("moon")}</button>
     ${state.chatMenuOpen ? `<div class="chat-menu" style="position:absolute;right:12px;top:54px;z-index:40;min-width:190px;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:8px;box-shadow:0 8px 24px rgba(0,0,0,.15)">
       ${state.conversationId ? `<button class="btn sec" style="width:100%;margin-bottom:6px" type="button" data-action="rename-chat">Переименовать</button>
@@ -2839,6 +2847,7 @@ function threadComposerHtml(): string {
   const isGroup = active?.kind === "group";
   const isRoom = Boolean(active?.roomKey);
   return `<div class="composer-dock" id="composer-dock">
+    ${state.outbox.length ? `<div class="outbox-strip"><span>Без сети в очереди: ${state.outbox.length}</span><button class="btn small" type="button" data-action="flush-outbox" ${state.online ? "" : "disabled"}>Отправить</button></div>` : ""}
     ${state.shareInviteUrl ? `<div class="share-banner"><span>Приглашение:</span><code>${esc(state.shareInviteUrl)}</code>${state.shareTelegramUrl ? `<a class="btn small sec" href="${esc(state.shareTelegramUrl)}" target="_blank" rel="noopener">Telegram</a>` : ""}<button type="button" class="btn small" data-action="copy-share">Копировать</button><button type="button" class="icon-btn" data-action="dismiss-share" aria-label="Закрыть">×</button></div>` : ""}
     <form id="composer-form" class="composer-card" autocomplete="off" data-form="composer">
       ${state.replyTo ? `<div class="reply-banner"><span>${state.roomThread ? "Ответ в ветке" : "Ответ"}: «${esc(state.replyTo.preview)}»</span><button type="button" class="icon-btn" data-action="cancel-reply" aria-label="Отменить ответ">×</button></div>` : ""}
@@ -4163,7 +4172,7 @@ function render(): void {
     <div class="app-main">
       <header class="topbar">
         <div class="title">${esc(screenTitle())}</div>
-        ${deferredInstallPrompt ? `<button class="icon-btn" type="button" data-action="install-pwa" aria-label="Установить приложение" title="Установить приложение">⤓</button>` : ""}
+        ${installPrompt?.isAvailable() ? `<button class="icon-btn" type="button" data-action="install-pwa" aria-label="Установить приложение" title="Установить приложение">⤓</button>` : ""}
         <button class="icon-btn" data-action="toggle-theme" aria-label="Тема">${state.theme === "dark" ? icon("sun") : icon("moon")}</button>
       </header>
       ${offlineBannerHtml()}
@@ -4182,18 +4191,21 @@ function render(): void {
 async function handleAction(action: string, el: HTMLElement): Promise<void> {
   try {
     switch (action) {
+      case "flush-outbox": {
+        await flushOutbox();
+        render();
+        return;
+      }
       case "install-pwa": {
-        if (!deferredInstallPrompt) return;
-        const prompt = deferredInstallPrompt;
-        deferredInstallPrompt = null;
-        await prompt.prompt();
-        const choice = await prompt.userChoice;
-        toast(choice?.outcome === "accepted" ? "Приложение устанавливается" : "Установка отложена");
+        if (!installPrompt) return;
+        const outcome = await installPrompt.prompt();
+        if (outcome === "unavailable") return;
+        toast(outcome === "accepted" ? "Приложение устанавливается" : "Установка отложена");
         return;
       }
       case "onboarding-dismiss": {
         state.onboardingDismissed = true;
-        localStorage.setItem("griha_secretary_onboarding_v1", "1");
+        dismissOnboarding();
         render();
         return;
       }
@@ -5326,22 +5338,14 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden && state.recording) toggleVoice();
 });
 
-window.addEventListener("offline", () => {
-  state.online = false;
-  render();
+installPrompt = createInstallPromptController({
+  onChange: () => render(),
+  onInstalled: () => toast("Приложение установлено"),
 });
-window.addEventListener("online", () => {
-  state.online = true;
+registerConnectivity((online) => {
+  state.online = online;
   render();
-});
-window.addEventListener("beforeinstallprompt", (event) => {
-  event.preventDefault();
-  deferredInstallPrompt = event as InstallPromptEvent;
-  render();
-});
-window.addEventListener("appinstalled", () => {
-  deferredInstallPrompt = null;
-  toast("Приложение установлено");
+  if (online) void flushOutbox();
 });
 
 if ("serviceWorker" in navigator) {

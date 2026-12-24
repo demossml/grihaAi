@@ -188,6 +188,8 @@ test("shows first-run onboarding, dismisses it and toggles the offline banner", 
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await loginDev(page);
+  await page.locator('[data-action="chat-menu"]').click();
+  await page.locator('.chat-menu [data-action="new-chat"]').click();
 
   const onboarding = page.locator(".thread-onboarding");
   await expect(onboarding).toBeVisible();
@@ -199,6 +201,26 @@ test("shows first-run onboarding, dismisses it and toggles the offline banner", 
   await expect(page.locator(".offline-banner")).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await expect(page.locator(".offline-banner")).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+});
+
+test("queues an offline message and sends it on reconnect", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await page.locator('[data-action="chat-menu"]').click();
+  await page.locator('.chat-menu [data-action="new-chat"]').click();
+
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  await expect(page.locator(".offline-banner")).toBeVisible();
+  await page.locator("#composer-input").fill("Сообщение в оффлайн");
+  await page.locator("#send-btn").click();
+  await expect(page.locator(".outbox-strip")).toContainText("1");
+  await expect(page.locator("#composer-input")).toHaveValue("");
+
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(page.locator(".outbox-strip")).toHaveCount(0);
+  await expect(page.locator('.msg.user').filter({ hasText: "Сообщение в оффлайн" })).toBeVisible({ timeout: 10_000 });
   expect(pageErrors).toEqual([]);
 });
 
