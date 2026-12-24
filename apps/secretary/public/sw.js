@@ -1,5 +1,5 @@
-const CACHE = "griha-secretary-v16";
-const SHELL = ["./", "./index.html", "./app.js", "./lib/html.js", "./pwa/lifecycle.js", "./pwa/outbox.js", "./screens/traces.js", "./screens/skills.js", "./screens/tasks.js", "./screens/finance.js", "./screens/host.js", "./screens/more.js", "./screens/memory.js", "./screens/ops.js", "./screens/search.js", "./screens/providers.js", "./screens/connectors.js", "./screens/members.js", "./screens/settings.js", "./screens/thread.js", "./styles.css", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png"];
+const CACHE = "griha-secretary-v17";
+const SHELL = ["./", "./index.html", "./app.js", "./lib/html.js", "./lib/helpers.js", "./pwa/lifecycle.js", "./pwa/outbox.js", "./screens/traces.js", "./screens/skills.js", "./screens/tasks.js", "./screens/finance.js", "./screens/host.js", "./screens/more.js", "./screens/memory.js", "./screens/ops.js", "./screens/search.js", "./screens/providers.js", "./screens/connectors.js", "./screens/members.js", "./screens/settings.js", "./screens/thread.js", "./screens/rooms.js", "./styles.css", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));

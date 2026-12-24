@@ -4,6 +4,15 @@
  */
 import type { ConversationSnapshot, GrihaSyncClient, JoinEvent, SyncTransport } from "@griha/client-runtime";
 import { esc, fmtDate, icon } from "./lib/html.js";
+import {
+  base64ToBytes,
+  bytesToBase64,
+  formatVoiceDuration,
+  makeIdempotencyKey,
+  microphoneErrorMessage,
+  parseQuickReminder,
+  preferredAudioMime,
+} from "./lib/helpers.js";
 import { readOutbox, writeOutbox, type OutboxItem } from "./pwa/outbox.js";
 import { tracesScreenHtml, type WorkingChatSummary, type WorkingTrace } from "./screens/traces.js";
 import {
@@ -47,6 +56,7 @@ import {
   type MemberSummary,
 } from "./screens/members.js";
 import { settingsScreenHtml, type UsageSummary } from "./screens/settings.js";
+import { roomsScreenHtml } from "./screens/rooms.js";
 import {
   roomPanelScreenHtml,
   roomThreadScreenHtml,
@@ -1139,38 +1149,6 @@ function subscribeConversation(conversationId: string | null): void {
   });
 }
 
-function makeIdempotencyKey(): string {
-  try {
-    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
-  } catch {
-    /* ignore */
-  }
-  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
-
-function parseQuickReminder(input: string): { text: string; at: string } {
-  let work = input.trim();
-  let date = new Date();
-  const inMatch = work.match(/через\s+(\d+)\s*(мин|минут[а-я]*|ч|час[а-я]*)/i);
-  if (inMatch) {
-    const amount = Number(inMatch[1]);
-    const isHours = /^ч/i.test(inMatch[2] ?? "");
-    date = new Date(date.getTime() + amount * 60_000 * (isHours ? 60 : 1));
-    work = work.replace(inMatch[0], "").trim();
-  } else {
-    const tomorrow = work.match(/завтра(?:\s+в\s+(\d{1,2})(?::(\d{2}))?)?/i);
-    if (tomorrow) {
-      date = new Date();
-      date.setDate(date.getDate() + 1);
-      date.setHours(Number(tomorrow[1] ?? 9), Number(tomorrow[2] ?? 0), 0, 0);
-      work = work.replace(tomorrow[0], "").trim();
-    } else {
-      date = new Date(date.getTime() + 60 * 60_000);
-    }
-  }
-  return { text: work || input.trim(), at: date.toISOString() };
-}
-
 async function handleSlashCommand(input: string): Promise<boolean> {
   const commandMatch = input.trim().match(/^(\/[a-zA-Zа-яА-Я]+)(?:\s+([\s\S]*))?$/);
   if (!commandMatch) return false;
@@ -1568,30 +1546,6 @@ function newChat(): void {
 }
 
 // ---------- voice ----------
-function formatVoiceDuration(startedAt: number): string {
-  const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-}
-
-function preferredAudioMime(): string | undefined {
-  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") return undefined;
-  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  const candidates = ios
-    ? ["audio/mp4;codecs=mp4a.40.2", "audio/mp4", "audio/webm;codecs=opus", "audio/webm"]
-    : ["audio/webm;codecs=opus", "audio/webm", "audio/mp4;codecs=mp4a.40.2", "audio/mp4"];
-  return candidates.find((type) => MediaRecorder.isTypeSupported(type));
-}
-
-function microphoneErrorMessage(error: unknown): string {
-  const name = error && typeof error === "object" && "name" in error ? String(error.name) : "";
-  if (name === "NotAllowedError" || name === "SecurityError") {
-    return "Доступ к микрофону запрещён. Разрешите микрофон для mini.67coffee.ru в настройках Safari/PWA и перезагрузите приложение.";
-  }
-  if (name === "NotFoundError") return "Микрофон не найден на устройстве.";
-  if (name === "NotReadableError" || name === "AbortError") return "Микрофон занят другим приложением. Закройте его и попробуйте снова.";
-  return "Не удалось получить доступ к микрофону.";
-}
-
 function stopVoiceTimer(): void {
   if (state.voiceTimer !== null) {
     clearInterval(state.voiceTimer);
@@ -1673,19 +1627,6 @@ let liveAudioSources: AudioBufferSourceNode[] = [];
 let liveNextAudioTime = 0;
 let liveSeq = 0;
 let liveSessionStarted = false;
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i] ?? 0);
-  return btoa(binary);
-}
-
-function base64ToBytes(raw: string): Uint8Array {
-  const binary = atob(raw);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-  return out;
-}
 
 function stopLivePlayback(): void {
   for (const source of liveAudioSources) {
@@ -2659,75 +2600,6 @@ function activeConversation(): Conversation | undefined {
   return state.conversations.find((c) => c.id === state.conversationId);
 }
 
-function roomsHtml(): string {
-  const spaces = state.spaces;
-  const rooms = [...state.rooms].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-  const activeSpace = spaces.find((space) => space.id === state.activeSpaceId);
-  const canCreate = activeSpace?.role === "space_owner" || activeSpace?.role === "space_admin" || activeSpace?.role === "member";
-  const canManageSpace = activeSpace?.role === "space_owner" || activeSpace?.role === "space_admin";
-  const spaceOptions = spaces
-    .map((space) => `<option value="${esc(space.id)}" ${space.id === state.activeSpaceId ? "selected" : ""}>${esc(space.icon || "🏠")} ${esc(space.name)}${space.role === "guest" ? " (гость)" : ""}</option>`)
-    .join("");
-  const cards = rooms.length
-    ? rooms
-        .map((room) => `<button class="room-card" type="button" data-action="open-room" data-id="${esc(room.id)}">
-          <span class="room-card-icon">${esc(room.icon || "💬")}</span>
-          <span class="room-card-body">
-            <span class="room-card-title">${esc(room.title)}${room.type === "direct" ? ` <span class="chip">личная</span>` : ""}${room.postingMode === "owners_only" ? ` <span class="chip">объявления</span>` : ""}${room.unreadCount ? ` <span class="chip warn">${room.unreadCount}</span>` : ""}${room.role ? ` <span class="chip">${esc(room.role)}</span>` : ""}</span>
-            <span class="room-card-desc">${esc(room.lastMessage?.preview || room.description || "Рабочая комната")}</span>
-            <span class="room-card-meta">${esc(fmtDate(room.updatedAt))}</span>
-          </span>
-        </button>`)
-        .join("")
-    : `<div class="empty"><div class="tiny">Комнат пока нет</div></div>`;
-  const memberOptions = state.spaceMembers
-    .filter((member) => member.userId !== state.me?.user.id && member.role !== "guest")
-    .map((member) => `<option value="${esc(member.userId)}">${esc(member.displayName || member.userId)}</option>`)
-    .join("");
-  return `<div class="rooms-page">
-    <div class="rooms-intro">
-      <div class="card-title">Пространства и комнаты</div>
-      <div class="tiny">Пространство объединяет комнаты. Внутри комнаты можно отвечать в ветке, прикреплять файлы и звать Гришу через «Гриша, ...».</div>
-      <div class="btn-row" style="margin-top:8px">
-        <select id="space-select" data-change="select-space" aria-label="Пространство" ${spaces.length ? "" : "disabled"}>${spaceOptions || `<option value="">Нет пространств</option>`}</select>
-      </div>
-    </div>
-    ${state.spacesLoading ? `<div class="skeleton short"></div>` : ""}
-    <div class="rooms-grid">${cards}</div>
-    ${canCreate ? `<div class="card">
-      <div class="card-title">Новая комната</div>
-      <div class="room-create-row">
-        <input id="room-icon" type="text" maxlength="8" placeholder="💬" aria-label="Иконка" style="max-width:72px" />
-        <input id="room-title" type="text" maxlength="80" placeholder="Название комнаты" aria-label="Название" />
-      </div>
-      <input id="room-description" type="text" maxlength="240" placeholder="Для чего эта комната" aria-label="Описание" style="margin-top:8px" />
-      <div class="room-create-row" style="margin-top:8px">
-        <select id="room-visibility" aria-label="Видимость"><option value="members">Только участники</option><option value="space">Всё пространство</option></select>
-        <select id="room-posting" aria-label="Публикация"><option value="all_members">Все участники</option><option value="owners_only">Только владельцы</option></select>
-        <select id="room-ai" aria-label="Гриша"><option value="mention_only">По упоминанию</option><option value="always">Всегда</option><option value="off">Выкл</option></select>
-      </div>
-      <div class="btn-row" style="margin-top:8px"><button class="btn small" type="button" data-action="create-room">Создать комнату</button></div>
-    </div>` : ""}
-    ${canCreate && memberOptions ? `<div class="card">
-      <div class="card-title">Личная комната</div>
-      <div class="room-create-row"><select id="direct-user" aria-label="Сотрудник">${memberOptions}</select><button class="btn small sec" type="button" data-action="create-direct">Написать</button></div>
-    </div>` : ""}
-    <div class="card">
-      <div class="card-title">Новое пространство</div>
-      <div class="room-create-row">
-        <input id="space-icon" type="text" maxlength="8" placeholder="🏠" aria-label="Иконка" style="max-width:72px" />
-        <input id="space-name" type="text" maxlength="80" placeholder="Название пространства" aria-label="Название" />
-      </div>
-      <div class="room-create-row" style="margin-top:8px">
-        <select id="space-kind" aria-label="Тип"><option value="business">Бизнес</option><option value="family">Семья</option><option value="personal">Личное</option><option value="other">Другое</option></select>
-        <label class="tiny" style="display:flex;align-items:center;gap:6px"><input id="space-default-rooms" type="checkbox" checked /> Создать базовые комнаты</label>
-        <button class="btn small" type="button" data-action="create-space">Создать пространство</button>
-      </div>
-      ${canManageSpace && state.activeSpaceId ? `<div class="btn-row" style="margin-top:8px"><button class="btn small sec" type="button" data-action="create-room-templates">Добавить шаблонные комнаты</button></div>` : ""}
-    </div>
-  </div>`;
-}
-
 function threadTimelineModel(): ThreadTimelineModel {
   const active = activeConversation();
   return {
@@ -3174,7 +3046,15 @@ function screenHtml(): string {
 function screenBodyHtml(): string {
   switch (state.screen) {
     case "chat": return threadTimelineScreenHtml(threadTimelineModel());
-    case "rooms": return roomsHtml();
+    case "rooms":
+      return roomsScreenHtml({
+        spaces: state.spaces,
+        activeSpaceId: state.activeSpaceId,
+        spacesLoading: state.spacesLoading,
+        rooms: state.rooms,
+        spaceMembers: state.spaceMembers,
+        currentUserId: state.me?.user.id,
+      });
     case "tasks":
       return tasksScreenHtml({ tasks: state.tasks, reminders: state.reminders });
     case "memory":
