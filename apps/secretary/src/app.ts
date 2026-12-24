@@ -100,6 +100,7 @@ interface SkillSummary {
   autoCreated?: boolean;
   enabled?: boolean;
   spaceEnabled?: boolean;
+  roomEnabled?: boolean;
   trustTier?: string;
   license?: string;
   compatibility?: string;
@@ -307,6 +308,8 @@ interface AppState {
   devicesPairCode: string | null;
   skills: SkillSummary[];
   skillSpaceId: string | null;
+  skillRoomId: string | null;
+  skillRooms: RoomItem[];
   skillImportPreview: SkillImportPreview | null;
   skillImportApprovalId: string | null;
   financeSummary: FinanceCurrencySummary[];
@@ -412,6 +415,8 @@ const state: AppState = {
   devicesPairCode: null,
   skills: [],
   skillSpaceId: null,
+  skillRoomId: null,
+  skillRooms: [],
   skillImportPreview: null,
   skillImportApprovalId: null,
   financeSummary: [],
@@ -3630,7 +3635,18 @@ async function loadSkills(): Promise<void> {
     const spacesRes = await apiFetch<{ spaces: SpaceItem[] }>("/spaces").catch(() => ({ spaces: [] }));
     state.spaces = spacesRes.spaces;
   }
-  const query = state.skillSpaceId ? `?spaceId=${encodeURIComponent(state.skillSpaceId)}` : "";
+  if (state.skillSpaceId) {
+    const roomsRes = await apiFetch<{ rooms: RoomItem[] }>(`/spaces/${encodeURIComponent(state.skillSpaceId)}/rooms`).catch(() => ({ rooms: [] }));
+    state.skillRooms = roomsRes.rooms;
+    if (state.skillRoomId && !state.skillRooms.some((room) => room.id === state.skillRoomId)) state.skillRoomId = null;
+  } else {
+    state.skillRooms = [];
+    state.skillRoomId = null;
+  }
+  const params = new URLSearchParams();
+  if (state.skillSpaceId) params.set("spaceId", state.skillSpaceId);
+  if (state.skillSpaceId && state.skillRoomId) params.set("roomId", state.skillRoomId);
+  const query = params.toString() ? `?${params.toString()}` : "";
   const res = await apiFetch<{ skills: SkillSummary[] }>(`/skills${query}`);
   state.skills = res.skills;
 }
@@ -3680,15 +3696,21 @@ function financeHtml(): string {
 function skillsHtml(): string {
   const owner = state.me?.user.role === "owner";
   const spaceOptions = state.spaces.map((space) => `<option value="${esc(space.id)}"${state.skillSpaceId === space.id ? " selected" : ""}>${esc(space.icon || "🏠")} ${esc(space.name)}</option>`).join("");
+  const roomOptions = state.skillRooms.map((room) => `<option value="${esc(room.id)}"${state.skillRoomId === room.id ? " selected" : ""}>${esc(room.icon || "💬")} ${esc(room.title)}</option>`).join("");
   const spacePolicy = `<div class="card" style="margin-bottom:8px">
     <div class="card-title">Политика skill для пространства</div>
     <div class="tiny">Если выбрать пространство, можно включить или выключить skill для всех его комнат. Явное действие пользователя имеет приоритет.</div>
     <select id="skill-space-select" data-change="skill-space" style="margin-top:8px" aria-label="Пространство skill-политики">
       <option value="">Не ограничено</option>${spaceOptions}
     </select>
+    ${state.skillSpaceId ? `<div class="card-title" style="margin-top:12px">Политика skill для комнаты</div>
+    <div class="tiny">Комната может уточнить политику пространства: выключить skill в конкретной комнате или включить его там, где пространство не задаёт запрет.</div>
+    <select id="skill-room-select" data-change="skill-room" style="margin-top:8px" aria-label="Комната skill-политики">
+      <option value="">Не ограничено</option>${roomOptions}
+    </select>` : ""}
   </div>`;
   const cards = state.skills.map((skill) => `<div class="card flat" style="margin-bottom:8px">
-    <div class="row between"><b>${esc(skill.name)}</b><span class="row" style="gap:6px;align-items:center">${skill.trustTier ? `<span class="chip ${skill.trustTier === "unreviewed" ? "warn" : ""}">${esc(skill.trustTier)}</span>` : ""}<span class="chip ${skill.enabled === false ? "warn" : "ok"}">${skill.enabled === false ? "выключен" : "включён"}</span>${state.skillSpaceId ? `<span class="chip ${skill.spaceEnabled === false ? "warn" : skill.spaceEnabled === true ? "ok" : ""}">пространство: ${skill.spaceEnabled === false ? "выкл" : skill.spaceEnabled === true ? "вкл" : "по умолчанию"}</span><button class="btn small sec" type="button" data-action="toggle-space-skill" data-name="${esc(skill.name)}">${skill.spaceEnabled === false ? "Включить в пространстве" : "Выключить в пространстве"}</button>` : ""}<button class="btn small ${skill.enabled === false ? "" : "sec"}" type="button" data-action="toggle-skill" data-name="${esc(skill.name)}">${skill.enabled === false ? "Включить" : "Выключить"}</button>${skill.version ? `<span class="chip">v${esc(skill.version)}</span>` : ""}${owner && skill.trustTier && skill.trustTier !== "bundled" ? `<button class="btn small sec" type="button" data-action="skill-delete" data-name="${esc(skill.name)}">Удалить</button>` : ""}</span></div>
+    <div class="row between"><b>${esc(skill.name)}</b><span class="row" style="gap:6px;align-items:center">${skill.trustTier ? `<span class="chip ${skill.trustTier === "unreviewed" ? "warn" : ""}">${esc(skill.trustTier)}</span>` : ""}<span class="chip ${skill.enabled === false ? "warn" : "ok"}">${skill.enabled === false ? "выключен" : "включён"}</span>${state.skillSpaceId ? `<span class="chip ${skill.spaceEnabled === false ? "warn" : skill.spaceEnabled === true ? "ok" : ""}">пространство: ${skill.spaceEnabled === false ? "выкл" : skill.spaceEnabled === true ? "вкл" : "по умолчанию"}</span><button class="btn small sec" type="button" data-action="toggle-space-skill" data-name="${esc(skill.name)}">${skill.spaceEnabled === false ? "Включить в пространстве" : "Выключить в пространстве"}</button>` : ""}${state.skillRoomId ? `<span class="chip ${skill.roomEnabled === false ? "warn" : skill.roomEnabled === true ? "ok" : ""}">комната: ${skill.roomEnabled === false ? "выкл" : skill.roomEnabled === true ? "вкл" : "по умолчанию"}</span><button class="btn small sec" type="button" data-action="toggle-room-skill" data-name="${esc(skill.name)}">${skill.roomEnabled === false ? "Включить в комнате" : "Выключить в комнате"}</button>` : ""}<button class="btn small ${skill.enabled === false ? "" : "sec"}" type="button" data-action="toggle-skill" data-name="${esc(skill.name)}">${skill.enabled === false ? "Включить" : "Выключить"}</button>${skill.version ? `<span class="chip">v${esc(skill.version)}</span>` : ""}${owner && skill.trustTier && skill.trustTier !== "bundled" ? `<button class="btn small sec" type="button" data-action="skill-delete" data-name="${esc(skill.name)}">Удалить</button>` : ""}</span></div>
     <div class="tiny">${esc(skill.description)}</div>
     ${skill.provenance?.repo ? `<div class="tiny" style="margin-top:4px">${esc(skill.provenance.repo)}${skill.provenance.commit ? ` @ ${esc(skill.provenance.commit.slice(0, 8))}` : ""}${skill.provenance.importedAt ? ` · ${esc(fmtDate(skill.provenance.importedAt))}` : ""}</div>` : ""}
     ${skill.requiredCapabilities?.length ? `<div class="tiny" style="margin-top:4px">Нужны capabilities: ${esc(skill.requiredCapabilities.join(", "))}</div>` : ""}
@@ -4271,6 +4293,21 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         await loadSkills();
         render();
         toast(!nextEnabled ? "Skill включён для пространства" : "Skill выключен для пространства");
+        return;
+      }
+      case "toggle-room-skill": {
+        if (!state.skillRoomId) return;
+        const name = el.dataset.name ?? "";
+        const current = state.skills.find((skill) => skill.name === name);
+        if (!current) return;
+        const nextEnabled = current.roomEnabled !== false;
+        await apiFetch(`/skills/${encodeURIComponent(name)}/room`, {
+          method: "PATCH",
+          body: JSON.stringify({ roomId: state.skillRoomId, enabled: !nextEnabled }),
+        });
+        await loadSkills();
+        render();
+        toast(!nextEnabled ? "Skill включён для комнаты" : "Skill выключен для комнаты");
         return;
       }
       case "toggle-skill": {
@@ -5085,6 +5122,15 @@ function handleChange(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaEle
   }
   if (kind === "skill-space" && el instanceof HTMLSelectElement) {
     state.skillSpaceId = el.value || null;
+    state.skillRoomId = null;
+    state.skillRooms = [];
+    void loadSkills()
+      .then(() => render())
+      .catch(handleError);
+    return;
+  }
+  if (kind === "skill-room" && el instanceof HTMLSelectElement) {
+    state.skillRoomId = el.value || null;
     void loadSkills()
       .then(() => render())
       .catch(handleError);

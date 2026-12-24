@@ -211,6 +211,37 @@ describe("OpenJarvis adoption features", () => {
     assert.ok(audit.some((entry) => entry.targetId === "http-client" && entry.meta?.spaceId === space.id));
   });
 
+  it("scopes skill enablement to a room and records the room policy", async () => {
+    const owner = store.getUserByTelegramId(OWNER)!;
+    const space = store.ensureDefaultSpaceForTenant(owner.tenantId)!;
+    const room = store.createRoom({
+      tenantId: owner.tenantId,
+      spaceId: space.id,
+      creatorId: owner.id,
+      title: "Room skill policy",
+      visibility: "space",
+    });
+    const query = `spaceId=${encodeURIComponent(space.id)}&roomId=${encodeURIComponent(room.id)}`;
+    const before = await authed(`/api/app/skills?${query}`);
+    assert.equal(before.status, 200);
+    const beforeBody = (await before.json()) as { skills: Array<{ name: string; roomEnabled?: boolean }> };
+    assert.equal(beforeBody.skills.find((skill) => skill.name === "http-client")?.roomEnabled, undefined);
+
+    const toggle = await authed("/api/app/skills/http-client/room", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ roomId: room.id, enabled: false }),
+    });
+    assert.equal(toggle.status, 200);
+    assert.equal(store.listRoomSkillSettings(room.id)["http-client"], false);
+
+    const after = await authed(`/api/app/skills?${query}`);
+    const afterBody = (await after.json()) as { skills: Array<{ name: string; roomEnabled?: boolean }> };
+    assert.equal(afterBody.skills.find((skill) => skill.name === "http-client")?.roomEnabled, false);
+    const audit = store.listAudit({ tenantId: owner.tenantId, action: "skill.room.toggle", limit: 10 });
+    assert.ok(audit.some((entry) => entry.targetId === "http-client" && entry.meta?.roomId === room.id));
+  });
+
   it("verifies audit chain and produces data-boundary report", async () => {
     const verify = await authed("/api/app/security/audit/verify");
     assert.equal(verify.status, 200);

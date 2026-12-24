@@ -84,4 +84,32 @@ describe("context-builder performance (R-25)", () => {
       store.close();
     }
   });
+
+  it("applies room-level skill policy on top of space policy", () => {
+    const store = openSecretaryStore(":memory:");
+    try {
+      const owner = store.ensureOwner(OWNER_TG, "Owner");
+      const space = store.ensureDefaultSpaceForTenant(owner.tenantId)!;
+      store.setSpaceSkillEnabled(space.id, "http-client", true, owner.id);
+      const room = store.createRoom({
+        tenantId: owner.tenantId,
+        spaceId: space.id,
+        creatorId: owner.id,
+        title: "Room skills",
+        visibility: "space",
+      });
+      const firstTurn = store.createTurn({ conversationId: room.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "ctx-room-skill-1" }).turn;
+      const first = buildDialogueContext({ store, turn: firstTurn, user: owner, userMessage: "Какие у тебя есть навыки?" });
+      const firstSkills = first.messages.find((m) => m.role === "system" && m.content.includes("## Available skills"));
+      assert.match(firstSkills?.content ?? "", /- http-client:/, "space-enabled skill must be available in the room");
+
+      store.setRoomSkillEnabled(room.id, "http-client", false, owner.id);
+      const secondTurn = store.createTurn({ conversationId: room.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "ctx-room-skill-2" }).turn;
+      const second = buildDialogueContext({ store, turn: secondTurn, user: owner, userMessage: "Какие у тебя есть навыки?" });
+      const secondSkills = second.messages.find((m) => m.role === "system" && m.content.includes("## Available skills"));
+      assert.doesNotMatch(secondSkills?.content ?? "", /- http-client:/, "room-disabled skill must be hidden in that room");
+    } finally {
+      store.close();
+    }
+  });
 });

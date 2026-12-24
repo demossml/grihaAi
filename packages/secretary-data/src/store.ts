@@ -801,6 +801,15 @@ CREATE TABLE IF NOT EXISTS space_skill_settings (
   PRIMARY KEY (space_id, skill_name)
 );
 CREATE INDEX IF NOT EXISTS idx_space_skill_settings_space ON space_skill_settings(space_id);
+CREATE TABLE IF NOT EXISTS room_skill_settings (
+  room_id TEXT NOT NULL,
+  skill_name TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_by TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (room_id, skill_name)
+);
+CREATE INDEX IF NOT EXISTS idx_room_skill_settings_room ON room_skill_settings(room_id);
 CREATE TABLE IF NOT EXISTS user_skill_settings (
   user_id TEXT NOT NULL,
   skill_name TEXT NOT NULL,
@@ -6488,6 +6497,28 @@ this.ensureColumn("messages", "ui_json", "TEXT");
            updated_at = excluded.updated_at`,
       )
       .run(spaceId, skillName, enabled ? 1 : 0, updatedBy ?? null, this.nowIso);
+  }
+
+  listRoomSkillSettings(roomId: string): Record<string, boolean> {
+    const rows = this.db
+      .prepare(`SELECT skill_name, enabled FROM room_skill_settings WHERE room_id = ?`)
+      .all(roomId) as Array<{ skill_name: string; enabled: number }>;
+    const out: Record<string, boolean> = {};
+    for (const row of rows) out[row.skill_name] = Number(row.enabled) !== 0;
+    return out;
+  }
+
+  setRoomSkillEnabled(roomId: string, skillName: string, enabled: boolean, updatedBy?: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO room_skill_settings (room_id, skill_name, enabled, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(room_id, skill_name) DO UPDATE SET
+           enabled = excluded.enabled,
+           updated_by = excluded.updated_by,
+           updated_at = excluded.updated_at`,
+      )
+      .run(roomId, skillName, enabled ? 1 : 0, updatedBy ?? null, this.nowIso);
   }
 
   listSkillSettings(userId: string): Record<string, boolean> {

@@ -212,10 +212,12 @@ export function buildDialogueContext(input: {
   const isGroupChat = conversation?.kind === "group";
   const skillSettings = store.listSkillSettings(turn.userId);
   const spaceSkillSettings = conversation?.spaceId ? store.listSpaceSkillSettings(conversation.spaceId) : {};
+  const roomSkillSettings = store.listRoomSkillSettings(turn.conversationId);
   const disabledSkills = [
     ...new Set([
       ...Object.entries(skillSettings).filter(([, enabled]) => !enabled).map(([name]) => name),
       ...Object.entries(spaceSkillSettings).filter(([, enabled]) => !enabled).map(([name]) => name),
+      ...Object.entries(roomSkillSettings).filter(([, enabled]) => !enabled).map(([name]) => name),
     ]),
   ];
   // R-09: group chats use the same bounded context budget as personal chats (600 tokens / 8 messages),
@@ -340,10 +342,11 @@ export function buildDialogueContext(input: {
     const allSkills = discoverSkillsSync();
     const trustedEnabled = allSkills.filter((skill) => {
       const spaceExplicit = spaceSkillSettings[skill.name];
-      if (spaceExplicit === false) return false;
+      const roomExplicit = roomSkillSettings[skill.name];
+      if (spaceExplicit === false || roomExplicit === false) return false;
       const explicit = skillSettings[skill.name];
       if (explicit !== undefined) return explicit;
-      if (spaceExplicit === true) return true;
+      if (roomExplicit === true || spaceExplicit === true) return true;
       return skill.trustTier !== "unreviewed";
     });
     const grantedSkillCaps = skillCapabilitiesForUser(user);

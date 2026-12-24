@@ -14,7 +14,7 @@ import {
 import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
-import { assertSpaceAccess } from "../../app/room-access.js";
+import { assertRoomAccess, assertSpaceAccess } from "../../app/room-access.js";
 
 const PreviewSchema = z.object({
   source: z.literal("github").default("github"),
@@ -92,18 +92,23 @@ export function createSkillRoutes(store: SecretaryStore, options: SkillRoutesOpt
     try {
       const user = appUser(c);
       const spaceId = c.req.query("spaceId")?.trim() || undefined;
+      const roomId = c.req.query("roomId")?.trim() || undefined;
       if (spaceId) assertSpaceAccess(store, user, spaceId, "read");
+      if (roomId) assertRoomAccess(store, user, roomId, "read");
       const skills = await discoverSkills();
       const settings = store.listSkillSettings(user.id);
       const spaceSettings = spaceId ? store.listSpaceSkillSettings(spaceId) : {};
+      const roomSettings = roomId ? store.listRoomSkillSettings(roomId) : {};
       return c.json({
         ok: true,
         ...(spaceId ? { spaceId, spaceSettings } : {}),
+        ...(roomId ? { roomId, roomSettings } : {}),
         skills: skills.map((skill) => ({
           name: skill.name,
           description: skill.description,
           enabled: settings[skill.name] ?? (skill.trustTier === "unreviewed" ? false : true),
           ...(spaceId ? { spaceEnabled: spaceSettings[skill.name] } : {}),
+          ...(roomId ? { roomEnabled: roomSettings[skill.name] } : {}),
           ...(skill.version ? { version: skill.version } : {}),
           ...(skill.tags?.length ? { tags: skill.tags } : {}),
           ...(skill.commands?.length ? { commands: skill.commands } : {}),
@@ -266,6 +271,32 @@ export function createSkillRoutes(store: SecretaryStore, options: SkillRoutesOpt
       if (error instanceof SkillImportError) {
         return appErrorResponse(new AppError(error.status ?? 400, error.code, { message: error.message }));
       }
+      return appErrorResponse(error);
+    }
+  });
+
+  app.patch("/:name/room", async (c) => {
+    try {
+      const user = appUser(c);
+      const name = c.req.param("name");
+      const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+      const roomId = typeof body?.roomId === "string" ? body.roomId.trim() : "";
+      const enabled = body?.enabled;
+      if (!roomId || typeof enabled !== "boolean") throw new AppError(400, "validation_error");
+      assertRoomAccess(store, user, roomId, "manage_room");
+      const skills = await discoverSkills();
+      if (!skills.some((skill) => skill.name === name)) throw new AppError(404, "skill_not_found");
+      store.setRoomSkillEnabled(roomId, name, enabled, user.id);
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "skill.room.toggle",
+        targetType: "skill",
+        targetId: name,
+        meta: { roomId, enabled },
+      });
+      return c.json({ ok: true, skill: { name, roomId, enabled } });
+    } catch (error) {
       return appErrorResponse(error);
     }
   });
