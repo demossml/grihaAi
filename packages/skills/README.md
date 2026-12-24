@@ -22,7 +22,7 @@ Canonical store of Griha agent skills (agentskills.io layout) and the owner-gate
 
 - `bundled` — shipped package skills;
 - `workspace` — locally authored/auto-created skills;
-- `indexed` — signed + indexed skills (requires index key);
+- `indexed` — signed + indexed skills; `.source.json` must set `source: "index"`, `inIndex: true` and an Ed25519 `signature` over `griha-skill-v1\n${source}\n${repo}\n${commit}\n${path}\n${sha256}` verified with `GRIHA_SKILLS_INDEX_PUBLIC_KEY` (PEM or base64 SPKI DER). Missing/invalid keys fail closed to `unreviewed`.
 - `unreviewed` — imported from GitHub; disabled by default until the owner enables it.
 
 Bundled skills win on a name collision. Imported scripts are copied only when the owner explicitly enables `allowScripts` in the approved import plan.

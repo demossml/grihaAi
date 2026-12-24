@@ -10,6 +10,8 @@ export {
   hasDangerousCapabilities,
   missingCapabilities,
   normalizeSkillCapabilities,
+  skillProvenanceSigningPayload,
+  verifySkillProvenanceSignature,
   type SkillCapability,
 } from "./trust.js";
 export { extractTarGzSafe, normalizeArchivePath, SkillArchiveError } from "./archive.js";

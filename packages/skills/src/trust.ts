@@ -1,4 +1,5 @@
-import type { SkillTrustTier } from "./types.js";
+import { createPublicKey, verify as verifySignature, type KeyObject } from "node:crypto";
+import type { SkillProvenance, SkillTrustTier } from "./types.js";
 
 export const SKILL_CAPABILITIES = [
   "chat:read",
@@ -68,6 +69,40 @@ export function classifySkillTrust(input: {
   if (input.workspace) return "workspace";
   if (input.hasSignature && input.inIndex) return "indexed";
   return "unreviewed";
+}
+
+/** Canonical bytes signed by the trusted skill index (Ed25519). */
+export function skillProvenanceSigningPayload(provenance: Pick<SkillProvenance, "source" | "repo" | "commit" | "path" | "sha256">): string {
+  return ["griha-skill-v1", provenance.source, provenance.repo ?? "", provenance.commit ?? "", provenance.path ?? "", provenance.sha256 ?? ""].join("\n");
+}
+
+function indexPublicKey(): KeyObject | null {
+  const raw = process.env.GRIHA_SKILLS_INDEX_PUBLIC_KEY?.trim();
+  if (!raw) return null;
+  try {
+    if (raw.includes("BEGIN PUBLIC KEY")) return createPublicKey(raw);
+    return createPublicKey({ key: Buffer.from(raw, "base64"), format: "der", type: "spki" });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verify an indexed skill signature. Missing key, malformed signature and
+ * invalid signatures all fail closed so a local `.source.json` cannot
+ * self-assert the trusted `indexed` tier.
+ */
+export function verifySkillProvenanceSignature(provenance: SkillProvenance | undefined): boolean {
+  if (!provenance || provenance.source !== "index" || provenance.inIndex !== true) return false;
+  const signature = provenance.signature?.trim();
+  if (!signature) return false;
+  const key = indexPublicKey();
+  if (!key) return false;
+  try {
+    return verifySignature(null, Buffer.from(skillProvenanceSigningPayload(provenance), "utf8"), key, Buffer.from(signature, "base64"));
+  } catch {
+    return false;
+  }
 }
 
 export function hasDangerousCapabilities(capabilities: readonly string[] | undefined): string[] {

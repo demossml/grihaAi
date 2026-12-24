@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseFrontmatter, parseStringList } from "./parse.js";
 import { getSkillsRoot, getUserSkillsRoot } from "./paths.js";
-import { classifySkillTrust, normalizeSkillCapabilities } from "./trust.js";
+import { classifySkillTrust, normalizeSkillCapabilities, verifySkillProvenanceSignature } from "./trust.js";
 import type { SkillMeta, SkillProvenance, SkillTrustTier } from "./types.js";
 
 function pathExists(p: string): boolean {
@@ -89,11 +89,11 @@ function parseSkillFile(filePath: string, baseDir: string, root: string): SkillM
   const provenance = readProvenance(dir);
   const isBundled = path.resolve(root) === path.resolve(getSkillsRoot());
   const isImported = path.resolve(root).includes(`${path.sep}imported${path.sep}`);
-  const isWorkspace = !isBundled && provenance?.source !== "github" && !isImported;
+  const isWorkspace = !isBundled && provenance?.source !== "github" && provenance?.source !== "index" && !isImported;
   const trustTier: SkillTrustTier = classifySkillTrust({
     bundled: isBundled,
     workspace: isWorkspace,
-    hasSignature: Boolean(provenance?.signature),
+    hasSignature: verifySkillProvenanceSignature(provenance),
     inIndex: provenance?.inIndex === true,
   });
 

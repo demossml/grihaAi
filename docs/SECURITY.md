@@ -71,7 +71,8 @@ Legacy voice path may still lack scan — see STATUS.
 - Imported skills are `unreviewed` and disabled by default. Import is owner-only behind `remote.control`, pinned to a GitHub commit SHA, and gated by an approval bound to `{planId, planHash, allowScripts}` via the same route-approval hash mechanism as CLI tools.
 - Tar archives reject absolute paths, `..`, symlink/hardlink entries, oversize buffers and too many files. `scripts/` is copied only when the approval explicitly sets `allowScripts: true`; scripts are never executed automatically.
 - `unreviewed` skills require explicit per-user enable in PWA; Telegram agent hides them unless `GRIHA_SKILLS_ALLOW_UNREVIEWED=1`.
-- Space owners/admins can set a per-space skill policy via `PATCH /api/app/skills/:name/space`; explicit `false` disables the skill for that space, explicit `true` enables reviewed/unreviewed skills for that space unless the user disabled them.
+- Space owners/admins can set a per-space skill policy via `PATCH /api/app/skills/:name/space`; explicit `false` disables the skill for that space, explicit `true` enables reviewed/unreviewed skills for that space unless the user disabled them. Room owners can add a room-level override via `PATCH /api/app/skills/:name/room`; space `false` still wins over a room `true`.
+- `indexed` trust requires a real Ed25519 signature in `.source.json` verified with `GRIHA_SKILLS_INDEX_PUBLIC_KEY` (PEM or base64 SPKI DER) over `griha-skill-v1` + source/repo/commit/path/sha256. Missing key or invalid signature fails closed to `unreviewed`.
 - Skill bodies are injection-scanned before being injected into PWA context; descriptions are sanitized. `allowedTools` intersects the tool pack when the skill is active.
 
 ## Audit hash chain
