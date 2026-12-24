@@ -184,6 +184,24 @@ test("attaches a text file and opens the skills catalog", async ({ page }) => {
   expect(pageErrors).toEqual([]);
 });
 
+test("shows first-run onboarding, dismisses it and toggles the offline banner", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+
+  const onboarding = page.locator(".thread-onboarding");
+  await expect(onboarding).toBeVisible();
+  await expect(onboarding).toContainText("С чего начать");
+  await page.locator('[data-action="onboarding-dismiss"]').click();
+  await expect(onboarding).toHaveCount(0);
+
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  await expect(page.locator(".offline-banner")).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(page.locator(".offline-banner")).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+});
+
 test("applies a curated skill pack to a space from the skills screen", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));

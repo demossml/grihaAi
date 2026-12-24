@@ -259,6 +259,8 @@ interface AppState {
   meta: MetaInfo | null;
   me: { user: AppUser; capabilities: string[] } | null;
   booting: boolean;
+  online: boolean;
+  onboardingDismissed: boolean;
   screen: Screen;
   error: string | null;
   authError: string | null;
@@ -371,6 +373,8 @@ const state: AppState = {
   meta: null,
   me: null,
   booting: true,
+  online: true,
+  onboardingDismissed: false,
   screen: "chat",
   error: null,
   authError: null,
@@ -488,6 +492,12 @@ function fmtDate(iso?: string): string {
   if (!Number.isFinite(d.getTime())) return iso;
   return d.toLocaleString("ru-RU", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 }
+
+interface InstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice?: Promise<{ outcome: string }>;
+}
+let deferredInstallPrompt: InstallPromptEvent | null = null;
 
 function applyTheme(): void {
   const saved = localStorage.getItem("griha_secretary_theme");
@@ -705,6 +715,8 @@ function handleError(error: unknown): void {
 // ---------- boot/auth ----------
 async function boot(): Promise<void> {
   applyTheme();
+  state.online = navigator.onLine;
+  state.onboardingDismissed = localStorage.getItem("griha_secretary_onboarding_v1") === "1";
   state.booting = true;
   state.error = null;
   render();
@@ -2786,6 +2798,7 @@ function threadAppBarHtml(): string {
     <button class="icon-btn" type="button" data-action="chat-menu" aria-label="Меню чата">${icon("more")}</button>
     <button class="icon-btn thread-search-btn" type="button" data-action="open-search" aria-label="Поиск">${icon("search")}</button>
     <button class="icon-btn thread-new-chat-btn" type="button" data-action="new-chat" aria-label="Новый чат">${icon("plus")}</button>
+    ${deferredInstallPrompt ? `<button class="icon-btn" type="button" data-action="install-pwa" aria-label="Установить приложение" title="Установить приложение">⤓</button>` : ""}
     <button class="icon-btn thread-theme-btn" type="button" data-action="toggle-theme" aria-label="Тема">${state.theme === "dark" ? icon("sun") : icon("moon")}</button>
     ${state.chatMenuOpen ? `<div class="chat-menu" style="position:absolute;right:12px;top:54px;z-index:40;min-width:190px;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:8px;box-shadow:0 8px 24px rgba(0,0,0,.15)">
       ${state.conversationId ? `<button class="btn sec" style="width:100%;margin-bottom:6px" type="button" data-action="rename-chat">Переименовать</button>
@@ -2916,6 +2929,14 @@ function threadTimelineHtml(): string {
             <button type="button" class="suggestion-chip" data-action="suggest" data-text="Напомни завтра в 10 позвонить Ивану">Напомни завтра в 10 позвонить Ивану</button>
             <button type="button" class="suggestion-chip" data-action="suggest" data-text="Что у меня в задачах?">Что у меня в задачах?</button>
           </div>
+          ${state.onboardingDismissed ? "" : `<div class="thread-onboarding card flat">
+            <div class="card-title">С чего начать</div>
+            <div class="tiny">1. Спросите Гришу текстом или голосом. 2. Настройте пространства и skills в «Ещё». 3. Установите приложение на телефон из меню браузера.</div>
+            <div class="btn-row" style="margin-top:8px">
+              <button class="btn small" type="button" data-action="onboarding-dismiss">Понятно</button>
+              <button class="btn small sec" type="button" data-action="go-screen" data-screen="settings">Настройки</button>
+            </div>
+          </div>`}
         </div>`
     : "";
   const error = state.error ? `<div class="error-banner"><span>${esc(state.error)}</span><button class="btn small sec" type="button" data-action="retry" style="margin-left:8px">Повторить</button></div>` : "";
@@ -3112,6 +3133,12 @@ function afterThreadRender(): void {
   window.GrihaWidgets?.mountAll();
 }
 
+function offlineBannerHtml(): string {
+  return state.online
+    ? ""
+    : `<div class="offline-banner" role="status">Нет соединения — показаны сохранённые данные. Отправка возобновится после восстановления сети.</div>`;
+}
+
 function renderThread(app: HTMLElement): void {
   const body = state.booting
     ? `<div class="skeleton"></div><div class="skeleton short"></div>`
@@ -3120,6 +3147,7 @@ function renderThread(app: HTMLElement): void {
     ${sidebarHtml()}
     <div class="app-main thread-main">
       ${threadAppBarHtml()}
+      ${offlineBannerHtml()}
       ${roomPanelHtml()}
       <main id="thread-scroll" class="thread-scroll">${body}</main>
       ${roomThreadHtml()}
@@ -4135,8 +4163,10 @@ function render(): void {
     <div class="app-main">
       <header class="topbar">
         <div class="title">${esc(screenTitle())}</div>
+        ${deferredInstallPrompt ? `<button class="icon-btn" type="button" data-action="install-pwa" aria-label="Установить приложение" title="Установить приложение">⤓</button>` : ""}
         <button class="icon-btn" data-action="toggle-theme" aria-label="Тема">${state.theme === "dark" ? icon("sun") : icon("moon")}</button>
       </header>
+      ${offlineBannerHtml()}
       <main class="content" id="content">
         ${state.booting ? `<div class="skeleton"></div><div class="skeleton short"></div>` : screenHtml()}
         ${state.toast ? `<div class="toast ${state.toast.kind === "error" ? "error" : ""}"><span>${esc(state.toast.text)}</span></div>` : ""}
@@ -4152,6 +4182,21 @@ function render(): void {
 async function handleAction(action: string, el: HTMLElement): Promise<void> {
   try {
     switch (action) {
+      case "install-pwa": {
+        if (!deferredInstallPrompt) return;
+        const prompt = deferredInstallPrompt;
+        deferredInstallPrompt = null;
+        await prompt.prompt();
+        const choice = await prompt.userChoice;
+        toast(choice?.outcome === "accepted" ? "Приложение устанавливается" : "Установка отложена");
+        return;
+      }
+      case "onboarding-dismiss": {
+        state.onboardingDismissed = true;
+        localStorage.setItem("griha_secretary_onboarding_v1", "1");
+        render();
+        return;
+      }
       case "toggle-theme": {
         state.theme = state.theme === "dark" ? "light" : "dark";
         localStorage.setItem("griha_secretary_theme", state.theme);
@@ -5279,6 +5324,24 @@ document.addEventListener("submit", (event) => {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && state.recording) toggleVoice();
+});
+
+window.addEventListener("offline", () => {
+  state.online = false;
+  render();
+});
+window.addEventListener("online", () => {
+  state.online = true;
+  render();
+});
+window.addEventListener("beforeinstallprompt", (event) => {
+  event.preventDefault();
+  deferredInstallPrompt = event as InstallPromptEvent;
+  render();
+});
+window.addEventListener("appinstalled", () => {
+  deferredInstallPrompt = null;
+  toast("Приложение установлено");
 });
 
 if ("serviceWorker" in navigator) {

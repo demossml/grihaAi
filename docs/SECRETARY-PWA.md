@@ -59,6 +59,8 @@ PWA — устанавливаемый web-клиент Гриши: чат, го
 - Generative UI рендерится внутри bubble сообщения; `messages.ui_json` и события sync несут `ui`.
 - На ответах Гриши есть 👍/👎 (`POST /chat/turns/:id/feedback`, батч-чтение `GET /chat/feedback?turnIds=...`); PWA-ходы пишутся в `traces.sqlite` как `pwa:<turnId>` и видны в разделе «Рабочие чаты и трейсы»: можно открыть чат и раскрыть metadata шагов трейса.
 - Мобильные e2e: `npx playwright test e2e/mobile.spec.ts`.
+- Offline/online баннер появляется при потере сети (`navigator.onLine` и события `online`/`offline`); предустановка приложения показывается кнопкой, если браузер прислал `beforeinstallprompt`.
+- Первый запуск личного чата показывает онбординг-карточку «С чего начать»; закрытие запоминается в `localStorage` (`griha_secretary_onboarding_v1`).
 
 ## Голос
 
