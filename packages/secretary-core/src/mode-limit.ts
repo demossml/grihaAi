@@ -52,8 +52,9 @@ export function toolApprovalDecision(
   mode: PermissionMode,
   risk: ToolRisk,
   requiresApproval = false,
+  write = false,
 ): ToolApprovalDecision {
-  if (mode === "readonly") return risk === "low" && !requiresApproval ? "allow" : "deny";
+  if (mode === "readonly") return !write && risk === "low" && !requiresApproval ? "allow" : "deny";
   if (requiresApproval) return "require_approval";
   if (mode === "strict") return risk === "low" ? "allow" : "require_approval";
   if (mode === "auto_safe") return risk === "high" ? "require_approval" : "allow";

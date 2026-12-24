@@ -51,6 +51,8 @@ describe("tool approval policy", () => {
     assert.equal(toolApprovalDecision("strict", "low", true), "require_approval");
     assert.equal(toolApprovalDecision("auto_safe", "low", true), "require_approval");
     assert.equal(toolApprovalDecision("readonly", "low", true), "deny");
+    assert.equal(toolApprovalDecision("readonly", "low", false, true), "deny");
+    assert.equal(toolApprovalDecision("strict", "low", false, true), "allow");
   });
 });
 

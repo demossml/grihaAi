@@ -499,7 +499,7 @@ export class TurnWorker {
           failed = true;
           break;
         }
-        const workflowToolDecision = toolApprovalDecision(workflowMode, workflowToolMeta.risk, workflowToolMeta.requiresApproval === true);
+        const workflowToolDecision = toolApprovalDecision(workflowMode, workflowToolMeta.risk, workflowToolMeta.requiresApproval === true, workflowToolMeta.write);
         if (workflowToolDecision !== "allow") {
           const error = workflowToolDecision === "require_approval" ? "workflow_tool_requires_approval" : "workflow_tool_denied";
           this.store.updateWorkflowRun(id, { status: "failed", currentStep: step.id, errorMessage: `${error}:${step.tool}`, completedAt: this.now().toISOString() });
@@ -2168,8 +2168,8 @@ export class TurnWorker {
         messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
         continue;
       }
-      const decision = toolApprovalDecision(mode, meta.risk, meta.requiresApproval === true);
-      if (decision === "deny" || (mode === "readonly" && meta.write)) {
+      const decision = toolApprovalDecision(mode, meta.risk, meta.requiresApproval === true, meta.write);
+      if (decision === "deny") {
         result = { ok: false, error: "permission_denied" };
         this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "permission_denied" });
         messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });

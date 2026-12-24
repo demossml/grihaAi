@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { Hono } from "hono";
 import { openSecretaryStore } from "@griha/secretary-data";
+import { createPwaToolRegistry } from "@griha/core";
+import { toolApprovalDecision } from "@griha/secretary-core";
 import { createSecretaryRuntime } from "./app/index.js";
 import { resolveSecretaryConfig } from "./app/config.js";
 import { ProviderService } from "./app/providers/service.js";
@@ -185,5 +187,49 @@ describe("approval and permission flow", () => {
       delete process.env.GRISH_AI_HOME;
       fs.rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  it("applies the shared approval matrix to every mutating PWA tool", () => {
+    const registry = createPwaToolRegistry();
+    const sampleArgs: Record<string, Record<string, unknown>> = {
+      http_request: { method: "POST", url: "https://example.com" },
+      invoice_set_status: { status: "paid" },
+    };
+    const mutating = registry.allSpecs().flatMap((spec) => {
+      const meta = registry.metaFor(spec.name, sampleArgs[spec.name] ?? {});
+      if (!meta || (!meta.write && !meta.requiresApproval)) return [];
+      return [{ name: spec.name, meta }];
+    });
+    assert.ok(mutating.length > 10, "expected mutating tools in the PWA catalog");
+    for (const { name, meta } of mutating) {
+      assert.equal(
+        toolApprovalDecision("readonly", meta.risk, meta.requiresApproval === true, meta.write),
+        "deny",
+        `${name} must be denied in readonly`,
+      );
+      if (meta.requiresApproval) {
+        assert.equal(
+          toolApprovalDecision("default", meta.risk, true, meta.write),
+          "require_approval",
+          `${name} must require approval`,
+        );
+      }
+    }
+    const metaFor = (name: string) => registry.metaFor(name, sampleArgs[name] ?? {})!;
+    const hostExec = metaFor("host_exec");
+    assert.equal(toolApprovalDecision("default", hostExec.risk, hostExec.requiresApproval === true, hostExec.write), "require_approval");
+    assert.equal(toolApprovalDecision("readonly", hostExec.risk, hostExec.requiresApproval === true, hostExec.write), "deny");
+
+    const taskCreate = metaFor("task_create");
+    assert.equal(toolApprovalDecision("strict", taskCreate.risk, taskCreate.requiresApproval === true, taskCreate.write), "require_approval");
+    assert.equal(toolApprovalDecision("default", taskCreate.risk, taskCreate.requiresApproval === true, taskCreate.write), "allow");
+
+    const httpPost = metaFor("http_request");
+    assert.equal(httpPost.write, true);
+    assert.equal(toolApprovalDecision("default", httpPost.risk, httpPost.requiresApproval === true, httpPost.write), "require_approval");
+    assert.equal(toolApprovalDecision("readonly", httpPost.risk, httpPost.requiresApproval === true, httpPost.write), "deny");
+
+    const invoicePaid = metaFor("invoice_set_status");
+    assert.equal(toolApprovalDecision("auto_safe", invoicePaid.risk, invoicePaid.requiresApproval === true, invoicePaid.write), "require_approval");
   });
 });
