@@ -257,6 +257,26 @@ describe("spaces and rooms business logic", () => {
     assert.equal(accept.status, 410);
   });
 
+  it("includes Telegram channel for room notifications when the user is linked", async () => {
+    const author = await claim("employee", "Telegram author");
+    const owner = store.getUser(ownerId)!;
+    const linked = store.createUser({ tenantId: owner.tenantId, telegramId: "888000111", displayName: "Linked member", role: "employee" });
+    const cookie = `griha_app_session=${store.createSession(linked.id).token}`;
+    const room = await createRoom(author.cookie, { title: "Telegram alerts", memberIds: [linked.id] });
+    await request(`/api/app/rooms/${room.id}/notification-settings`, cookie, { method: "PATCH", body: JSON.stringify({ mode: "mentions" }) });
+    const posted = await request(`/api/app/rooms/${room.id}/messages`, author.cookie, {
+      method: "POST",
+      body: JSON.stringify({ text: "Позови в Telegram", mentionedUserIds: [linked.id] }),
+    });
+    assert.equal(posted.status, 202);
+    const messageId = ((await posted.json()) as { message: { id: string } }).message.id;
+    const notification = store
+      .listNotifications(owner.tenantId, linked.id)
+      .find((item) => item.idempotencyKey === `chat:${messageId}:${linked.id}`);
+    assert.ok(notification);
+    assert.deepEqual(notification.channels, ["webpush", "telegram"]);
+  });
+
   it("does not let chat grants open room access and closes access after space archive", async () => {
     const a = await claim("employee", "Grant A");
     const outsider = await claim("employee", "Grant outsider");

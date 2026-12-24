@@ -1,4 +1,4 @@
-import type { Room, RoomMessage } from "@griha/secretary-core";
+import type { NotificationRecord, Room, RoomMessage } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 
 export interface NotifyRoomMessageInput {
@@ -41,11 +41,14 @@ export function notifyRoomMessage(store: SecretaryStore, input: NotifyRoomMessag
       const isParticipant = threadParticipants?.has(userId) === true;
       if (!mentioned.has(userId) && !isParticipant) continue;
     }
+    const channels: NotificationRecord["channels"] = ["webpush"];
+    const recipient = store.getUser(userId);
+    if (recipient?.telegramId?.trim()) channels.push("telegram");
     notifications.push({
       tenantId: input.tenantId,
       userId,
       kind: "chat",
-      channels: ["webpush"],
+      channels,
       payload: {
         title,
         body: `${actorName}: ${input.message.content.slice(0, 160)}`,
