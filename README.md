@@ -1,509 +1,464 @@
-# griha-ai
+# Гриша (griha-ai)
 
-Агент **Гриша** — самостоятельный TypeScript-агент на платформе **pi.dev**: замкнутый цикл обучения, слоистая память, именованный Bot Mode, автономное создание skills.
+**Гриша** — self-hosted персональный AI-ассистент: Telegram-бот, PWA-интерфейс, API, база знаний, долгоживущие workflow, инструменты для работы с компьютером и контур наблюдаемости **Evolution**. Проект живёт в одном монорепозитории (npm workspaces + Turborepo), но на сервере работает как отдельные процессы.
 
-## Роль агента
+> Актуальное состояние: **2026-12-24**. Основной рантайм — TypeScript/Node.js, PWA — vanilla TypeScript + собственные browser-бандлы, хранение бизнес-данных — одна SQLite-база `secretary.sqlite`.
 
-Профессиональный ассистент **менеджера / секретаря / бухгалтера** — расписания, документы, отчёты, переписка, исследования, заметки со встреч, лёгкая финансовая поддержка. Инструменты программирования — вторичны.
+## Что умеет Гриша
 
-## Ключевые принципы
+- **Диалог и задачи** через PWA и Telegram: чат, голос, вложения, напоминания, календарь, задачи, расходы, счета, CRM, документы.
+- **Единый каталог инструментов** (`@griha/tool-catalog`) и маршрутизация (`@griha/decision-core`): PWA и Telegram используют общие контракты инструментов и capability-политики.
+- **Память и база знаний в одной SQLite**:
+  - `memory_items` + FTS5 (`memory_fts`);
+  - `knowledge_documents` + FTS5 (`knowledge_fts`);
+  - дедупликация и read-before-overwrite для памяти;
+  - **без векторной памяти, embeddings и `sqlite-vec`**.
+- **Knowledge import из чата**: файл `.md/.txt/.pdf` сохраняется целиком (до 500 000 символов текста) и импортируется в базу знаний инструментом `knowledge_import`; отдельные инструменты — `knowledge_save/list/search/read/delete`.
+- **Интернет-поиск без DuckDuckGo**: `web_search` работает только через настроенный провайдер — Brave, Tavily или SearXNG. Без провайдера возвращается `web_search_not_configured` (не пустой `ok:true`).
+- **In-chat generative UI**: `render_ui` + каталог `@griha/generative-ui` (json-render): KPI-карточки, таблицы, линейные/столбчатые/круговые графики ECharts прямо в сообщении PWA.
+- **Workflow**: встроенные сценарии, шаги `tool`, `wait_signal`, `delay`, `approval`, `branch`, сигналы, расписание и сохранение состояния между рестартами.
+- **Telegram CLI (`tgcli`)**: подключение аккаунта через диалог (api_id/api_hash/телефон/код/2FA), чаты, сообщения, поиск и отправка с approval; pacing и flood-wait circuit breaker.
+- **Доступ к машине и самомодификация (owner-only)**:
+  - чтение/запись файлов, поиск, команды, установка пакетов, сервисные операции;
+  - защита путей и sanitized env;
+  - approval-flow, аудит, `diff_hash`/`base_sha`-проверки;
+  - `self_change_proposals`: propose → approve → apply → rollback.
+- **Client runtime + sync**: `@griha/client-runtime` с reconnect/backoff, offline-кэшем, snapshot+delta sync, идемпотентными командами; pairing устройств и device scopes.
+- **Evolution**: отдельный сервис сбора событий, ошибок, расследований и отчётов; owner-инструменты `evolution_*` доступны из Гриши.
+- **PWA**: установимое приложение с адаптивной T3-подобной оболочкой, sidebar/inspector на широких экранах, mobile-layout, push, голосом и виджетами.
 
-1. **Единый Agent Runtime.** Вся логика агента (маршрутизация моделей, контекст, память, скиллы, обучение, делегирование, автоматизация, безопасность) собрана в нативный TypeScript-runtime `apps/agent/src/runtime/` — а не размазана по расширениям.
-2. **Платформа — только интерфейс.** pi.dev предоставляет движок агента (события, LLM-цикл, tool-calling, сессии). Бизнес-логика Гриши — расширения `apps/agent/.pi/extensions/`.
-3. **Всё новое — за флагом.** Runtime-подсистемы включаются переменной `GRIHA_AGENT_RUNTIME=1`; при выключенном флаге поведение ровно такое же, как до их появления (off = 1:1).
-4. **Безопасность прежде автономности.** Любой side-effect проходит классификацию риска и approval; LLM не может обойти security policy; опасный код — только в sandbox (runsc/gVisor).
-5. **Память не бездонная.** Не каждая фраза пользователя попадает в долговременную память: confidence, повторяемость, противоречия, устаревание.
-6. **Skills — процедурная память.** LLM никогда не перезаписывает production-skill напрямую: propose → validate → evaluate → approve → version → rollback.
-
-## Стек
-
-- **Платформа**: [pi.dev](https://pi.dev) — `@earendil-works/pi-coding-agent`, `pi-agent-core`, `pi-ai` (v0.85.1)
-- **Язык**: TypeScript (strict, NodeNext/ESM, target ES2022)
-- **Память**: `better-sqlite3` + FTS5 + векторный поиск (RRF-гибрид)
-- **Telegram**: `grammy` (long polling)
-- **Тесты**: `node:test` через `tsx` (1127 unit + golden fixtures)
-- **Lint**: ESLint 10 (flat config; TS-парсинг через `@babel/eslint-parser` — typescript-eslint не поддерживает TS 7)
-
-## Внешние инструменты
-
-Рендер PDF/PPTX-отчётов вынесен в отдельные пакеты (`packages/render-contracts`,
-`packages/render-tools`) и CLI `apps/render-cli`; активируются флагами — по умолчанию
-старое поведение 1:1. Отдельно — read-only диагностика окружения: `apps/telegram-cli doctor`.
-
-```bash
-npm run render                            # build CLI + запуск bin.js
-GRIHA_RENDER_CLI=1 ../../node_modules/.bin/pi   # рендер через spawn CLI
-node apps/telegram-cli/dist/bin.js doctor # диагностика окружения (offline)
-```
-
-Подробности и флаги — [docs/EXTERNAL-TOOLS.md](docs/EXTERNAL-TOOLS.md).
-
-## Наблюдаемость
-
-Журнал работы Griha **без LLM** — JSONL в `~/.grish-ai/obs/` (пакет
-`packages/observability`). Один файл в день: `events-YYYY-MM-DD.jsonl`.
-`GRIHA_OBS=0` выключает запись; `GRIHA_OBS_DIR` меняет каталог.
-
-### Что где лежит
-
-| Источник | Путь / команда |
-|---|---|
-| JSONL-журнал | `~/.grish-ai/obs/events-YYYY-MM-DD.jsonl` |
-| Лог сервиса (systemd) | `journalctl --user -u griha-ai` |
-| Agent-tools (из Telegram DM) | `obs_summary`, `obs_query` (owner/admin) |
-
-### CLI `griha-obs` — локально на сервере (macmini)
-
-Сборка + запуск из корня репозитория (`~/.grihaAi`):
-
-```bash
-npm run obs                                     # build CLI + запуск bin.js (пустой = справка)
-npm run obs -- tail --lines 100                 # последние 100 сырых JSONL-строк
-npm run obs -- query --event gate.block --limit 20
-npm run obs -- query --component runtime.generation --limit 50
-npm run obs -- query --event routing.decision --limit 50
-npm run obs -- query --chat-id -100123456789 --limit 30
-npm run obs -- path                             # показать каталог obs
-```
-
-То же самое напрямую (без `npm run obs`):
-
-```bash
-node apps/obs-cli/dist/bin.js tail --lines 100
-node apps/obs-cli/dist/bin.js query --event gate.block --limit 20
-node apps/obs-cli/dist/bin.js query --component runtime.generation --limit 50
-node apps/obs-cli/dist/bin.js query --chat-id -100123456789
-node apps/obs-cli/dist/bin.js path
-```
-
-Полные опции CLI:
-
-```
-griha-obs tail  [--dir <path>] [--lines <N>]                 # последние N строк (default 50)
-griha-obs query --event <name> [--component <c>] [--chat-id <id>] [--dir <path>] [--limit <N>]   # фильтр, свежие первыми (default 50)
-griha-obs path                                               # показать defaultObsDir()
-```
-
-### Удалённо по SSH (с любой машины)
-
-```bash
-# сырые последние строки
-ssh admingimolost@macmini "cd ~/grihaAi && node apps/obs-cli/dist/bin.js tail --lines 100"
-
-# фильтр по событию
-ssh admingimolost@macmini "cd ~/grihaAi && node apps/obs-cli/dist/bin.js query --event routing.decision --limit 50"
-
-# логи сервиса
-ssh admingimolost@macmini "journalctl --user -u griha-ai -n 100 --no-pager"
-ssh admingimolost@macmini "journalctl --user -u griha-ai --since '10 minutes ago' --no-pager"
-```
-
-### Скопировать журнал себе (scp)
-
-```bash
-# сегодняшний файл
-scp admingimolost@macmini:~/.grish-ai/obs/events-$(date +%F).jsonl ./obs-today.jsonl
-
-# все файлы за последние дни (в локальную папку)
-mkdir -p ./obs && scp "admingimolost@macmini:~/.grish-ai/obs/events-*.jsonl" ./obs/
-```
-
-### Agent-tools (из Telegram DM, owner/admin)
-
-- `obs_summary` — сводка за период: счётчики `event`/`component` + последние ошибки.
-  Параметры: `sinceMinutes` (default 60), `chatId`.
-- `obs_query` — чтение с фильтрами. Параметры:
-  `event`, `eventPrefix` (startsWith), `component`, `chatId`, `correlationId`,
-  `code`, `sinceMinutes` (1–1440, default 60), `limit` (1–100, default 30).
-
-### Как смотреть под конкретный вопрос
-
-| Вопрос | Команда / событие |
-|---|---|
-| Почему бот молчал? | `query --event gate.block --chat-id <id>` → `reason` |
-| Один ход целиком | `query --event turn.start` → взять `correlationId`, затем `obs_query correlationId=…` |
-| Какая модель/роль выбрана? | `query --event routing.decision` → `role`/`complexity`/`kind` |
-| Бюджет/калибровка | `query --component runtime.generation` → `generation.budget`/`finish`/`extend*` |
-| Не хватило токенов? | `generation.finish` → `code=length`/`truncated` |
-| Ошибки за период | `obs_summary sinceMinutes=60` → `lastErrors` |
-
-Полный каталог событий и схема — [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md).
-
-## Отчётные данные (расходы)
-
-Пакет `@griha/report-data` читает `expense_documents` (compact/expanded/problems) без
-LLM/OCR/PDF. Agent-tools: `report_data_expenses`, `report_data_problems`, `document_fill`
-(дозаполнение проблемных чеков). Scope: в группе — только текущая группа; в личке —
-`chatId` или `groupQuery` (название из setup) + ACL. Подробнее —
-[docs/REPORT_DATA.md](docs/REPORT_DATA.md).
-
-## Самообновление
-
-Безопасный self-update с GitHub `demossml/grihaAi` (main): Telegram `/update` (owner)
-или tool `system_update`, либо CLI `npm run system-update -w @griha/agent`. Dirty →
-отказ, build упал → без restart, данные `~/.grish-ai` не трогаются. Подробнее —
-[docs/SYSTEM_UPDATE.md](docs/SYSTEM_UPDATE.md).
-
- ## Griha 3.0 foundation
-
-Новые подсистемы (все за флагами, default OFF): durable orchestration (`GRIHA_ORCHESTRATION`) с events/receipts/outbox и turn state machine, provider adapters, durable learning pipeline (`GRIHA_LEARNING_PIPELINE`), golden eval (`npm run eval -w @griha/agent`), capability scopes + approval action binding, pre-update SQLite snapshots, `/api` control plane, Containerfile + Quadlet. Подробно — [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md).
-
-## Generation Policy
-
-Детерминированные бюджеты генерации (`apps/agent/src/runtime/generation/`, без LLM):
-`resolveGenerationBudget` (профили trivial/simple/medium/complex, hard-cap 8192) +
-`BudgetAllocator` (расширение в пределах hard/maxExtensions). Флаг
-`GRIHA_GENERATION_POLICY` (default off). Подробнее — [docs/GENERATION_POLICY.md](docs/GENERATION_POLICY.md).
-
-## Flash Router
-
-Маршрутизация сообщений (`apps/agent/src/runtime/routing/`): детерминированный
-`tryRuleRoute` + опциональный LLM Flash (`routeWithFlash`) + `fallbackRoute`.
-Decision → `resolveGenerationBudget`. Флаг `GRIHA_FLASH_ROUTER` (default off), без
-истории/ACL/сумм в Flash. Подробнее — [docs/FLASH_ROUTER.md](docs/FLASH_ROUTER.md).
-Pool-wire (Phase 2.1) — `preparePoolRouting` перед `session.prompt`, fail-safe,
-флаги off → ноль накладных. Phase 2.2 — `createCallFlash` (deepseek-v4-flash,
-max_tokens 256) + `ModelRouter.callWithDecision` применяет `initialMaxTokens`/
-`temperature` из бюджета при policy on.
-
-## Secretary (silent listener + reminders + roles)
-
-Сценарий «Секретарь» в группах молчит по правилам (тихий архив, ответ только на
-@mention/reply), умеет ставить групповые напоминания по таймеру (tz Москва, флаг
-`auto_reminders` default ON, overdue 24ч → expired, детект «напомни … в 14:00» без
-LLM), ведёт реестр ролей (owner/admin/member/finance) и записывает явные расходы
-(`secretary_record_expense`, назначение платежа). Подробнее —
-[docs/SECRETARY.md](docs/SECRETARY.md).
-
-## Observability
-
-`@griha/observability` пишет JSONL-журнал (`~/.grish-ai/obs/`): turn chain
-(`turn.start`/`end`), gate, routing, budget (`generation.budget`/`extend*`/`finish`),
-tools, send, reminder. Один `correlationId` на ход. Флаг `GRIHA_OBS=0` — off.
-Подробнее — [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md).
-
-## Быстрый старт
-
-```bash
-npm install               # workspace-зависимости
-npm run typecheck         # turbo: typecheck всех пакетов (собирает @griha/*)
-npm test                  # turbo: тесты агента (1127 unit)
-npm run lint              # eslint apps packages (0 ошибок)
-npm run build             # turbo: сборка пакетов в dist/
-
-# Запуск агента — из apps/agent (pi читает .pi/ и skills/ оттуда):
-cd apps/agent
-../../node_modules/.bin/pi
-# В pi при первом запуске откроется мастер настройки:
-#   провайдер → модель → API-ключ (или /setup повторно)
-
-# Включение Griha Agent Runtime (все подсистемы):
-GRIHA_AGENT_RUNTIME=1 ../../node_modules/.bin/pi
-```
-
-## Архитектура в одном абзаце
-
-Гриша — это две половины. **Верхняя** — расширения pi.dev (интерфейс: инструменты для LLM, команды, Telegram-бот, память, доменные сервисы — финансы/CRM/тревел/документы). **Нижняя** — `src/runtime/`, нативный TypeScript-агентный рантайм с 17 движками (model, context, memory, session, skill, learning, delegation, programmatic, automation, security, mcp, toolsets, telegram, proactive, profiles, observability, kernel), который включается флагом и постепенно подключает существующие прод-пути к себе, не ломая их.
+## Архитектура
 
 ```mermaid
 flowchart TB
-    subgraph I["Интерфейс: pi.dev-расширения (.pi/extensions)"]
-        TG["telegram-bot"]
-        EXT["26 расширений: инструменты, команды, доменные сервисы"]
-        SA["sandbox (local / runsc)"]
+    subgraph Clients["Клиенты"]
+        PWA["apps/secretary — PWA"]
+        TG["Telegram-бот + tgcli"]
+        MOBILE["Будущий native-клиент / client-runtime"]
     end
-    subgraph R["Griha Agent Runtime (src/runtime, за флагом GRIHA_AGENT_RUNTIME)"]
-        ML["Model Runtime + Router + Fallback"]
-        CTX["Context Engine"]
-        MEM["Memory / Session / Skill Engines"]
-        LRN["Learning Engine"]
-        DEL["Delegation + Orchestrator"]
-        SEC["Security + Approval + Injection"]
-        AUT["Automation / MCP / Toolsets"]
-        OBS["Observability + Cost"]
+
+    subgraph API["apps/api — Hono BFF"]
+        REST["/api/app/*"]
+        SYNC["/api/app/sync/*"]
+        PAIR["/api/app/auth + /devices"]
+        WF["/api/app/workflows + worker"]
+        HOST["/api/app/host + approvals"]
+        MCP["/api/app/app-mcp"]
+        STATIC["Статика PWA /app/"]
     end
-    TG --> EXT --> ML
-    ML --> CTX --> MEM
-    MEM --> LRN --> DEL
-    SEC --> AUT --> OBS
-    SA --- SEC
+
+    subgraph Agent["apps/agent — pi.dev runtime"]
+        EXT[".pi/extensions: Telegram, skills, memory, ops"]
+        RUNTIME["src/runtime: model, context, memory, skill, learning, security"]
+    end
+
+    subgraph Data["Хранение"]
+        DB["secretary.sqlite\nmemory/knowledge/tasks/workflows/\ndevices/host/changes"]
+        FTS["FTS5: memory_fts,\nknowledge_fts"]
+        OBS["JSONL observability\n~/.grish-ai/obs"]
+    end
+
+    subgraph Evo["apps/evolution — отдельный сервис"]
+        EVO["Collector + investigations API\n/evolution/api/v1/*"]
+    end
+
+    PWA --> REST
+    PWA --> SYNC
+    TG --> EXT
+    MOBILE --> SYNC
+    REST --> DB
+    SYNC --> DB
+    WF --> DB
+    HOST --> DB
+    DB --> FTS
+    EXT --> DB
+    EXT --> EVO
+    API --> OBS
+    Evo --> EVO
 ```
 
-## Настройка групп в Telegram
+### Главные архитектурные правила
 
-При добавлении Гриши в группу бот **молчит** в ней, пока её не настроят (silent-until-configured):
-настроившему в личные сообщения приходит меню с пресетами правил (или `/setup` в ЛС).
-После выбора пресета (или «оставить как есть») в группе действуют выбранные правила
-(по умолчанию — только @mention/reply). Подробности: `docs/TELEGRAM-BOT.md` → «Chat onboarding».
+1. **Сервер владеет состоянием и исполнением.** PWA/Telegram/будущий native-клиент — тонкие клиенты.
+2. **Одна SQLite для бизнес-данных Гриши.** Это `secretary.sqlite`; знания, память, задачи, workflow, устройства и host-операции находятся в ней. Evolution — отдельный сервис наблюдаемости со своим хранилищем.
+3. **Никакого vector RAG и DuckDuckGo.** Память и знания работают через SQLite FTS5/LIKE + важность/свежесть; поиск в интернете — только через явно настроенный API-провайдер.
+4. **Side effects требуют approval.** Запись файлов, команды, установка пакетов, self-change и опасные инструменты проходят через approval и audit.
+5. **Skills — процедурная память, а не хардкод промпта.** Скиллы лежат в `packages/skills/skills/*/SKILL.md`; знания пользователя — в `knowledge_documents`.
+6. **Всё внешнее — недоверенные данные.** Результаты web/tool/knowledge проходят sanitize/escape; секреты не выводятся в модель и логи.
 
+## Структура репозитория
 
-## Как это устроено (кратко)
-
-Вся бизнес-логика — **расширения pi.dev** в `apps/agent/.pi/extensions/`. Каждое расширение — файл `index.ts` с `export default function (pi: ExtensionAPI)`, который подписывается на события агента, регистрирует LLM-инструменты и slash-команды.
-
-| Расширение | Что даёт |
-|---|---|
-| `first-run-setup` | Мастер настройки провайдера/модели/ключа (`/setup`, `/model`) |
-| `core-agent` | Центр runtime-подключений: skills + политики в system-prompt, профили бота, `execute_code`, prune tool-результатов, background review, `/skills`, `/observability`, slash-команды скиллов |
-| `sqlite-rag-memory` | Гибридная память (`memory_add`, `memory_search`) + client notes + профиль пользователя |
-| `multi-agent` | Делегирование, боты, субагенты, Shared Insights |
-| `cron` | Планировщик задач (continuity, monitorMode, script-джобы без LLM, доставка в Telegram) |
-| `model-router` | Маршрутизация main/vision + `analyze_image` + fallback-цепочка за флагом |
-| `mcp-runtime` | MCP-серверы: list/call инструментов за флагом (stdio/http, runsc-опция) |
-| `personal-learning` | Профиль пользователя, заметки, авто-дообучение, версии скиллов |
-| `telegram-bot` | Telegram-бот (long polling) + изолированные сессии на пользователя/чат/топик |
-| `telegram-file-send` | Отправка файлов из субагентов через бота |
-| `chat-setup` | Онбординг групп: пресеты правил, `/setup`, кнопки в личке |
-| `user-rules` | Правила (hard/soft) + pre-filter и инъекция в system-prompt |
-| `users-acl` | ACL пользователей (owner/admin/member), `/users` |
-| `gateway` | Блокировка side-effect tool-calls для untrusted-сессий (defense-in-depth) |
-| `group-memory` | Память на уровне группы |
-| `documents` | Документы/чеки/накладные: загрузка, OCR, извлечение расходов |
-| `report-generator` | PDF/PPTX по фиксированным шаблонам (`generate_report`, `generate_presentation`) |
-| `approval-gate` | Подтверждение side-effect/high-risk действий (`approval_required`) + финансовые пороги |
-| `commitment-tracking` | Обязательства (`commitment_*`), статусы due_soon/overdue из dueDate |
-| `voice-intake` | Транскрипция голоса (`transcribe_voice`) + confidence-гейт |
-| `proactive-assistant` | Брифинг (`briefing_generate`), календарь (`event_*`), аномалии, meeting_prep |
-| `finance` | Расходы/счета/категоризация/сводка (`expense_*`, `invoice_*`, `finance_summary`) |
-| `crm` | Контакты (`contact_*`) + client notes |
-| `travel` | Поездки (`travel_*`), маршрут, upcoming |
-| `connector` | Capability report (`capabilities_list`) — connector-ready boundary |
-
-Подробности: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) и [docs/EXTENSIONS.md](docs/EXTENSIONS.md).
-
-## Griha Agent Runtime (за флагом)
-
-Поверх pi.dev-расширений работает нативный TS-runtime в `apps/agent/src/runtime/`
-(подсистемы + ядро `kernel.ts`). Каждая подсистема — чистые функции и классы,
-подключённые к прод-путям за флагом.
-
-```bash
-GRIHA_AGENT_RUNTIME=1  # off (дефолт) = старое поведение 1:1
-```
-
-### Цикл агента
-
-```mermaid
-flowchart LR
-    IN[ввод] --> CA[сборка контекста]
-    CA --> MR[memory retrieval]
-    MR --> SD[skill discovery]
-    SD --> MO[model routing]
-    MO --> LLM[LLM]
-    LLM --> TC{tool call?}
-    TC -- да --> POL[policy → execute → result]
-    POL --> LLM
-    TC -- нет --> FR[финальный ответ]
-    FR --> EV[оценка]
-    EV --> LE[обучение]
-    LE --> PE[персистентность]
-```
-
-### Подсистемы
-
-**Model Runtime** (`runtime/model/`) — роли моделей: `main`, `vision` + aux-слоты
-`title / compression / summarization / approval / delegation / learning` (конфиг
-`models.*`, слот → main → legacy). Детерминированный выбор роли по `TaskProfile`,
-fallback-цепочка (429/5xx/таймаут → следующий кандидат; 401/403/context-overflow →
-стоп, без циклов), определение контекстного окна по каталогу/провайдеру.
-
-**Context Engine** (`runtime/context/`) — token-бюджет (`estimateTokens`,
-`usableBudget`), решение о компакции (`shouldCompress`: пороги 50% агент / 85%
-gateway, cooldown, minTurns), 4-фазный конвейер `compactContext`
-(prune tool-результатов → структурный split head/middle/tail → резюме →
-итеративное слияние summaries), приоритет контекста: system → security → task →
-recent → memory → skills → history. Старые tool-результаты вычищаются, ошибки
-сохраняются, не-tool сообщения не трогаются.
-
-**Memory Engine** (`runtime/memory/`) — единый интерфейс
-remember/recall/forget/reinforce/contradict, типы записей (fact/preference/
-constraint/goal/workflow/episode/insight/lesson), source/confidence/evidence/
-provenance. Поверх существующего SQLite-RAG: FTS5 + вектора + RRF-гибрид.
-
-**Session Engine** (`runtime/session/`) — изолированные сессии (на пользователя/
-чат/топик в Telegram), summaries-хранилище, session search.
-
-**Skill Engine** (`runtime/skill/`) — версионирование: LLM не перезаписывает
-production-skill. Pipeline: propose → diff → validate → evaluate → approve →
-activate; если новая версия хуже — старая остаётся активной; rollback. Quality
-score (usage/success/regression), slash-команды скиллов (frontmatter `commands:`).
-
-**Learning Engine** (`runtime/learning/`) — замкнутый цикл: результат → оценка →
-урок → маршрутизация (factual → memory, procedural → skill, preference → user
-model, temporary → session) → валидация → store. Background review хода дешёвой
-моделью (`models.learning`) после ошибки/tool-вызова/планового N-тура.
-
-**Delegation Engine** (`runtime/delegation/`) — субагенты с отдельной сессией,
-ограниченным toolset, лимитами (глубина рекурсии, таймаут, бюджет);
-параллельные workers → synthesis (parent видит только structured result);
-orchestrator не может обойти security policy.
-
-**Programmatic execution** (`runtime/programmatic/`) — `execute_code`: одна
-операция вместо серии tool-calls; TS/JS в sandbox, опасный код — runsc,
-Python запрещён в production runtime.
-
-**Automation** (`runtime/automation/`) — cron: one-shot/recurring, agent-jobs и
-no-LLM script-джобы, monitor-режим, доставка результата в Telegram с ретраями.
-
-**Security Engine** (`runtime/security/`) — risk-классификация (safe → critical),
-конфигурируемая approval policy (financial/system_modification всегда требуют),
-injection-scan контента (web/docs/tool-результаты/MCP/Telegram), sandbox
-(local + runsc/gVisor).
-
-**MCP** (`runtime/mcp/`) — registry + discovery, stdio/http JSON-RPC транспорт,
-credential isolation (env только своего сервера), таймауты, ошибки как результат,
-опциональная runsc-песочница для серверов; агент не получает все tools сразу —
-только явный resolve.
-
-**Toolsets** (`runtime/toolsets/`) — capability-группы (core/memory/web/coding/
-telegram/finance/crm/travel/delegation/cron/vision/mcp/admin); субагент получает
-только разрешённые; запрет самодобавления (политику меняет только admin).
-
-**Proactive** (`runtime/proactive/`) — event → policy → relevance → decision →
-action; security policy всегда выше proactive.
-
-**Profiles** (`runtime/profiles/`) — именованные боты (accountant/developer/
-secretary/researcher/travel): persona, modelRole, toolsets, политики; bot-level
-`config.profile` и групповой override (правило чата `agent_profile`).
-
-**Observability** (`runtime/observability/`) — structured telemetry с correlation
-ID на каждый run, cost/token accounting по ролям, дашборд `/observability`.
-
-Статус: тесты (off и on) и typecheck/build/lint — зелёные.
-
-## Структура (Turborepo + Hono)
-
-```
+```text
 grihaAi/
 ├── apps/
-│   ├── agent/                # главный агент (pi extensions, telegram, memory)
-│   │   ├── .pi/extensions/   # все расширения (вся бизнес-логика)
-│   │   ├── src/              # types + utils (agent-only)
-│   │   ├── scripts/stt_local.py  # голосовой STT (faster-whisper, офлайн) + requirements.txt
-│   │   └── tests/
-│   ├── api/                  # Hono: /health + /transcribe (STT) + /admin (auth)
+│   ├── agent/              # pi.dev агент, Telegram-бот, .pi/extensions, tests
+│   ├── api/                # Hono API/BFF, PWA routes, worker, auth
+│   ├── secretary/          # PWA (vanilla TS + widgets/runtime bundles)
+│   ├── evolution/          # Evolution collector, investigations, reports
+│   ├── mini-app/           # Telegram Mini App «Пульт Гриши»
+│   ├── mcp-http/           # MCP HTTP helper/service
+│   ├── obs-cli/            # CLI чтения observability JSONL
+│   ├── render-cli/         # CLI рендера PDF/PPTX
+│   └── telegram-cli/       # read-only диагностика Telegram-окружения
 ├── packages/
-│   ├── shared-types/         # общие TS-типы (@griha/shared-types)
-│   ├── config/               # ~/.grish-ai config helpers (@griha/config)
-│   ├── skills/               # канонический skills-контент + registry (@griha/skills)
-│   ├── stt/                  # voice transcription client (@griha/stt)
-│   └── tsconfig/             # общие base/node tsconfig (@griha/tsconfig)
-├── package.json              # private: true, npm workspaces
-├── turbo.json
-├── docs/                     # документация (канон)
-│   ├── ARCHITECTURE.md       # общая картина, платформа
-│   ├── EXTENSIONS.md         # пофайловый справочник
-│   ├── TELEGRAM-BOT.md       # глубокий разбор бота
-│   ├── SECRETARY.md          # режим «Секретарь»
-│   ├── FLASH_ROUTER.md       # маршрутизация rule→flash→fallback
-│   ├── GENERATION_POLICY.md  # бюджеты генерации
-│   ├── OBSERVABILITY.md      # события/CLI
-│   ├── SECURITY.md           # периметр, sandbox, injection
-│   ├── SYSTEM_UPDATE.md / REPORT_DATA.md / PDF_REPORTS.md / SKILLS.md / EXTERNAL-TOOLS.md
-│   └── archive/              # исторические отчёты
-└── README.md / STATUS.md
+│   ├── client-runtime/     # reconnect, cache, snapshot+delta sync
+│   ├── config/             # ~/.grish-ai config helpers
+│   ├── core/               # turn loop, policy, tool registry, host policy, evolution helpers
+│   ├── decision-core/      # маршрутизация доменов/инструментов
+│   ├── generative-ui/      # json-render каталог для render_ui
+│   ├── http-client/        # HTTP-инструменты
+│   ├── observability/      # JSONL events/telemetry
+│   ├── providers/          # BYOK vault, OpenAI-compatible/DeepSeek adapters
+│   ├── render-contracts/   # контракты PDF/PPTX
+│   ├── render-tools/       # рендер-инструменты
+│   ├── report-data/        # данные отчётов/расходов
+│   ├── secretary-core/     # доменные типы, роли, capabilities
+│   ├── secretary-data/     # SQLite store, migrations, FTS5, repositories
+│   ├── shared-types/       # общие типы пакетов
+│   ├── skills/             # SKILL.md каталог и discovery
+│   ├── stt/                # STT адаптеры
+│   ├── telegram-doctor-core/# диагностика Telegram
+│   ├── tgcli/              # GramJS Telegram CLI
+│   ├── tool-catalog/       # единый каталог инструментов
+│   ├── tsconfig/           # общие tsconfig
+│   ├── tts/                # TTS адаптеры
+│   ├── web-tools/          # web_fetch/web_search
+│   ├── widgets/            # Telegram Mini App виджеты
+│   └── workflows/          # встроенные workflow и типы шагов
+├── deploy/                 # systemd units, env example, update-safe/backup scripts
+├── docs/                   # документация (см. ниже)
+├── e2e/                    # Playwright e2e
+├── scripts/                # eval, load-test, restore-drill, migration, doc-check
+├── package.json            # npm workspaces + Turborepo
+└── README.md
 ```
 
-Правила: импорты между пакетами только через `@griha/*` (не через относительные пути в `packages/`). Один менеджер пакетов на репу (npm).
+## Быстрый старт
 
-## Команды
+Требования: Node.js 22+ (используется `Promise.withResolvers`), npm, SQLite через `better-sqlite3`.
 
 ```bash
-npm install       # workspace-установка
-npm run build     # turbo run build
-npm run typecheck # turbo run typecheck
-npm run test      # turbo run test
-npm run lint      # eslint apps packages
+npm install
+npm run build       # сборка всех packages/apps
+npm run typecheck   # tsc --noEmit во всех пакетах
+npm run lint        # eslint apps packages
+npm test            # все workspace-тесты
 ```
 
-Внутри пакета (например, `apps/agent`):
+Проверка документации:
 
 ```bash
-npm run typecheck # tsc --noEmit
-npm test          # tsx --test tests/**/*.test.ts
-
-# Регрессия runtime: без флага и с флагом (должны совпадать)
-npx tsx --test "tests/unit/**/*.test.ts"               # off — 1127
-GRIHA_AGENT_RUNTIME=1 npx tsx --test "tests/unit/**/*.test.ts"  # on — 1127
+bash scripts/doc-check.sh
 ```
 
-## Конфигурация и секреты
-
-- Конфиг: `~/.grish-ai/config.json` (переопределяется `GRISH_AI_HOME`).
-- **Секреты** (API-ключ, Telegram-токен) лежат **только там**, вне репозитория.
-- В `.gitignore`: `node_modules/`, `dist/`, `*.log`, `.DS_Store`, `.env`, `tests/.tmp-db/`, `.grish-ai/`.
-- GitHub-репозиторий приватный; коммит без секретов.
-
-## Telegram-бот (long polling)
+### Локальный запуск PWA/API
 
 ```bash
-# 1. @BotFather → создать бота, получить токен
-# 2. В pi:
-/telegram-setup        # токен + whitelist user_id через запятую
-/telegram-status       # статус (токен, whitelist, polling, активные сессии)
-/telegram-start        # запустить long polling
-/telegram-stop         # остановить long polling
+export GRISH_AI_HOME="$HOME/.grish-ai"
+export GRIHA_SECRETARY_PWA=1
+export GRIHA_SECRETARY_WORKER=1
+export GRIHA_SECRETARY_DEV=1          # только локально; не включать в production
+export GRIHA_MASTER_KEY="$(node -e 'console.log(require("crypto").randomBytes(32).toString("base64"))')"
+export GRIHA_MINI_OWNER_IDS=123456789 # ваш Telegram ID / owner
+
+npm run dev -w @griha/api
+# PWA: http://localhost:<port>/app/
 ```
 
-В Telegram: `/start`, `/status`, `/new`, `/setup` (только в DM — настройка групп).
-Каждый пользователь получает **изолированную сессию Гриши** (свой `sessionId`).
-До настройки группа молчит; настройка — кнопками в личке. Голосовые
-в DM распознаются через STT, подписи к фото с @mention бота обрабатываются, ответы в темах
-форума уходят в ту же тему, HTML-ответы имеют plain-text фолбэк. Сгенерированные файлы
-(`generate_report`/`generate_presentation`) приходят обратно как документ (`sendDocument`).
-Разбор — [docs/TELEGRAM-BOT.md](docs/TELEGRAM-BOT.md).
+В dev-режиме доступен локальный вход. В production PWA входит по одноразовому pairing-коду из Telegram-бота (`/app`) или по коду, созданному владельцем через `POST /api/app/auth/pair/create`.
 
-## Ограничения проекта
+### Запуск Telegram-агента
 
-- Платформа: только pi.dev, весь код на TypeScript.
-- Хранилище: только sqlite-rag / sqlite.ai (better-sqlite3 + FTS5).
-- Исключено: биллинг, монетизация, платёжный трекинг, генерация траекторий для обучения/продажи.
+```bash
+cd apps/agent
+../../node_modules/.bin/pi
+# первый запуск: /setup, затем /telegram-setup, /telegram-start
+```
 
-## Documentation (canon)
+Для headless-режима на сервере используется `apps/agent/src/bot.ts` под systemd-юнитом `griha-ai.service`.
 
-| Doc | Topic |
-|-----|-------|
-| docs/ARCHITECTURE.md | Principles, diagrams, disk layout |
-| docs/TELEGRAM-BOT.md | Telegram pipeline |
-| docs/SECRETARY.md | Secretary mode |
-| docs/SECRETARY-PWA.md | PWA/API, tools, web_access, system prompt |
-| docs/EXTERNAL-API-SECRETS.md | User-provided API secrets and single-use keys |
-| docs/TGCLI.md | Telegram CLI (GramJS) chat-only setup and tools |
-| docs/GENERATIVE-UI.md | In-chat generative UI (json-render catalog, charts/tables) |
-| docs/FLASH_ROUTER.md | Routing rules + Flash |
-| docs/GENERATION_POLICY.md | Token budgets |
-| docs/OBSERVABILITY.md | JSONL events |
-| docs/SECURITY.md | Sandbox & injection |
-| docs/WORKSPACES.md | Multi-workspace model (firms, bindings, topic policy, rollback) |
-| docs/LEARNING.md | Learning loop (experience/review/route) |
-| docs/RESEARCH-COFFEE67-OPS-BOT.md | Research: coffee 67 operations bot (gaps, roadmap) |
-| docs/RESEARCH-GRIHA-UNIVERSAL-SECRETARY.md | Research: universal multi-workspace secretary (U00–U12) |
-| docs/prompts/griha-universal/ | Executable prompt series U00–U12 |
-| docs/IMPLEMENTATION-NOTES-GRIHA-UNIVERSAL.md | Per-step multi-workspace implementation notes |
-| docs/HARDENING-UNIVERSAL-OFFLINE.md | Offline hardening: invariants, deploy-readiness checklist |
-| docs/PILOT-WORKSPACE-3DAYS.md | 3-day pilot for workspace mode (owner checklist, metrics, rollback) |
-| docs/VOICE-STT-SETUP.md | Local voice transcription (faster-whisper) install and troubleshooting |
-| docs/TROUBLESHOOTING-PERSONA.md | Bot stuck on one topic, /new, rules, notes, profile |
-| docs/prompts/coffee67/ | Executable prompt series P00–P09 for the pilot |
-| docs/IMPLEMENTATION-NOTES-COFFEE67.md | Per-step pilot implementation notes |
-| STATUS.md | Current checklist |
+## Production / деплой
 
-Phase `*_REPORT.md` files are historical; removed from tree — use git history.
+На сервере работают три независимых процесса:
 
-## Документация для передачи другому агенту
+| Сервис | Назначение |
+|---|---|
+| `griha-api.service` | API + PWA + turn-worker |
+| `griha-ai.service` | headless Telegram-агент |
+| `grisha-evolution.service` | Evolution collector/API |
 
-Рекомендуемый порядок чтения:
+Обновление:
 
-1. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — как устроено, платформа, события, конфиг, секреты.
-2. [docs/EXTENSIONS.md](docs/EXTENSIONS.md) — пофайловый справочник (типы, утилиты, расширения, инструменты).
-3. [docs/TELEGRAM-BOT.md](docs/TELEGRAM-BOT.md) — бот, пайплайн сообщений, изоляция сессий.
-4. [docs/SECRETARY.md](docs/SECRETARY.md) — режим «Секретарь» (тишина/напоминания/роли/расходы).
-5. [docs/FLASH_ROUTER.md](docs/FLASH_ROUTER.md) — маршрутизация rule→flash→fallback.
-6. [docs/GENERATION_POLICY.md](docs/GENERATION_POLICY.md) — бюджеты генерации.
-7. [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) — события и CLI.
-8. [docs/SECURITY.md](docs/SECURITY.md) — периметр, sandbox, env scrub, injection.
-9. [docs/SKILLS.md](docs/SKILLS.md) — каталог skills.
-10. [docs/LEARNING.md](docs/LEARNING.md) — замкнутый цикл обучения (experience/review/route).
-11. [STATUS.md](STATUS.md) — прогресс по фазам.
+```bash
+cd ~/grihaAi
+APP_DIR=$HOME/grihaAi ./deploy/update-safe.sh
+```
 
-История (аудиты, планы и отчёты завершённых фаз) — в [docs/archive/](docs/archive/); это не актуальное состояние.
+`update-safe.sh` делает snapshot/backup, `npm ci`, build, рестарт сервисов и проверку `/ready`. **Не делайте ручной `git pull` непосредственно перед скриптом**, если хотите, чтобы backup metadata содержала корректный previous SHA; скрипт сам фиксирует состояние.
+
+Проверки после деплоя:
+
+```bash
+git rev-parse HEAD
+curl -fsS http://127.0.0.1:8787/ready
+systemctl --user is-active griha-api.service griha-ai.service grisha-evolution.service
+```
+
+`/ready` возвращает `{"ok":true,"status":"ready"}`; `vectorIndex` в проверках больше нет.
+
+## API (основные группы)
+
+Все `/api/app/*` маршруты защищены sesion-cookie, capability-проверкой и (для paired-устройств) device scopes.
+
+### Auth / pairing / devices
+- `POST /api/app/auth/pair/create` — owner/admin создаёт одноразовый код (можно привязать `deviceId`/`scopes`).
+- `POST /api/app/auth/pair/claim` — обмен кода на session-cookie; создаёт сессию, привязанную к устройству.
+- `POST /api/app/auth/dev-login` — только dev.
+- `GET/POST/DELETE /api/app/devices` — список, создание и отзыв устройств.
+- `POST /api/app/auth/logout`, `GET /api/app/auth/sessions` и revoke-сессии.
+
+### Chat / sync
+- `GET/POST /api/app/chat` — список/создание чатов.
+- `GET/POST /api/app/chat/:id/messages` — история и отправка сообщения (idempotency key).
+- `GET /api/app/chat/:id/events` — SSE событий чата.
+- `GET /api/app/sync/snapshot/:conversationId` — snapshot + cursor.
+- `GET /api/app/sync/stream/:conversationId` — SSE с `afterSeq`/`Last-Event-ID`.
+- `POST /api/app/sync/commands` — `send_message`, `cancel_turn` с idempotency key.
+
+### Знания и память
+- `GET/POST /api/app/memory`, `GET/PATCH/DELETE /api/app/memory/:id` — лексическая память.
+- `GET /api/app/knowledge?q=...`, `POST /api/app/knowledge`, `GET/DELETE /api/app/knowledge/:id` — база знаний.
+- `knowledge_import`, `knowledge_save`, `knowledge_list`, `knowledge_search`, `knowledge_read`, `knowledge_delete` — инструменты PWA/Telegram.
+
+### Workflow
+- `GET /api/app/workflows`, `GET /api/app/workflows/:id`, `POST /api/app/workflows/:id/cancel`, `POST /api/app/workflows/:id/signal`.
+- `GET/POST /api/app/workflows/schedules` — интервальные расписания запуска workflow.
+- Встроенные workflow: `coffee_sales_report`, `knowledge_brief`, `knowledge_brief_confirm`, `task_overview`, `task_overview_confirm`, `self_reflection`.
+
+### Host / self-change (owner-only)
+- `GET /api/app/host/operations` — журнал операций.
+- `GET /api/app/host/proposals`, `POST /api/app/host/proposals`, `GET /api/app/host/proposals/:id` — предложения изменений.
+- Инструменты: `host_list_dir`, `host_read_file`, `host_search_files`, `host_write_file`, `host_exec`, `host_install_package`, `host_self_propose`, `host_self_apply`, `host_self_rollback`, `host_operations_list`.
+
+### MCP
+- `GET/POST /api/app/app-mcp` — JSON-RPC `initialize`, `tools/list`, `tools/call`.
+- Доступные tools: knowledge, tasks list, memory search, workflow list, host operations.
+- Контрольный `/mcp` в API-контуре остаётся отдельным endpoint-ом.
+
+### Прочее
+- `/api/app/providers*`, `/api/app/secrets*`, `/api/app/tasks*`, `/api/app/reminders*`, `/api/app/widgets*`, `/api/app/push*`, `/api/app/voice*`, `/api/app/connectors*`, `/api/app/finance*`, `/api/app/search`, `/api/app/digest`, `/api/app/audit`, `/api/app/usage`, `/api/app/meta`.
+
+## Память и знания
+
+### Что хранится в `secretary.sqlite`
+- `users`, `tenants`, `sessions`, `pair_codes`, `client_devices`;
+- `conversations`, `conversation_members`, `messages`, `turns`, `turn_events`, `conversation_events`;
+- `memory_items`, `memory_fts`;
+- `knowledge_documents`, `knowledge_fts`;
+- `tasks`, `reminders`, `notifications`, `push_subscriptions`;
+- `workflow_runs`, `workflow_steps`, `workflow_signals`, `workflow_schedules`;
+- `host_workspaces`, `host_operations`, `self_change_proposals`;
+- `app_approvals`, `audit_events`, `provider_usage`, `app_secrets`, `providers`, `widgets`, `finance_*`, `attachments` и др.
+
+### Правила памяти
+- Память ищется через FTS5/BM25 с fallback на `LIKE`; ранжирование — importance/recency.
+- Повторная запись того же текста обновляет существующую запись (дедупликация), сохраняя provenance источников.
+- Векторные таблицы и embeddings не используются; старые таблицы `memory_vec*`/`memory_embeddings` в существующей БД могут остаться, но код их не читает.
+- `knowledge_documents` принадлежат tenant/user; в группах используются только групповые/разрешённые данные.
+- Длинные инструкции не вшиваются в системный промпт: их импортируют в knowledge и читают по запросу.
+
+## Workflow
+
+Workflow выполняет фоновый `TurnWorker`; состояние сохраняется в `workflow_runs`/`workflow_steps` и переживает рестарт процесса.
+
+Шаги:
+- `tool` — безопасный read-only инструмент (`task_list`, `memory_search`, `knowledge_*`, `coffee_sales_sellers`, `evolution_list_errors`, `evolution_logs_query`);
+- `wait_signal` — ожидание именованного сигнала (`workflow_signal`);
+- `delay` — пауза до `wait_until`;
+- `approval` — создаёт approval и ждёт решение owner (`approved`/`rejected`);
+- `branch` — условный переход: `when: "$state.<key>"` или `"false"` пропускает следующий шаг.
+
+Примеры встроенных сценариев:
+- `coffee_sales_report` — рейтинг продавцов 6.7 Coffee;
+- `knowledge_brief` — поиск по базе знаний;
+- `knowledge_brief_confirm` — поиск + ожидание `confirm`;
+- `task_overview` / `task_overview_confirm` — список задач, опционально с approval;
+- `self_reflection` — ошибки Evolution + approval для разбора.
+
+Ограничения v1:
+- встроенные workflow используют только безопасные read-only tools; side effects требуют явного approval/отдельного инструмента;
+- worker один; lease-аренда между несколькими экземплярами пока не реализована;
+- пользовательские workflow-скрипты от LLM не исполняются.
+
+## Generative UI (виджеты в сообщении)
+
+- Каталог: `@griha/generative-ui` на `json-render`.
+- Компоненты: `Stack`, `Card`, `Heading`, `Text`, `Callout`, `MetricGrid`, `DataTable`, `LineChart`, `BarChart`, `PieChart`.
+- Сервер валидирует spec (Zod, лимит 80 KB/80 элементов), нормализует `children`/`props`, отклоняет неизвестные компоненты.
+- PWA-рендер: `apps/secretary/src/widgets-renderer.ts` + `griha-widgets.js`; ECharts для графиков, таблица с сортировкой/поиском/пагинацией.
+- `messages.ui_json` сохраняет виджет и передаёт его через `/sync` и `/chat` в другие клиенты.
+- В Telegram интерактивные графики не рендерятся: `render_ui` fallback возвращает краткий текстовый summary и `webAppUrl`, если задан `GRIHA_APP_BASE_URL`/`GRIHA_PUBLIC_URL`.
+
+## Host Access и Self-Modification
+
+Включено только для owner-ролей. Все опасные действия идут через approval.
+
+### Защита путей и env
+- `GRIHA_HOST_ALLOWED_ROOTS` — разрешённые корни (default: `process.cwd()` + `$HOME`).
+- `GRIHA_HOST_PROTECTED_PATHS` — дополнительные защищённые пути.
+- По умолчанию защищены `.ssh`, `.gnupg`, `~/.config/grisha-evolution`, `.env*`, `secretary.sqlite`, `master.key`, `approvals.sqlite`.
+- `host_exec` получает только `sanitizeHostEnv()` (PATH/HOME/USER/LANG/TZ/...); секретные переменные не наследуются. Дополнительные безопасные ключи — `GRIHA_HOST_EXEC_ENV_ALLOW`.
+
+### Device scopes
+Устройство из `client_devices` имеет `scopes`:
+- `read`, `write`, `chat:read`, `chat:write`, `memory:read`, `memory:write`, `remote.control`;
+- host scopes: `host:read`, `host:write`, `host:exec`, `host:install`, `host:self_update`, `host:danger`;
+- `*` — полный доступ.
+Отозванное устройство теряет сессию сразу. Scopes проверяются в HTTP middleware и при выполнении `host_*` tools из turn-а.
+
+### Self-change lifecycle
+1. `host_self_propose` создаёт `self_change_proposals` с `baseSha`, `branch`, `diffHash`, `diffPath`, `tests`, `commands`; при отсутствии `worktreePath` PWA-worker создаёт git worktree/branch.
+2. Approval привязан к owner-решению; `host_self_apply` проверяет `base_sha` через `git rev-parse HEAD` и точный SHA-256 diff.
+3. После `git apply` запускаются `tests`; при падении выполняется `git apply -R`, proposal → `rolled_back`.
+4. `host_self_rollback` откатывает применённый diff; все операции пишутся в `host_operations` и audit.
+5. Deploy/restart автоматически не выполняются без отдельного approval.
+
+Ограничение: `host_exec` работает под OS-пользователем процесса Гриши; отдельный OS-пользователь/контейнер/полный sandbox пока не внедрены.
+
+## Telegram и tgcli
+
+- Telegram-бот работает через `apps/agent` long polling; группы по умолчанию silent-until-configured.
+- `/setup`, `/new`, `/status`, `/app` (pairing-код PWA), `/update` (owner) — основные команды.
+- `tgcli` (GramJS): подключение аккаунта через диалог; PWA и Telegram ops extension имеют инструменты `tgcli_*`.
+- `tgcli_send` использует pacing (минимум 700 мс между отправками + jitter) и flood-wait circuit breaker.
+- Telegram ops extension (`apps/agent/.pi/extensions/ops/index.ts`): knowledge, workflows, host read/write/exec/install, self-change tools, `render_ui` fallback.
+- Для работы Telegram из РФ используется локальный HTTP(S)-прокси (см. `deploy/griha-ai.service`).
+
+## Evolution
+
+`apps/evolution` — отдельный сервис наблюдаемости:
+- collector событий (`ERROR`/`WARNING`/`INFO`), дедупликация error groups;
+- авто-расследования по `ERROR`/`CRITICAL`, ручные investigations;
+- analysis reports и API `/evolution/api/v1/*` (status/errors/investigations/reports/logs/logs/sql);
+- owner-инструменты Гриши: `evolution_start_investigation`, `evolution_get_investigation`, `evolution_get_report`, `evolution_list_errors`, `evolution_logs_query`, `evolution_logs_sql`.
+
+Конфиг LLM Evolution лежит на сервере в `~/.config/grisha-evolution/evolution.env` (`EVOLUTION_LLM_API_KEY` / `DEEPSEEK_API_KEY`). Если ключ невалиден, расследования падают `llm_http_401`; это не ошибка Core-Гриши. После изменения ключа перезапустить `grisha-evolution.service`.
+
+## PWA и client runtime
+
+- `apps/secretary` собирается в `dist/app.js`, `styles.css`, `griha-runtime.js` (бандл `@griha/client-runtime`) и `griha-widgets.js` (ECharts/json-render renderer).
+- PWA использует `GrihaSyncClient`: snapshot + delta, offline-кэш в `localStorage`, reconnect/backoff, idempotent commands.
+- Адаптивная оболочка:
+  - мобильный: compact layout + bottomnav;
+  - широкий экран (`>=900px`): sidebar;
+  - `>=1280px`: sidebar + content + inspector.
+- Страницы/разделы: чат, задачи, память, провайдеры, виджеты, approvals, jobs, connectors, environments, skills, finance, members, assignments, search, digest, devices, workflows, host/self-changes, settings.
+- Мобильные e2e: `npx playwright test e2e/mobile.spec.ts`.
+
+## Конфигурация (основные переменные)
+
+Полный список — в `deploy/griha-ai.env.example`.
+
+| Переменная | Назначение |
+|---|---|
+| `GRISH_AI_HOME` | каталог данных (`~/.grish-ai` по умолчанию) |
+| `GRIHA_SECRETARY_PWA=1` | включает PWA/API-маршруты `/api/app/*` и `/app/` |
+| `GRIHA_SECRETARY_WORKER=1` | фоновый turn-worker в API-процессе |
+| `GRIHA_SECRETARY_DEV=1` | dev-login/dev-tick; **только локально** |
+| `GRIHA_MASTER_KEY` | 32-byte key для шифрования провайдерских ключей/секретов |
+| `GRIHA_MINI_OWNER_IDS` / `config.ownerUserId` | owner Telegram ID |
+| `GRIHA_APP_URL` / `GRIHA_APP_BASE_URL` | публичный URL PWA для ссылок/pairing |
+| `GRIHA_AGENT_RUNTIME=1` | включает runtime-подсистемы pi.dev-агента |
+| `GRIHA_WEB_TOOLS_ENABLED=1` | включает `web_fetch`/`web_search` |
+| `GRIHA_WEB_SEARCH_PROVIDER` | `auto|brave|tavily|searxng` |
+| `GRIHA_WEB_SEARCH_BRAVE_KEY` / `GRIHA_WEB_SEARCH_TAVILY_KEY` / `GRIHA_WEB_SEARCH_SEARXNG_URL` | ключи/адрес поискового провайдера |
+| `GRIHA_HOST_ALLOWED_ROOTS` | разрешённые корни host-доступа |
+| `GRIHA_HOST_PROTECTED_PATHS` | дополнительные защищённые пути |
+| `GRIHA_HOST_EXEC_ENV_ALLOW` | дополнительные разрешённые env-ключи для `host_exec` |
+| `GRIHA_VAPID_PUBLIC_KEY` / `GRIHA_VAPID_PRIVATE_KEY` / `GRIHA_VAPID_SUBJECT` | Web Push |
+| `GRIHA_STT_*` / `GRIHA_TTS_*` / `GRIHA_PIPER_*` | голосовые провайдеры |
+| `GRIHA_MINI_APP_URL` / `GRIHA_BOT_USERNAME` | Telegram Mini App / ссылки |
+| `GRIHA_TRUSTED_PROXY_HOPS` | доверие X-Forwarded-For за reverse proxy |
+| `EVOLUTION_LLM_API_KEY` / `DEEPSEEK_API_KEY` | LLM для Evolution (в `evolution.env`) |
+
+Правило секретов: API-ключи и токены не коммитятся; для PWA-пользовательских ключей используется зашифрованный `app_secrets`, для `tgcli` — зашифрованные секреты в SQLite.
+
+## Безопасность
+
+- Capability-таблица `/api/app/*` (`apps/api/src/app/auth/permissions.ts`) + device scopes; viewer/member ограничения; audit denies.
+- Prompt-injection boundary: внешние результаты оборачиваются/санитизируются (`sanitizeForAgent`, `wrapExternalContent`), подозрительные маркеры блокируются.
+- Approval-flow: `app_approvals`, `actionHash`, consume-once, expiry; опасные host/self-change действия требуют owner approval.
+- Host policy: allowlist roots, protected paths, sanitized exec env, `argv` без shell по умолчанию, base/diff hash checks.
+- Web SSRF/DNS-политика, CSP, secret redaction, rate limiting, retention cleanup.
+- MCP endpoint: `/api/app/app-mcp` с JSON-RPC; авторизация через app session/capabilities.
+- В production не включать `GRIHA_SECRETARY_DEV=1`; не давать `host:danger` недоверенным устройствам.
+
+## Тестирование
+
+```bash
+npm run build
+npm run typecheck
+npm run lint
+npm test
+bash scripts/doc-check.sh
+npm run test:e2e
+```
+
+Полезные точечные команды:
+
+```bash
+npm test -w @griha/api
+npm test -w @griha/agent
+npm test -w @griha/core
+npm test -w @griha/secretary-data
+npm test -w @griha/workflows
+npm test -w @griha/client-runtime
+npm test -w @griha/decision-core
+npx tsx --test apps/api/src/sync-routes.test.ts apps/api/src/device-scope.test.ts apps/api/src/workflow-approval.test.ts
+npx playwright test e2e/mobile.spec.ts
+```
+
+Что покрыто: auth/pairing/devices/scopes, sync/idempotency/reconnect, memory FTS/dedupe, knowledge import/API/tools, workflows (approval/signal/delay/branch/schedule), host policy/approval, PWA widgets/mobile layout, Telegram/tgcli, providers, Evolution collector/investigations, retention/security.
+
+## Известные ограничения и следующий фокус
+
+- **Host sandbox:** `host_exec` работает под OS-пользователем процесса; отдельный OS-пользователь/контейнер и полный sandbox — следующий шаг.
+- **Workflow:** один worker без lease-аренды; встроенные workflow read-only; пользовательские workflow-скрипты не исполняются.
+- **MCP:** выставлены не все инструменты Гриши; нужен расширенный MCP-реестр и scopes.
+- **Telegram rich UI:** fallback — текст + ссылка на PWA, а не нативные интерактивные графики.
+- **Native mobile:** отдельного React Native/Nitro-приложения пока нет; PWA + `client-runtime` — база для будущего клиента.
+- **Поиск:** `web_search` требует настроить Brave/Tavily/SearXNG; без ключа возвращает `web_search_not_configured`.
+- **Evolution:** нужен валидный LLM-ключ в `evolution.env`; иначе investigations завершаются `llm_http_401`.
+- **Деплой:** последние изменения в `main` требуют `update-safe.sh` и live smoke на VPS.
+
+## Документация
+
+| Документ | Тема |
+|---|---|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Общая архитектура и принципы |
+| [docs/SECRETARY-PWA.md](docs/SECRETARY-PWA.md) | PWA/API, память, инструменты, системный промпт |
+| [docs/GENERATIVE-UI.md](docs/GENERATIVE-UI.md) | `render_ui`, json-render каталог, ECharts |
+| [docs/TGCLI.md](docs/TGCLI.md) | Telegram CLI: setup через чат и инструменты |
+| [docs/EXTERNAL-API-SECRETS.md](docs/EXTERNAL-API-SECRETS.md) | Пользовательские API-секреты и одноразовые ключи |
+| [docs/SECURITY.md](docs/SECURITY.md) | Security-периметр, approvals, sandbox, injection |
+| [docs/ROBUSTNESS.md](docs/ROBUSTNESS.md) | Надёжность, ретраи, лимиты, restore |
+| [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md) | Durable orchestration и runtime |
+| [docs/WORKFLOWS.md](docs/WORKFLOWS.md) | Workflow, шаги, approval, расписание |
+| [docs/KNOWLEDGE.md](docs/KNOWLEDGE.md) | База знаний и knowledge tools |
+| [docs/TELEGRAM-BOT.md](docs/TELEGRAM-BOT.md) | Telegram-бот, группы, топики, голос |
+| [docs/WORKSPACES.md](docs/WORKSPACES.md) | Workspace/firm bindings, skills, topic policy |
+| [docs/LEARNING.md](docs/LEARNING.md) | Learning loop и skill proposals |
+| [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) | JSONL-события и `griha-obs` |
+| [docs/REPORT_DATA.md](docs/REPORT_DATA.md) | Отчётные данные и расходы |
+| [docs/SYSTEM_UPDATE.md](docs/SYSTEM_UPDATE.md) | Self-update агента |
+| [docs/MINI-APP.md](docs/MINI-APP.md) | Telegram Mini App и виджеты |
+| [docs/RUNBOOK.md](docs/RUNBOOK.md) | Операционный runbook и backup/restore |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Принятые архитектурные решения |
+| [docs/EXTENSIONS.md](docs/EXTENSIONS.md) | Справочник расширений и складов |
+| [docs/TECHNICAL-SPECIFICATION-GRIHA.md](docs/TECHNICAL-SPECIFICATION-GRIHA.md) | Техническая спецификация |
+
+Исторические аудиты, планы и отчёты — в `docs/archive/`, `docs/audit/`, `docs/plans/`; это не актуальное состояние кода.
+
+## Лицензия
+
+Проект развивается как приватный self-hosted проект; сторонние зависимости сохраняют свои лицензии. При переносе идей из открытых проектов (например, T3 Code) используйте собственный брендинг и соблюдайте их лицензии/товарные знаки.
