@@ -40,6 +40,14 @@ import {
   type McpToolSummary,
 } from "./screens/connectors.js";
 import {
+  assignmentsScreenHtml,
+  membersScreenHtml,
+  type AssignmentEvent,
+  type AssignmentSummary,
+  type MemberSummary,
+} from "./screens/members.js";
+import { settingsScreenHtml, type UsageSummary } from "./screens/settings.js";
+import {
   createInstallPromptController,
   dismissOnboarding,
   isOnboardingDismissed,
@@ -107,7 +115,7 @@ interface Conversation {
   archived?: boolean;
   updatedAt: string;
 }
-interface MemberSummary { id: string; displayName?: string; telegramId?: string; role: string; dailyTokenBudget?: number; usageToday?: { totalTokens: number; costUsd: number; calls: number }; usageMonth?: { totalTokens: number; costUsd: number; calls: number }; }
+
 interface SpaceItem { id: string; name: string; kind: string; icon?: string; createdBy: string; createdAt: string; updatedAt: string; role?: string; roomCount?: number; unreadCount?: number; settings?: { adminSeesAll?: boolean } }
 interface SpaceMemberItem { spaceId: string; userId: string; role: string; displayName?: string; telegramId?: string; createdAt: string }
 interface RoomItem { id: string; spaceId: string; type: "group" | "direct"; visibility: "members" | "space"; title: string; icon?: string; description?: string; postingMode: "all_members" | "owners_only"; aiMode: "off" | "mention_only" | "always"; createdBy: string; createdAt: string; updatedAt: string; archivedAt?: string; role?: string | null; unreadCount?: number; lastReadSeq?: number; lastMessage?: { id: string; authorId?: string; authorType: string; preview: string; createdAt: string } }
@@ -115,8 +123,7 @@ interface RoomMemberItem { roomId: string; userId: string; role: string; display
 interface RoomInviteItem { id: string; role: string; expiresAt: string; maxUses: number; usedCount: number; revokedAt?: string; createdAt: string; url?: string; token?: string }
 interface RoomTelegramBindingItem { chatId: string; mode: "inbound" | "outbound" | "both"; updatedAt?: string }
 interface RoomTelegramState { enabled: boolean; binding: RoomTelegramBindingItem | null }
-interface AssignmentSummary { id: string; title: string; instructions: string; status: string; allowedTools: string[]; assigneeUserId: string; assigneeName?: string; eventsCount?: number; createdAt: string; updatedAt: string; }
-interface AssignmentEvent { id: number; type: string; actorUserId: string; payload: Record<string, unknown>; createdAt: string; }
+
 interface AttachmentMeta { id: string; name: string; mime?: string; kind?: string; sizeBytes?: number; url?: string; }
 interface ChatMessage {
   id: string;
@@ -167,12 +174,7 @@ type ApprovalItem = {
 
 type PermissionMode = "readonly" | "strict" | "default" | "auto_safe";
 type DialogueMode = "auto" | "chat" | "agent";
-interface UsageSummary {
-  today: { inputTokens: number; outputTokens: number; totalTokens: number; costUsd: number; calls: number };
-  month: { inputTokens: number; outputTokens: number; totalTokens: number; costUsd: number; calls: number };
-  breakdown: { contextTokens: number; summaryTokens: number; memoryTokens: number; toolSchemaTokens: number; cacheHitTokens: number };
-  breakdownMonth?: { contextTokens: number; summaryTokens: number; memoryTokens: number; toolSchemaTokens: number; cacheHitTokens: number };
-}
+
 interface SearchMessage { id: string; conversationId: string; conversationTitle?: string; role: string; content: string; createdAt: string; }
 interface SearchGroups { conversations: Conversation[]; messages: SearchMessage[]; tasks: TaskItem[]; memory: MemoryItem[]; widgets: WidgetSummary[]; }
 interface SearchResults { query: string; total: number; groups: SearchGroups; }
@@ -3310,24 +3312,6 @@ async function loadMembers(): Promise<void> {
   state.members = res.members;
 }
 
-function membersHtml(): string {
-  const rows = state.members.map((m) => `<div class="card flat" style="margin-bottom:8px">
-    <div class="row between"><b>${esc(m.displayName ?? m.id)}</b><span class="chip">${esc(m.role)}</span></div>
-    <div class="tiny">${m.telegramId ? `Telegram: ${esc(m.telegramId)}` : "вход по приглашению"}</div>
-    ${m.usageToday ? `<div class="kv-line"><span>Сегодня</span><span>${m.usageToday.totalTokens} ток. · $${m.usageToday.costUsd.toFixed(4)}</span></div>` : ""}
-    ${m.usageMonth ? `<div class="kv-line"><span>За месяц</span><span>${m.usageMonth.totalTokens} ток. · $${m.usageMonth.costUsd.toFixed(4)}</span></div>` : ""}
-    <div class="kv-line"><span>Дневной лимит</span><span>${m.dailyTokenBudget && m.dailyTokenBudget > 0 ? `${m.dailyTokenBudget} ток.` : "без лимита"}</span></div>
-    ${m.role !== "owner" ? `<div class="row" style="margin-top:8px;gap:8px">
-      <select id="member-role-${esc(m.id)}" class="search" style="margin:0;flex:1">
-        ${["admin", "employee", "member", "viewer"].map((role) => `<option value="${role}" ${m.role === role ? "selected" : ""}>${role}</option>`).join("")}
-      </select>
-      <input id="member-budget-${esc(m.id)}" class="search" style="margin:0;flex:1" type="number" min="0" step="1000" placeholder="дневной лимит" value="${esc(m.dailyTokenBudget && m.dailyTokenBudget > 0 ? m.dailyTokenBudget : 0)}" />
-      <button class="btn small" data-action="member-save" data-id="${esc(m.id)}">Сохранить</button>
-    </div>` : ""}
-  </div>`).join("");
-  return `<div class="card"><div class="card-title">Участники</div><div class="tiny">Роль определяет доступ к функциям: owner - всё, admin - управление, member - чат/задачи/память/голос, viewer - только чтение.</div></div>${rows || `<div class="empty">Участников пока нет</div>`}`;
-}
-
 async function loadAssignments(): Promise<void> {
   const role = state.me?.user.role;
   const [res] = await Promise.all([
@@ -3335,101 +3319,6 @@ async function loadAssignments(): Promise<void> {
     role === "owner" || role === "admin" ? loadMembers() : Promise.resolve(),
   ]);
   state.assignments = res.assignments;
-}
-
-function assignmentsHtml(): string {
-  const canManage = state.me?.user.role === "owner" || state.me?.user.role === "admin";
-  const membersOptions = state.members.filter((m) => m.role === "employee" || m.role === "member" || m.role === "viewer").map((m) => `<option value="${esc(m.id)}">${esc(m.displayName ?? m.id)} (${esc(m.role)})</option>`).join("");
-  const createForm = canManage ? `<div class="card">
-    <div class="card-title">Новое поручение</div>
-    <label class="field-label">Сотрудник</label>
-    <select id="assignment-assignee" class="search">${membersOptions || `<option value="">Нет сотрудников - сначала пригласите</option>`}</select>
-    <label class="field-label" style="margin-top:8px">Название</label>
-    <input id="assignment-title" type="text" placeholder="Например: подготовить табель" />
-    <label class="field-label" style="margin-top:8px">Инструкция</label>
-    <textarea id="assignment-instructions" rows="3" placeholder="Что должен сделать сотрудник и в каких рамках"></textarea>
-    <label class="field-label" style="margin-top:8px">Разрешённые инструменты (через запятую)</label>
-    <input id="assignment-tools" type="text" placeholder="task_list, memory_search, calendar_list" />
-    <button class="btn" style="margin-top:8px" data-action="assignment-create">Создать поручение</button>
-  </div>` : "";
-  const inviteButton = `<div class="card flat" style="margin-bottom:8px"><div class="row between"><div><b>Сотрудники</b><div class="tiny">Пригласите сотрудника отдельно от общих чатов - он получит личный чат с Гришей и только назначенные поручения.</div></div><button class="btn small" data-action="invite-employee">Пригласить</button></div>${state.shareInviteUrl ? `<div class="share-banner" style="margin:8px 0 0"><code>${esc(state.shareInviteUrl)}</code>${state.shareTelegramUrl ? `<a class="btn small sec" href="${esc(state.shareTelegramUrl)}" target="_blank" rel="noopener">Telegram</a>` : ""}<button class="btn small" data-action="copy-share">Копировать</button></div>` : ""}</div>`;
-  const cards = state.assignments.map((a) => `<div class="card flat" style="margin-bottom:8px">
-    <div class="row between"><b>${esc(a.title)}</b><span class="chip ${a.status === "done" ? "ok" : a.status === "paused" ? "warn" : ""}">${esc(a.status)}</span></div>
-    <div class="tiny">Кому: ${esc(a.assigneeName ?? a.assigneeUserId)}</div>
-    <div class="tiny" style="margin-top:6px">${esc(a.instructions)}</div>
-    ${a.allowedTools.length ? `<div class="chips" style="margin-top:6px">${a.allowedTools.map((t) => `<span class="chip">${esc(t)}</span>`).join("")}</div>` : `<div class="tiny" style="margin-top:6px">Инструменты не выданы</div>`}
-    <div class="row-actions" style="margin-top:8px">
-      <button class="btn small sec" data-action="assignment-events" data-id="${esc(a.id)}" data-title="${esc(a.title)}">Прогресс</button>
-      ${canManage ? `<button class="btn small sec" data-action="assignment-status" data-id="${esc(a.id)}" data-status="${a.status === "active" ? "paused" : "active"}">${a.status === "active" ? "Пауза" : "Возобновить"}</button>
-      <button class="btn small sec" data-action="assignment-status" data-id="${esc(a.id)}" data-status="done">Завершить</button>` : ""}
-    </div>
-  </div>`).join("");
-  const events = state.assignmentEvents ? `<div class="card"><div class="card-title">Прогресс: ${esc(state.assignmentEventsTitle)}</div>${state.assignmentEvents.length ? state.assignmentEvents.map((e) => `<div class="kv-line"><span>${esc(e.type)}</span><span>${esc(fmtDate(e.createdAt))}</span></div>`).join("") : `<div class="tiny">Событий пока нет</div>`}</div>` : "";
-  return `${canManage ? inviteButton + createForm : `<div class="card"><div class="card-title">Мои поручения</div><div class="tiny">Выполняйте назначенные задачи в личном чате с Гришей.</div></div>`}${events}${cards || `<div class="empty">Поручений пока нет</div>`}`;
-}
-
-function settingsHtml(): string {
-  const user = state.me?.user;
-  return `
-    <div class="card">
-      <div class="card-title">Профиль</div>
-      <div class="kv-line"><span>Имя</span><span>${esc(user?.displayName || "—")}</span></div>
-      <div class="kv-line"><span>Telegram ID</span><span>${esc(user?.telegramId || "—")}</span></div>
-      <div class="kv-line"><span>Роль</span><span>${esc(user?.role || "—")}</span></div>
-      <div class="kv-line"><span>Часовой пояс</span><span>${esc(user?.timezone || "Europe/Moscow")}</span></div>
-      <div style="margin-top:8px"><label class="field-label">Имя</label><input id="profile-name" type="text" value="${esc(user?.displayName || "")}" /></div>
-      <div style="margin-top:8px"><label class="field-label">Часовой пояс</label><input id="profile-tz" type="text" value="${esc(user?.timezone || "Europe/Moscow")}" /></div>
-      <div style="margin-top:8px"><label class="field-label">Режим разрешений</label>
-        <select id="perm-mode">
-          <option value="default" ${state.permissionMode === "default" ? "selected" : ""}>Обычный — опасные действия спрашивать</option>
-          <option value="auto_safe" ${state.permissionMode === "auto_safe" ? "selected" : ""}>Авто-безопасный — спрашивать только высокий риск</option>
-          <option value="strict" ${state.permissionMode === "strict" ? "selected" : ""}>Строгий — спрашивать всё рискованное</option>
-          <option value="readonly" ${state.permissionMode === "readonly" ? "selected" : ""}>Только чтение</option>
-        </select>
-      </div>
-      <div class="btn-row" style="margin-top:8px">
-        <button class="btn small" data-action="profile-save">Сохранить профиль</button>
-        <button class="btn small sec" data-action="save-permission-mode">Сохранить режим</button>
-      </div>
-    </div>
-    <div class="card">
-      <div class="card-title">Расход токенов (экономный диалог)</div>
-      ${state.usage ? `<div class="kv-line"><span>Сегодня</span><span>${state.usage.today.totalTokens} ток. (${state.usage.today.calls} вызовов)${state.dailyTokenBudget > 0 ? ` · остаток ${Math.max(0, state.dailyTokenBudget - state.usage.today.totalTokens)} из ${state.dailyTokenBudget}` : ""}</span></div>
-      <div class="kv-line"><span>За месяц</span><span>${state.usage.month.totalTokens} ток. · $${state.usage.month.costUsd.toFixed(4)} <span class="tiny">(оценка по прайсу peak)</span></span></div>
-      <div class="kv-line"><span>Сегодня: контекст/сводка/память/инструменты/кэш</span><span>${state.usage.breakdown.contextTokens}/${state.usage.breakdown.summaryTokens}/${state.usage.breakdown.memoryTokens}/${state.usage.breakdown.toolSchemaTokens}/${state.usage.breakdown.cacheHitTokens}</span></div>${state.usage.breakdownMonth ? `<div class="kv-line"><span>За месяц: контекст/сводка/память/инструменты/кэш</span><span>${state.usage.breakdownMonth.contextTokens}/${state.usage.breakdownMonth.summaryTokens}/${state.usage.breakdownMonth.memoryTokens}/${state.usage.breakdownMonth.toolSchemaTokens}/${state.usage.breakdownMonth.cacheHitTokens}</span></div>` : ""}` : `<div class="tiny">Нет данных расхода</div>`}
-      ${user?.role === "owner" || user?.role === "admin" ? `<label class="field-label" style="margin-top:8px">Дневной лимит токенов (0 — без лимита)</label>
-      <input id="daily-budget" type="number" min="0" step="1000" value="${esc(state.dailyTokenBudget || 0)}" />
-      <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="save-budget">Сохранить лимит</button></div>` : `<div class="tiny" style="margin-top:8px">Дневной лимит задаётся администратором: ${esc(state.dailyTokenBudget || 0)} ток.</div>`}
-    </div>
-    <div class="card">
-      <div class="card-title">Голос</div>
-      <div class="kv-line"><span>Серверный TTS</span><span>${state.meta?.features.serverTts ? "доступен" : "не настроен"}</span></div>
-      ${state.voiceSettings.voices.length > 0 ? `<div style="margin-top:8px"><label class="field-label">Голос</label><select id="tts-voice"><option value="">По умолчанию${state.voiceSettings.defaultVoice ? ` (${esc(state.voiceSettings.defaultVoice)})` : ""}</option>${state.voiceSettings.voices.map((voice) => `<option value="${esc(voice)}" ${state.voiceSettings.voice === voice ? "selected" : ""}>${esc(voice)}</option>`).join("")}</select></div>` : `<div class="tiny" style="margin-top:8px">Список голосов недоступен для текущего TTS-провайдера.</div>`}
-      <div style="margin-top:8px"><label class="field-label">Скорость (0.5–2.0)</label><input id="tts-speed" type="number" min="0.5" max="2" step="0.1" value="${esc(state.voiceSettings.speed ?? 1)}" /></div>
-      <div class="btn-row" style="margin-top:8px">
-        <button class="btn small" data-action="save-voice-settings">Сохранить голос</button>
-      </div>
-    </div>
-    <div class="card">
-      <div class="card-title">Уведомления</div>
-      <div class="kv-line"><span>Web Push</span><span>${!state.meta?.features.push ? "не настроен на сервере" : state.pushSubscribed ? "подключён" : "не подключён"}</span></div>
-      <div class="btn-row" style="margin-top:8px">
-        <button class="btn small" data-action="push-enable" ${!state.meta?.features.push ? "disabled" : ""}>${state.pushSubscribed ? "Переподключить" : "Включить push"}</button>
-        ${state.pushSubscribed ? `<button class="btn small sec" data-action="push-disable">Отключить</button>` : ""}
-      </div>
-      ${state.notifications.length ? `<div class="tiny" style="margin-top:8px">Последние уведомления</div>${state.notifications.slice(0, 5).map((n) => `<div class="kv-line"><span>${esc(n.payload.title)}</span><span>${esc(n.status)}</span></div>`).join("")}` : ""}
-    </div>
-    <div class="card">
-      <div class="card-title">Приложение</div>
-      <div class="kv-line"><span>Версия</span><span>${esc(state.meta?.version ?? "")}</span></div>
-      <div class="kv-line"><span>PWA</span><span>установите через меню браузера «Добавить на экран Домой»</span></div>
-      <div class="btn-row" style="margin-top:8px">
-        <button class="btn small sec" data-action="toggle-theme">Сменить тему</button>
-        <button class="btn small sec" data-action="logout">Выйти</button>
-      </div>
-    </div>
-    <div class="card flat"><div class="tiny">Данные: ${esc(state.meta?.appBaseUrl || location.origin)} · сессия PWA</div></div>
-  `;
 }
 
 function screenHtml(): string {
@@ -3478,8 +3367,18 @@ function screenBodyHtml(): string {
         expenses: state.financeExpenses,
         invoices: state.financeInvoices,
       });
-    case "members": return membersHtml();
-    case "assignments": return assignmentsHtml();
+    case "members":
+      return membersScreenHtml({ members: state.members });
+    case "assignments":
+      return assignmentsScreenHtml({
+        canManage: state.me?.user.role === "owner" || state.me?.user.role === "admin",
+        members: state.members,
+        assignments: state.assignments,
+        shareInviteUrl: state.shareInviteUrl,
+        shareTelegramUrl: state.shareTelegramUrl,
+        assignmentEvents: state.assignmentEvents,
+        assignmentEventsTitle: state.assignmentEventsTitle,
+      });
     case "search":
       return searchScreenHtml({ query: state.searchQuery, results: state.searchResults });
   case "digest":
@@ -3491,7 +3390,18 @@ function screenBodyHtml(): string {
     case "workflows":
       return workflowsScreenHtml({ workflowRuns });
     case "traces": return tracesScreenHtml({ chats: state.workingChats, trace: state.selectedTrace });
-    case "settings": return settingsHtml();
+    case "settings":
+      return settingsScreenHtml({
+        user: state.me?.user,
+        permissionMode: state.permissionMode,
+        usage: state.usage,
+        dailyTokenBudget: state.dailyTokenBudget,
+        meta: state.meta,
+        voiceSettings: state.voiceSettings,
+        pushSubscribed: state.pushSubscribed,
+        notifications: state.notifications,
+        origin: location.origin,
+      });
     case "more":
       return moreScreenHtml({ canUse, isOwner: state.me?.user.role === "owner" });
   }
