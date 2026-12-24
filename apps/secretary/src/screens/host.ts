@@ -31,6 +31,13 @@ export interface WorkflowRunItem {
   completedAt?: string | null;
 }
 
+export function workflowsScreenHtml(input: { workflowRuns: WorkflowRunItem[] }): string {
+  const rows = input.workflowRuns.length
+    ? input.workflowRuns.map((item) => `<div class="provider-item"><div class="row between"><b>${esc(item.name)}</b><span class="chip ${item.status === "completed" ? "ok" : item.status === "failed" ? "warn" : ""}">${esc(item.status)}</span></div><div class="tiny">${esc(item.id)} · ${esc(fmtDate(item.createdAt))}</div>${item.currentStep ? `<div class="tiny">Шаг: ${esc(item.currentStep)}</div>` : ""}${item.errorMessage ? `<div class="tiny">${esc(item.errorMessage)}</div>` : ""}${item.status === "queued" || item.status === "running" ? `<div class="row-actions"><button class="btn small sec" data-action="workflow-cancel" data-id="${esc(item.id)}">Отменить</button></div>` : ""}</div>`).join("")
+    : `<div class="empty"><div class="tiny">Workflow пока не запускались</div></div>`;
+  return `<div class="section-title">Workflows</div><div class="card">${rows}</div>`;
+}
+
 export function hostScreenHtml(input: {
   proposals: HostProposalItem[];
   operations: HostOperationItem[];

@@ -19,8 +19,11 @@ import {
   type FinanceExpenseItem,
   type FinanceInvoiceItem,
 } from "./screens/finance.js";
-import { hostScreenHtml } from "./screens/host.js";
+import { hostScreenHtml, workflowsScreenHtml } from "./screens/host.js";
 import { moreScreenHtml } from "./screens/more.js";
+import { memoryScreenHtml, type MemoryItem } from "./screens/memory.js";
+import { approvalsScreenHtml, devicesScreenHtml, jobsScreenHtml } from "./screens/ops.js";
+import { digestScreenHtml, searchScreenHtml } from "./screens/search.js";
 import {
   createInstallPromptController,
   dismissOnboarding,
@@ -119,7 +122,7 @@ interface ChatMessage {
 
 interface ProviderPublic { id: string; kind: string; label?: string; baseUrl?: string; models: { main: string; fast?: string; reasoning?: string; vision?: string }; enabled: boolean; hasApiKey: boolean; keyHint?: string; legacyModels?: string[]; }
 
-interface MemoryItem { id: string; kind: string; text: string; status: string; importance: number; updatedAt: string; sourceConversationId?: string; sourceMessageId?: string; }
+
 interface WidgetSummary { id: string; title: string; description?: string; kind: string; status: string; version: number; updatedAt: string; }
 interface ConnectorSummary { provider: string; title: string; description: string; configured: boolean; connected: boolean; status: string; scopes: string[]; accountLabel?: string; supportsCalendar: boolean; supportsEmail: boolean; }
 interface EnvironmentSummary { id: string; name: string; baseUrl: string; modeCeiling: string; scopes: string[]; hasToken: boolean; createdAt: string; }
@@ -3105,38 +3108,6 @@ function renderThread(app: HTMLElement): void {
   afterThreadRender();
 }
 
-function memoryHtml(): string {
-  const items = state.memory.length
-    ? state.memory
-        .map(
-          (m) => `<div class="provider-item">
-            <div class="row between"><b>${esc(m.text)}</b><span class="chip">${esc(m.kind)}</span></div>
-            <div class="tiny">${esc(m.status)} · ${esc(fmtDate(m.updatedAt))}</div>
-            <div class="row-actions">
-              ${m.sourceMessageId || m.sourceConversationId ? `<button class="btn small sec" data-action="memory-source" data-id="${esc(m.id)}">Источник</button>` : ""}
-              <button class="btn small sec" data-action="memory-delete" data-id="${esc(m.id)}">Удалить</button>
-            </div>
-          </div>`,
-        )
-        .join("")
-    : `<div class="empty"><div class="tiny">Память пуста</div></div>`;
-  return `
-    <div class="card">
-      <div class="card-title">Добавить факт</div>
-      <input id="memory-text" type="text" placeholder="Например: предпочитаю краткие ответы" />
-      <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="memory-add">Запомнить</button></div>
-    </div>
-    <div class="card">
-      <div class="row" style="gap:6px">
-        <input id="memory-query" type="text" placeholder="Поиск по памяти" value="${esc(state.memoryQuery)}" data-input="memory-query" />
-        <button class="btn small sec" data-action="memory-search">Найти</button>
-      </div>
-    </div>
-    <div class="section-title">Записи (${state.memory.length})</div>
-    <div class="card">${items}</div>
-  `;
-}
-
 function providersHtml(): string {
   const list = state.providers.length
     ? state.providers
@@ -3296,124 +3267,9 @@ function widgetsHtml(): string {
   `;
 }
 
-function approvalsHtml(): string {
-  const list = state.approvals.length
-    ? state.approvals
-        .map(
-          (a) => `<div class="provider-item">
-            <div class="row between"><b>${esc(a.toolName)}</b><span class="chip ${a.status === "approved" ? "ok" : a.status === "rejected" ? "danger" : "warn"}">${esc(a.status)}</span></div>
-            <div class="tiny">риск: ${esc(a.risk)} · ${esc(fmtDate(a.createdAt))}</div>
-            ${a.argsRedacted ? `<div class="tiny">${esc(JSON.stringify(a.argsRedacted))}</div>` : ""}
-            ${a.reason ? `<div class="tiny">Причина: ${esc(a.reason)}</div>` : ""}
-            ${a.status === "pending" ? `<div class="row-actions">
-              <button class="btn small" data-action="approval-approve" data-id="${esc(a.id)}">Разрешить</button>
-              <button class="btn small sec" data-action="approval-reject" data-id="${esc(a.id)}">Отклонить</button>
-            </div>` : ""}
-          </div>`,
-        )
-        .join("")
-    : `<div class="empty"><div class="tiny">Ожидающих подтверждений нет</div></div>`;
-  return `<div class="card flat"><div class="muted">Действия агента, которым нужно ваше подтверждение. Решение привязано к конкретному вызову инструмента.</div></div>
-    <div class="section-title">Запросы (${state.approvals.length})</div><div class="card">${list}</div>`;
-}
-
 async function loadJobs(): Promise<void> {
   const res = await apiFetch<{ jobs: BackgroundJob[] }>("/jobs");
   state.jobs = res.jobs;
-}
-
-function jobsHtml(): string {
-  const list = state.jobs.length
-    ? state.jobs.map((job) => `<div class="provider-item">
-        <div class="row between"><b>${esc(job.kind)}</b><span class="chip ${job.status === "completed" ? "ok" : job.status === "failed" ? "danger" : job.status === "cancelled" ? "" : "warn"}">${esc(job.status)}</span></div>
-        <div class="tiny">${esc(fmtDate(job.createdAt))} · попыток: ${job.attempts}</div>
-        ${job.error ? `<div class="tiny">Ошибка: ${esc(job.error)}</div>` : ""}
-        ${job.result !== undefined ? `<details><summary>Результат</summary><pre class="tiny" style="white-space:pre-wrap">${esc(JSON.stringify(job.result, null, 2))}</pre></details>` : ""}
-        ${job.status === "queued" || job.status === "running" ? `<div class="row-actions"><button class="btn small sec" data-action="job-cancel" data-id="${esc(job.id)}">Отменить</button></div>` : ""}
-      </div>`).join("")
-    : `<div class="empty"><div class="tiny">Фоновых задач нет</div></div>`;
-  return `
-    <div class="card">
-      <div class="card-title">Запустить фоновую задачу</div>
-      <label class="field-label">Тип</label>
-      <select id="job-kind">
-        <option value="digest">Дайджест задач и напоминаний</option>
-        <option value="reminder_dispatch">Отправить напоминания</option>
-        <option value="subagent">Subagent (поручение)</option>
-        <option value="noop">Проверка очереди</option>
-      </select>
-      <label class="field-label" style="margin-top:8px">Поручение (для subagent)</label>
-      <input id="job-prompt" type="text" placeholder="Например: собери краткий план" />
-      <div class="btn-row" style="margin-top:8px">
-        <button class="btn small" data-action="job-create">Запустить</button>
-        <button class="btn small sec" data-action="job-refresh">Обновить</button>
-      </div>
-    </div>
-    <div class="section-title">Задачи (${state.jobs.length})</div>
-    <div class="card">${list}</div>
-  `;
-}
-
-function searchHtml(): string {
-  const q = state.searchQuery.trim();
-  const res = state.searchResults;
-  const item = (label: string, sub: string, action: string, attrs: string): string =>
-    `<button class="btn sec" style="width:100%;text-align:left;margin-bottom:6px" data-action="${action}" ${attrs}><b>${esc(label)}</b>${sub ? `<div class="tiny">${esc(sub)}</div>` : ""}</button>`;
-  let results = "";
-  if (res) {
-    const g = res.groups;
-    const convs = g.conversations.length
-      ? `<div class="section-title">Чаты</div>${g.conversations.map((c) => item(c.title || `Чат от ${fmtDate(c.updatedAt)}`, c.kind === "group" ? "общий чат" : "личный чат", "search-open", `data-kind="conversation" data-id="${esc(c.id)}"`)).join("")}`
-      : "";
-    const msgs = g.messages.length
-      ? `<div class="section-title">Сообщения</div>${g.messages.map((m) => item(m.content.slice(0, 140), `${m.conversationTitle || "чат"} · ${fmtDate(m.createdAt)}`, "search-open", `data-kind="message" data-id="${esc(m.conversationId)}"`)).join("")}`
-      : "";
-    const tasks = g.tasks.length
-      ? `<div class="section-title">Задачи</div>${g.tasks.map((t) => item(t.title, t.details || t.status, "search-open", `data-kind="task" data-id="${esc(t.id)}"`)).join("")}`
-      : "";
-    const memory = g.memory.length
-      ? `<div class="section-title">Память</div>${g.memory.map((m) => item(m.text.slice(0, 160), m.kind, "search-open", `data-kind="memory" data-id="${esc(m.id)}"`)).join("")}`
-      : "";
-    const widgets = g.widgets.length
-      ? `<div class="section-title">Виджеты</div>${g.widgets.map((w) => item(w.title, w.description || w.kind, "search-open", `data-kind="widget" data-id="${esc(w.id)}"`)).join("")}`
-      : "";
-    results = res.total === 0
-      ? `<div class="card flat"><div class="muted">Ничего не найдено по запросу «${esc(res.query)}».</div></div>`
-      : `<div class="card">${convs}${msgs}${tasks}${memory}${widgets}</div>`;
-  } else if (q) {
-    results = `<div class="card flat"><div class="muted">Поиск…</div></div>`;
-  }
-  return `<div class="card">
-    <div class="card-title">Поиск по всему</div>
-    <div class="row" style="gap:6px">
-      <input id="search-input" type="text" placeholder="Чаты, задачи, память, виджеты" value="${esc(q)}" data-input="search-query" />
-      <button class="btn small" type="button" data-action="search-run">Найти</button>
-    </div>
-  </div>${results}`;
-}
-
-function digestHtml(): string {
-  const d = state.digest;
-  if (!d) {
-    return `<div class="card"><div class="card-title">Сводка дня</div><div class="muted">Загрузка…</div><div class="btn-row" style="margin-top:8px"><button class="btn small sec" type="button" data-action="digest-refresh">Обновить</button></div></div>`;
-  }
-  const taskRow = (t: TaskItem): string => `<div class="provider-item"><div class="row between"><b>${esc(t.title)}</b><span class="chip warn">${esc(t.status)}</span></div>${t.dueAt ? `<div class="tiny">${esc(fmtDate(t.dueAt))}</div>` : ""}</div>`;
-  const overdue = d.tasks.overdue.length ? d.tasks.overdue.map(taskRow).join("") : `<div class="empty"><div class="tiny">Просроченных задач нет</div></div>`;
-  const dueSoon = d.tasks.dueSoon.length ? d.tasks.dueSoon.map(taskRow).join("") : `<div class="empty"><div class="tiny">Задач на 24 часа нет</div></div>`;
-  const reminders = d.reminders.length
-    ? d.reminders.map((r) => `<div class="provider-item"><b>${esc(r.text)}</b><div class="tiny">${r.nextRunAt ? esc(fmtDate(r.nextRunAt)) : ""}</div></div>`).join("")
-    : `<div class="empty"><div class="tiny">Напоминаний на 24 часа нет</div></div>`;
-  const conversations = d.conversations.length
-    ? d.conversations.map((c) => `<button class="btn sec" style="width:100%;text-align:left;margin-bottom:6px" type="button" data-action="search-open" data-kind="conversation" data-id="${esc(c.id)}"><b>${esc(c.title || `Чат от ${fmtDate(c.updatedAt)}`)}</b><div class="tiny">${esc(fmtDate(c.updatedAt))}</div></button>`).join("")
-    : `<div class="empty"><div class="tiny">Чатов нет</div></div>`;
-  return `<div class="card">
-    <div class="row between"><div class="card-title">Сводка дня</div><button class="btn small sec" type="button" data-action="digest-refresh">Обновить</button></div>
-    <div class="tiny">${esc(fmtDate(d.generatedAt))} · открытых задач: ${d.tasks.openCount} · токенов сегодня: ${d.usage.today.totalTokens}</div>
-  </div>
-  <div class="section-title">Просрочено</div><div class="card">${overdue}</div>
-  <div class="section-title">На 24 часа</div><div class="card">${dueSoon}</div>
-  <div class="section-title">Напоминания</div><div class="card">${reminders}</div>
-  <div class="section-title">Последние чаты</div><div class="card">${conversations}</div>`;
 }
 
 async function loadDevices(): Promise<void> {
@@ -3434,22 +3290,6 @@ async function loadTrace(traceId: string): Promise<void> {
 async function loadWorkflows(): Promise<void> {
   const res = await apiFetch<{ workflows: typeof workflowRuns }>("/workflows");
   workflowRuns = res.workflows;
-}
-
-function devicesHtml(): string {
-  const rows = state.devices.length
-    ? state.devices.map((device) => `<div class="provider-item"><div class="row between"><b>${esc(device.name)}</b><span class="chip ${device.revokedAt ? "warn" : "ok"}">${device.revokedAt ? "revoked" : "active"}</span></div><div class="tiny">${esc(device.platform ?? "device")} · ${esc(device.scopes.join(", "))} · ${esc(fmtDate(device.createdAt))}</div>${device.revokedAt ? "" : `<div class="row-actions"><button class="btn small sec" data-action="device-revoke" data-id="${esc(device.id)}">Отозвать</button></div>`}</div>`).join("")
-    : `<div class="empty"><div class="tiny">Устройств пока нет</div></div>`;
-  return `<div class="section-title">Устройства</div>
-    <div class="card"><button class="btn" data-action="device-pair-create">Создать code для нового устройства</button>${state.devicesPairCode ? `<div class="tiny" style="margin-top:10px">Pair code:</div><div style="font-size:20px;font-weight:600;letter-spacing:2px">${esc(state.devicesPairCode)}</div>` : ""}</div>
-    <div class="card">${rows}</div>`;
-}
-
-function workflowsHtml(): string {
-  const rows = workflowRuns.length
-    ? workflowRuns.map((item) => `<div class="provider-item"><div class="row between"><b>${esc(item.name)}</b><span class="chip ${item.status === "completed" ? "ok" : item.status === "failed" ? "warn" : ""}">${esc(item.status)}</span></div><div class="tiny">${esc(item.id)} · ${esc(fmtDate(item.createdAt))}</div>${item.currentStep ? `<div class="tiny">Шаг: ${esc(item.currentStep)}</div>` : ""}${item.errorMessage ? `<div class="tiny">${esc(item.errorMessage)}</div>` : ""}${item.status === "queued" || item.status === "running" ? `<div class="row-actions"><button class="btn small sec" data-action="workflow-cancel" data-id="${esc(item.id)}">Отменить</button></div>` : ""}</div>`).join("")
-    : `<div class="empty"><div class="tiny">Workflow пока не запускались</div></div>`;
-  return `<div class="section-title">Workflows</div><div class="card">${rows}</div>`;
 }
 
 async function loadHost(): Promise<void> {
@@ -3828,11 +3668,14 @@ function screenBodyHtml(): string {
     case "rooms": return roomsHtml();
     case "tasks":
       return tasksScreenHtml({ tasks: state.tasks, reminders: state.reminders });
-    case "memory": return memoryHtml();
+    case "memory":
+      return memoryScreenHtml({ items: state.memory, query: state.memoryQuery });
     case "providers": return providersHtml();
     case "widgets": return widgetsHtml();
-    case "approvals": return approvalsHtml();
-    case "jobs": return jobsHtml();
+    case "approvals":
+      return approvalsScreenHtml({ approvals: state.approvals });
+    case "jobs":
+      return jobsScreenHtml({ jobs: state.jobs });
     case "connectors": return connectorsHtml();
     case "environments": return environmentsHtml();
     case "skills":
@@ -3856,12 +3699,16 @@ function screenBodyHtml(): string {
       });
     case "members": return membersHtml();
     case "assignments": return assignmentsHtml();
-    case "search": return searchHtml();
-  case "digest": return digestHtml();
+    case "search":
+      return searchScreenHtml({ query: state.searchQuery, results: state.searchResults });
+  case "digest":
+    return digestScreenHtml({ digest: state.digest });
   case "host":
     return hostScreenHtml({ proposals: hostProposals, operations: hostOperations, workflowRuns });
-  case "devices": return devicesHtml();
-    case "workflows": return workflowsHtml();
+  case "devices":
+    return devicesScreenHtml({ devices: state.devices, pairCode: state.devicesPairCode });
+    case "workflows":
+      return workflowsScreenHtml({ workflowRuns });
     case "traces": return tracesScreenHtml({ chats: state.workingChats, trace: state.selectedTrace });
     case "settings": return settingsHtml();
     case "more":
