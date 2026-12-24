@@ -25,6 +25,21 @@ import { memoryScreenHtml, type MemoryItem } from "./screens/memory.js";
 import { approvalsScreenHtml, devicesScreenHtml, jobsScreenHtml } from "./screens/ops.js";
 import { digestScreenHtml, searchScreenHtml } from "./screens/search.js";
 import {
+  providersScreenHtml,
+  widgetsScreenHtml,
+  type ProviderPublic,
+  type WidgetDetail,
+  type WidgetSummary,
+} from "./screens/providers.js";
+import {
+  connectorsScreenHtml,
+  environmentsScreenHtml,
+  type ConnectorResult,
+  type ConnectorSummary,
+  type EnvironmentSummary,
+  type McpToolSummary,
+} from "./screens/connectors.js";
+import {
   createInstallPromptController,
   dismissOnboarding,
   isOnboardingDismissed,
@@ -120,26 +135,10 @@ interface ChatMessage {
   ui?: unknown;
 }
 
-interface ProviderPublic { id: string; kind: string; label?: string; baseUrl?: string; models: { main: string; fast?: string; reasoning?: string; vision?: string }; enabled: boolean; hasApiKey: boolean; keyHint?: string; legacyModels?: string[]; }
 
 
-interface WidgetSummary { id: string; title: string; description?: string; kind: string; status: string; version: number; updatedAt: string; }
-interface ConnectorSummary { provider: string; title: string; description: string; configured: boolean; connected: boolean; status: string; scopes: string[]; accountLabel?: string; supportsCalendar: boolean; supportsEmail: boolean; }
-interface EnvironmentSummary { id: string; name: string; baseUrl: string; modeCeiling: string; scopes: string[]; hasToken: boolean; createdAt: string; }
-interface McpToolSummary { name: string; description: string; }
-interface WidgetBlock {
-  type: string;
-  id?: string;
-  title?: string;
-  text?: string;
-  tone?: string;
-  items?: Array<Record<string, unknown>>;
-  columns?: Array<{ key: string; label: string; type?: string }>;
-  rows?: Array<Record<string, unknown>>;
-  events?: Array<{ date: string; title: string; subtitle?: string; hours?: number; status?: string }>;
-  tabs?: Array<{ label: string; blocks: WidgetBlock[] }>;
-}
-interface WidgetDetail extends WidgetSummary { document: { blocks: WidgetBlock[]; title: string; description?: string } }
+
+
 
 class ApiError extends Error {
   status: number;
@@ -259,7 +258,7 @@ interface AppState {
   inviteCode: string;
   jobs: BackgroundJob[];
   connectors: ConnectorSummary[];
-  connectorResult: { title: string; lines: string[] } | null;
+  connectorResult: ConnectorResult | null;
   environments: EnvironmentSummary[];
   mcpTools: McpToolSummary[];
   devices: Array<{ id: string; name: string; platform?: string; scopes: string[]; createdAt: string; revokedAt?: string }>;
@@ -3108,165 +3107,6 @@ function renderThread(app: HTMLElement): void {
   afterThreadRender();
 }
 
-function providersHtml(): string {
-  const list = state.providers.length
-    ? state.providers
-        .map(
-          (p) => `<div class="provider-item">
-            <div class="row between"><b>${esc(p.label || p.kind)}</b><span class="chip ${p.enabled ? "ok" : ""}">${p.enabled ? "активен" : "выкл"}</span></div>
-            <div class="kv-line"><span>Тип</span><span>${esc(p.kind)}</span></div>
-            <div class="kv-line"><span>Модель</span><span>${esc(p.models?.main ?? "")}${p.models?.main && p.legacyModels?.includes(p.models.main) ? " (устарела — выберите deepseek-flash / deepseek-v4-pro)" : ""}</span></div>
-            <div class="kv-line"><span>Ключ</span><span>${p.hasApiKey ? esc(p.keyHint || "сохранён") : "не задан"}</span></div>
-            <div class="row-actions">
-              <button class="btn small sec" data-action="provider-test" data-id="${esc(p.id)}">Проверить</button>
-              ${!p.enabled ? `<button class="btn small sec" data-action="provider-activate" data-id="${esc(p.id)}">Сделать активным</button>` : ""}
-              <button class="btn small sec" data-action="provider-delete" data-id="${esc(p.id)}">Удалить</button>
-            </div>
-          </div>`,
-        )
-        .join("")
-    : `<div class="empty"><div class="tiny">Провайдеры не добавлены</div></div>`;
-  return `
-    <div class="card flat"><div class="muted">BYOK: подключите DeepSeek или OpenAI-compatible провайдера. Ключ хранится зашифрованным на сервере и не возвращается в браузер.</div></div>
-    <div class="section-title">Добавить провайдера</div>
-    <div class="card">
-      <label class="field-label">Тип</label>
-      <select id="prov-kind">
-        <option value="deepseek">DeepSeek</option>
-        <option value="openai_compatible">OpenAI-compatible</option>
-        <option value="openai">OpenAI</option>
-        <option value="mock">Mock (dev)</option>
-      </select>
-      <label class="field-label" style="margin-top:8px">Название</label>
-      <input id="prov-label" type="text" placeholder="DeepSeek основной" />
-      <label class="field-label" style="margin-top:8px">Base URL (опционально)</label>
-      <input id="prov-baseurl" type="url" placeholder="https://api.deepseek.com" />
-      <label class="field-label" style="margin-top:8px">Модель main</label>
-      <input id="prov-main" type="text" placeholder="deepseek-v4-pro" />
-      <label class="field-label" style="margin-top:8px">Модель fast</label>
-      <input id="prov-fast" type="text" placeholder="deepseek-flash" />
-      <label class="field-label" style="margin-top:8px">API-ключ</label>
-      <input id="prov-key" type="password" placeholder="sk-..." autocomplete="off" />
-      <div class="btn-row" style="margin-top:10px"><button class="btn small" data-action="provider-create">Добавить</button></div>
-    </div>
-    <div class="section-title">Подключённые (${state.providers.length})</div>
-    <div class="card">${list}</div>
-  `;
-}
-
-/** R-33/R-40: month grid for "calendar" widget blocks (parity with the Mini App calendar). */
-function calendarGridHtml(events: Array<{ date?: string; title?: string; hours?: number; status?: string }>): string {
-  const byDate = new Map<string, Array<{ date?: string; title?: string; hours?: number; status?: string }>>();
-  for (const ev of events) {
-    const key = (ev.date ?? "").slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) continue;
-    const list = byDate.get(key) ?? [];
-    list.push(ev);
-    byDate.set(key, list);
-  }
-  const firstDate = [...byDate.keys()].sort()[0];
-  const now = new Date();
-  const anchor = firstDate ? new Date(`${firstDate}T00:00:00Z`) : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  const year = anchor.getUTCFullYear();
-  const month = anchor.getUTCMonth();
-  const monthLabel = anchor.toLocaleDateString("ru-RU", { month: "long", year: "numeric", timeZone: "UTC" });
-  const firstWeekday = (new Date(Date.UTC(year, month, 1)).getUTCDay() + 6) % 7; // Monday = 0
-  const daysInMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
-  const todayKey = new Date().toISOString().slice(0, 10);
-  const weekdays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
-  const cells: string[] = [];
-  const total = Math.ceil((firstWeekday + daysInMonth) / 7) * 7;
-  for (let i = 0; i < total; i++) {
-    const dayNum = i - firstWeekday + 1;
-    const inMonth = dayNum >= 1 && dayNum <= daysInMonth;
-    const date = inMonth ? `${year}-${String(month + 1).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}` : "";
-    const dayEvents = date ? byDate.get(date) ?? [] : [];
-    const classes = ["calendar-cell", inMonth ? "" : "outside", date === todayKey ? "today" : ""].filter(Boolean).join(" ");
-    cells.push(
-      `<div class="${classes}"><span class="calendar-daynum">${inMonth ? dayNum : ""}</span>` +
-        dayEvents
-          .slice(0, 3)
-          .map((ev) => `<span class="calendar-event"><b class="calendar-event-name">${esc(ev.title ?? "")}</b>${ev.hours !== undefined ? `<span class="calendar-event-hours">${esc(String(ev.hours))}ч</span>` : ev.status ? `<span class="calendar-event-sub">${esc(ev.status)}</span>` : ""}</span>`)
-          .join("") +
-        (dayEvents.length > 3 ? `<span class="calendar-more">+${dayEvents.length - 3}</span>` : "") +
-        "</div>",
-    );
-  }
-  const unscheduled = events.filter((ev) => !/^\d{4}-\d{2}-\d{2}/.test(ev.date ?? ""));
-  return `<div class="calendar-card">
-    <div class="calendar-head"><div class="calendar-title">${esc(monthLabel)}</div></div>
-    <div class="calendar-grid">
-      ${weekdays.map((day) => `<div class="calendar-weekday">${esc(day)}</div>`).join("")}
-      ${cells.join("")}
-    </div>
-    ${unscheduled.length ? `<div>${unscheduled.map((ev) => `<div class="kv-line"><span>${esc(ev.date ?? "")} ${esc(ev.title ?? "")}</span><span>${esc(ev.status ?? "")}</span></div>`).join("")}</div>` : ""}
-  </div>`;
-}
-
-function widgetBlocksHtml(blocks: WidgetBlock[]): string {
-  return blocks
-    .map((b) => {
-      if (b.type === "heading") return `<h3>${esc(b.text ?? "")}</h3>`;
-      if (b.type === "text") return `<p>${esc(b.text ?? "")}</p>`;
-      if (b.type === "callout") return `<div class="banner">${esc(b.text ?? "")}</div>`;
-      if (b.type === "divider") return `<hr />`;
-      if (b.type === "metrics") {
-        return `<div class="stat-grid">${(b.items ?? [])
-          .map((item) => `<div class="stat"><div class="n">${esc(item.value)}</div><div class="l">${esc(item.label)}</div></div>`)
-          .join("")}</div>`;
-      }
-      if (b.type === "table") {
-        const cols = b.columns ?? [];
-        const rows = b.rows ?? [];
-        return `<div class="table-wrap"><table><thead><tr>${cols.map((c) => `<th>${esc(c.label)}</th>`).join("")}</tr></thead><tbody>${rows
-          .map((row) => `<tr>${cols.map((c) => `<td>${esc(row[c.key] ?? "")}</td>`).join("")}</tr>`)
-          .join("")}</tbody></table></div>`;
-      }
-      if (b.type === "calendar") {
-        const events = b.events ?? [];
-        if (events.length === 0) return `<div class="empty"><div class="tiny">Событий нет</div></div>`;
-        return calendarGridHtml(events);
-      }
-      if (b.type === "tabs") {
-        return (b.tabs ?? []).map((tab) => `<div><div class="tiny">${esc(tab.label)}</div>${widgetBlocksHtml(tab.blocks ?? [])}</div>`).join("");
-      }
-      return "";
-    })
-    .join("");
-}
-
-function widgetsHtml(): string {
-  const list = state.widgets.length
-    ? state.widgets
-        .map(
-          (w) => `<div class="provider-item">
-            <div class="row between"><b>${esc(w.title)}</b><span class="chip">${esc(w.kind)}</span></div>
-            ${w.description ? `<div class="tiny">${esc(w.description)}</div>` : ""}
-            <div class="tiny">v${w.version} · ${esc(fmtDate(w.updatedAt))}</div>
-            <div class="row-actions">
-              <button class="btn small sec" data-action="widget-open" data-id="${esc(w.id)}">Открыть</button>
-              <button class="btn small sec" data-action="widget-delete" data-id="${esc(w.id)}">Удалить</button>
-            </div>
-          </div>`,
-        )
-        .join("")
-    : `<div class="empty"><div class="tiny">Виджетов пока нет. Попросите агента создать виджет.</div></div>`;
-  const doc = state.widgetDoc
-    ? `<div class="section-title">${esc(state.widgetDoc.title)}</div><div class="widget-doc">${widgetBlocksHtml(state.widgetDoc.document.blocks ?? [])}</div>
-       <div class="btn-row" style="margin-top:8px"><button class="btn small sec" data-action="widget-close">Закрыть</button></div>`
-    : "";
-  return `
-    <div class="card">
-      <div class="card-title">Новый виджет</div>
-      <input id="widget-title" type="text" placeholder="Название виджета" />
-      <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="widget-create">Создать</button></div>
-    </div>
-    <div class="section-title">Виджеты (${state.widgets.length})</div>
-    <div class="card">${list}</div>
-    ${doc}
-  `;
-}
-
 async function loadJobs(): Promise<void> {
   const res = await apiFetch<{ jobs: BackgroundJob[] }>("/jobs");
   state.jobs = res.jobs;
@@ -3364,37 +3204,6 @@ async function loadConnectors(): Promise<void> {
   state.connectors = res.connectors;
 }
 
-function connectorsHtml(): string {
-  const cards = state.connectors.map((item) => {
-    const status = !item.configured ? "Не настроен на сервере" : item.connected ? "Подключён" : "Не подключён";
-    const actions: string[] = [];
-    if (!item.connected) {
-      actions.push(`<button class="btn small" data-action="connector-connect" data-provider="${esc(item.provider)}">Подключить</button>`);
-    } else {
-      actions.push(`<button class="btn small sec" data-action="connector-disconnect" data-provider="${esc(item.provider)}">Отключить</button>`);
-      if (item.supportsCalendar) {
-        actions.push(`<button class="btn small sec" data-action="connector-calendar" data-provider="${esc(item.provider)}">События</button>`);
-      }
-      if (item.supportsEmail) {
-        actions.push(`<button class="btn small sec" data-action="connector-email" data-provider="${esc(item.provider)}">Письма</button>`);
-      }
-    }
-    return `<div class="card flat" style="margin-bottom:8px">
-      <div class="card-title">${esc(item.title)}</div>
-      <div class="tiny">${esc(item.description)}</div>
-      <div class="kv-line"><span>Статус</span><span>${esc(status)}</span></div>
-      ${item.accountLabel ? `<div class="kv-line"><span>Аккаунт</span><span>${esc(item.accountLabel)}</span></div>` : ""}
-      <div class="btn-row" style="margin-top:8px">${actions.join("")}</div>
-    </div>`;
-  }).join("");
-  return `<div class="card">
-      <div class="card-title">OAuth-коннекторы</div>
-      <div class="tiny">Календарь и почта подключаются с OAuth; токены хранятся зашифрованно, доступ только на чтение.</div>
-      <div style="margin-top:10px">${cards || `<div class="empty"><div class="tiny">Коннекторы недоступны</div></div>`}</div>
-    </div>
-    ${state.connectorResult ? `<div class="card"><div class="card-title">${esc(state.connectorResult.title)}</div>${state.connectorResult.lines.map((line) => `<div class="kv-line"><span>${esc(line)}</span></div>`).join("")}</div>` : ""}`;
-}
-
 async function loadEnvironments(): Promise<void> {
   const [envRes, mcpRes] = await Promise.allSettled([
     apiFetch<{ environments: EnvironmentSummary[] }>("/environments"),
@@ -3402,38 +3211,6 @@ async function loadEnvironments(): Promise<void> {
   ]);
   if (envRes.status === "fulfilled") state.environments = envRes.value.environments;
   if (mcpRes.status === "fulfilled") state.mcpTools = mcpRes.value.tools;
-}
-
-function environmentsHtml(): string {
-  const envs = state.environments.length
-    ? state.environments.map((env) => `<div class="card flat" style="margin-bottom:8px">
-        <div class="row between"><b>${esc(env.name)}</b><span class="chip ok">${esc(env.modeCeiling)}</span></div>
-        <div class="tiny">${esc(env.baseUrl)}</div>
-        <div class="kv-line"><span>Scopes</span><span>${esc(env.scopes.join(", "))}</span></div>
-        <div class="row-actions"><button class="btn small sec" data-action="environment-revoke" data-id="${esc(env.id)}">Отключить</button></div>
-      </div>`).join("")
-    : `<div class="empty"><div class="tiny">Linked environments не добавлены</div></div>`;
-  const tools = state.mcpTools.length
-    ? state.mcpTools.map((tool) => `<div class="kv-line"><span>${esc(tool.name)}</span><span class="tiny">${esc(tool.description)}</span></div>`).join("")
-    : `<div class="tiny">MCP-каталог недоступен</div>`;
-  return `<div class="card">
-      <div class="card-title">Linked environments</div>
-      <div class="tiny">Другие инсталляции Гриши: связь по scoped-token и mode ceiling, токен хранится на сервере.</div>
-      <div style="margin-top:10px">${envs}</div>
-    </div>
-    <div class="card">
-      <label class="field-label">Название окружения</label><input id="env-name" type="text" placeholder="office-vps" />
-      <label class="field-label" style="margin-top:8px">Base URL</label><input id="env-url" type="url" placeholder="https://griha.example.com" />
-      <label class="field-label" style="margin-top:8px">Scoped token</label><input id="env-token" type="password" placeholder="token" autocomplete="off" />
-      <label class="field-label" style="margin-top:8px">Mode ceiling</label>
-      <select id="env-mode"><option value="standard">standard</option><option value="read">read</option><option value="supervised">supervised</option><option value="full">full</option></select>
-      <div class="btn-row" style="margin-top:10px"><button class="btn small" data-action="environment-add">Добавить окружение</button></div>
-    </div>
-    <div class="card">
-      <div class="card-title">MCP-инструменты</div>
-      <div class="tiny">JSON-RPC endpoint: <code>/mcp</code> · доступ по scoped OAuth/API key</div>
-      <div style="margin-top:8px">${tools}</div>
-    </div>`;
 }
 
 async function loadUsage(): Promise<void> {
@@ -3670,14 +3447,18 @@ function screenBodyHtml(): string {
       return tasksScreenHtml({ tasks: state.tasks, reminders: state.reminders });
     case "memory":
       return memoryScreenHtml({ items: state.memory, query: state.memoryQuery });
-    case "providers": return providersHtml();
-    case "widgets": return widgetsHtml();
+    case "providers":
+      return providersScreenHtml({ providers: state.providers });
+    case "widgets":
+      return widgetsScreenHtml({ widgets: state.widgets, widgetDoc: state.widgetDoc });
     case "approvals":
       return approvalsScreenHtml({ approvals: state.approvals });
     case "jobs":
       return jobsScreenHtml({ jobs: state.jobs });
-    case "connectors": return connectorsHtml();
-    case "environments": return environmentsHtml();
+    case "connectors":
+      return connectorsScreenHtml({ connectors: state.connectors, result: state.connectorResult });
+    case "environments":
+      return environmentsScreenHtml({ environments: state.environments, mcpTools: state.mcpTools });
     case "skills":
       return skillsScreenHtml({
         owner: state.me?.user.role === "owner",
