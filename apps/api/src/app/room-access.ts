@@ -96,7 +96,12 @@ export function assertRoomAttachmentRead(store: SecretaryStore, user: User, atta
   const attachment = store.getAttachment(attachmentId);
   if (!attachment || attachment.tenantId !== user.tenantId || attachment.status === "deleted") throw new AppError(404, "attachment_not_found");
   if (attachment.conversationId) {
-    assertRoomAccess(store, user, attachment.conversationId, "read_attachment");
+    const conversation = store.getConversation(attachment.conversationId);
+    if (conversation && conversation.tenantId === user.tenantId && conversation.kind !== "group") {
+      if (!store.canAccessAttachment(attachment.id, user.tenantId, user.id)) throw new AppError(404, "attachment_not_found");
+    } else {
+      assertRoomAccess(store, user, attachment.conversationId, "read_attachment");
+    }
     if (attachment.messageId) {
       const message = store.getMessage(attachment.messageId);
       if (!message || message.conversationId !== attachment.conversationId || message.deletedAt) throw new AppError(404, "attachment_not_found");

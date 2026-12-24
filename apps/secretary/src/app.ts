@@ -2325,9 +2325,10 @@ function activeConversation(): Conversation | undefined {
 
 function threadTimelineModel(): ThreadTimelineModel {
   const active = activeConversation();
+  const isRoom = Boolean(active?.roomKey);
   return {
     active,
-    isRoom: Boolean(active?.roomKey),
+    isRoom,
     messages: state.messages,
     sending: state.sending,
     streamingText: state.streamingText,
@@ -2340,6 +2341,7 @@ function threadTimelineModel(): ThreadTimelineModel {
     roomBefore: state.roomBefore,
     error: state.error,
     onboardingDismissed: state.onboardingDismissed,
+    canDeleteAnyMessage: !isRoom || state.roomAccess?.canManageRoom === true,
   };
 }
 
@@ -2395,6 +2397,7 @@ function roomThreadModel(): RoomThreadModel {
     thread: state.roomThread,
     currentUserId: state.me?.user.id,
     currentUserDisplayName: state.me?.user.displayName,
+    canDeleteAnyMessage: state.roomAccess?.canManageRoom === true,
   };
 }
 
@@ -2971,6 +2974,8 @@ function roomsActionContext() {
     createSpace,
     loadRooms,
     loadRoomThread,
+    loadMessages,
+    loadActiveRoom,
     activeConversation,
     focusComposer,
     scrollThreadToBottom,

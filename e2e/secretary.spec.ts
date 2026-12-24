@@ -426,6 +426,7 @@ test("shows uploaded photos inline with grid and lightbox", async ({ page }) => 
   const images = page.locator(".msg-images .msg-image");
   await expect(images).toHaveCount(2, { timeout: 10_000 });
   await expect(page.locator(".msg-images.multi")).toBeVisible();
+  await expect.poll(() => images.first().evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await expect(page.locator(".msg-attachments .attachment-chip")).toContainText("icon.svg");
   const firstImageSrc = await images.first().getAttribute("src");
   expect(firstImageSrc).toContain("/api/app/attachments/");
@@ -471,6 +472,26 @@ test("sends a photo-only message and opens PDF pages", async ({ page }) => {
   await page.locator('.pdf-viewer-actions [data-action="close-pdf"]').click();
   await expect(page.locator(".pdf-viewer")).toHaveCount(0);
   await expect(page.locator("#send-btn")).toHaveAttribute("data-mode", "send", { timeout: 15_000 });
+  expect(pageErrors).toEqual([]);
+});
+
+test("deletes a sent photo message from chat", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await page.locator('[data-action="chat-menu"]').click();
+  await page.locator('.chat-menu [data-action="new-chat"]').click();
+
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAKAAAAB4CAYAAAB1ovlvAAAABHNCSVQICAgIfAhkiAAAAAFzUkdCAK7OHOkAAAFoSURBVHic7dSxDYNAEEVBjC6hJtOaE641ajKh3QD5s+SZBv4GT/t4Hu/PApG1PoD/JkBSAiQlQFICJCVAUgIkJUBSAiQlQFICJCVAUgIkJUBSAiQlQFICJCVAUgIkJUBSAiQlQFICJCVAUgIkJUBSAiQlQFICJDWq4fO1VdPc2OeV7PqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKRGNbzPq5rmh/iApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKS+Pz4IXEpqm7gAAAAASUVORK5CYII=", "base64");
+  await page.locator("#attachment-input").setInputFiles({ name: "erase.png", mimeType: "image/png", buffer: png });
+  await expect(page.locator("#send-btn")).toBeEnabled();
+  await page.locator("#send-btn").click();
+  await expect(page.locator(".msg-media .msg-image, .msg.media .msg-image")).toHaveCount(1, { timeout: 10_000 });
+
+  const photoMessage = page.locator(".msg.media").filter({ has: page.locator(".msg-image") }).first();
+  await photoMessage.locator('[data-action="delete-message"]').click();
+  await expect(page.locator(".msg.deleted")).toContainText("Сообщение удалено");
+  await expect(page.locator(".msg.deleted .msg-image")).toHaveCount(0);
   expect(pageErrors).toEqual([]);
 });
 
@@ -638,7 +659,8 @@ test("thematic rooms support root posts and thread replies in the PWA", async ({
   await page.locator("#composer-input").fill("Я пробовал, получилось вкусно");
   await page.locator("#send-btn").click();
   await expect(page.locator(".room-thread-panel")).toContainText("Я пробовал, получилось вкусно", { timeout: 5_000 });
-  await expect(root.locator('[data-action="open-thread"]')).toContainText("Ветка · 1", { timeout: 5_000 });
+  await expect(root.locator('[data-action="open-thread"]')).toHaveAttribute("title", "Ветка", { timeout: 5_000 });
+  await expect(root.locator('[data-action="open-thread"]')).toContainText("1");
 
   await page.reload();
   await expect(page.locator(".thread-mode")).toBeVisible({ timeout: 5_000 });

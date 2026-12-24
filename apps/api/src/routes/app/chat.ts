@@ -644,6 +644,25 @@ export function createChatRoutes(
     }
   });
 
+  app.delete("/:id/messages/:messageId", (c) => {
+    try {
+      const user = appUser(c);
+      const conv = conversations.get(c.req.param("id"));
+      if (!conv || conv.tenantId !== user.tenantId || !conversations.canAccess(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      const message = store.getMessage(c.req.param("messageId"));
+      if (!message || message.conversationId !== conv.id) throw new AppError(404, "message_not_found");
+      const convRole = conversations.role(conv.id, user.id);
+      const isPersonalOwner = conv.kind !== "group" && conv.userId === user.id;
+      const canDelete = isPersonalOwner || user.role === "owner" || user.role === "admin" || convRole === "owner" || (message.authorId === user.id && convRole !== "viewer" && convRole !== null);
+      if (!canDelete) throw new AppError(403, "conversation_manage_forbidden");
+      const deleted = store.softDeleteMessage({ messageId: message.id, tenantId: user.tenantId, actorId: user.id });
+      if (!deleted) throw new AppError(404, "message_not_found");
+      return c.json({ ok: true });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
   app.delete("/:id", (c) => {
     try {
       const user = appUser(c);

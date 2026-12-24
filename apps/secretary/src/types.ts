@@ -92,6 +92,7 @@ export interface ChatMessage {
   threadRootId?: string;
   replyCount?: number;
   attachments?: AttachmentMeta[];
+  deletedAt?: string;
   ui?: unknown;
 }
 

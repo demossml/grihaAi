@@ -4,11 +4,32 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Hono } from "hono";
+import { createCanvas } from "@napi-rs/canvas";
 import { openSecretaryStore } from "@griha/secretary-data";
 import { createSecretaryRuntime, type SecretaryRuntime } from "./app/index.js";
 
 const OWNER = "777000111";
 const MASTER = Buffer.alloc(32, 12);
+
+function withExifOrientation(jpeg: Buffer, orientation: number): Buffer {
+  const payload = Buffer.alloc(32);
+  payload.write("Exif\0\0", 0, "ascii");
+  payload.write("II", 6, "ascii");
+  payload.writeUInt16LE(42, 8);
+  payload.writeUInt32LE(8, 10);
+  payload.writeUInt16LE(1, 14);
+  payload.writeUInt16LE(0x0112, 16);
+  payload.writeUInt16LE(3, 18);
+  payload.writeUInt32LE(1, 20);
+  payload.writeUInt16LE(orientation, 24);
+  payload.writeUInt32LE(0, 28);
+  const segment = Buffer.alloc(4 + payload.length);
+  segment[0] = 0xff;
+  segment[1] = 0xe1;
+  segment.writeUInt16BE(payload.length + 2, 2);
+  payload.copy(segment, 4);
+  return Buffer.concat([jpeg.subarray(0, 2), segment, jpeg.subarray(2)]);
+}
 
 function makePdf(pageTexts: string[]): string {
   const pageCount = pageTexts.length;
@@ -102,6 +123,9 @@ describe("PWA attachments and skills API", () => {
     assert.ok(first && typeof first === "object" && "attachments" in first && Array.isArray(first.attachments));
     const attached: unknown = first.attachments[0];
     assert.ok(attached && typeof attached === "object" && "id" in attached && attached.id === attachment.id);
+    const attachedFile = await app.request(`/api/app/attachments/${attachment.id}`, { headers: { Cookie: cookie } });
+    assert.equal(attachedFile.status, 200);
+    assert.equal(await attachedFile.text(), "hello attachment");
 
     const del = await app.request(`/api/app/attachments/${attachment.id}`, { method: "DELETE", headers: { Cookie: cookie } });
     assert.equal(del.status, 409);
@@ -206,6 +230,63 @@ describe("PWA attachments and skills API", () => {
     const quotaRes = await quotaApp.request("/api/app/attachments", { method: "POST", headers: { Cookie: cookie }, body: quotaForm });
     assert.equal(quotaRes.status, 413);
     assert.equal(((await quotaRes.json()) as { error: string }).error, "attachment_quota_exceeded");
+  });
+
+  it("normalizes EXIF orientation and stores rotated dimensions", async () => {
+    const canvas = createCanvas(10, 5);
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#ff0000";
+    context.fillRect(0, 0, 10, 5);
+    const raw = Buffer.from(await canvas.encode("jpeg", 90));
+    const rotated = withExifOrientation(raw, 6);
+    const form = new FormData();
+    form.append("file", new File([new Uint8Array(rotated)], "portrait.jpg", { type: "image/jpeg" }));
+    const upload = await app.request("/api/app/attachments", { method: "POST", headers: { Cookie: cookie }, body: form });
+    assert.equal(upload.status, 201);
+    const body = (await upload.json()) as { attachment: { id: string; width?: number; height?: number } };
+    assert.equal(body.attachment.width, 5);
+    assert.equal(body.attachment.height, 10);
+    const record = store.getAttachment(body.attachment.id)!;
+    const stored = fs.readFileSync(record.path);
+    assert.equal(stored.includes(Buffer.from("Exif\0\0")), false);
+  });
+
+  it("deletes a personal chat message and its attachment files", async () => {
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+Xh3sAAAAAElFTkSuQmCC", "base64");
+    const form = new FormData();
+    form.append("file", new File([png], "delete-me.png", { type: "image/png" }));
+    const upload = await app.request("/api/app/attachments", { method: "POST", headers: { Cookie: cookie }, body: form });
+    assert.equal(upload.status, 201);
+    const uploaded = (await upload.json()) as { attachment: { id: string; url: string } };
+    const record = store.getAttachment(uploaded.attachment.id)!;
+    assert.equal(fs.existsSync(record.path), true);
+
+    const convRes = await app.request("/api/app/chat", {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Delete photo chat" }),
+    });
+    const convBody = (await convRes.json()) as { conversation: { id: string } };
+    const sent = await app.request(`/api/app/chat/${convBody.conversation.id}/messages`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "", attachments: [{ id: uploaded.attachment.id }] }),
+    });
+    assert.equal(sent.status, 202);
+    const stored = store.listMessages(convBody.conversation.id).find((message) => message.attachments?.length);
+    assert.ok(stored);
+    const deleted = await app.request(`/api/app/chat/${convBody.conversation.id}/messages/${stored.id}`, { method: "DELETE", headers: { Cookie: cookie } });
+    assert.equal(deleted.status, 200);
+    const after = store.getMessage(stored.id)!;
+    assert.ok(after.deletedAt);
+    assert.equal(after.content, "");
+    assert.equal(after.attachments, undefined);
+    assert.equal(fs.existsSync(record.path), false);
+    const list = await app.request(`/api/app/chat/${convBody.conversation.id}/messages`, { headers: { Cookie: cookie } });
+    const listBody = (await list.json()) as { messages: Array<{ id: string; deletedAt?: string; attachments?: unknown[] }> };
+    const visible = listBody.messages.find((message) => message.id === stored.id);
+    assert.ok(visible?.deletedAt);
+    assert.equal(visible?.attachments, undefined);
   });
 
   it("renders PDF pages and exposes page count", async () => {

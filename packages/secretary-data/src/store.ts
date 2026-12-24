@@ -4498,6 +4498,9 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const conv = this.getConversation(msg.conversationId);
     if (!conv || conv.tenantId !== input.tenantId) return null;
     const ts = this.nowIso;
+    const attachmentRows = this.db
+      .prepare(`SELECT path FROM attachments WHERE message_id = ? AND tenant_id = ?`)
+      .all(input.messageId, input.tenantId) as Array<{ path?: string }>;
     this.runInTransaction(() => {
       this.db
         .prepare(`UPDATE messages SET deleted_at = ?, deleted_by = ?, content = '', attachments_json = NULL WHERE id = ?`)
@@ -4509,6 +4512,20 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       this.appendConversationEvent(msg.conversationId, "room.message.deleted", { roomId: msg.conversationId, messageId: input.messageId, deletedAt: ts, actorId: input.actorId, ...(input.reason ? { reason: input.reason } : {}) });
       this.appendAudit({ tenantId: input.tenantId, userId: input.actorId, action: "room.message.delete", targetType: "message", targetId: input.messageId, meta: { roomId: msg.conversationId } });
     });
+    for (const attachment of attachmentRows) {
+      if (!attachment.path) continue;
+      try {
+        fs.rmSync(attachment.path, { force: true });
+        fs.rmSync(`${attachment.path}.thumb.jpg`, { force: true });
+        const dir = path.dirname(attachment.path);
+        const prefix = `${path.basename(attachment.path)}.page-`;
+        for (const name of fs.readdirSync(dir)) {
+          if (name.startsWith(prefix)) fs.rmSync(path.join(dir, name), { force: true });
+        }
+      } catch {
+        /* file may already be gone */
+      }
+    }
     const updated = this.getMessage(input.messageId);
     return updated ? { ...updated, authorType: updated.authorType ?? "user" } : null;
   }

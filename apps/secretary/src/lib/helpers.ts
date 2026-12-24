@@ -83,7 +83,7 @@ export async function createImageThumbnail(file: File, maxSize = 512): Promise<I
   if (!mime.startsWith("image/") || mime === "image/svg+xml" || typeof createImageBitmap !== "function") return null;
   if (file.size > MAX_THUMBNAIL_SOURCE_BYTES) return null;
   try {
-    const bitmap = await createImageBitmap(file);
+    const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
     try {
       const sourceWidth = bitmap.width;
       const sourceHeight = bitmap.height;

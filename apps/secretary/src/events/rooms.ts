@@ -17,6 +17,8 @@ export interface RoomsActionContext {
   createSpace: (input: { name: string; kind: string; icon?: string; withDefaultRooms?: boolean }) => Promise<void>;
   loadRooms: () => Promise<void>;
   loadRoomThread: (rootId: string) => Promise<void>;
+  loadMessages: () => Promise<void>;
+  loadActiveRoom: () => Promise<void>;
   activeConversation: () => Conversation | undefined;
   focusComposer: () => void;
   scrollThreadToBottom: (smooth?: boolean) => void;
@@ -40,6 +42,8 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
     createSpace,
     loadRooms,
     loadRoomThread,
+    loadMessages,
+    loadActiveRoom,
     activeConversation,
     focusComposer,
     scrollThreadToBottom,
@@ -323,6 +327,29 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
     case "close-pdf": {
       state.pdfPreview = null;
       render();
+      return true;
+    }
+    case "delete-message": {
+      const messageId = el.dataset.id ?? "";
+      if (!messageId) return true;
+      if (state.activeRoomId) {
+        await apiFetch(`/rooms/${encodeURIComponent(state.activeRoomId)}/messages/${encodeURIComponent(messageId)}`, { method: "DELETE" });
+        if (state.roomThread && state.roomThread.rootId === messageId) {
+          state.roomThread = null;
+          await loadActiveRoom();
+        } else if (state.roomThread) {
+          await loadRoomThread(state.roomThread.rootId);
+        } else {
+          await loadActiveRoom();
+        }
+      } else if (state.conversationId) {
+        await apiFetch(`/chat/${encodeURIComponent(state.conversationId)}/messages/${encodeURIComponent(messageId)}`, { method: "DELETE" });
+        await loadMessages();
+      } else {
+        return true;
+      }
+      render();
+      toast("Сообщение удалено");
       return true;
     }
     case "copy": {

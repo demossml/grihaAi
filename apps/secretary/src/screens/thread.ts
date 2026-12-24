@@ -41,6 +41,7 @@ export interface ThreadChatMessage {
   threadRootId?: string;
   replyCount?: number;
   attachments?: ThreadAttachment[];
+  deletedAt?: string;
   ui?: unknown;
 }
 
@@ -87,7 +88,7 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
     <button class="icon-btn" type="button" data-action="chat-back" aria-label="Назад">${icon("back")}</button>
     ${titleBlock}
     <button class="icon-btn" type="button" data-action="nav" data-screen="rooms" aria-label="Комнаты" title="Комнаты">${icon("chat")}</button>
-    ${input.activeRoomId ? `<button class="icon-btn" type="button" data-action="room-members" aria-label="Участники" title="Участники">👥</button><button class="icon-btn" type="button" data-action="room-invite" aria-label="Приглашение" title="Приглашение">🔗</button><button class="icon-btn" type="button" data-action="room-telegram" aria-label="Telegram" title="Telegram">✈</button>` : ""}
+    ${input.activeRoomId ? `<button class="icon-btn" type="button" data-action="room-members" aria-label="Участники" title="Участники">${icon("users")}</button><button class="icon-btn" type="button" data-action="room-invite" aria-label="Приглашение" title="Приглашение">${icon("link")}</button><button class="icon-btn" type="button" data-action="room-telegram" aria-label="Telegram" title="Telegram">${icon("send")}</button>` : ""}
     ${group ? `<button class="icon-btn" type="button" data-action="cycle-chat-ai-mode" aria-label="Режим Гриши" title="${esc(modeLabel)}">${icon("more")}</button>` : ""}
     ${input.conversationId ? `<button class="icon-btn thread-share-btn" type="button" data-action="share-chat" aria-label="Поделиться" title="Поделиться чатом">${icon("copy")}</button>` : ""}
     <button class="icon-btn" type="button" data-action="chat-menu" aria-label="Меню чата">${icon("more")}</button>
@@ -220,14 +221,14 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
   const isRoom = input.isRoom;
   return `<div class="composer-dock" id="composer-dock">
     ${input.outboxCount ? `<div class="outbox-strip"><span>Без сети в очереди: ${input.outboxCount}</span><button class="btn small" type="button" data-action="flush-outbox" ${input.online ? "" : "disabled"}>Отправить</button></div>` : ""}
-    ${input.shareInviteUrl ? `<div class="share-banner"><span>Приглашение:</span><code>${esc(input.shareInviteUrl)}</code>${input.shareTelegramUrl ? `<a class="btn small sec" href="${esc(input.shareTelegramUrl)}" target="_blank" rel="noopener">Telegram</a>` : ""}<button type="button" class="btn small" data-action="copy-share">Копировать</button><button type="button" class="icon-btn" data-action="dismiss-share" aria-label="Закрыть">×</button></div>` : ""}
+    ${input.shareInviteUrl ? `<div class="share-banner"><span>Приглашение:</span><code>${esc(input.shareInviteUrl)}</code>${input.shareTelegramUrl ? `<a class="btn small sec" href="${esc(input.shareTelegramUrl)}" target="_blank" rel="noopener">Telegram</a>` : ""}<button type="button" class="btn small" data-action="copy-share">Копировать</button><button type="button" class="icon-btn" data-action="dismiss-share" aria-label="Закрыть">${icon("close")}</button></div>` : ""}
     <form id="composer-form" class="composer-card" autocomplete="off" data-form="composer">
-      ${input.replyToPreview !== null ? `<div class="reply-banner"><span>${input.roomThread ? "Ответ в ветке" : "Ответ"}: «${esc(input.replyToPreview)}»</span><button type="button" class="icon-btn" data-action="cancel-reply" aria-label="Отменить ответ">×</button></div>` : ""}
+      ${input.replyToPreview !== null ? `<div class="reply-banner"><span>${input.roomThread ? "Ответ в ветке" : "Ответ"}: «${esc(input.replyToPreview)}»</span><button type="button" class="icon-btn" data-action="cancel-reply" aria-label="Отменить ответ">${icon("close")}</button></div>` : ""}
       ${input.pendingAttachments.length ? `<div class="attachment-chips">${input.pendingAttachments.map((a) => {
         const preview = isInlineImageMime(a.mime) && a.url
           ? `<img class="pending-thumb" src="${esc(`${a.url}${a.url.includes("?") ? "&" : "?"}variant=thumb`)}" loading="lazy" decoding="async" alt="" />`
           : "";
-        return `<span class="attachment-chip${preview ? " image-chip" : ""}">${preview}${esc(a.name ?? "")}<button type="button" data-action="remove-attachment" data-id="${esc(a.id)}" aria-label="Удалить вложение">×</button></span>`;
+        return `<span class="attachment-chip${preview ? " image-chip" : ""}">${preview}${esc(a.name ?? "")}<button type="button" data-action="remove-attachment" data-id="${esc(a.id)}" aria-label="Удалить вложение">${icon("close")}</button></span>`;
       }).join("")}</div>` : ""}
       ${input.slashHelp ? `<div class="slash-panel" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/task ">/task &lt;задача&gt;</button>
@@ -239,7 +240,7 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
       </div>` : ""}
       <textarea id="composer-input" rows="1" placeholder="${input.roomThread ? "Ответить в ветке..." : isRoom ? "Написать в комнату... (Гриша, ...)" : isGroup ? "Сообщение... (Гриша, ...)" : "Сообщение..."}" data-input="composer" aria-label="Сообщение">${esc(input.composerText)}</textarea>
       ${voiceStatus}
-      ${input.microphoneError ? `<div class="error-banner" role="alert" style="margin-bottom:6px">${esc(input.microphoneError)} <button type="button" class="icon-btn" data-action="clear-microphone-error" aria-label="Скрыть">×</button></div>` : ""}
+      ${input.microphoneError ? `<div class="error-banner" role="alert" style="margin-bottom:6px">${esc(input.microphoneError)} <button type="button" class="icon-btn" data-action="clear-microphone-error" aria-label="Скрыть">${icon("close")}</button></div>` : ""}
       <div class="composer-toolbar">
         <div class="composer-left">
           <label class="tool-btn attach-btn" role="button" aria-label="Вложение" title="Прикрепить файл"><input id="attachment-input" type="file" multiple aria-label="Прикрепить файл" />${icon("attach")}</label>
@@ -275,6 +276,7 @@ export interface ThreadTimelineModel {
   roomBefore: string | null;
   error: string | null;
   onboardingDismissed: boolean;
+  canDeleteAnyMessage: boolean;
 }
 
 export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
@@ -283,26 +285,37 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
   const messages = input.messages
     .map((m, idx) => {
       const role = m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "system";
-      const attachments = attachmentsHtml(m.attachments);
-      const hasPhoto = (m.attachments ?? []).some(isImageAttachment);
+      const isDeleted = Boolean(m.deletedAt);
+      const attachments = isDeleted ? "" : attachmentsHtml(m.attachments);
+      const hasPhoto = !isDeleted && (m.attachments ?? []).some(isImageAttachment);
       const authorLabel = role === "user" && (isRoom || (m.authorName && m.authorId !== input.currentUserId)) ? `<div class="tiny" style="margin-bottom:4px;color:var(--muted-foreground)">${esc(m.authorName || (m.authorId === input.currentUserId ? input.currentUserDisplayName || "Вы" : "Сотрудник"))}</div>` : "";
       const quoted = m.replyToMessageId ? input.messages.find((candidate) => candidate.id === m.replyToMessageId) : undefined;
       const quote = m.replyToMessageId
-        ? `<div class="reply-quote">↪ ${esc(quoted ? quoted.content.slice(0, 120) : "сообщение")}</div>`
+        ? `<div class="reply-quote">${icon("reply")}<span>${esc(quoted ? quoted.content.slice(0, 120) : "сообщение")}</span></div>`
         : "";
       const widget = m.ui ? `<div class="griha-ui-mount" data-griha-ui="${esc(JSON.stringify(m.ui))}"></div>` : "";
-      const replyButton = isRoom || role === "user"
-        ? `<button type="button" data-action="reply" data-index="${idx}" aria-label="Ответить в ветке" title="Ответить">↪</button>`
+      const replyButton = !isDeleted && (isRoom || role === "user")
+        ? `<button type="button" data-action="reply" data-index="${idx}" aria-label="Ответить в ветке" title="Ответить">${icon("reply")}</button>`
         : "";
       const feedbackRating = m.turnId ? input.turnFeedback[m.turnId] : undefined;
-      const feedbackButtons = role === "assistant" && m.turnId
-        ? `<button type="button" class="${feedbackRating === 1 ? "active" : ""}" data-action="turn-feedback" data-turn-id="${esc(m.turnId)}" data-rating="1" aria-label="Полезный ответ" title="Хороший ответ">👍</button><button type="button" class="${feedbackRating === -1 ? "active" : ""}" data-action="turn-feedback" data-turn-id="${esc(m.turnId)}" data-rating="-1" aria-label="Неполезный ответ" title="Плохой ответ">👎</button>`
+      const feedbackButtons = !isDeleted && role === "assistant" && m.turnId
+        ? `<button type="button" class="${feedbackRating === 1 ? "active" : ""}" data-action="turn-feedback" data-turn-id="${esc(m.turnId)}" data-rating="1" aria-label="Полезный ответ" title="Хороший ответ">${icon("thumbUp")}</button><button type="button" class="${feedbackRating === -1 ? "active" : ""}" data-action="turn-feedback" data-turn-id="${esc(m.turnId)}" data-rating="-1" aria-label="Неполезный ответ" title="Плохой ответ">${icon("thumbDown")}</button>`
         : "";
-      const threadButton = isRoom && !m.threadRootId
-        ? `<button type="button" class="thread-link" data-action="open-thread" data-id="${esc(m.id)}" aria-label="Открыть ветку">Ветка${m.replyCount ? ` · ${m.replyCount}` : ""}</button>`
+      const threadButton = !isDeleted && isRoom && !m.threadRootId
+        ? `<button type="button" class="thread-link" data-action="open-thread" data-id="${esc(m.id)}" aria-label="Открыть ветку" title="Ветка">${icon("branch")}${m.replyCount ? ` <span>${m.replyCount}</span>` : ""}</button>`
         : "";
-      return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}${hasPhoto ? " media" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content">${authorLabel}${quote}${m.content ? esc(m.content) : ""}${widget}${attachments}</div>
-        <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${replyButton}${threadButton}${feedbackButtons}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === input.messages.length - 1 && !input.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">↻</button>` : ""}` : ""}</span></div></div>`;
+      const deleteButton = !isDeleted && (input.canDeleteAnyMessage || (m.authorId && m.authorId === input.currentUserId))
+        ? `<button type="button" data-action="delete-message" data-id="${esc(m.id)}" aria-label="Удалить сообщение" title="Удалить">${icon("trash")}</button>`
+        : "";
+      const metaHtml = `<div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${replyButton}${threadButton}${feedbackButtons}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === input.messages.length - 1 && !input.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">${icon("retry")}</button>` : ""}` : ""}${deleteButton}</span></div>`;
+      if (isDeleted) {
+        return `<div class="msg ${role} deleted" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content"><span class="deleted-label">Сообщение удалено</span></div><div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span></div></div>`;
+      }
+      const contentHtml = `${authorLabel}${quote}${m.content ? `<span class="msg-text">${esc(m.content)}</span>` : ""}${widget}`;
+      if (hasPhoto) {
+        return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""} media" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content msg-content-media">${attachments}<div class="photo-overlay">${contentHtml ? `<div class="photo-caption">${contentHtml}</div>` : ""}${metaHtml}</div></div></div>`;
+      }
+      return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content">${contentHtml}${attachments}</div>${metaHtml}</div>`;
     })
     .join("");
   const streaming = input.sending || input.streamingText
@@ -391,7 +404,7 @@ export function roomPanelScreenHtml(input: RoomPanelModel): string {
       .map((member) => `<option value="${esc(member.userId)}">${esc(member.displayName || member.userId)}</option>`)
       .join("");
     return `<section class="card" style="margin:8px 12px">
-      <div class="row between"><b>Участники комнаты</b><button class="icon-btn" type="button" data-action="room-panel-close">×</button></div>
+      <div class="row between"><b>Участники комнаты</b><button class="icon-btn" type="button" data-action="room-panel-close">${icon("close")}</button></div>
       ${input.roomMembers.map((member) => `<div class="kv-line"><span>${esc(member.displayName || member.userId)}</span><span>${esc(member.role)}${canManage && member.role !== "owner" ? ` <button class="btn small sec" data-action="room-member-remove" data-id="${esc(member.userId)}">Удалить</button>` : ""}</span></div>`).join("")}
       ${canManage && options ? `<div class="room-create-row" style="margin-top:8px"><select id="room-member-select">${options}</select><select id="room-member-role"><option value="editor">editor</option><option value="viewer">viewer</option></select><button class="btn small" type="button" data-action="room-member-add">Добавить</button></div>` : ""}
     </section>`;
@@ -401,13 +414,13 @@ export function roomPanelScreenHtml(input: RoomPanelModel): string {
     const telegram = input.telegram;
     if (!telegram?.enabled) {
       return `<section class="card" style="margin:8px 12px">
-        <div class="row between"><b>Telegram</b><button class="icon-btn" type="button" data-action="room-panel-close">×</button></div>
+        <div class="row between"><b>Telegram</b><button class="icon-btn" type="button" data-action="room-panel-close">${icon("close")}</button></div>
         <div class="muted" style="margin-top:8px">Интеграция с Telegram выключена на сервере (нужен GRIHA_ROOM_TELEGRAM_SYNC=1).</div>
       </section>`;
     }
     const binding = telegram.binding;
     return `<section class="card" style="margin:8px 12px">
-      <div class="row between"><b>Telegram</b><button class="icon-btn" type="button" data-action="room-panel-close">×</button></div>
+      <div class="row between"><b>Telegram</b><button class="icon-btn" type="button" data-action="room-panel-close">${icon("close")}</button></div>
       ${binding ? `<div class="tiny" style="margin-top:6px">Привязан чат: ${esc(binding.chatId)} · режим: ${esc(binding.mode)}</div>` : `<div class="tiny" style="margin-top:6px">Комната пока не привязана к Telegram-чату.</div>`}
       ${canManage ? `<div class="room-create-row" style="margin-top:8px">
         <input id="room-telegram-chat" type="text" placeholder="-100123 или @group" value="${binding ? esc(binding.chatId) : ""}" aria-label="Telegram chat" />
@@ -423,7 +436,7 @@ export function roomPanelScreenHtml(input: RoomPanelModel): string {
   }
   const canInvite = input.canManageMembers;
   return `<section class="card" style="margin:8px 12px">
-    <div class="row between"><b>Приглашения</b><button class="icon-btn" type="button" data-action="room-panel-close">×</button></div>
+    <div class="row between"><b>Приглашения</b><button class="icon-btn" type="button" data-action="room-panel-close">${icon("close")}</button></div>
     ${canInvite ? `<div class="room-create-row" style="margin-top:8px"><select id="room-invite-role"><option value="editor">editor</option><option value="viewer">viewer</option></select><input id="room-invite-max" type="number" min="1" value="1" style="max-width:90px" /><button class="btn small" type="button" data-action="room-invite-create">Создать ссылку</button></div>` : ""}
     ${input.invites.map((invite) => `<div class="kv-line"><span>${esc(invite.role)} · ${invite.usedCount}/${invite.maxUses} · до ${esc(fmtDate(invite.expiresAt))}${invite.revokedAt ? " · отозвано" : ""}</span><span>${invite.url ? `<code>${esc(invite.url)}</code>` : ""}${!invite.revokedAt ? ` <button class="btn small sec" data-action="room-invite-revoke" data-id="${esc(invite.id)}">Отозвать</button>` : ""}</span></div>`).join("")}
   </section>`;
@@ -433,20 +446,28 @@ export interface RoomThreadModel {
   thread: { rootId: string; root: ThreadChatMessage | null; replies: ThreadChatMessage[] } | null;
   currentUserId: string | undefined;
   currentUserDisplayName: string | undefined;
+  canDeleteAnyMessage?: boolean;
 }
 
 export function roomThreadScreenHtml(input: RoomThreadModel): string {
   const thread = input.thread;
   if (!thread) return "";
   const renderMessage = (m: ThreadChatMessage, root = false): string => {
-    const attachments = attachmentsHtml(m.attachments);
-    const hasPhoto = (m.attachments ?? []).some(isImageAttachment);
+    const isDeleted = Boolean(m.deletedAt);
+    const attachments = isDeleted ? "" : attachmentsHtml(m.attachments);
+    const hasPhoto = !isDeleted && (m.attachments ?? []).some(isImageAttachment);
     const author = m.authorName || (m.role === "assistant" ? "Гриша" : m.authorId === input.currentUserId ? input.currentUserDisplayName || "Вы" : "Сотрудник");
-    return `<div class="thread-msg ${root ? "root" : ""}${hasPhoto ? " media" : ""}">
-      <div class="tiny thread-author">${esc(author)} · ${esc(fmtDate(m.createdAt))}</div>
-      <div class="thread-msg-content">${m.content ? esc(m.content) : ""}</div>
-      ${attachments}
-    </div>`;
+    const deleteButton = !isDeleted && (input.canDeleteAnyMessage || (m.authorId && m.authorId === input.currentUserId))
+      ? `<button type="button" class="icon-btn" data-action="delete-message" data-id="${esc(m.id)}" aria-label="Удалить сообщение" title="Удалить">${icon("trash")}</button>`
+      : "";
+    const authorLine = `<div class="thread-author-row"><div class="tiny thread-author">${esc(author)} · ${esc(fmtDate(m.createdAt))}</div>${deleteButton}</div>`;
+    if (isDeleted) {
+      return `<div class="thread-msg ${root ? "root" : ""} deleted">${authorLine}<div class="deleted-label">Сообщение удалено</div></div>`;
+    }
+    if (hasPhoto) {
+      return `<div class="thread-msg ${root ? "root" : ""} media">${authorLine}<div class="thread-media-wrap">${attachments}<div class="photo-overlay">${m.content ? `<div class="photo-caption">${esc(m.content)}</div>` : ""}<div class="msg-meta"><span></span></div></div></div></div>`;
+    }
+    return `<div class="thread-msg ${root ? "root" : ""}">${authorLine}<div class="thread-msg-content">${m.content ? esc(m.content) : ""}</div>${attachments}</div>`;
   };
   const replies = thread.replies.length
     ? thread.replies.map((m) => renderMessage(m, false)).join("")
@@ -454,7 +475,7 @@ export function roomThreadScreenHtml(input: RoomThreadModel): string {
   return `<section class="room-thread-panel" aria-label="Ветка обсуждения">
     <header class="room-thread-head">
       <div><b>Ветка</b><div class="tiny">${thread.replies.length} ${thread.replies.length === 1 ? "ответ" : "ответов"}</div></div>
-      <button class="icon-btn" type="button" data-action="close-thread" aria-label="Закрыть ветку">×</button>
+      <button class="icon-btn" type="button" data-action="close-thread" aria-label="Закрыть ветку">${icon("close")}</button>
     </header>
     <div class="room-thread-body">
       ${thread.root ? renderMessage(thread.root, true) : ""}

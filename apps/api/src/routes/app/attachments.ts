@@ -86,6 +86,66 @@ function stripImageMetadata(mime: string, data: Buffer): Buffer {
   return data;
 }
 
+function jpegExifOrientation(data: Buffer): number {
+  if (data.length < 4 || data[0] !== 0xff || data[1] !== 0xd8) return 1;
+  let offset = 2;
+  while (offset + 4 <= data.length) {
+    if (data[offset] !== 0xff) break;
+    const marker = data[offset + 1]!;
+    if (marker === 0xda || marker === 0xd9) break;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      offset += 2;
+      continue;
+    }
+    const length = data.readUInt16BE(offset + 2);
+    if (length < 2 || offset + 2 + length > data.length) break;
+    if (marker === 0xe1) {
+      const start = offset + 4;
+      const end = offset + 2 + length;
+      if (end - start > 14 && data.toString("ascii", start, start + 6) === "Exif\0\0") {
+        const tiff = start + 6;
+        const little = data.toString("ascii", tiff, tiff + 2) === "II";
+        const read16 = (at: number): number => (little ? data.readUInt16LE(at) : data.readUInt16BE(at));
+        const read32 = (at: number): number => (little ? data.readUInt32LE(at) : data.readUInt32BE(at));
+        if (read16(tiff + 2) !== 0x002a) break;
+        const ifdOffset = tiff + read32(tiff + 4);
+        if (ifdOffset + 2 > end) break;
+        const entries = read16(ifdOffset);
+        for (let index = 0; index < entries; index += 1) {
+          const entry = ifdOffset + 2 + index * 12;
+          if (entry + 12 > end) break;
+          if (read16(entry) === 0x0112) {
+            const orientation = read16(entry + 8);
+            return orientation >= 1 && orientation <= 8 ? orientation : 1;
+          }
+        }
+      }
+    }
+    offset += 2 + length;
+  }
+  return 1;
+}
+
+async function normalizeImage(mime: string, data: Buffer): Promise<{ data: Buffer; width?: number; height?: number }> {
+  const lower = mime.toLowerCase();
+  if (lower !== "image/jpeg" && lower !== "image/jpg") return { data };
+  try {
+    const { createCanvas, loadImage } = await import("@napi-rs/canvas");
+    const image = await loadImage(data);
+    const orientation = jpegExifOrientation(data);
+    const width = image.width;
+    const height = image.height;
+    if (orientation === 1) return { data, width, height };
+    const canvas = createCanvas(width, height);
+    const context = canvas.getContext("2d");
+    context.drawImage(image, 0, 0, width, height);
+    const encoded = Buffer.from(await canvas.encode("jpeg", 90));
+    return { data: encoded, width, height };
+  } catch {
+    return { data };
+  }
+}
+
 const PDF_MAX_RENDER_PAGES = 200;
 
 async function pdfPageCount(data: Buffer): Promise<number | undefined> {
@@ -230,11 +290,12 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
       const name = safeFileName(file.name);
       const mime = file.type || "application/octet-stream";
       const kind = attachmentKind(mime, name);
-      const storedData = kind === "image" ? stripImageMetadata(mime, data) : data;
+      const normalized = kind === "image" ? await normalizeImage(mime, data) : { data };
+      const storedData = kind === "image" ? stripImageMetadata(mime, normalized.data) : data;
       const widthRaw = Number(form.get("width"));
       const heightRaw = Number(form.get("height"));
-      const width = Number.isInteger(widthRaw) && widthRaw > 0 && widthRaw <= 100_000 ? widthRaw : undefined;
-      const height = Number.isInteger(heightRaw) && heightRaw > 0 && heightRaw <= 100_000 ? heightRaw : undefined;
+      const width = normalized.width ?? (Number.isInteger(widthRaw) && widthRaw > 0 && widthRaw <= 100_000 ? widthRaw : undefined);
+      const height = normalized.height ?? (Number.isInteger(heightRaw) && heightRaw > 0 && heightRaw <= 100_000 ? heightRaw : undefined);
       if (config.attachmentUserQuotaBytes > 0) {
         const used = store.sumAttachmentBytesForUser(user.tenantId, user.id);
         if (used + storedData.length > config.attachmentUserQuotaBytes) {
