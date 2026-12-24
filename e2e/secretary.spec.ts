@@ -88,6 +88,27 @@ test("economy chat: mode, streaming response, usage and daily budget", async ({ 
   expect(pageErrors).toEqual([]);
 });
 
+test("assistant feedback toggles and survives reload", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await page.locator("#composer-input").fill("Привет, оцени этот ответ");
+  await page.locator("#send-btn").click();
+  const bubble = page.locator(".msg.assistant", { hasText: "Привет, оцени этот ответ" }).last();
+  await expect(bubble).toContainText("Mock-ответ", { timeout: 15_000 });
+  const like = bubble.locator('[data-action="turn-feedback"][data-rating="1"]');
+  await expect(like).toBeVisible();
+  const feedbackSaved = page.waitForResponse((response) => response.url().includes("/api/app/chat/turns/") && response.url().endsWith("/feedback") && response.status() === 200);
+  await like.click();
+  await feedbackSaved;
+  await expect(like).toHaveClass(/active/);
+  await page.reload();
+  const reloadedBubble = page.locator(".msg.assistant", { hasText: "Привет, оцени этот ответ" }).last();
+  await expect(reloadedBubble).toContainText("Mock-ответ", { timeout: 15_000 });
+  await expect(reloadedBubble.locator('[data-action="turn-feedback"][data-rating="1"]')).toHaveClass(/active/, { timeout: 10_000 });
+  expect(pageErrors).toEqual([]);
+});
+
 test("thread layout stays fixed when composer is focused", async ({ page }) => {
   await loginDev(page);
   await page.locator("#composer-input").focus();

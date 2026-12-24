@@ -468,6 +468,7 @@ input:focus, select:focus, textarea:focus, .search:focus { border-color: var(--r
 .msg-actions { display: flex; gap: 6px; margin-top: 4px; }
 .msg-actions button { border: 0; background: transparent; color: var(--muted-foreground); font-size: 11px; padding: 2px 4px; }
 .msg-actions button:hover { color: var(--foreground); }
+.msg-actions button.active { color: var(--primary); font-weight: 600; }
 .composer { display: flex; gap: 8px; align-items: flex-end; padding: 10px 0 4px; margin-top: auto; border-top: 1px solid var(--border); background: var(--background); position: sticky; bottom: 0; }
 .composer textarea { min-height: 42px; max-height: 140px; resize: none; flex: 1; }
 .voice-btn { flex: 0 0 auto; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--border); background: var(--card); color: var(--foreground); display: inline-flex; align-items: center; justify-content: center; font-size: 17px; }

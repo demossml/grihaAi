@@ -169,4 +169,64 @@ describe("working chat traces", () => {
     assert.equal(work?.title, "Work");
     assert.equal(work?.traceCount, 1);
   });
+
+  it("writes PWA turns into traces.sqlite and exposes them in working chats", async () => {
+    const owner = store.getUser(ownerId)!;
+    const conversation = store.createConversation({
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      channel: "pwa",
+      title: "PWA trace room",
+    });
+    const turn = store.createTurn({
+      conversationId: conversation.id,
+      userId: owner.id,
+      tenantId: owner.tenantId,
+      channel: "pwa",
+      idempotencyKey: "pwa-trace-1",
+      mode: "chat",
+    }).turn;
+    store.appendMessage({
+      conversationId: conversation.id,
+      turnId: turn.id,
+      role: "user",
+      authorId: owner.id,
+      content: "Привет",
+    });
+    await runtime.worker.tick();
+    const traceId = `pwa:${turn.id}`;
+
+    const tracesRes = await authed("/api/app/observability/traces?limit=50");
+    assert.equal(tracesRes.status, 200);
+    const tracesBody = (await tracesRes.json()) as {
+      traces: Array<{ traceId: string; chatId?: string; userId?: string; stepCount: number; status: string }>;
+    };
+    const trace = tracesBody.traces.find((item) => item.traceId === traceId);
+    assert.ok(trace);
+    assert.equal(trace.chatId, conversation.id);
+    assert.equal(trace.userId, owner.id);
+    assert.equal(trace.status, "success");
+    assert.ok(trace.stepCount >= 2);
+
+    const detailRes = await authed(`/api/app/observability/traces/${encodeURIComponent(traceId)}`);
+    assert.equal(detailRes.status, 200);
+    const detailBody = (await detailRes.json()) as {
+      trace: { steps: Array<{ type: string; metadata?: Record<string, unknown> }>; final: { success: boolean; taskOutcome?: string } };
+    };
+    assert.equal(detailBody.trace.final.success, true);
+    assert.equal(detailBody.trace.final.taskOutcome, "completed");
+    assert.ok(detailBody.trace.steps.some((step) => step.type === "context"));
+    assert.ok(detailBody.trace.steps.some((step) => step.type === "final"));
+    assert.equal(JSON.stringify(detailBody.trace.steps).includes("Привет"), false, "trace metadata must not contain raw message text");
+
+    const chatsRes = await authed("/api/app/observability/chats");
+    const chatsBody = (await chatsRes.json()) as {
+      chats: Array<{ conversationId?: string; title?: string; channel: string; traceCount: number }>;
+    };
+    const pwaChat = chatsBody.chats.find((chat) => chat.conversationId === conversation.id);
+    assert.ok(pwaChat);
+    assert.equal(pwaChat.title, "PWA trace room");
+    assert.equal(pwaChat.channel, "pwa");
+    assert.equal(pwaChat.traceCount, 1);
+  });
 });

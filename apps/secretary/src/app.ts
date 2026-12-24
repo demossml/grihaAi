@@ -260,6 +260,7 @@ interface AppState {
   conversations: Conversation[];
   conversationId: string | null;
   messages: ChatMessage[];
+  turnFeedback: Record<string, -1 | 0 | 1>;
   composerText: string;
   pendingAttachments: AttachmentMeta[];
   sending: boolean;
@@ -365,6 +366,7 @@ const state: AppState = {
   conversations: [],
   conversationId: null,
   messages: [],
+  turnFeedback: {},
   composerText: "",
   pendingAttachments: [],
   sending: false,
@@ -886,6 +888,19 @@ async function refreshActiveRoomAccess(): Promise<boolean> {
   }
 }
 
+async function loadTurnFeedbackForMessages(messages: ChatMessage[]): Promise<void> {
+  const turnIds = [
+    ...new Set(
+      messages
+        .map((message) => message.turnId)
+        .filter((id): id is string => typeof id === "string" && id.length > 0 && state.turnFeedback[id] === undefined),
+    ),
+  ].slice(0, 100);
+  if (turnIds.length === 0) return;
+  const res = await apiFetch<{ feedback: Record<string, { rating: -1 | 0 | 1 }> }>(`/chat/feedback?turnIds=${encodeURIComponent(turnIds.join(","))}`);
+  for (const turnId of turnIds) state.turnFeedback[turnId] = res.feedback[turnId]?.rating ?? 0;
+}
+
 async function openRoom(roomId: string): Promise<void> {
   state.activeRoomId = roomId;
   state.roomThread = null;
@@ -912,6 +927,9 @@ async function loadActiveRoom(): Promise<void> {
   state.roomAccess = res.access;
   state.roomMessages = messagesRes.messages;
   state.messages = messagesRes.messages;
+  void loadTurnFeedbackForMessages(messagesRes.messages).then(() => {
+    if (state.activeRoomId === roomId) render();
+  }).catch(() => {});
   state.roomHasMore = messagesRes.hasMore === true;
   state.roomBefore = messagesRes.messages[0]?.createdAt ?? null;
   state.roomMembers = membersRes.members;
@@ -975,6 +993,9 @@ async function loadMessages(): Promise<void> {
     const merged = mergeRoomMessages(res.messages, state.messages);
     state.roomMessages = merged;
     state.messages = merged;
+    void loadTurnFeedbackForMessages(merged).then(() => {
+      if (state.activeRoomId === conversationId) render();
+    }).catch(() => {});
     if (!hadMessages) state.roomHasMore = res.hasMore === true;
     state.roomBefore = merged[0]?.createdAt ?? null;
     return;
@@ -983,6 +1004,9 @@ async function loadMessages(): Promise<void> {
     const res = await apiFetch<{ messages: ChatMessage[]; activeTurn?: { id: string; status: string } }>(`/chat/${encodeURIComponent(conversationId)}/messages?rootOnly=1&limit=100`);
     if (state.conversationId !== conversationId) return;
     state.messages = res.messages;
+    void loadTurnFeedbackForMessages(res.messages).then(() => {
+      if (state.conversationId === conversationId) render();
+    }).catch(() => {});
     if (res.activeTurn) {
       state.turnId = res.activeTurn.id;
       state.sending = true;
@@ -995,6 +1019,9 @@ async function loadMessages(): Promise<void> {
       const snapshot = await sync.openConversation(conversationId);
       if (state.conversationId !== conversationId) return;
       state.messages = snapshot.messages as ChatMessage[];
+      void loadTurnFeedbackForMessages(state.messages).then(() => {
+        if (state.conversationId === conversationId) render();
+      }).catch(() => {});
       if (snapshot.activeTurn) state.turnId = snapshot.activeTurn.id;
       return;
     } catch (error) {
@@ -1009,6 +1036,9 @@ async function loadMessages(): Promise<void> {
   }
   const res = await apiFetch<{ messages: ChatMessage[] }>(`/chat/${encodeURIComponent(conversationId)}/messages?limit=100`);
   state.messages = res.messages;
+  void loadTurnFeedbackForMessages(state.messages).then(() => {
+    if (state.conversationId === conversationId) render();
+  }).catch(() => {});
 }
 
 async function loadOlderRoomMessages(): Promise<void> {
@@ -2825,11 +2855,15 @@ function threadTimelineHtml(): string {
       const replyButton = isRoom || role === "user"
         ? `<button type="button" data-action="reply" data-index="${idx}" aria-label="Ответить в ветке" title="Ответить">↪</button>`
         : "";
+      const feedbackRating = m.turnId ? state.turnFeedback[m.turnId] : undefined;
+      const feedbackButtons = role === "assistant" && m.turnId
+        ? `<button type="button" class="${feedbackRating === 1 ? "active" : ""}" data-action="turn-feedback" data-turn-id="${esc(m.turnId)}" data-rating="1" aria-label="Полезный ответ" title="Хороший ответ">👍</button><button type="button" class="${feedbackRating === -1 ? "active" : ""}" data-action="turn-feedback" data-turn-id="${esc(m.turnId)}" data-rating="-1" aria-label="Неполезный ответ" title="Плохой ответ">👎</button>`
+        : "";
       const threadButton = isRoom && !m.threadRootId
         ? `<button type="button" class="thread-link" data-action="open-thread" data-id="${esc(m.id)}" aria-label="Открыть ветку">Ветка${m.replyCount ? ` · ${m.replyCount}` : ""}</button>`
         : "";
       return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content">${authorLabel}${quote}${m.content ? esc(m.content) : ""}${widget}${attachments ? `<div class="msg-attachments">${attachments}</div>` : ""}</div>
-        <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${replyButton}${threadButton}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === state.messages.length - 1 && !state.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">↻</button>` : ""}` : ""}</span></div></div>`;
+        <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${replyButton}${threadButton}${feedbackButtons}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === state.messages.length - 1 && !state.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">↻</button>` : ""}` : ""}</span></div></div>`;
     })
     .join("");
   const streaming = state.sending || state.streamingText
@@ -4193,6 +4227,21 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         if (!id) return;
         await loadTrace(id);
         render();
+        return;
+      }
+      case "turn-feedback": {
+        const turnId = el.dataset.turnId ?? "";
+        const ratingRaw = Number(el.dataset.rating);
+        const rating = ratingRaw === 1 ? 1 : ratingRaw === -1 ? -1 : 0;
+        if (!turnId) return;
+        const nextRating = state.turnFeedback[turnId] === rating ? 0 : rating;
+        await apiFetch(`/chat/turns/${encodeURIComponent(turnId)}/feedback`, {
+          method: "POST",
+          body: JSON.stringify({ rating: nextRating }),
+        });
+        state.turnFeedback[turnId] = nextRating;
+        render();
+        toast(nextRating === 1 ? "Спасибо за оценку" : nextRating === -1 ? "Спасибо, разберёмся" : "Оценка снята");
         return;
       }
       case "retry": {

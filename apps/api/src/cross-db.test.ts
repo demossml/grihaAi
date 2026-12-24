@@ -27,6 +27,8 @@ describe("cross-DB access policy (R-37 / ADR-001)", () => {
     assert.equal(isCrossDbFileAllowed("/data/orchestration.sqlite", "readonly"), true);
     assert.equal(isCrossDbFileAllowed("/data/orchestration.sqlite", "readwrite"), false, "readonly entries cannot be written");
     assert.equal(isCrossDbFileAllowed("/data/group-memory.sqlite", "readwrite"), true);
+    assert.equal(isCrossDbFileAllowed("/data/traces.sqlite", "readwrite"), true);
+    assert.equal(isCrossDbFileAllowed("/data/traces.sqlite", "readonly"), true);
     assert.equal(isCrossDbFileAllowed("/data/unknown.sqlite"), false);
     assert.throws(() => assertCrossDbFileAllowed("/data/unknown.sqlite"), /cross_db_forbidden/);
     assert.doesNotThrow(() => assertCrossDbFileAllowed("/data/providers.sqlite"));
@@ -42,7 +44,7 @@ describe("cross-DB access policy (R-37 / ADR-001)", () => {
       .filter((file) => /\bnew Database\(/.test(fs.readFileSync(file, "utf8")))
       .map((file) => path.relative(apiRoot, file).replace(/\\/g, "/"))
       .sort();
-    const allowed = ["src/app/observability/trace-reader.ts", "src/control.ts", "src/mini-app/provider.ts", "src/settings.ts"];
+    const allowed = ["src/app/observability/trace-reader.ts", "src/app/observability/trace-writer.ts", "src/control.ts", "src/mini-app/provider.ts", "src/settings.ts"];
     assert.deepEqual(dbOpenFiles, allowed, "add new cross-DB files to the ADR-001 allowlist or use the HTTP API instead");
     for (const file of dbOpenFiles) {
       const source = fs.readFileSync(path.join(apiRoot, file), "utf8");

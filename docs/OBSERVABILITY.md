@@ -33,6 +33,13 @@ Never log raw message text, OCR body, bot tokens, api keys.
 ## Query
 Tool `obs_query` (operators); CLI if present.
 
+## Working-chat traces (PWA + Telegram)
+- `~/.grish-ai/traces.sqlite` (or `GRIHA_TRACE_DB`) stores `agent_traces` rows from both surfaces; `/api/app/observability/traces`, `/traces/:id` and `/chats` read them with tenant/user scoping.
+- PWA turns are written by the API worker as `pwa:<turnId>` with `chatId = conversationId`; `sessionId = pwa:<conversationId>`, optional `threadId = turn.threadRootId`.
+- Steps map turn events (`turn.started`, `tool.finished`, `message.completed`, `turn.failed`, `done`) to redacted metadata: provider/model/mode/selectedTools/contextTokens, tool names + ok/duration, response length, safe error codes. Raw user/assistant text is never stored.
+- Approval resume adds a `context` step with `resumed: true`; the trace is updated in place when the turn finishes.
+- A trace-write failure is logged and never fails the turn.
+
 ## P0 Full trace
 
 ### Correlation timeline

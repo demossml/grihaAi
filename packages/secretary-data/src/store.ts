@@ -950,6 +950,7 @@ export interface TurnFeedbackRecord {
   createdAt: string;
 }
 
+  traceId?: string;
 export interface VoiceSettingsRecord {
   voice?: string;
   speed?: number;
@@ -6704,6 +6705,26 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       )
       .run(input.tenantId, input.userId, input.turnId, input.rating, input.note ?? null, ts);
     return this.getTurnFeedback(input.tenantId, input.userId, input.turnId)!;
+  }
+
+                t.channel AS turn_channel,
+      ...(row.turn_channel === "pwa" ? { traceId: `pwa:${String(row.turn_id)}` } : {}),
+  listTurnFeedbackForTurns(input: { tenantId: string; userId: string; turnIds: string[] }): TurnFeedbackRecord[] {
+    const ids = [...new Set(input.turnIds.map((id) => id.trim()).filter(Boolean))].slice(0, 100);
+    if (ids.length === 0) return [];
+    const placeholders = ids.map(() => "?").join(", ");
+    const rows = this.db
+      .prepare(`SELECT * FROM turn_feedback WHERE tenant_id = ? AND user_id = ? AND turn_id IN (${placeholders})`)
+      .all(input.tenantId, input.userId, ...ids) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: Number(row.id),
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      turnId: String(row.turn_id),
+      rating: Number(row.rating) as -1 | 0 | 1,
+      ...(row.note ? { note: String(row.note) } : {}),
+      createdAt: String(row.created_at),
+    }));
   }
 
   getTurnFeedback(tenantId: string, userId: string, turnId: string): TurnFeedbackRecord | null {

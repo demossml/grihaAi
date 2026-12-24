@@ -13,6 +13,7 @@ import {
 } from "@griha/providers";
 import type { ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
+import { TraceWriter, type TraceWriteStep, type TraceWriteStatus, type TraceWriteTrace } from "../observability/trace-writer.js";
 import type { ConnectorService } from "../connectors/service.js";
 import { createEvolutionClientFromEnv, createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, emptyResponseText, evaluateToolPolicy, MAX_DELEGATION_PROMPT_CHARS, parseEvolutionCommand, requiredHostScope, resolveHostPath as resolvePolicyHostPath, sanitizeHostEnv, scopeAllowsHostTool, runTurnLoop, type EvolutionClient, type EvolutionSink } from "@griha/core";
 import { enforceDecisionRouter, isForbiddenModelTool, toolManifestFor } from "@griha/decision-core";
@@ -155,6 +156,7 @@ export class TurnWorker {
   private lastCleanupAt = 0;
   private readonly secretVault: AppSecretVault;
   private readonly pendingUi = new Map<string, unknown>();
+  private readonly traceWriter = new TraceWriter();
 
   constructor(
     private readonly store: SecretaryStore,
@@ -232,7 +234,7 @@ export class TurnWorker {
       while (work.length < concurrency) {
         const turn = this.store.claimNextTurn(this.workerId);
         if (!turn) break;
-        work.push(this.executeTurn(turn));
+        work.push(this.executeTurnWithTrace(turn));
       }
       if (work.length === 0) {
         while (work.length < concurrency) {
@@ -2232,6 +2234,198 @@ export class TurnWorker {
     }
     const budget = this.store.getDailyTokenBudget(user.id);
     return budget > 0 ? { scope: "personal", budget } : null;
+  }
+
+  private async executeTurnWithTrace(turn: Turn): Promise<void> {
+    try {
+      await this.executeTurn(turn);
+    } catch (error) {
+      this.persistTurnTrace(turn);
+      throw error;
+    }
+    this.persistTurnTrace(turn);
+  }
+
+  private traceStatusForTurn(status: Turn["status"]): TraceWriteStatus {
+    if (status === "completed") return "success";
+    if (status === "failed" || status === "interrupted") return "failed";
+    if (status === "cancelled") return "cancelled";
+    return "running";
+  }
+
+  private safeTraceCode(raw: unknown, fallback: string): string {
+    if (typeof raw !== "string") return fallback;
+    const value = raw.trim();
+    if (value.length === 0) return fallback;
+    return /^[a-zA-Z0-9_.:-]{1,80}$/.test(value) ? value : fallback;
+  }
+
+  private persistTurnTrace(initialTurn: Turn): void {
+    try {
+      const turn = this.store.getTurn(initialTurn.id) ?? initialTurn;
+      const events = this.store.listEvents(turn.id, 0);
+      const traceId = `pwa:${turn.id}`;
+      const steps: TraceWriteStep[] = [];
+      let responseLength: number | undefined;
+      let lastErrorCode: string | undefined;
+      let retryCount = 0;
+      for (const event of events) {
+        const payload = event.payload;
+        const pushStep = (type: string, status: string, metadata?: Record<string, unknown>, durationMs?: number): void => {
+          const sequence = steps.length + 1;
+          const step: TraceWriteStep = {
+            stepId: `${traceId}.${sequence}`,
+            sequence,
+            type,
+            startedAt: event.createdAt,
+            status,
+            ...(metadata && Object.keys(metadata).length > 0 ? { metadata } : {}),
+          };
+          if (durationMs !== undefined) {
+            step.durationMs = Math.max(0, Math.round(durationMs));
+            const startedMs = Date.parse(event.createdAt);
+            if (Number.isFinite(startedMs)) step.finishedAt = new Date(startedMs + step.durationMs).toISOString();
+          }
+          steps.push(step);
+        };
+        switch (event.type) {
+          case "turn.started": {
+            const metadata: Record<string, unknown> = {};
+            for (const key of [
+              "mode",
+              "requestedMode",
+              "provider",
+              "model",
+              "selectedTools",
+              "contextTokens",
+              "decisionDomain",
+              "decisionAction",
+              "decisionSkill",
+              "decisionApprovalRequired",
+            ] as const) {
+              if (payload[key] !== undefined) metadata[key] = payload[key];
+            }
+            pushStep("context", "success", metadata);
+            break;
+          }
+          case "turn.resumed": {
+            retryCount += 1;
+            pushStep("context", "success", {
+              ...(typeof payload.approvalId === "string" ? { approvalId: payload.approvalId } : {}),
+              resumed: true,
+            });
+            break;
+          }
+          case "tool.finished": {
+            const metadata: Record<string, unknown> = {
+              ...(typeof payload.name === "string" ? { name: payload.name } : {}),
+              ok: payload.ok !== false,
+              ...(payload.durationMs !== undefined ? { durationMs: payload.durationMs } : {}),
+              ...(payload.error !== undefined ? { errorCode: this.safeTraceCode(payload.error, "tool_error") } : {}),
+            };
+            pushStep(
+              "tool_result",
+              payload.ok === false ? "failed" : "success",
+              metadata,
+              typeof payload.durationMs === "number" ? payload.durationMs : undefined,
+            );
+            break;
+          }
+          case "message.completed": {
+            if (typeof payload.content === "string") responseLength = payload.content.length;
+            pushStep("final", "success", responseLength !== undefined ? { responseLength } : undefined);
+            break;
+          }
+          case "turn.failed": {
+            lastErrorCode = this.safeTraceCode(payload.causeCode ?? payload.error, "turn_failed");
+            pushStep("error", "failed", {
+              errorCode: lastErrorCode,
+              ...(payload.causeCode ? { causeCode: this.safeTraceCode(payload.causeCode, "provider_error") } : {}),
+            });
+            break;
+          }
+          case "turn.empty_response": {
+            lastErrorCode = this.safeTraceCode(payload.reason, "empty_response");
+            pushStep("validation", "failed", {
+              ...(typeof payload.reason === "string" ? { reason: this.safeTraceCode(payload.reason, "empty_response") } : {}),
+              ...(typeof payload.mode === "string" ? { mode: payload.mode } : {}),
+              ...(typeof payload.iterations === "number" ? { iterations: payload.iterations } : {}),
+            });
+            break;
+          }
+          case "approval.required":
+          case "approval.resolved": {
+            pushStep("validation", "success", {
+              ...(typeof payload.approvalId === "string" ? { approvalId: payload.approvalId } : {}),
+              event: event.type,
+            });
+            break;
+          }
+          case "approval.expired": {
+            lastErrorCode = "approval_expired";
+            pushStep("validation", "failed", { errorCode: lastErrorCode, event: event.type });
+            break;
+          }
+          case "done": {
+            const doneStatus = typeof payload.status === "string" ? payload.status : "unknown";
+            const stepStatus = doneStatus === "completed" ? "success" : doneStatus === "cancelled" ? "cancelled" : "failed";
+            if (stepStatus === "failed" && !lastErrorCode) lastErrorCode = this.safeTraceCode(doneStatus, "turn_failed");
+            pushStep("validation", stepStatus, {
+              status: doneStatus,
+              ...(payload.budgetExceeded === true ? { budgetExceeded: true } : {}),
+            });
+            break;
+          }
+          default:
+            break;
+        }
+      }
+      if (steps.length === 0) {
+        steps.push({
+          stepId: `${traceId}.1`,
+          sequence: 1,
+          type: "input",
+          startedAt: turn.createdAt,
+          status: "skipped",
+        });
+      }
+      const status = this.traceStatusForTurn(turn.status);
+      const lastEventAt = events.at(-1)?.createdAt;
+      const final: Record<string, unknown> = {
+        success: status === "success",
+        ...(responseLength !== undefined ? { responseLength } : {}),
+        ...(lastErrorCode ? { errorCode: lastErrorCode } : {}),
+        ...(status === "success"
+          ? { taskOutcome: "completed" }
+          : status === "failed"
+            ? { taskOutcome: "failed" }
+            : status === "cancelled"
+              ? { taskOutcome: "cancelled" }
+              : {}),
+      };
+      const trace: TraceWriteTrace = {
+        traceId,
+        sessionId: `pwa:${turn.conversationId}`,
+        userId: turn.userId,
+        chatId: turn.conversationId,
+        ...(turn.threadRootId ? { threadId: turn.threadRootId } : {}),
+        taskType: "secretary_turn",
+        agentVersion: process.env.GRIHA_AGENT_VERSION?.trim() || "secretary-api",
+        status,
+        startedAt: turn.startedAt ?? turn.createdAt,
+        ...(turn.finishedAt
+          ? { finishedAt: turn.finishedAt }
+          : status !== "running" && lastEventAt
+            ? { finishedAt: lastEventAt }
+            : {}),
+        steps,
+        retryCount,
+        final,
+      };
+      this.traceWriter.save(trace);
+    } catch (error) {
+      console.warn("[app-worker] trace write failed:", error instanceof Error ? error.message : String(error));
+    }
   }
 
   private async executeTurn(turn: Turn): Promise<void> {

@@ -19,7 +19,13 @@ export function createFeedbackRoutes(store: SecretaryStore): Hono {
       const parsed = FeedbackSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
       const turn = store.getTurn(c.req.param("id"));
-      if (!turn || turn.tenantId !== user.tenantId || turn.userId !== user.id) throw new AppError(404, "turn_not_found");
+      if (
+        !turn ||
+        turn.tenantId !== user.tenantId ||
+        !store.canAccessConversation(turn.conversationId, user.tenantId, user.id)
+      ) {
+        throw new AppError(404, "turn_not_found");
+      }
       const feedback = store.recordTurnFeedback({
         tenantId: user.tenantId,
         userId: user.id,
@@ -35,6 +41,36 @@ export function createFeedbackRoutes(store: SecretaryStore): Hono {
         targetId: turn.id,
         meta: { rating: parsed.data.rating },
       });
+      return c.json({ ok: true, feedback });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+  app.get("/feedback", (c) => {
+    try {
+      const user = appUser(c);
+      const requested = (c.req.query("turnIds") ?? "")
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean);
+      if (requested.length > 100) throw new AppError(400, "validation_error");
+      const allowed = requested.filter((turnId) => {
+        const turn = store.getTurn(turnId);
+        if (!turn || turn.tenantId !== user.tenantId) return false;
+        return store.canAccessConversation(turn.conversationId, user.tenantId, user.id);
+      });
+      const records = store.listTurnFeedbackForTurns({
+        tenantId: user.tenantId,
+        userId: user.id,
+        turnIds: allowed,
+      });
+      const feedback: Record<string, { rating: -1 | 0 | 1; note?: string }> = {};
+      for (const record of records) {
+        feedback[record.turnId] = {
+          rating: record.rating,
+          ...(record.note ? { note: record.note } : {}),
+        };
+      }
       return c.json({ ok: true, feedback });
     } catch (error) {
       return appErrorResponse(error);
@@ -148,7 +184,7 @@ export function createObservabilityRoutes(
           continue;
         }
         const conversation = trace.chatId
-          ? byChatId.get(trace.chatId)
+          ? byChatId.get(trace.chatId) ?? byConversationId.get(trace.chatId)
           : byConversationId.get(trace.sessionId);
         groups.set(key, {
           key,

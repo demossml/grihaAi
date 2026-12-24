@@ -1,6 +1,6 @@
 # Архитектура «Гриша-Секретарь»: PWA + Telegram + BYOK + голос
 
-> **ADR-001 (2026-12-19, R-37):** «два агента» на одном хосте (Telegram pi.dev и API/PWA). Единый учёт расхода — API-ledger (`POST /api/app/usage/record`); cross-DB чтения API ограничены allowlist (`apps/api/src/app/cross-db-policy.ts`, тест `apps/api/src/cross-db.test.ts`), временные read/write исключения Mini App перечислены в [docs/adr/ADR-001-two-agents-and-cross-db.md](./adr/ADR-001-two-agents-and-cross-db.md). Новые интеграции — только через HTTP, не через чужие SQLite.
+> **ADR-001 (2026-12-19, R-37):** «два агента» на одном хосте (Telegram pi.dev и API/PWA). Единый учёт расхода — API-ledger (`POST /api/app/usage/record`); cross-DB доступы API ограничены allowlist (`apps/api/src/app/cross-db-policy.ts`, тест `apps/api/src/cross-db.test.ts`), временные read/write исключения Mini App и общий `traces.sqlite` (API дописывает туда PWA-трейсы) перечислены в [docs/adr/ADR-001-two-agents-and-cross-db.md](./adr/ADR-001-two-agents-and-cross-db.md). Новые интеграции — только через HTTP, не через чужие SQLite.
 
 
 Статус: черновик архитектуры v0.1 (2026-12-18).
