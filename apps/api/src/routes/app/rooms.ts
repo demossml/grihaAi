@@ -639,9 +639,15 @@ export function createRoomRoutes(
               }
               const events = store.listConversationEvents(access.room.id, seq);
               for (const event of events) {
+                if (!getRoomAccess(store, user, access.room.id)) {
+                  controller.enqueue(encoder.encode("event: room.access_revoked\ndata: {}\n\n"));
+                  closed = true;
+                  break;
+                }
                 controller.enqueue(encoder.encode(`id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event.payload)}\n\n`));
                 seq = event.seq;
               }
+              if (closed) break;
               if (Date.now() - lastPing > 20_000) {
                 controller.enqueue(encoder.encode(": ping\n\n"));
                 lastPing = Date.now();

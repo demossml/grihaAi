@@ -223,10 +223,10 @@ test("search, daily digest, slash commands and chat menu work", async ({ page })
   await page.locator("#search-input").fill("Проверить поиск E2E");
   await page.locator('[data-action="search-run"]').click();
   await expect(page.locator(".content")).toContainText("Проверить поиск E2E", { timeout: 5000 });
-  await page.locator('[data-action="nav"][data-screen="more"]').click();
+  await page.locator('.bottomnav [data-action="nav"][data-screen="more"]').click();
   await page.locator('[data-action="go-screen"][data-screen="digest"]').click();
   await expect(page.locator(".content")).toContainText("Сводка дня", { timeout: 5000 });
-  await page.locator('[data-action="nav"][data-screen="chat"]').click();
+  await page.locator('.bottomnav [data-action="nav"][data-screen="chat"]').click();
   await expect(page.locator(".thread-mode")).toBeVisible();
   await page.locator('[data-action="chat-menu"]').click();
   await page.locator('[data-action="toggle-pin-chat"]').click();
@@ -264,7 +264,7 @@ test("thematic rooms support root posts and thread replies in the PWA", async ({
   if ((await page.locator(".room-card").count()) === 0) {
     await page.locator('[data-action="create-room-templates"]').click();
   }
-  await expect(page.locator(".room-card")).toHaveCount(5);
+  await expect(page.locator(".room-card", { hasText: "Бариста" })).toHaveCount(1);
   await page.locator(".room-card", { hasText: "Бариста" }).click();
   await expect(page.locator(".thread-mode")).toBeVisible();
   await expect(page.locator(".room-title-line")).toContainText("Бариста");
@@ -289,6 +289,118 @@ test("thematic rooms support root posts and thread replies in the PWA", async ({
   await expect(persistedRoot).toBeVisible({ timeout: 5_000 });
   await persistedRoot.locator('[data-action="open-thread"]').click();
   await expect(page.locator(".room-thread-panel")).toContainText("Я пробовал, получилось вкусно", { timeout: 5_000 });
+  expect(pageErrors).toEqual([]);
+});
+
+test("room archive event disables the PWA composer without reload", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  const roomId = await page.evaluate(async () => {
+    const spaces = await (await fetch("/api/app/spaces", { credentials: "include" })).json() as { spaces: Array<{ id: string }> };
+    const spaceId = spaces.spaces[0]?.id;
+    if (!spaceId) throw new Error("no default space");
+    const response = await fetch(`/api/app/spaces/${spaceId}/rooms`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "E2E Архив", visibility: "members" }),
+    });
+    const data = await response.json() as { room: { id: string } };
+    return data.room.id;
+  });
+  await page.reload();
+  await expect(page.locator(".thread-mode")).toBeVisible();
+  await page.locator('.thread-appbar [data-action="nav"][data-screen="rooms"]').click();
+  await page.locator(".room-card", { hasText: "E2E Архив" }).click();
+  await expect(page.locator(".room-title-line")).toContainText("E2E Архив");
+  await expect(page.locator("#composer-input")).toBeVisible();
+  await page.evaluate(async (id) => {
+    await fetch(`/api/app/rooms/${encodeURIComponent(id)}`, { method: "DELETE", credentials: "include" });
+  }, roomId);
+  await expect(page.getByText("Комната архивирована", { exact: false })).toBeVisible({ timeout: 5_000 });
+  await expect(page.locator("#composer-input")).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+});
+
+test("room SSE keeps loaded history while adding new messages", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  const roomId = await page.evaluate(async () => {
+    const spaces = await (await fetch("/api/app/spaces", { credentials: "include" })).json() as { spaces: Array<{ id: string }> };
+    const spaceId = spaces.spaces[0]?.id;
+    if (!spaceId) throw new Error("no default space");
+    const response = await fetch(`/api/app/spaces/${spaceId}/rooms`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "E2E История", visibility: "members" }),
+    });
+    const data = await response.json() as { room: { id: string } };
+    return data.room.id;
+  });
+  const synthetic = (index: number) => ({
+    id: `history-${index}`,
+    conversationId: roomId,
+    role: "user",
+    authorType: "user",
+    content: index === 1 ? "ХронСтарт" : `Хрон${index}`,
+    createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+  });
+  let realMessage: Record<string, unknown> | null = null;
+  await page.route(`**/api/app/rooms/${roomId}/messages*`, async (route) => {
+    const request = route.request();
+    if (request.method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    const url = new URL(request.url());
+    const before = url.searchParams.get("before");
+    if (before) {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: true, messages: [synthetic(1)], hasMore: false, lastEventSeq: 101 }),
+      });
+      return;
+    }
+    const latest = Array.from({ length: 100 }, (_, i) => synthetic(i + 2));
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, messages: realMessage ? [...latest, realMessage] : latest, hasMore: true, lastEventSeq: 101 }),
+    });
+  });
+  await page.reload();
+  await expect(page.locator(".thread-mode")).toBeVisible();
+  await page.locator('.thread-appbar [data-action="nav"][data-screen="rooms"]').click();
+  await page.locator(".room-card", { hasText: "E2E История" }).click();
+  await expect(page.locator(".msg.user", { hasText: "Хрон101" })).toBeVisible({ timeout: 5_000 });
+  await page.locator('[data-action="load-older-room"]').click();
+  await expect(page.locator(".msg.user", { hasText: "ХронСтарт" })).toBeVisible({ timeout: 5_000 });
+  const posted = await page.evaluate(async (id) => {
+    const response = await fetch(`/api/app/rooms/${encodeURIComponent(id)}/messages`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "ХронНовое" }),
+    });
+    return await response.json() as { message: { id: string; content: string; createdAt: string } };
+  }, roomId);
+  realMessage = {
+    id: posted.message.id,
+    conversationId: roomId,
+    role: "user",
+    authorType: "user",
+    content: posted.message.content,
+    createdAt: posted.message.createdAt,
+  };
+  await expect(page.locator(".msg.user", { hasText: "ХронНовое" })).toBeVisible({ timeout: 5_000 });
+  await expect(page.locator(".msg.user", { hasText: "ХронСтарт" })).toBeVisible();
+  await page.evaluate(async (id) => {
+    await fetch(`/api/app/rooms/${encodeURIComponent(id)}`, { method: "DELETE", credentials: "include" });
+  }, roomId);
   expect(pageErrors).toEqual([]);
 });
 

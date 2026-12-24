@@ -88,6 +88,38 @@ describe("SSE push delivery and stream limits (R-26)", () => {
     }
   });
 
+  it("closes room SSE and does not deliver events after membership revocation", async () => {
+    const ctx = await setup();
+    try {
+      const owner = ctx.store.getUser(ctx.ownerId)!;
+      const tenantId = owner.tenantId;
+      const member = ctx.store.createUser({ tenantId, displayName: "SSE revoked member", role: "employee" });
+      const session = ctx.store.createSession(member.id);
+      const memberCookie = `griha_app_session=${session.token}`;
+      const space = ctx.store.listSpacesForUser(tenantId, owner.id)[0]!;
+      const room = ctx.store.createRoom({
+        tenantId,
+        spaceId: space.id,
+        creatorId: owner.id,
+        title: "SSE revocation",
+        visibility: "members",
+        memberIds: [member.id],
+      });
+      const res = await ctx.app.request(`/api/app/rooms/${room.id}/events`, { headers: { Cookie: memberCookie } });
+      assert.equal(res.status, 200);
+      const reader = res.body!.getReader();
+      await readWithTimeout(reader, 300);
+      ctx.store.removeRoomMember({ roomId: room.id, tenantId, actorId: owner.id, userId: member.id });
+      ctx.store.appendMessage({ conversationId: room.id, role: "user", authorId: owner.id, content: "after-revoke-secret" });
+      const text = `${await readWithTimeout(reader, 800)}${await readWithTimeout(reader, 200)}`;
+      assert.ok(text.includes("room.access_revoked"), text);
+      assert.equal(text.includes("after-revoke-secret"), false);
+      await reader.cancel().catch(() => undefined);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it("does not poll the DB every 100 ms for idle subscribers", async () => {
     const ctx = await setup();
     const readers: Array<ReadableStreamDefaultReader<Uint8Array>> = [];

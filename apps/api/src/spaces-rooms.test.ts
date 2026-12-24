@@ -415,5 +415,94 @@ describe("spaces and rooms business logic", () => {
     const messageId = ((await sent.json()) as { message: { id: string } }).message.id;
     const tenant = store.getUser(admin.id)!.tenantId;
     assert.equal(store.listNotifications(tenant, admin.id).some((n) => n.idempotencyKey === `chat:${messageId}:${admin.id}`), true);
+
+    const plain = await request(`/api/app/rooms/${room.id}/messages`, member.cookie, { method: "POST", body: JSON.stringify({ text: "Без упоминания" }) });
+    assert.equal(plain.status, 202);
+    const plainId = ((await plain.json()) as { message: { id: string } }).message.id;
+    assert.equal(store.listNotifications(tenant, admin.id).some((n) => n.idempotencyKey === `chat:${plainId}:${admin.id}`), false);
+  });
+
+  it("keeps unread count clean after a message is deleted", async () => {
+    const a = await claim("employee", "Deleted unread A");
+    const b = await claim("employee", "Deleted unread B");
+    const room = await createRoom(a.cookie, { title: "Удалённый unread", memberIds: [b.id] });
+    const posted = await request(`/api/app/rooms/${room.id}/messages`, a.cookie, { method: "POST", body: JSON.stringify({ text: "Удалить до чтения" }) });
+    const messageId = ((await posted.json()) as { message: { id: string } }).message.id;
+    const deleted = await request(`/api/app/rooms/${room.id}/messages/${messageId}`, a.cookie, { method: "DELETE" });
+    assert.equal(deleted.status, 200);
+    const list = await request(`/api/app/spaces/${defaultSpace}/rooms`, b.cookie);
+    const rooms = ((await list.json()) as { rooms: Array<{ id: string; unreadCount: number }> }).rooms;
+    assert.equal(rooms.find((item) => item.id === room.id)?.unreadCount, 0);
+  });
+
+  it("allows removing a space member who owns a room when another owner remains", async () => {
+    const spaceOwner = await claim("employee", "Ownership space owner");
+    const member = await claim("employee", "Ownership member");
+    const other = await claim("employee", "Ownership other");
+    const spaceRes = await request("/api/app/spaces", spaceOwner.cookie, { method: "POST", body: JSON.stringify({ name: "Ownership", kind: "business" }) });
+    const spaceId = ((await spaceRes.json()) as { space: { id: string } }).space.id;
+    await request(`/api/app/spaces/${spaceId}/members`, spaceOwner.cookie, { method: "POST", body: JSON.stringify({ userId: member.id, role: "member" }) });
+    await request(`/api/app/spaces/${spaceId}/members`, spaceOwner.cookie, { method: "POST", body: JSON.stringify({ userId: other.id, role: "member" }) });
+    const room = await createRoom(member.cookie, { title: "Два владельца", memberIds: [other.id] }, spaceId);
+    const blocked = await request(`/api/app/spaces/${spaceId}/members/${member.id}`, spaceOwner.cookie, { method: "DELETE" });
+    assert.equal(blocked.status, 409);
+    assert.equal(((await blocked.json()) as { error: string }).error, "space_member_owns_rooms");
+    const promote = await request(`/api/app/rooms/${room.id}/members/${other.id}`, member.cookie, { method: "PATCH", body: JSON.stringify({ role: "owner" }) });
+    assert.equal(promote.status, 200);
+    const allowed = await request(`/api/app/spaces/${spaceId}/members/${member.id}`, spaceOwner.cookie, { method: "DELETE" });
+    assert.equal(allowed.status, 200);
+  });
+
+  it("caps a space viewer invite at viewer even when the invite requests editor", async () => {
+    const roomOwner = await claim("employee", "Viewer invite owner");
+    const viewer = await claim("employee", "Viewer invite recipient");
+    const spaceRes = await request("/api/app/spaces", roomOwner.cookie, { method: "POST", body: JSON.stringify({ name: "Viewer cap", kind: "business" }) });
+    const spaceId = ((await spaceRes.json()) as { space: { id: string } }).space.id;
+    await request(`/api/app/spaces/${spaceId}/members`, roomOwner.cookie, { method: "POST", body: JSON.stringify({ userId: viewer.id, role: "viewer" }) });
+    const room = await createRoom(roomOwner.cookie, { title: "Ограничение роли", visibility: "members" }, spaceId);
+    const invRes = await request(`/api/app/rooms/${room.id}/invites`, roomOwner.cookie, { method: "POST", body: JSON.stringify({ role: "editor" }) });
+    const inv = (await invRes.json()) as { token: string };
+    const accepted = await request(`/api/app/room-invites/${inv.token}/accept`, viewer.cookie, { method: "POST", body: "{}" });
+    assert.equal(accepted.status, 200);
+    assert.equal(store.getRoomMember(room.id, viewer.id)?.role, "viewer");
+  });
+
+  it("does not emit conversation events for a rolled-back room message transaction", async () => {
+    const a = await claim("employee", "Rollback listener");
+    const room = await createRoom(a.cookie, { title: "Откат событий", aiMode: "always" });
+    const form = new FormData();
+    form.append("file", new File(["rollback"], "rollback.txt", { type: "text/plain" }));
+    const upload = await app.request("/api/app/attachments", { method: "POST", headers: { Cookie: a.cookie }, body: form });
+    const attId = ((await upload.json()) as { attachment: { id: string } }).attachment.id;
+    const first = await request(`/api/app/rooms/${room.id}/messages`, a.cookie, { method: "POST", body: JSON.stringify({ text: "Первый", attachments: [{ id: attId }] }) });
+    assert.equal(first.status, 202);
+    let events = 0;
+    const unsubscribe = store.onConversationEvent(room.id, () => { events++; });
+    try {
+      const failed = await request(`/api/app/rooms/${room.id}/messages`, a.cookie, { method: "POST", body: JSON.stringify({ text: "Второй", attachments: [{ id: attId }] }) });
+      assert.equal(failed.status, 409);
+      assert.equal(events, 0);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("keeps SQL room access consistent with effective role for adminSeesAll", async () => {
+    const spaceOwner = await claim("employee", "Matrix space owner");
+    const admin = await claim("admin", "Matrix admin");
+    const member = await claim("employee", "Matrix member");
+    const spaceRes = await request("/api/app/spaces", spaceOwner.cookie, { method: "POST", body: JSON.stringify({ name: "Matrix", kind: "business" }) });
+    const spaceId = ((await spaceRes.json()) as { space: { id: string } }).space.id;
+    await request(`/api/app/spaces/${spaceId}/members`, spaceOwner.cookie, { method: "POST", body: JSON.stringify({ userId: admin.id, role: "space_admin" }) });
+    await request(`/api/app/spaces/${spaceId}/members`, spaceOwner.cookie, { method: "POST", body: JSON.stringify({ userId: member.id, role: "member" }) });
+    await request(`/api/app/spaces/${spaceId}`, spaceOwner.cookie, { method: "PATCH", body: JSON.stringify({ settings: { adminSeesAll: true } }) });
+    const room = await createRoom(member.cookie, { title: "Matrix room", visibility: "members" }, spaceId);
+    const tenant = store.getUser(admin.id)!.tenantId;
+    await store.appendMessage({ conversationId: room.id, role: "user", authorId: member.id, content: "МатрицаДоступаТокен" });
+    assert.equal(store.getEffectiveRoomRole(room.id, admin.id), "owner");
+    assert.ok(store.listSpacesForUser(tenant, admin.id).find((space) => space.id === spaceId)?.roomCount !== 0);
+    assert.ok(store.listConversations(tenant, admin.id, 500).some((conversation) => conversation.id === room.id));
+    assert.ok(store.searchMessages(tenant, admin.id, "МатрицаДоступаТокен").some((message) => message.conversationId === room.id));
+    assert.equal(store.getEffectiveRoomRole(room.id, member.id), "owner");
   });
 });

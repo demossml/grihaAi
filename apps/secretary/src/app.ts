@@ -859,6 +859,33 @@ async function openDirectRoom(userId: string): Promise<void> {
   await openRoom(res.room.id);
 }
 
+function mergeRoomMessages(latest: ChatMessage[], existing: ChatMessage[]): ChatMessage[] {
+  const byId = new Map<string, ChatMessage>();
+  for (const message of existing) byId.set(message.id, message);
+  for (const message of latest) byId.set(message.id, message);
+  return [...byId.values()].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+}
+
+async function refreshActiveRoomAccess(): Promise<boolean> {
+  const roomId = state.activeRoomId;
+  if (!roomId) return true;
+  try {
+    const res = await apiFetch<{ room: RoomItem; access: AppState["roomAccess"] }>(`/rooms/${encodeURIComponent(roomId)}`);
+    if (state.activeRoomId !== roomId) return true;
+    state.activeRoom = res.room;
+    state.roomAccess = res.access;
+    return true;
+  } catch {
+    if (state.activeRoomId === roomId) {
+      state.roomAccess = null;
+      state.error = "Доступ к комнате отозван";
+      state.conversationEvents?.close();
+      state.conversationEvents = null;
+    }
+    return false;
+  }
+}
+
 async function openRoom(roomId: string): Promise<void> {
   state.activeRoomId = roomId;
   state.roomThread = null;
@@ -944,10 +971,12 @@ async function loadMessages(): Promise<void> {
   if (state.activeRoomId) {
     const res = await apiFetch<{ messages: ChatMessage[]; hasMore?: boolean }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/messages?rootOnly=1&limit=100`);
     if (state.activeRoomId !== conversationId) return;
-    state.roomMessages = res.messages;
-    state.messages = res.messages;
-    state.roomHasMore = res.hasMore === true;
-    state.roomBefore = res.messages[0]?.createdAt ?? null;
+    const hadMessages = state.messages.length > 0;
+    const merged = mergeRoomMessages(res.messages, state.messages);
+    state.roomMessages = merged;
+    state.messages = merged;
+    if (!hadMessages) state.roomHasMore = res.hasMore === true;
+    state.roomBefore = merged[0]?.createdAt ?? null;
     return;
   }
   if (activeConversation()?.roomKey) {
@@ -1012,13 +1041,21 @@ function subscribeConversation(conversationId: string | null): void {
     const es = new EventSource(`${API_BASE}/rooms/${encodeURIComponent(conversationId)}/events`);
     state.conversationEvents = es;
     let pendingReload: number | null = null;
-    const scheduleReload = (): void => {
+    let pendingAccessRefresh = false;
+    const scheduleReload = (refreshAccess = false): void => {
+      pendingAccessRefresh = pendingAccessRefresh || refreshAccess;
       if (pendingReload !== null) return;
       pendingReload = window.setTimeout(() => {
         pendingReload = null;
+        const refresh = pendingAccessRefresh;
+        pendingAccessRefresh = false;
         if (state.activeRoomId !== conversationId) return;
-        void loadMessages()
+        void Promise.allSettled([
+          loadMessages(),
+          refresh ? refreshActiveRoomAccess() : Promise.resolve(true),
+        ])
           .then(async () => {
+            if (state.activeRoomId !== conversationId) return;
             if (state.roomThread) await loadRoomThread(state.roomThread.rootId);
             render();
             if (state.chatPinnedToBottom) scrollThreadToBottom(false);
@@ -1026,12 +1063,16 @@ function subscribeConversation(conversationId: string | null): void {
           .catch(() => undefined);
       }, 200);
     };
-    for (const type of ["message.created", "room.member.added", "room.member.removed", "room.updated", "room.archived", "room.message.deleted"]) {
-      es.addEventListener(type, scheduleReload);
+    for (const type of ["message.created", "room.message.deleted"]) {
+      es.addEventListener(type, () => scheduleReload(false));
+    }
+    for (const type of ["room.member.added", "room.member.removed", "room.member.role_changed", "room.updated", "room.archived"]) {
+      es.addEventListener(type, () => scheduleReload(true));
     }
     es.addEventListener("room.access_revoked", () => {
       es.close();
       state.conversationEvents = null;
+      state.roomAccess = null;
       state.error = "Доступ к комнате отозван";
       render();
     });
@@ -2715,7 +2756,7 @@ function threadComposerHtml(): string {
   if (state.me?.user.role === "viewer") {
     return `<div class="composer-dock" id="composer-dock"><div class="card flat"><div class="muted">Режим «только чтение»: вы можете просматривать чат, но не писать сообщения. Писать могут участники с ролью editor и выше.</div></div></div>`;
   }
-  if (state.activeRoomId && state.roomAccess && !state.roomAccess.canReply) {
+  if (state.activeRoomId && (!state.roomAccess || !state.roomAccess.canReply)) {
     return `<div class="composer-dock" id="composer-dock"><div class="card flat"><div class="muted">${state.activeRoom?.archivedAt ? "Комната архивирована. Можно просматривать историю." : "В этой комнате вы можете только читать сообщения."}</div></div></div>`;
   }
   const streaming = state.sending && Boolean(state.turnId);
