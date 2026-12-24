@@ -92,6 +92,8 @@ describe("SecretaryStore retention: voice/messages/turns/attachments and indexes
       });
       const attFile = path.join(dir, "att.txt");
       fs.writeFileSync(attFile, "att");
+      const attThumb = `${attFile}.thumb.jpg`;
+      fs.writeFileSync(attThumb, "thumb");
       store.createAttachment({
         id: "att_old",
         tenantId: owner.tenantId,
@@ -117,6 +119,8 @@ describe("SecretaryStore retention: voice/messages/turns/attachments and indexes
       assert.equal(store.getTurn(turn.turn.id), null);
       assert.equal(result.attachments, 1);
       assert.equal(store.getAttachment("att_old"), null);
+      assert.equal(fs.existsSync(attFile), false, "expired attachment file must be deleted");
+      assert.equal(fs.existsSync(attThumb), false, "expired attachment thumbnail must be deleted");
     } finally {
       store.close();
       fs.rmSync(dir, { recursive: true, force: true });

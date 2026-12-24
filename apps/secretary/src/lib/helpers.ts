@@ -68,3 +68,29 @@ export function base64ToBytes(raw: string): Uint8Array {
   for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
   return out;
 }
+
+export async function createImageThumbnail(file: File, maxSize = 512): Promise<Blob | null> {
+  const mime = file.type.toLowerCase();
+  if (!mime.startsWith("image/") || mime === "image/svg+xml" || typeof createImageBitmap !== "function") return null;
+  try {
+    const bitmap = await createImageBitmap(file);
+    try {
+      const scale = Math.min(1, maxSize / Math.max(bitmap.width, bitmap.height));
+      const width = Math.max(1, Math.round(bitmap.width * scale));
+      const height = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext("2d");
+      if (!context) return null;
+      context.drawImage(bitmap, 0, 0, width, height);
+      const { promise, resolve } = Promise.withResolvers<Blob | null>();
+      canvas.toBlob((blob) => resolve(blob && blob.type === "image/jpeg" ? blob : null), "image/jpeg", 0.78);
+      return await promise;
+    } finally {
+      bitmap.close();
+    }
+  } catch {
+    return null;
+  }
+}

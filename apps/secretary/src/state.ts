@@ -8,6 +8,7 @@ export const state: AppState = {
   online: true,
   onboardingDismissed: false,
   outbox: [],
+  imagePreview: null,
   screen: "chat",
   error: null,
   authError: null,

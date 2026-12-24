@@ -285,6 +285,18 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       focusComposer();
       return true;
     }
+    case "open-image": {
+      const url = el.dataset.src ?? "";
+      if (!url.startsWith("/api/app/attachments/")) return true;
+      state.imagePreview = { url, name: el.dataset.name || "Изображение" };
+      render();
+      return true;
+    }
+    case "close-image-lightbox": {
+      state.imagePreview = null;
+      render();
+      return true;
+    }
     case "copy": {
       const idx = Number(el.dataset.index ?? "-1");
       const msg = state.messages[idx];

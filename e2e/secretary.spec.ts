@@ -378,6 +378,33 @@ test("persists composer draft per chat across reload", async ({ page }) => {
   expect(pageErrors).toEqual([]);
 });
 
+test("shows uploaded photos inline with grid and lightbox", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await page.locator('[data-action="chat-menu"]').click();
+  await page.locator('.chat-menu [data-action="new-chat"]').click();
+
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+Xh3sAAAAAElFTkSuQmCC", "base64");
+  await page.locator("#attachment-input").setInputFiles([
+    { name: "one.png", mimeType: "image/png", buffer: png },
+    { name: "two.png", mimeType: "image/png", buffer: png },
+  ]);
+  await expect(page.locator(".pending-thumb")).toHaveCount(2);
+  await page.locator("#composer-input").fill("Два фото");
+  await page.locator("#send-btn").click();
+
+  const images = page.locator(".msg-images .msg-image");
+  await expect(images).toHaveCount(2, { timeout: 10_000 });
+  await expect(page.locator(".msg-images.multi")).toBeVisible();
+  expect(await images.first().getAttribute("src")).toContain("variant=thumb");
+  await page.locator(".msg-images .msg-image-btn").first().click();
+  await expect(page.locator(".image-lightbox-panel img")).toBeVisible();
+  await page.locator('.image-lightbox-actions [data-action="close-image-lightbox"]').click();
+  await expect(page.locator(".image-lightbox")).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+});
+
 test("applies a curated skill pack to a space from the skills screen", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));

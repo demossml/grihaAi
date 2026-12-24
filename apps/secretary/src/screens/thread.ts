@@ -20,6 +20,8 @@ export interface ThreadAttachment {
   id: string;
   name?: string;
   kind?: string;
+  mime?: string;
+  sizeBytes?: number;
   url?: string;
 }
 
@@ -101,6 +103,38 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
   </header>`;
 }
 
+function attachmentBaseUrl(attachment: ThreadAttachment): string {
+  return attachment.url || `/api/app/attachments/${attachment.id}`;
+}
+
+
+function isImageAttachment(attachment: ThreadAttachment): boolean {
+  const mime = attachment.mime?.toLowerCase() ?? "";
+  if (mime === "image/svg+xml") return false;
+  return attachment.kind === "image" || mime.startsWith("image/");
+}
+
+function attachmentsHtml(attachments: readonly ThreadAttachment[] | undefined): string {
+  if (!attachments?.length) return "";
+  const images = attachments.filter(isImageAttachment);
+  const files = attachments.filter((attachment) => !isImageAttachment(attachment));
+  const imagesHtml = images.length
+    ? `<div class="msg-images${images.length > 1 ? " multi" : ""}">${images
+        .map((attachment) => {
+          const label = attachment.name ?? "Изображение";
+          const base = attachmentBaseUrl(attachment);
+          return `<button class="msg-image-btn" type="button" data-action="open-image" data-src="${esc(base)}" data-name="${esc(label)}"><img class="msg-image" src="${esc(`${base}${base.includes("?") ? "&" : "?"}variant=thumb`)}" loading="lazy" decoding="async" alt="${esc(label)}" /></button>`;
+        })
+        .join("")}</div>`
+    : "";
+  const filesHtml = files.length
+    ? `<div class="msg-attachments">${files
+        .map((attachment) => `<a class="attachment-chip" href="${esc(attachmentBaseUrl(attachment))}" target="_blank" rel="noopener">${esc(attachment.name ?? attachment.kind ?? "Файл")}</a>`)
+        .join("")}</div>`
+    : "";
+  return `${imagesHtml}${filesHtml}`;
+}
+
 export interface ThreadComposerModel {
   viewer: boolean;
   activeRoomId: string | null;
@@ -116,7 +150,7 @@ export interface ThreadComposerModel {
   continuousVoiceAvailable: boolean;
   voiceActive: boolean;
   composerText: string;
-  pendingAttachments: Array<{ id: string; name?: string }>;
+  pendingAttachments: Array<{ id: string; name?: string; kind?: string; mime?: string; url?: string }>;
   shareInviteUrl: string | null;
   shareTelegramUrl: string | null;
   replyToPreview: string | null;
@@ -158,7 +192,12 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
     ${input.shareInviteUrl ? `<div class="share-banner"><span>Приглашение:</span><code>${esc(input.shareInviteUrl)}</code>${input.shareTelegramUrl ? `<a class="btn small sec" href="${esc(input.shareTelegramUrl)}" target="_blank" rel="noopener">Telegram</a>` : ""}<button type="button" class="btn small" data-action="copy-share">Копировать</button><button type="button" class="icon-btn" data-action="dismiss-share" aria-label="Закрыть">×</button></div>` : ""}
     <form id="composer-form" class="composer-card" autocomplete="off" data-form="composer">
       ${input.replyToPreview !== null ? `<div class="reply-banner"><span>${input.roomThread ? "Ответ в ветке" : "Ответ"}: «${esc(input.replyToPreview)}»</span><button type="button" class="icon-btn" data-action="cancel-reply" aria-label="Отменить ответ">×</button></div>` : ""}
-      ${input.pendingAttachments.length ? `<div class="attachment-chips">${input.pendingAttachments.map((a) => `<span class="attachment-chip">${esc(a.name ?? "")}<button type="button" data-action="remove-attachment" data-id="${esc(a.id)}" aria-label="Удалить вложение">×</button></span>`).join("")}</div>` : ""}
+      ${input.pendingAttachments.length ? `<div class="attachment-chips">${input.pendingAttachments.map((a) => {
+        const preview = (a.kind === "image" || a.mime?.toLowerCase().startsWith("image/")) && a.url
+          ? `<img class="pending-thumb" src="${esc(`${a.url}${a.url.includes("?") ? "&" : "?"}variant=thumb`)}" loading="lazy" decoding="async" alt="" />`
+          : "";
+        return `<span class="attachment-chip${preview ? " image-chip" : ""}">${preview}${esc(a.name ?? "")}<button type="button" data-action="remove-attachment" data-id="${esc(a.id)}" aria-label="Удалить вложение">×</button></span>`;
+      }).join("")}</div>` : ""}
       ${input.slashHelp ? `<div class="slash-panel" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/task ">/task &lt;задача&gt;</button>
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/remind ">/remind &lt;текст&gt; [через 10 минут | завтра в 10:00]</button>
@@ -213,7 +252,7 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
   const messages = input.messages
     .map((m, idx) => {
       const role = m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "system";
-      const attachments = (m.attachments ?? []).map((a) => `<a class="attachment-chip" href="${esc(a.url ?? `/api/app/attachments/${a.id}`)}" target="_blank" rel="noopener">${esc(a.name ?? a.kind ?? "Файл")}</a>`).join("");
+      const attachments = attachmentsHtml(m.attachments);
       const authorLabel = role === "user" && (isRoom || (m.authorName && m.authorId !== input.currentUserId)) ? `<div class="tiny" style="margin-bottom:4px;color:var(--muted-foreground)">${esc(m.authorName || (m.authorId === input.currentUserId ? input.currentUserDisplayName || "Вы" : "Сотрудник"))}</div>` : "";
       const quoted = m.replyToMessageId ? input.messages.find((candidate) => candidate.id === m.replyToMessageId) : undefined;
       const quote = m.replyToMessageId
@@ -230,7 +269,7 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
       const threadButton = isRoom && !m.threadRootId
         ? `<button type="button" class="thread-link" data-action="open-thread" data-id="${esc(m.id)}" aria-label="Открыть ветку">Ветка${m.replyCount ? ` · ${m.replyCount}` : ""}</button>`
         : "";
-      return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content">${authorLabel}${quote}${m.content ? esc(m.content) : ""}${widget}${attachments ? `<div class="msg-attachments">${attachments}</div>` : ""}</div>
+      return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content">${authorLabel}${quote}${m.content ? esc(m.content) : ""}${widget}${attachments}</div>
         <div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${replyButton}${threadButton}${feedbackButtons}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === input.messages.length - 1 && !input.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">↻</button>` : ""}` : ""}</span></div></div>`;
     })
     .join("");
@@ -368,12 +407,12 @@ export function roomThreadScreenHtml(input: RoomThreadModel): string {
   const thread = input.thread;
   if (!thread) return "";
   const renderMessage = (m: ThreadChatMessage, root = false): string => {
-    const attachments = (m.attachments ?? []).map((a) => `<a class="attachment-chip" href="${esc(a.url ?? `/api/app/attachments/${a.id}`)}" target="_blank" rel="noopener">${esc(a.name ?? a.kind ?? "Файл")}</a>`).join("");
+    const attachments = attachmentsHtml(m.attachments);
     const author = m.authorName || (m.role === "assistant" ? "Гриша" : m.authorId === input.currentUserId ? input.currentUserDisplayName || "Вы" : "Сотрудник");
     return `<div class="thread-msg ${root ? "root" : ""}">
       <div class="tiny thread-author">${esc(author)} · ${esc(fmtDate(m.createdAt))}</div>
       <div class="thread-msg-content">${m.content ? esc(m.content) : ""}</div>
-      ${attachments ? `<div class="msg-attachments">${attachments}</div>` : ""}
+      ${attachments}
     </div>`;
   };
   const replies = thread.replies.length

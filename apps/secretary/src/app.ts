@@ -46,6 +46,7 @@ import type {
 import {
   base64ToBytes,
   bytesToBase64,
+  createImageThumbnail,
   formatVoiceDuration,
   makeIdempotencyKey,
   microphoneErrorMessage,
@@ -891,6 +892,7 @@ function resetComposerForContext(): void {
   state.pendingAttachments = [];
   state.replyTo = null;
   state.slashHelp = false;
+  state.imagePreview = null;
   state.composerText = readDraft(draftKey(state.conversationId, state.activeRoomId));
 }
 
@@ -2518,6 +2520,20 @@ function renderThread(app: HTMLElement): void {
   const body = state.booting
     ? `<div class="skeleton"></div><div class="skeleton short"></div>`
     : threadTimelineScreenHtml(threadTimelineModel());
+  const preview = state.imagePreview;
+  const previewQuery = preview ? (preview.url.includes("?") ? "&" : "?") : "";
+  const lightbox = preview
+    ? `<div class="image-lightbox" role="dialog" aria-modal="true" aria-label="Просмотр изображения">
+        <button class="image-lightbox-backdrop" type="button" data-action="close-image-lightbox" aria-label="Закрыть"></button>
+        <div class="image-lightbox-panel">
+          <img src="${esc(preview.url)}" alt="${esc(preview.name)}" />
+          <div class="image-lightbox-actions">
+            <a class="btn small" href="${esc(`${preview.url}${previewQuery}download=1`)}" target="_blank" rel="noopener">Скачать</a>
+            <button class="btn small sec" type="button" data-action="close-image-lightbox">Закрыть</button>
+          </div>
+        </div>
+      </div>`
+    : "";
   app.innerHTML = `<div class="mini-shell app-shell thread-mode" id="app-shell">
     ${sidebarHtml()}
     <div class="app-main thread-main">
@@ -2540,7 +2556,8 @@ function renderThread(app: HTMLElement): void {
       ${state.toast ? `<div class="toast ${state.toast.kind === "error" ? "error" : ""}"><span>${esc(state.toast.text)}</span></div>` : ""}
     </div>
     ${inspectorHtml()}
-  </div>`;
+  </div>
+  ${lightbox}`;
   afterThreadRender();
 }
 
@@ -2590,6 +2607,8 @@ async function uploadAttachmentFiles(files: FileList | null): Promise<void> {
     try {
       const form = new FormData();
       form.append("file", file, file.name);
+      const thumbnail = await createImageThumbnail(file);
+      if (thumbnail) form.append("thumbnail", thumbnail, "thumb.jpg");
       const res = await apiFetch<{ attachment: AttachmentMeta }>("/attachments", { method: "POST", body: form });
       state.pendingAttachments.push(res.attachment);
       render();

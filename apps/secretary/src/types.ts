@@ -146,6 +146,7 @@ export interface AppState {
   online: boolean;
   onboardingDismissed: boolean;
   outbox: OutboxItem[];
+  imagePreview: { url: string; name: string } | null;
   screen: Screen;
   error: string | null;
   authError: string | null;

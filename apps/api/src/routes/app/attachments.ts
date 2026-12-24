@@ -8,6 +8,20 @@ import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 import { assertRoomAttachmentRead } from "../../app/room-access.js";
 
+const SAFE_INLINE_IMAGE_MIMES: Record<string, true> = {
+  "image/jpeg": true,
+  "image/jpg": true,
+  "image/png": true,
+  "image/webp": true,
+  "image/gif": true,
+  "image/avif": true,
+};
+const MAX_THUMBNAIL_BYTES = 512 * 1024;
+
+function thumbnailPath(originalPath: string): string {
+  return `${originalPath}.thumb.jpg`;
+}
+
 function attachmentKind(mime: string, name: string): string {
   const lower = name.toLowerCase();
   if (mime.startsWith("image/")) return "image";
@@ -96,10 +110,23 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
       const kind = attachmentKind(mime, name);
       const id = `att_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
       const ext = path.extname(name).slice(0, 16).replace(/[^a-zA-Z0-9.]/g, "");
+      const thumbField = form.get("thumbnail");
+      let thumbnailData: Buffer | null = null;
+      if (kind === "image" && thumbField instanceof File && thumbField.type === "image/jpeg" && thumbField.size > 0 && thumbField.size <= MAX_THUMBNAIL_BYTES) {
+        const candidate = Buffer.from(await thumbField.arrayBuffer());
+        if (candidate.length > 0 && candidate.length <= MAX_THUMBNAIL_BYTES) thumbnailData = candidate;
+      }
       fs.mkdirSync(config.attachmentsDir, { recursive: true, mode: 0o700 });
       const filePath = path.join(config.attachmentsDir, `${id}${ext}`);
       // R-24: async write — large uploads must not block the event loop.
       await fs.promises.writeFile(filePath, data, { mode: 0o600 });
+      if (thumbnailData) {
+        try {
+          await fs.promises.writeFile(thumbnailPath(filePath), thumbnailData, { mode: 0o600 });
+        } catch {
+          thumbnailData = null;
+        }
+      }
       const textContent = await extractText(mime, name, data);
       let record;
       try {
@@ -116,6 +143,9 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
         });
       } catch (error) {
         try { fs.unlinkSync(filePath); } catch { /* ignore */ }
+        if (thumbnailData) {
+          try { fs.unlinkSync(thumbnailPath(filePath)); } catch { /* ignore */ }
+        }
         throw error;
       }
       store.appendAudit({
@@ -136,15 +166,21 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
     try {
       const user = appUser(c);
       const record = assertRoomAttachmentRead(store, user, c.req.param("id"));
-      const data = await fs.promises.readFile(record.path).catch(() => null);
+      const inlineImage = SAFE_INLINE_IMAGE_MIMES[(record.mime || "").toLowerCase()] === true;
+      const wantsThumb = inlineImage && c.req.query("variant") === "thumb";
+      const thumbPath = thumbnailPath(record.path);
+      const useThumb = wantsThumb && fs.existsSync(thumbPath);
+      const data = await fs.promises.readFile(useThumb ? thumbPath : record.path).catch(() => null);
       if (!data) throw new AppError(404, "attachment_not_found");
       const encoded = encodeURIComponent(record.name);
+      const disposition = inlineImage && c.req.query("download") !== "1" ? "inline" : "attachment";
       return new Response(new Uint8Array(data), {
         headers: {
-          "Content-Type": record.mime || "application/octet-stream",
-          "Content-Disposition": `attachment; filename*=UTF-8''${encoded}`,
-          "Cache-Control": "private, max-age=300",
+          "Content-Type": useThumb ? "image/jpeg" : record.mime || "application/octet-stream",
+          "Content-Disposition": `${disposition}; filename*=UTF-8''${encoded}`,
+          "Cache-Control": inlineImage ? "private, max-age=3600" : "private, max-age=300",
           "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "default-src 'none'; sandbox",
         },
       });
     } catch (error) {
@@ -159,6 +195,7 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
       if (!record || record.tenantId !== user.tenantId || record.userId !== user.id) throw new AppError(404, "attachment_not_found");
       if (record.status === "attached" || record.conversationId) throw new AppError(409, "attachment_in_use");
       try { if (fs.existsSync(record.path)) fs.unlinkSync(record.path); } catch { /* ignore */ }
+      try { if (fs.existsSync(thumbnailPath(record.path))) fs.unlinkSync(thumbnailPath(record.path)); } catch { /* ignore */ }
       attachments.delete(record.id, user.tenantId, user.id);
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "attachment.delete", targetType: "attachment", targetId: record.id });
       return c.json({ ok: true });

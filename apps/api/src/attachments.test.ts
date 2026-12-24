@@ -91,6 +91,53 @@ describe("PWA attachments and skills API", () => {
     assert.equal(gone.status, 404);
   });
 
+  it("serves safe images inline with optional thumbnail and forced download", async () => {
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+Xh3sAAAAAElFTkSuQmCC", "base64");
+    const form = new FormData();
+    form.append("file", new File([png], "photo.png", { type: "image/png" }));
+    form.append("thumbnail", new File(["thumb-data"], "thumb.jpg", { type: "image/jpeg" }));
+    const upload = await app.request("/api/app/attachments", { method: "POST", headers: { Cookie: cookie }, body: form });
+    assert.equal(upload.status, 201);
+    const body = (await upload.json()) as { attachment: { id: string; kind: string; mime: string } };
+    assert.equal(body.attachment.kind, "image");
+    assert.equal(body.attachment.mime, "image/png");
+
+    const inline = await app.request(`/api/app/attachments/${body.attachment.id}`, { headers: { Cookie: cookie } });
+    assert.equal(inline.status, 200);
+    assert.equal(inline.headers.get("content-type"), "image/png");
+    assert.match(inline.headers.get("content-disposition") ?? "", /^inline;/);
+    assert.deepEqual(Buffer.from(await inline.arrayBuffer()), png);
+
+    const thumb = await app.request(`/api/app/attachments/${body.attachment.id}?variant=thumb`, { headers: { Cookie: cookie } });
+    assert.equal(thumb.status, 200);
+    assert.equal(thumb.headers.get("content-type"), "image/jpeg");
+    assert.match(thumb.headers.get("content-disposition") ?? "", /^inline;/);
+    assert.equal(await thumb.text(), "thumb-data");
+
+    const download = await app.request(`/api/app/attachments/${body.attachment.id}?download=1`, { headers: { Cookie: cookie } });
+    assert.equal(download.status, 200);
+    assert.match(download.headers.get("content-disposition") ?? "", /^attachment;/);
+    assert.deepEqual(Buffer.from(await download.arrayBuffer()), png);
+
+    const svgForm = new FormData();
+    svgForm.append("file", new File(["<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"], "x.svg", { type: "image/svg+xml" }));
+    const svgUpload = await app.request("/api/app/attachments", { method: "POST", headers: { Cookie: cookie }, body: svgForm });
+    assert.equal(svgUpload.status, 201);
+    const svgBody = (await svgUpload.json()) as { attachment: { id: string } };
+    const svgRes = await app.request(`/api/app/attachments/${svgBody.attachment.id}`, { headers: { Cookie: cookie } });
+    assert.equal(svgRes.status, 200);
+    assert.match(svgRes.headers.get("content-disposition") ?? "", /^attachment;/);
+
+    const record = store.getAttachment(body.attachment.id)!;
+    const thumbPath = `${record.path}.thumb.jpg`;
+    assert.equal(fs.existsSync(record.path), true);
+    assert.equal(fs.existsSync(thumbPath), true);
+    const del = await app.request(`/api/app/attachments/${body.attachment.id}`, { method: "DELETE", headers: { Cookie: cookie } });
+    assert.equal(del.status, 200);
+    assert.equal(fs.existsSync(record.path), false);
+    assert.equal(fs.existsSync(thumbPath), false);
+  });
+
   it("lists discovered skills without exposing filesystem paths", async () => {
     const res = await app.request("/api/app/skills", { headers: { Cookie: cookie } });
     assert.equal(res.status, 200);

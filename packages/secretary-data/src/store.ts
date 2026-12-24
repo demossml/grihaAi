@@ -7502,8 +7502,11 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const now = options.now ?? this.now();
     const nowIso = now.toISOString();
     const envDays = (name: string, fallback: number): number => {
-      const parsed = Number(process.env[name]);
-      return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+      const raw = process.env[name];
+      if (raw === undefined || raw.trim() === "") return fallback;
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed)) return fallback;
+      return parsed <= 0 ? 0 : parsed;
     };
     const cutoff = (days: number): string => new Date(now.getTime() - days * 86_400_000).toISOString();
     const turnEventsDays = options.turnEventsDays ?? envDays("GRIHA_RETENTION_TURN_EVENTS_DAYS", 30);
@@ -7515,11 +7518,14 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const messagesDays = options.messagesDays ?? envDays("GRIHA_RETENTION_MESSAGES_DAYS", 365);
     const conversationEventsDays = options.conversationEventsDays ?? envDays("GRIHA_RETENTION_CONVERSATION_EVENTS_DAYS", 30);
     const turnsDays = options.turnsDays ?? envDays("GRIHA_RETENTION_TURNS_DAYS", 90);
-    const attachmentsDays = options.attachmentsDays ?? envDays("GRIHA_RETENTION_ATTACHMENTS_DAYS", 30);
+    const attachmentsDays = options.attachmentsDays ?? envDays("GRIHA_RETENTION_ATTACHMENTS_DAYS", messagesDays);
     // Expired voice assets: rows are removed and their files unlinked (best-effort).
     const expiredVoice = this.db
       .prepare(`SELECT id, path FROM voice_assets WHERE expires_at IS NOT NULL AND expires_at < ?`)
       .all(nowIso) as Array<{ id?: string; path?: string }>;
+    const expiredAttachments = attachmentsDays > 0
+      ? (this.db.prepare(`SELECT id, path FROM attachments WHERE COALESCE(expires_at, created_at) < ?`).all(cutoff(attachmentsDays)) as Array<{ id?: string; path?: string }>)
+      : [];
     const tx = this.db.transaction(() => {
       const turnEvents = this.db
         .prepare(
@@ -7562,6 +7568,15 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       if (!asset.path) continue;
       try {
         fs.rmSync(asset.path, { force: true });
+      } catch {
+        /* file may already be gone */
+      }
+    }
+    for (const attachment of expiredAttachments) {
+      if (!attachment.path) continue;
+      try {
+        fs.rmSync(attachment.path, { force: true });
+        fs.rmSync(`${attachment.path}.thumb.jpg`, { force: true });
       } catch {
         /* file may already be gone */
       }

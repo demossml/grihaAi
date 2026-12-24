@@ -95,6 +95,11 @@ export function handleInputElement(
 }
 
 export function handleKeydownEvent(event: KeyboardEvent, ctx: InputEventContext): void {
+  if (event.key === "Escape" && state.imagePreview) {
+    state.imagePreview = null;
+    ctx.render();
+    return;
+  }
   const target = event.target as HTMLElement | null;
   if (target?.id === "composer-input" && event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
