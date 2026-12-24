@@ -26,8 +26,9 @@ import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } fr
 import { estimateInputTokens, runProviderCall, ProviderLimitError } from "./provider-call.js";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection } from "../security/prompt-guard.js";
 import { executeWebFetch, executeWebSearch } from "../tools/web-tools.js";
+import type { CliToolDescriptor } from "@griha/cli-tools";
+import { createCliToolService, dynamicManifestEntries, dynamicPwaCatalogEntries, loadCliToolDescriptors } from "../tools/cli-tools.js";
 
-const PWA_TOOLS = createPwaToolRegistry(TOOL_CATALOG);
 const execFileAsync = promisify(execFile);
 
 function storeAuditHost(store: SecretaryStore, turn: Turn, action: string, targetId: string): void {
@@ -162,6 +163,7 @@ export class TurnWorker {
     private readonly connectors?: ConnectorService,
     secretVault?: AppSecretVault,
     private readonly evolution?: EvolutionSink,
+    private readonly cliFetchImpl?: typeof fetch,
   ) {
     this.secretVault = secretVault ?? new AppSecretVault(store);
   }
@@ -804,6 +806,14 @@ export class TurnWorker {
   private async executeTool(turn: Turn, name: string, args: Record<string, unknown>): Promise<unknown> {
     const conversation = this.store.getConversation(turn.conversationId);
     const user = this.store.getUser(turn.userId);
+    if (name.startsWith("cli_")) {
+      if (user?.role !== "owner") return { ok: false, error: "owner_only" };
+      const sessionScopes = turn.sessionId ? this.store.getSessionScopesById(turn.sessionId) : null;
+      if (!scopeAllowsHostTool(sessionScopes ?? undefined, name)) {
+        return { ok: false, error: "scope_denied", requiredScope: requiredHostScope(name), scopes: sessionScopes ?? [] };
+      }
+      return this.executeCliTool(turn, name, args);
+    }
     if (name.startsWith("tgcli_")) {
       if (conversation?.kind === "group") {
         return { ok: false, error: "tgcli_private_chat_only", message: "Telegram CLI доступен только в личном чате" };
@@ -1876,6 +1886,79 @@ export class TurnWorker {
     return { result, ok, replayed: false };
   }
 
+  private toolRegistryForTurn(turn: Turn, descriptors?: readonly CliToolDescriptor[]) {
+    const cliDescriptors = descriptors ?? loadCliToolDescriptors(this.store, turn.tenantId, turn.userId);
+    return createPwaToolRegistry([...TOOL_CATALOG, ...dynamicPwaCatalogEntries(cliDescriptors)]);
+  }
+
+  private sanitizeCliText(value: unknown): string | undefined {
+    if (typeof value !== "string" || !value) return undefined;
+    return sanitizeForAgent(value, "tool-result").text;
+  }
+
+  private async executeCliTool(turn: Turn, name: string, args: Record<string, unknown>): Promise<unknown> {
+    const service = createCliToolService(this.store, this.secretVault, {
+      now: this.now,
+      ...(this.cliFetchImpl ? { fetchImpl: this.cliFetchImpl } : {}),
+    });
+    const owner = { tenantId: turn.tenantId, userId: turn.userId };
+    let result: Record<string, unknown>;
+    switch (name) {
+      case "cli_install_prepare":
+        result = await service.prepareInstall(owner, args);
+        break;
+      case "cli_install_apply":
+        result = await service.applyInstall(owner, args);
+        break;
+      case "cli_tools_list":
+        result = service.list(owner);
+        break;
+      case "cli_tool_describe":
+        result = service.describe(owner, args);
+        break;
+      case "cli_tool_inspect": {
+        result = await service.inspect(owner, args);
+        if (typeof result.versionOutput === "string") result.versionOutput = this.sanitizeCliText(result.versionOutput) ?? "";
+        if (typeof result.help === "string") result.help = this.sanitizeCliText(result.help) ?? "";
+        break;
+      }
+      case "cli_tool_register":
+        result = await service.registerManifest(owner, args);
+        break;
+      case "cli_tool_config":
+        result = service.configure(owner, args);
+        break;
+      case "cli_tool_update":
+        result = await service.update(owner, args);
+        break;
+      case "cli_tool_rollback":
+        result = service.rollback(owner, args);
+        break;
+      case "cli_tool_remove":
+        result = service.remove(owner, args);
+        break;
+      case "cli_tool_enable":
+        result = service.setEnabled(owner, args, true);
+        break;
+      case "cli_tool_disable":
+        result = service.setEnabled(owner, args, false);
+        break;
+      case "cli_tool_call":
+        result = await service.invoke(owner, {
+          app: args.app,
+          action: args.action,
+          args: args.args && typeof args.args === "object" && !Array.isArray(args.args) ? args.args : {},
+        });
+        break;
+      default:
+        result = await service.invoke(owner, { toolName: name, args });
+        break;
+    }
+    if (typeof result.stdout === "string") result.stdout = this.sanitizeCliText(result.stdout) ?? "";
+    if (typeof result.stderr === "string") result.stderr = this.sanitizeCliText(result.stderr) ?? "";
+    return result;
+  }
+
   private async processToolBatch(
     turn: Turn,
     messages: ChatMessage[],
@@ -1884,6 +1967,9 @@ export class TurnWorker {
     allowedToolNames?: Set<string>,
   ): Promise<"continue" | "waiting"> {
     const mode = this.store.getPermissionMode(turn.userId);
+    const turnTools = this.toolRegistryForTurn(turn);
+    const dynamicManifests = dynamicManifestEntries(loadCliToolDescriptors(this.store, turn.tenantId, turn.userId));
+    const lookupManifest = (name: string) => toolManifestFor(name) ?? dynamicManifests.find((entry) => entry.name === name || entry.aliases?.includes(name));
     const user = this.store.getUser(turn.userId);
     // R-36: only assignments whose scope covers this conversation grant tools here.
     const employeeAssignments = user?.role === "employee"
@@ -1907,7 +1993,7 @@ export class TurnWorker {
         messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
         continue;
       }
-      const meta = PWA_TOOLS.metaFor(tc.name, args);
+      const meta = turnTools.metaFor(tc.name, args);
       let result: unknown;
       if (meta && !isToolAllowedForUser({ role: user?.role ?? "member", toolName: tc.name, assignments: employeeAssignments, enforce: enforceToolAllowlist })) {
         this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "permission_denied" });
@@ -1930,7 +2016,7 @@ export class TurnWorker {
         ? evaluateToolPolicy({
             toolName: tc.name,
             allowedTools: [...allowedToolNames],
-            lookupManifest: (name) => toolManifestFor(name),
+            lookupManifest,
             enforce: enforceDecisionRouter(),
           })
         : { allowed: true };
@@ -1967,7 +2053,7 @@ export class TurnWorker {
         result = {
           ok: false,
           error: "unknown_tool",
-          hint: `Доступные инструменты: ${[...(allowedToolNames ?? PWA_TOOLS.names())].join(", ")}`,
+          hint: `Доступные инструменты: ${[...(allowedToolNames ?? turnTools.names())].join(", ")}`,
         };
         this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "unknown_tool" });
         messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
@@ -2229,7 +2315,7 @@ export class TurnWorker {
         metadata: { requested_mode: context.requestedMode, selected_tools: selectedToolNames },
       });
     }
-    const selectedTools = PWA_TOOLS.definitionsFor(selectedToolNames);
+    const selectedTools = this.toolRegistryForTurn(turn, context.cliToolDescriptors).definitionsFor(selectedToolNames);
     const toolSchemaTokens = selectedTools.length ? Math.max(context.breakdown.toolSchemaTokens, Math.ceil(JSON.stringify(selectedTools).length / 4)) : 0;
     const hasImages = context.messages.some((message) => Boolean(message.images?.length));
     const providerRole: "fast" | "main" | "vision" = hasImages ? "vision" : context.mode === "chat" ? "fast" : "main";

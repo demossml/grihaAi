@@ -34,5 +34,14 @@ by guessing a path.
 exec only via `GRIHA_EXECUTE_CODE_ALLOW_LOCAL=1` + non-production. Env scrubbed
 (`buildSandboxEnv`). No host spawn for automation without a user in the loop.
 
+## CLI tools
+- Owner-only (`cli_install_*`, `cli_tool_*`); employees and group chats get no CLI tools.
+- Device scopes: lifecycle requires `host:install`, invocation requires `host:exec`, list/describe require `host:read`.
+- Install plan approval is bound to `planHash`; manifest registration is bound to `manifestHash`; binary SHA-256 is verified before every invocation.
+- Downloads are restricted to GitHub/npm hosts; checksum/SRI verification is mandatory unless the owner explicitly passes `allowUnverified` in the approved tool arguments.
+- Archives are extracted with path traversal, symlink, file count, per-file and total-size limits; binaries live under `CLI_ROOT` which is a protected path for ordinary host tools.
+- Child processes get `shell: false`, manifest-only argv, isolated HOME/XDG/TMPDIR, only declared secrets/env, timeout with process-group kill, output limits, secret redaction and prompt-injection sanitization.
+- Installed binaries run as the Griha OS user; OS-level sandboxing (runsc/container/dedicated user) remains the next hardening layer. No source builds, no sudo, no interactive TTY in v1.
+
 ## Limitations
 Legacy voice path may still lack scan — see STATUS.

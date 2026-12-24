@@ -514,6 +514,122 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
     { domain: "host", toolset: "host", risk: "low", write: false, ownerOnly: true, channels: ["pwa"], availability: ["always"] },
   ),
   tool(
+    "cli_install_prepare",
+    "Подготовить установку CLI из GitHub-репозитория или npm:package (owner-only). Разбирает URL, находит релиз/ассет под платформу, проверяет checksum и возвращает planId + planHash для cli_install_apply. Ничего не устанавливает.",
+    {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "https://github.com/owner/repo или npm:package[@version]" },
+        ref: { type: "string", description: "Опционально: тег/версия релиза." },
+      },
+      required: ["url"],
+    },
+    { domain: "cli", toolset: "cli", risk: "low", write: false, requiresApproval: false, ownerOnly: true, channels: ["pwa", "telegram"], availability: ["always"] },
+  ),
+  tool(
+    "cli_install_apply",
+    "Установить CLI по ранее подготовленному плану (owner-only, требует approval). Проверяет planHash, скачивает ассет, проверяет checksum, безопасно распаковывает в изолированный CLI_ROOT, запускает smoke-тест и регистрирует версию. Если в плане есть рецепт манифеста, инструменты включаются сразу; иначе нужен cli_tool_register.",
+    {
+      type: "object",
+      properties: {
+        planId: { type: "string" },
+        planHash: { type: "string" },
+        allowUnverified: { type: "boolean", description: "Разрешить установку без checksum только при явном подтверждении владельца." },
+      },
+      required: ["planId", "planHash"],
+    },
+    { domain: "cli", toolset: "cli", risk: "high", write: true, requiresApproval: true, ownerOnly: true, channels: ["pwa", "telegram"], availability: ["always"] },
+  ),
+  tool(
+    "cli_tools_list",
+    "Показать установленные CLI, их версии, статус, действия и настроенность конфигурации (owner-only).",
+    { type: "object", properties: {} },
+    { domain: "cli", toolset: "cli", risk: "low", write: false, requiresApproval: false, ownerOnly: true, channels: ["pwa", "telegram"], availability: ["always"] },
+  ),
+  tool(
+    "cli_tool_describe",
+    "Показать действия, параметры и конфигурацию установленного CLI по slug (owner-only).",
+    { type: "object", properties: { app: { type: "string" } }, required: ["app"] },
+    { domain: "cli", toolset: "cli", risk: "low", write: false, requiresApproval: false, ownerOnly: true, channels: ["pwa", "telegram"], availability: ["always"] },
+  ),
+  tool(
+    "cli_tool_inspect",
+    "Запустить установленный CLI с --version/--help и вернуть очищенный вывод для составления манифеста (owner-only, требует approval).",
+    { type: "object", properties: { app: { type: "string" } }, required: ["app"] },
+    { domain: "cli", toolset: "cli", risk: "high", write: false, requiresApproval: true, ownerOnly: true, channels: ["pwa", "telegram"], availability: ["always"] },
+  ),
+  tool(
+    "cli_tool_register",
+    "Зарегистрировать утверждённый манифест инструментов для установленного CLI (owner-only, требует approval). Манифест задаёт имена tools, JSON-schema параметров, argv-шаблоны, risk/approval и config.",
+    {
+      type: "object",
+      properties: {
+        app: { type: "string" },
+        manifest: { type: "object", additionalProperties: true },
+        manifestHash: { type: "string", description: "Хэш манифеста, показанный владельцу перед approval." },
+      },
+      required: ["app", "manifest"],
+    },
+    { domain: "cli", toolset: "cli", risk: "high", write: true, requiresApproval: true, ownerOnly: true, channels: ["pwa", "telegram"], availability: ["always"] },
+  ),
+  tool(
+    "cli_tool_config",
+    "Настроить конфигурацию CLI: сохранить secretRef (secret:NAME) или несекретные значения для объявленных в манифесте ключей (owner-only).",
+    {
+      type: "object",
+      properties: {
+        app: { type: "string" },
+        config: { type: "object", additionalProperties: { type: "string" } },
+      },
+      required: ["app", "config"],
+    },
+    { domain: "cli", toolset: "cli", risk: "medium", write: true, requiresApproval: false, ownerOnly: true, channels: ["pwa", "telegram"], availability: ["always"] },
+  ),
+  tool(
+    "cli_tool_update",
+    "Проверить новую версию установленного CLI и подготовить план обновления (owner-only). Для применения вызови cli_install_apply с полученными planId/planHash.",
+    { type: "object", properties: { app: { type: "string" } }, required: ["app"] },
+    { domain: "cli", toolset: "cli", risk: "medium", write: false, requiresApproval: false, ownerOnly: true, channels: ["pwa", "telegram"], availability: ["always"] },
+  ),
+  tool(
+    "cli_tool_rollback",
+    "Переключить CLI на предыдущую установленную версию (owner-only, требует approval).",
+    { type: "object", properties: { app: { type: "string" } }, required: ["app"] },
+    { domain: "cli", toolset: "cli", risk: "high", write: true, requiresApproval: true, ownerOnly: true, channels: ["pwa", "telegram"], availability: ["always"] },
+  ),
+  tool(
+    "cli_tool_remove",
+    "Удалить установленный CLI и отключить все его инструменты (owner-only, требует approval).",
+    { type: "object", properties: { app: { type: "string" } }, required: ["app"] },
+    { domain: "cli", toolset: "cli", risk: "high", write: true, requiresApproval: true, ownerOnly: true, channels: ["pwa", "telegram"], availability: ["always"] },
+  ),
+  tool(
+    "cli_tool_enable",
+    "Включить ранее зарегистрированный CLI (owner-only, требует approval).",
+    { type: "object", properties: { app: { type: "string" } }, required: ["app"] },
+    { domain: "cli", toolset: "cli", risk: "high", write: true, requiresApproval: true, ownerOnly: true, channels: ["pwa", "telegram"], availability: ["always"] },
+  ),
+  tool(
+    "cli_tool_disable",
+    "Отключить CLI и убрать его инструменты из доступа модели (owner-only).",
+    { type: "object", properties: { app: { type: "string" } }, required: ["app"] },
+    { domain: "cli", toolset: "cli", risk: "low", write: true, requiresApproval: false, ownerOnly: true, channels: ["pwa", "telegram"], availability: ["always"] },
+  ),
+  tool(
+    "cli_tool_call",
+    "Универсальный вызов зарегистрированного действия установленного CLI по app+action (owner-only, требует approval). Действие должно существовать в утверждённом манифесте; произвольные команды запрещены.",
+    {
+      type: "object",
+      properties: {
+        app: { type: "string" },
+        action: { type: "string", description: "Имя действия из манифеста (короткое или полное имя tool)." },
+        args: { type: "object", additionalProperties: true },
+      },
+      required: ["app", "action"],
+    },
+    { domain: "cli", toolset: "cli", risk: "high", write: true, requiresApproval: true, ownerOnly: true, channels: ["pwa", "telegram"], availability: ["always"] },
+  ),
+  tool(
     "coffee_sales_sellers",
     "Рейтинг продавцов 6.7 Coffee за месяц: общая продажа, количество продаж, средний чек, продажа десертов, продажа с картой лояльности, оплата банковской картой. Используй для запросов «рейтинг продавцов», «продажи по продавцам», «продажа десертов», «продажа с картой».",
     {

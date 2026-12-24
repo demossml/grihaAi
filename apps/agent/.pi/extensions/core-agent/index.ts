@@ -2,6 +2,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { discoverSkills, formatSkillsForPrompt } from "@griha/skills";
 import { buildDecisionPlan, explainDecision, inheritFollowUpPlan } from "@griha/decision-core";
+import { dynamicManifestEntriesFromDescriptors } from "@griha/cli-tools";
+import { loadCliDescriptorsForTelegramUser } from "../cli-tools/loader.js";
 import { TGCLI_SETUP_GUIDE_RU } from "@griha/tgcli";
 import { getSessionDecisionPlan, setSessionDecisionPlan } from "../../../src/runtime/decision/plan-registry.js";
 import { loadConfig } from "@griha/config";
@@ -294,6 +296,8 @@ export default function coreAgent(pi: ExtensionAPI): void {
     const allSkills = await discoverSkills();
     const skills = filterSkillsForWorkspace(allSkills, getEnabledSkillsForChat(tctx?.chatId));
     const previousPlan = sessionId ? getSessionDecisionPlan(sessionId) : undefined;
+    const cliDescriptors = tctx?.userId ? loadCliDescriptorsForTelegramUser(tctx.userId) : [];
+    const dynamicCliManifest = dynamicManifestEntriesFromDescriptors(cliDescriptors);
     const rawDecisionPlan = sessionId && promptText.trim()
       ? buildDecisionPlan({
           tenantId: tctx?.chatId ?? "default",
@@ -306,6 +310,7 @@ export default function coreAgent(pi: ExtensionAPI): void {
           text: promptText,
           isGroupChat: Boolean(tctx?.chatId && Number(tctx.chatId) < 0),
           skillAllowList: skills.map((skill) => skill.name),
+          dynamicTools: dynamicCliManifest,
           now: new Date().toISOString(),
         })
       : null;
@@ -320,6 +325,15 @@ export default function coreAgent(pi: ExtensionAPI): void {
     }
     if (decisionPlan) {
       sections.push(`## Decision plan\n${explainDecision(decisionPlan)}`);
+    }
+    if (cliDescriptors.length > 0 || decisionPlan?.intent.domain === "cli") {
+      const lines = cliDescriptors.slice(0, 20).map((descriptor) => `- ${descriptor.toolName} (${descriptor.app}, risk=${descriptor.risk}) — вызывать через cli_tool_call`);
+      sections.push(
+        "## Установленные CLI\n" +
+          "Установка CLI только owner-only: cli_install_prepare → approval → cli_install_apply; для незнакомого репозитория затем cli_tool_inspect → манифест → approval cli_tool_register. " +
+          "Вызов действия — только через cli_tool_call с approval_required(action='cli_tool_call', arguments={app,action,args}, target='app:action'). Секреты — только secret:NAME через cli_tool_config.\n" +
+          (lines.length ? lines.join("\n") : "Установленных CLI пока нет."),
+      );
     }
     sections.push(IDENTITY_POLICY);
     sections.push(OUTPUT_FORMAT_POLICY);

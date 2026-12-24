@@ -36,6 +36,10 @@ describe("capabilities & approval binding", () => {
   it("tool capability enforcement blocks missing scope and session registry round-trips", () => {
     assert.equal(evaluateToolCapability("system_update", ["chat:read"]).allow, false);
     assert.equal(evaluateToolCapability("system_update", ["system:update"]).allow, true);
+    assert.equal(evaluateToolCapability("cli_tools_list", ["tools:read"]).allow, true);
+    assert.equal(evaluateToolCapability("cli_install_apply", ["tools:read"]).allow, false);
+    assert.equal(evaluateToolCapability("cli_install_apply", ["tools:exec"]).allow, true);
+    assert.equal(evaluateToolCapability("cli_fixture_echo", ["tools:exec"]).allow, true);
     setSessionScopes("sess-cap", ["chat:read"]);
     assert.deepEqual(getSessionScopes("sess-cap"), ["chat:read"]);
     clearSessionScopes("sess-cap");

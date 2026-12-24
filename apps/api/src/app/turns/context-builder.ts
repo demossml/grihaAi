@@ -7,7 +7,9 @@ import { UI_SYSTEM_RULE } from "@griha/generative-ui";
 import { buildDecisionPlan, inheritFollowUpPlan, type DecisionPlan } from "@griha/decision-core";
 import { discoverSkillsSync, formatSkillsForPrompt } from "@griha/skills";
 import { readFileSync } from "node:fs";
+import type { CliToolDescriptor } from "@griha/cli-tools";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection, wrapExternalContent } from "../security/prompt-guard.js";
+import { CLI_META_TOOL_NAMES, dynamicManifestEntries, loadCliToolDescriptors } from "../tools/cli-tools.js";
 
 export interface DialogueContextBudget {
   staticPrefix: number;
@@ -41,6 +43,8 @@ export interface DialogueContext {
   maxOutputTokens: number;
   breakdown: DialogueContextBreakdown;
   decisionPlan?: DecisionPlan;
+  /** Dynamic CLI tools available for this owner on this turn. */
+  cliToolDescriptors?: CliToolDescriptor[];
 }
 
 /**
@@ -198,6 +202,9 @@ export function buildDialogueContext(input: {
   // R-09: group chats use the same bounded context budget as personal chats (600 tokens / 8 messages),
   // so a busy group does not inflate every turn by ~50% of context.
   const history = historyMessages(store, turn, userMessage, budget);
+  const cliToolDescriptors = user.role === "owner" ? loadCliToolDescriptors(store, turn.tenantId, turn.userId) : [];
+  const cliDynamicManifest = dynamicManifestEntries(cliToolDescriptors);
+  const cliToolNames = cliToolDescriptors.map((descriptor) => descriptor.toolName);
   const rawDecisionPlan = buildDecisionPlan({
     tenantId: turn.tenantId,
     userId: turn.userId,
@@ -208,7 +215,8 @@ export function buildDialogueContext(input: {
     text: userMessage,
     role: user.role,
     availableTools: ["task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "web_fetch", "web_search", "render_ui",       "tgcli_status", "tgcli_auth_start", "tgcli_auth_code", "tgcli_auth_password", "tgcli_logout", "tgcli_chats", "tgcli_messages", "tgcli_search", "tgcli_send",
-      "knowledge_import", "knowledge_save", "knowledge_list", "knowledge_search", "knowledge_read", "knowledge_delete", "expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status", "coffee_sales_sellers", "coffee_timesheet_get", "coffee_timesheet_periods", "coffee_timesheet_status", ...(user.role === "owner" ? ["evolution_start_investigation", "evolution_get_investigation", "evolution_get_report", "evolution_list_errors", "evolution_logs_query", "evolution_logs_sql", "host_list_dir", "host_read_file", "host_search_files", "host_write_file", "host_exec", "host_install_package", "host_self_propose", "host_self_apply", "host_self_rollback", "host_operations_list", "workflow_start", "workflow_status", "workflow_list", "workflow_cancel", "workflow_signal"] : [])],
+      "knowledge_import", "knowledge_save", "knowledge_list", "knowledge_search", "knowledge_read", "knowledge_delete", "expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status", "coffee_sales_sellers", "coffee_timesheet_get", "coffee_timesheet_periods", "coffee_timesheet_status", ...(user.role === "owner" ? ["evolution_start_investigation", "evolution_get_investigation", "evolution_get_report", "evolution_list_errors", "evolution_logs_query", "evolution_logs_sql", "host_list_dir", "host_read_file", "host_search_files", "host_write_file", "host_exec", "host_install_package", "host_self_propose", "host_self_apply", "host_self_rollback", "host_operations_list", ...CLI_META_TOOL_NAMES, ...cliToolNames, "workflow_start", "workflow_status", "workflow_list", "workflow_cancel", "workflow_signal"] : [])],
+    ...(user.role === "owner" ? { dynamicTools: cliDynamicManifest } : {}),
     isGroupChat,
     disabledSkills,
     timezone: user.timezone,
@@ -328,6 +336,21 @@ export function buildDialogueContext(input: {
   } catch {
     // skills are optional — never fail a turn over them
   }
+  if (user.role === "owner" && (cliToolDescriptors.length > 0 || decisionPlan.intent.domain === "cli")) {
+    const lines = cliToolDescriptors.slice(0, 20).map((descriptor) => {
+      const safe = scanForInjection(descriptor.description, "tool-result").issues.length > 0
+        ? sanitizeForAgent(descriptor.description, "document").text
+        : descriptor.description;
+      return `- ${descriptor.toolName} (${descriptor.app}, risk=${descriptor.risk}): ${clampText(safe, 180)}`;
+    });
+    dynamicParts.push(
+      "## Установленные CLI\n" +
+        "CLI устанавливаются только владельцем через cli_install_prepare → approval → cli_install_apply. " +
+        "Для незнакомого репозитория после установки вызови cli_tool_inspect, предложи манифест и зарегистрируй через cli_tool_register (требует approval). " +
+        "Вызывай только действия из утверждённого манифеста; произвольные команды запрещены. Секреты передавай только как secret:NAME через cli_tool_config.\n" +
+        (lines.length ? lines.join("\n") : "Пока установленных CLI нет."),
+    );
+  }
   if (decisionPlan.intent.domain === "evolution" && user.role === "owner") {
     dynamicParts.push(
       "## Контур исследования Grisha Evolution\n" +
@@ -398,6 +421,7 @@ export function buildDialogueContext(input: {
     maxOutputTokens: Math.min(requestedMaxOutput, maxTurnOutputTokens(mode, { generativeUi: hasGenerativeUi })),
     breakdown,
     decisionPlan,
+    ...(cliToolDescriptors.length ? { cliToolDescriptors } : {}),
   };
 }
 

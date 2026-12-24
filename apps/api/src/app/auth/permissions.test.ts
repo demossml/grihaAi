@@ -62,6 +62,8 @@ describe("app route capabilities", () => {
     assert.equal(requiredCapabilityForRequest("POST", "/api/app/knowledge"), "memory.write");
     assert.equal(requiredCapabilityForRequest("GET", "/api/app/devices"), "remote.control");
     assert.equal(requiredCapabilityForRequest("POST", "/api/app/host/proposals"), "remote.control");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/cli-tools"), "remote.control");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/cli-tools/plans"), "remote.control");
     assert.equal(requiredCapabilityForRequest("GET", "/api/app/workflows"), "chat");
     assert.equal(requiredCapabilityForRequest("POST", "/api/app/app-mcp"), "integrations");
     assert.equal(requiredCapabilityForRequest("GET", "/api/app/voice"), "voice.read");
@@ -98,6 +100,12 @@ describe("app route capabilities", () => {
     assert.equal(sessionScopeAllowsRequest("GET", "/api/app/host/operations", ["host:read"]), true);
     assert.equal(sessionScopeAllowsRequest("POST", "/api/app/host/proposals", ["host:read"]), false);
     assert.equal(sessionScopeAllowsRequest("POST", "/api/app/host/proposals", ["host:write"]), true);
+    assert.equal(sessionScopeAllowsRequest("GET", "/api/app/cli-tools", ["host:read"]), true);
+    assert.equal(sessionScopeAllowsRequest("GET", "/api/app/cli-tools", ["read"]), false);
+    assert.equal(sessionScopeAllowsRequest("POST", "/api/app/cli-tools/plans", ["host:read"]), false);
+    assert.equal(sessionScopeAllowsRequest("POST", "/api/app/cli-tools/plans", ["host:install"]), true);
+    assert.equal(sessionScopeAllowsRequest("POST", "/api/app/cli-tools/invoke", ["host:install"]), false);
+    assert.equal(sessionScopeAllowsRequest("POST", "/api/app/cli-tools/invoke", ["host:exec"]), true);
     assert.equal(sessionScopeAllowsRequest("GET", "/api/app/me", ["read"]), true);
     assert.equal(sessionScopeAllowsRequest("POST", "/api/app/devices", ["remote.control"]), true);
   });

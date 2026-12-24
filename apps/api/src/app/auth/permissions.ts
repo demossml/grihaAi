@@ -55,6 +55,7 @@ const RULES: CapabilityRule[] = [
   { method: "*", pattern: /^\/knowledge(?:\/|$)/, capability: "memory.write" },
   { method: "*", pattern: /^\/devices(?:\/|$)/, capability: "remote.control" },
   { method: "*", pattern: /^\/host(?:\/|$)/, capability: "remote.control" },
+  { method: "*", pattern: /^\/cli-tools(?:\/|$)/, capability: "remote.control" },
   { method: "*", pattern: /^\/workflows(?:\/|$)/, capability: "chat" },
   { method: "*", pattern: /^\/app-mcp(?:\/|$)/, capability: "integrations" },
   { method: "GET", pattern: /^\/voice(?:\/|$)/, capability: "voice.read" },
@@ -111,6 +112,11 @@ export function sessionScopeAllowsRequest(method: string, fullPath: string, scop
   if (path.startsWith("/host")) {
     if (read) return scopes.includes("host:read");
     return scopes.includes("host:write") || scopes.includes("host:exec") || scopes.includes("host:install") || scopes.includes("host:self_update");
+  }
+  if (path.startsWith("/cli-tools")) {
+    if (read) return scopes.includes("host:read") || scopes.includes("host:install") || scopes.includes("host:exec");
+    if (path === "/cli-tools/invoke") return scopes.includes("host:exec");
+    return scopes.includes("host:install");
   }
   if (path.startsWith("/devices")) {
     return read ? scopes.includes("read") || scopes.includes("remote.control") : scopes.includes("write") || scopes.includes("remote.control");

@@ -23,6 +23,7 @@ import { createKnowledgeRoutes } from "../routes/app/knowledge.js";
 import { createDeviceRoutes } from "../routes/app/devices.js";
 import { createAppMcpRoutes } from "../routes/app/mcp.js";
 import { createHostRoutes } from "../routes/app/host.js";
+import { createCliToolRoutes } from "../routes/app/cli-tools.js";
 import { createWorkflowRoutes } from "../routes/app/workflows.js";
 import { createVoiceRoutes } from "../routes/app/voice.js";
 import { createMemoryRoutes } from "../routes/app/memory.js";
@@ -109,6 +110,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     connectors,
     secretVault,
     evolutionSink,
+    options.fetchImpl,
   );
   const widgetRepo = options.widgetRepo ?? createWidgetRepository(undefined, now);
   const routes = new Hono();
@@ -241,6 +243,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/devices", createDeviceRoutes(store));
   routes.route("/app-mcp", createAppMcpRoutes(store));
   routes.route("/host", createHostRoutes(store));
+  routes.route("/cli-tools", createCliToolRoutes(store, { secretVault, ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}), now }));
   routes.route("/workflows", createWorkflowRoutes(store));
   routes.route("/voice", createVoiceRoutes({
     store,

@@ -21,6 +21,12 @@ export function hostAllowedRoots(env: NodeJS.ProcessEnv = process.env): string[]
   return roots.map((root) => path.resolve(root));
 }
 
+export function hostCliRoot(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.GRIHA_CLI_ROOT?.trim()) return path.resolve(env.GRIHA_CLI_ROOT.trim());
+  const base = env.GRISH_AI_HOME?.trim() || os.homedir() || process.cwd();
+  return path.join(base, ".grish-ai", "cli");
+}
+
 export function hostProtectedPaths(env: NodeJS.ProcessEnv = process.env): string[] {
   const home = os.homedir();
   const extra = env.GRIHA_HOST_PROTECTED_PATHS?.split(",").map((item) => item.trim()).filter(Boolean) ?? [];
@@ -33,6 +39,7 @@ export function hostProtectedPaths(env: NodeJS.ProcessEnv = process.env): string
     path.join(process.cwd(), ".env.local"),
     path.join(process.cwd(), "secretary.sqlite"),
     path.join(process.cwd(), "master.key"),
+    hostCliRoot(env),
     ...extra.map((item) => path.resolve(item)),
   ].map((item) => path.resolve(item));
 }
@@ -101,7 +108,20 @@ export type HostToolName =
   | "host_exec"
   | "host_install_package"
   | "host_self_apply"
-  | "host_self_rollback";
+  | "host_self_rollback"
+  | "cli_install_prepare"
+  | "cli_install_apply"
+  | "cli_tools_list"
+  | "cli_tool_describe"
+  | "cli_tool_inspect"
+  | "cli_tool_register"
+  | "cli_tool_config"
+  | "cli_tool_update"
+  | "cli_tool_rollback"
+  | "cli_tool_remove"
+  | "cli_tool_enable"
+  | "cli_tool_disable"
+  | "cli_tool_call";
 
 export function requiredHostScope(toolName: string): string | null {
   switch (toolName) {
@@ -109,18 +129,32 @@ export function requiredHostScope(toolName: string): string | null {
     case "host_read_file":
     case "host_search_files":
     case "host_operations_list":
+    case "cli_tools_list":
+    case "cli_tool_describe":
       return "host:read";
     case "host_write_file":
     case "host_self_propose":
       return "host:write";
     case "host_exec":
+    case "cli_tool_inspect":
+    case "cli_tool_call":
       return "host:exec";
     case "host_install_package":
+    case "cli_install_prepare":
+    case "cli_install_apply":
+    case "cli_tool_register":
+    case "cli_tool_config":
+    case "cli_tool_update":
+    case "cli_tool_rollback":
+    case "cli_tool_remove":
+    case "cli_tool_enable":
+    case "cli_tool_disable":
       return "host:install";
     case "host_self_apply":
     case "host_self_rollback":
       return "host:self_update";
     default:
+      if (toolName.startsWith("cli_")) return "host:exec";
       return null;
   }
 }

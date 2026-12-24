@@ -18,6 +18,7 @@
 - **In-chat generative UI**: `render_ui` + каталог `@griha/generative-ui` (json-render): KPI-карточки, таблицы, линейные/столбчатые/круговые графики ECharts прямо в сообщении PWA.
 - **Workflow**: встроенные сценарии, шаги `tool`, `wait_signal`, `delay`, `approval`, `branch`, сигналы, расписание и сохранение состояния между рестартами.
 - **Telegram CLI (`tgcli`)**: подключение аккаунта через диалог (api_id/api_hash/телефон/код/2FA), чаты, сообщения, поиск и отправка с approval; pacing и flood-wait circuit breaker.
+- **Установка CLI как инструментов (owner-only)**: `cli_install_prepare` → approval → `cli_install_apply`; GitHub Releases и npm с проверкой checksum/SRI; изолированный `CLI_ROOT`, smoke-тест, манифест действий (`cli_tool_inspect/register`), динамические tools `cli_<app>_<action>` в PWA и `cli_tool_call` в Telegram; секреты только через `secret:NAME`.
 - **Доступ к машине и самомодификация (owner-only)**:
   - чтение/запись файлов, поиск, команды, установка пакетов, сервисные операции;
   - защита путей и sanitized env;
@@ -43,6 +44,7 @@ flowchart TB
         PAIR["/api/app/auth + /devices"]
         WF["/api/app/workflows + worker"]
         HOST["/api/app/host + approvals"]
+        CLIT["/api/app/cli-tools + approvals"]
         MCP["/api/app/app-mcp"]
         STATIC["Статика PWA /app/"]
     end
@@ -70,6 +72,7 @@ flowchart TB
     SYNC --> DB
     WF --> DB
     HOST --> DB
+   CLIT --> DB
     DB --> FTS
     EXT --> DB
     EXT --> EVO
@@ -101,7 +104,8 @@ grihaAi/
 │   ├── render-cli/         # CLI рендера PDF/PPTX
 │   └── telegram-cli/       # read-only диагностика Telegram-окружения
 ├── packages/
-│   ├── client-runtime/     # reconnect, cache, snapshot+delta sync
+ │   ├── cli-tools/          # установка CLI, манифест действий, безопасный executor
+ │   ├── client-runtime/     # reconnect, cache, snapshot+delta sync
 │   ├── config/             # ~/.grish-ai config helpers
 │   ├── core/               # turn loop, policy, tool registry, host policy, evolution helpers
 │   ├── decision-core/      # маршрутизация доменов/инструментов
@@ -240,6 +244,13 @@ systemctl --user is-active griha-api.service griha-ai.service grisha-evolution.s
 - `GET /api/app/host/proposals`, `POST /api/app/host/proposals`, `GET /api/app/host/proposals/:id` — предложения изменений.
 - Инструменты: `host_list_dir`, `host_read_file`, `host_search_files`, `host_write_file`, `host_exec`, `host_install_package`, `host_self_propose`, `host_self_apply`, `host_self_rollback`, `host_operations_list`.
 
+### CLI tools (owner-only)
+- `GET /api/app/cli-tools` — список установленных CLI и их действий.
+- `POST /api/app/cli-tools/plans` — подготовить установку из GitHub/npm; `GET /plans/:id`, `POST /plans/:id/apply` (с `approvalId`).
+- `GET /apps/:app`, `POST /apps/:app/register`, `PUT /apps/:app/config`, `POST /apps/:app/update`, `POST /apps/:app/rollback`, `DELETE /apps/:app`, `POST /apps/:app/enable|disable`, `POST /invoke`.
+- Инструменты: `cli_install_prepare`, `cli_install_apply`, `cli_tools_list`, `cli_tool_describe`, `cli_tool_inspect`, `cli_tool_register`, `cli_tool_config`, `cli_tool_update`, `cli_tool_rollback`, `cli_tool_remove`, `cli_tool_enable`, `cli_tool_disable`, `cli_tool_call` + динамические `cli_<app>_<action>`.
+- Подробно: [docs/CLI-TOOLS.md](docs/CLI-TOOLS.md).
+
 ### MCP
 - `GET/POST /api/app/app-mcp` — JSON-RPC `initialize`, `tools/list`, `tools/call`.
 - Доступные tools: knowledge, tasks list, memory search, workflow list, host operations.
@@ -258,6 +269,7 @@ systemctl --user is-active griha-api.service griha-ai.service grisha-evolution.s
 - `tasks`, `reminders`, `notifications`, `push_subscriptions`;
 - `workflow_runs`, `workflow_steps`, `workflow_signals`, `workflow_schedules`;
 - `host_workspaces`, `host_operations`, `self_change_proposals`;
+- `cli_install_plans`, `cli_apps`, `cli_app_versions`;
 - `app_approvals`, `audit_events`, `provider_usage`, `app_secrets`, `providers`, `widgets`, `finance_*`, `attachments` и др.
 
 ### Правила памяти
@@ -325,6 +337,14 @@ Workflow выполняет фоновый `TurnWorker`; состояние со
 
 Ограничение: `host_exec` работает под OS-пользователем процесса Гриши; отдельный OS-пользователь/контейнер/полный sandbox пока не внедрены.
 
+### CLI tools
+- `CLI_ROOT` (`GRIHA_CLI_ROOT`, default `<GRISH_AI_HOME>/cli`) защищён от `host_write_file` и других `host_*`.
+- `cli_install_prepare` не исполняет код; `cli_install_apply` требует approval и привязан к `planHash`; `cli_tool_register` требует approval и привязан к `manifestHash`.
+- Установка идёт в `staging` → проверка sha256/SRI → безопасная распаковка (без `..`, symlink, лимитов) → атомарный перенос → `--version`/`--help` smoke-тест.
+- Вызов CLI — `shell: false`, argv из манифеста, изолированный `HOME`/XDG/TMPDIR, только объявленные env/секреты, timeout с kill process group, redaction секретов, sanitize вывода, проверка SHA-256 бинаря перед каждым запуском.
+- Версия привязана к `host_id` (runtime-id + platform/arch/libc + CLI_ROOT); чужой host → `cli_host_mismatch`.
+- Ограничение v1: установленный бинарь исполняется с правами OS-пользователя Гриши; нет сборки из исходников, интерактивного TTY и полноценной sandbox-изоляции (следующий слой — `runsc`/контейнер).
+
 ## Telegram и tgcli
 
 - Telegram-бот работает через `apps/agent` long polling; группы по умолчанию silent-until-configured.
@@ -375,6 +395,9 @@ Workflow выполняет фоновый `TurnWorker`; состояние со
 | `GRIHA_HOST_ALLOWED_ROOTS` | разрешённые корни host-доступа |
 | `GRIHA_HOST_PROTECTED_PATHS` | дополнительные защищённые пути |
 | `GRIHA_HOST_EXEC_ENV_ALLOW` | дополнительные разрешённые env-ключи для `host_exec` |
+| `GRIHA_CLI_ROOT` | каталог установленных CLI (default: `<GRISH_AI_HOME>/cli`) |
+| `GRIHA_CLI_LIBC` | переопределение libc (`glibc`/`musl`) при выборе ассета |
+| `GRIHA_RUNTIME_ID` | стабильный id runtime для привязки CLI к хосту |
 | `GRIHA_VAPID_PUBLIC_KEY` / `GRIHA_VAPID_PRIVATE_KEY` / `GRIHA_VAPID_SUBJECT` | Web Push |
 | `GRIHA_STT_*` / `GRIHA_TTS_*` / `GRIHA_PIPER_*` | голосовые провайдеры |
 | `GRIHA_MINI_APP_URL` / `GRIHA_BOT_USERNAME` | Telegram Mini App / ссылки |
@@ -389,6 +412,7 @@ Workflow выполняет фоновый `TurnWorker`; состояние со
 - Prompt-injection boundary: внешние результаты оборачиваются/санитизируются (`sanitizeForAgent`, `wrapExternalContent`), подозрительные маркеры блокируются.
 - Approval-flow: `app_approvals`, `actionHash`, consume-once, expiry; опасные host/self-change действия требуют owner approval.
 - Host policy: allowlist roots, protected paths, sanitized exec env, `argv` без shell по умолчанию, base/diff hash checks.
+- CLI policy: owner-only, device scopes (`host:install`/`host:exec`/`host:read`), approval binding по plan/manifest hash, checksum/SRI, safe archive extraction, isolated HOME/env, secret redaction, binary SHA-256 tamper check, `host_id` matching.
 - Web SSRF/DNS-политика, CSP, secret redaction, rate limiting, retention cleanup.
 - MCP endpoint: `/api/app/app-mcp` с JSON-RPC; авторизация через app session/capabilities.
 - В production не включать `GRIHA_SECRETARY_DEV=1`; не давать `host:danger` недоверенным устройствам.
@@ -414,15 +438,17 @@ npm test -w @griha/secretary-data
 npm test -w @griha/workflows
 npm test -w @griha/client-runtime
 npm test -w @griha/decision-core
+npm test -w @griha/cli-tools
 npx tsx --test apps/api/src/sync-routes.test.ts apps/api/src/device-scope.test.ts apps/api/src/workflow-approval.test.ts
 npx playwright test e2e/mobile.spec.ts
 ```
 
-Что покрыто: auth/pairing/devices/scopes, sync/idempotency/reconnect, memory FTS/dedupe, knowledge import/API/tools, workflows (approval/signal/delay/branch/schedule), host policy/approval, PWA widgets/mobile layout, Telegram/tgcli, providers, Evolution collector/investigations, retention/security.
+Что покрыто: auth/pairing/devices/scopes, sync/idempotency/reconnect, memory FTS/dedupe, knowledge import/API/tools, workflows (approval/signal/delay/branch/schedule), host policy/approval, CLI install/manifest/invoke/update/rollback/security, PWA widgets/mobile layout, Telegram/tgcli, providers, Evolution collector/investigations, retention/security.
 
 ## Известные ограничения и следующий фокус
 
 - **Host sandbox:** `host_exec` работает под OS-пользователем процесса; отдельный OS-пользователь/контейнер и полный sandbox — следующий шаг.
+- **CLI sandbox:** установленные CLI выполняются с правами OS-пользователя Гриши; нет сборки из исходников, интерактивного TTY и сетевой/файловой изоляции уровня `runsc`/контейнера (следующий шаг). Telegram v1 вызывает CLI через `cli_tool_call` с approval на каждый вызов.
 - **Workflow:** один worker без lease-аренды; встроенные workflow read-only; пользовательские workflow-скрипты не исполняются.
 - **MCP:** выставлены не все инструменты Гриши; нужен расширенный MCP-реестр и scopes.
 - **Telegram rich UI:** fallback — текст + ссылка на PWA, а не нативные интерактивные графики.
@@ -437,6 +463,7 @@ npx playwright test e2e/mobile.spec.ts
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Общая архитектура и принципы |
 | [docs/SECRETARY-PWA.md](docs/SECRETARY-PWA.md) | PWA/API, память, инструменты, системный промпт |
+| [docs/CLI-TOOLS.md](docs/CLI-TOOLS.md) | Установка CLI, манифест действий, executor и безопасность |
 | [docs/GENERATIVE-UI.md](docs/GENERATIVE-UI.md) | `render_ui`, json-render каталог, ECharts |
 | [docs/TGCLI.md](docs/TGCLI.md) | Telegram CLI: setup через чат и инструменты |
 | [docs/EXTERNAL-API-SECRETS.md](docs/EXTERNAL-API-SECRETS.md) | Пользовательские API-секреты и одноразовые ключи |

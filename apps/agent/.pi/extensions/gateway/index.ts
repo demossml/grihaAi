@@ -8,6 +8,8 @@ import {
 import { getSessionDecisionPlan } from "../../../src/runtime/decision/plan-registry.js";
 import { enforceDecisionRouter, isForbiddenModelTool, toolManifestFor } from "@griha/decision-core";
 import { evaluateToolPolicy } from "@griha/core";
+import { getSessionContext } from "../user-rules/context.js";
+import { dynamicManifestForTelegramUser } from "../cli-tools/loader.js";
 
 /**
  * Gateway layer — the single chokepoint for side-effect tool calls.
@@ -25,10 +27,12 @@ export default function gateway(pi: ExtensionAPI): void {
     }
     const plan = getSessionDecisionPlan(sessionId);
     if (plan && enforceDecisionRouter()) {
+      const telegramUserId = getSessionContext(sessionId)?.userId;
+      const lookupManifest = (name: string) => toolManifestFor(name) ?? dynamicManifestForTelegramUser(telegramUserId, name);
       const policy = evaluateToolPolicy({
         toolName: event.toolName,
         allowedTools: plan.allowedTools,
-        lookupManifest: (name) => toolManifestFor(name),
+        lookupManifest,
         enforce: true,
       });
       if (!policy.allowed) {

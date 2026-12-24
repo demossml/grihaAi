@@ -74,6 +74,22 @@ export interface ToolCapabilityRequirement {
   write?: boolean;
 }
 
+const CLI_TOOL_CAPABILITY: Readonly<Record<string, Capability>> = {
+  cli_tools_list: "tools:read",
+  cli_tool_describe: "tools:read",
+  cli_install_prepare: "tools:write",
+  cli_tool_config: "tools:write",
+  cli_tool_update: "tools:write",
+  cli_tool_disable: "tools:write",
+  cli_install_apply: "tools:exec",
+  cli_tool_inspect: "tools:exec",
+  cli_tool_register: "tools:exec",
+  cli_tool_rollback: "tools:exec",
+  cli_tool_remove: "tools:exec",
+  cli_tool_enable: "tools:exec",
+  cli_tool_call: "tools:exec",
+};
+
 const TOOL_CAPABILITY: Readonly<Record<string, Capability>> = {
   bash: "tools:exec",
   powershell: "tools:exec",
@@ -111,6 +127,7 @@ const TOOL_CAPABILITY: Readonly<Record<string, Capability>> = {
 
 /** Capability required by a tool; unknown tools default to tools:read. */
 export function capabilityForTool(toolName: string): Capability {
+  if (toolName.startsWith("cli_")) return CLI_TOOL_CAPABILITY[toolName] ?? "tools:exec";
   return TOOL_CAPABILITY[toolName] ?? "tools:read";
 }
 

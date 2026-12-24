@@ -17,6 +17,7 @@ export type Domain =
   | "tgcli"
   | "knowledge"
   | "host"
+  | "cli"
   | "workflow";
 
 export type MemoryScope =
@@ -76,6 +77,8 @@ export interface DecisionInput {
   historySummary?: string;
   featureFlags?: Record<string, boolean>;
   now?: string;
+  /** Installed CLI tools for this owner, injected per turn from the dynamic registry. */
+  dynamicTools?: Array<ToolManifestEntry & { keywords?: string[] }>;
 }
 
 export interface MemoryReadRequest {
@@ -299,11 +302,24 @@ export const DEFAULT_TOOL_MANIFEST: ToolManifestEntry[] = [
   { channels: ["pwa"], name: "host_search_files", domain: "host", toolset: "host", risk: "low", scopes: ["host:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["pwa"], name: "host_write_file", domain: "host", toolset: "host", risk: "high", scopes: ["host:write"], requiresApproval: true, ownerScope: "personal" },
   { channels: ["pwa"], name: "host_exec", domain: "host", toolset: "host", risk: "high", scopes: ["host:exec"], requiresApproval: true, ownerScope: "personal" },
-  { channels: ["pwa"], name: "host_install_package", domain: "host", toolset: "host", risk: "high", scopes: ["host:write"], requiresApproval: true, ownerScope: "personal" },
+  { channels: ["pwa"], name: "host_install_package", domain: "host", toolset: "host", risk: "high", scopes: ["host:install"], requiresApproval: true, ownerScope: "personal" },
   { channels: ["pwa"], name: "host_self_propose", domain: "host", toolset: "host", risk: "medium", scopes: ["host:write"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["pwa"], name: "host_self_apply", domain: "host", toolset: "host", risk: "high", scopes: ["host:self_update"], requiresApproval: true, ownerScope: "personal" },
   { channels: ["pwa"], name: "host_self_rollback", domain: "host", toolset: "host", risk: "high", scopes: ["host:self_update"], requiresApproval: true, ownerScope: "personal" },
   { channels: ["pwa"], name: "host_operations_list", domain: "host", toolset: "host", risk: "low", scopes: ["host:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "cli_install_prepare", domain: "cli", toolset: "cli", risk: "low", scopes: ["host:install"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "cli_install_apply", domain: "cli", toolset: "cli", risk: "high", scopes: ["host:install"], requiresApproval: true, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "cli_tools_list", domain: "cli", toolset: "cli", risk: "low", scopes: ["host:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "cli_tool_describe", domain: "cli", toolset: "cli", risk: "low", scopes: ["host:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "cli_tool_inspect", domain: "cli", toolset: "cli", risk: "high", scopes: ["host:exec"], requiresApproval: true, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "cli_tool_register", domain: "cli", toolset: "cli", risk: "high", scopes: ["host:install"], requiresApproval: true, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "cli_tool_config", domain: "cli", toolset: "cli", risk: "medium", scopes: ["host:install"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "cli_tool_update", domain: "cli", toolset: "cli", risk: "medium", scopes: ["host:install"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "cli_tool_rollback", domain: "cli", toolset: "cli", risk: "high", scopes: ["host:install"], requiresApproval: true, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "cli_tool_remove", domain: "cli", toolset: "cli", risk: "high", scopes: ["host:install"], requiresApproval: true, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "cli_tool_enable", domain: "cli", toolset: "cli", risk: "high", scopes: ["host:install"], requiresApproval: true, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "cli_tool_disable", domain: "cli", toolset: "cli", risk: "low", scopes: ["host:install"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "cli_tool_call", domain: "cli", toolset: "cli", risk: "high", scopes: ["host:exec"], requiresApproval: true, ownerScope: "personal" },
   { channels: ["pwa"], name: "workflow_start", domain: "workflow", toolset: "workflow", risk: "medium", scopes: ["workflow:write"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["pwa"], name: "workflow_status", domain: "workflow", toolset: "workflow", risk: "low", scopes: ["workflow:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["pwa"], name: "workflow_list", domain: "workflow", toolset: "workflow", risk: "low", scopes: ["workflow:read"], requiresApproval: false, ownerScope: "personal" },
@@ -423,6 +439,9 @@ export const DEFAULT_TOOL_MANIFEST: ToolManifestEntry[] = [
 ];
 
 const APPROVAL_ACTIONS: ReadonlySet<string> = new Set([
+  "cli.install",
+  "cli.update",
+  "cli.remove",
   "invoice.pay",
   "finance.delete",
   "expense.delete",
@@ -433,6 +452,11 @@ const APPROVAL_ACTIONS: ReadonlySet<string> = new Set([
 ]);
 
  const DOMAIN_RULES: Array<{ domain: Domain; pattern: RegExp; weight: number }> = [
+  {
+    domain: "cli",
+    pattern: /(?:github\.com\/[\w.-]+\/[\w.-]+[\s\S]{0,120}(?:установ|install|поставь)|(?:установ|install|поставь)[\s\S]{0,120}github\.com\/[\w.-]+\/[\w.-]+|^npm:[@a-z0-9._/-]+|(?:^|\s)cli_(?:install|tool|tools)|(?:^|[\s,.!?])(?:установленные|какие|список|мои)\s+cli\b|(?:удал|обнов|откат|настро)[^.!?]{0,40}\bcli\b|\bcli\b[^.!?]{0,40}(?:установ|удал|обнов|откат|настро))/i,
+    weight: 16,
+  },
   { domain: "evolution", pattern: /(контур|контр|конр|исследовательск[а-яё]*\s+контур|подними\s+контур|поднять\s+контур|исследуй|расследуй|расследовани[еяю]|ты\s+ошиб(?:ся|лась|лись|ался|алась|ались)|ты\s+неправ|неправильн[а-яё]*\s+ответ|ответ\s+неверн|проверь\s+ошибк|проверь\s+логи|последн[а-яё]*\s+\d+\s+сообщен|(?:переда(?:й|йте|ть|вать)|отправ(?:ь|ьте|ить|лять)|сообщ(?:и|ите|ить))[^.!?]{0,80}ошибк|какие\s+ошибк|что\s+за\s+ошибк|ошибк[а-яё]*\s+(?:у\s+тебя|произошл|были|есть))/i, weight: 10 },
   { domain: "admin", pattern: /(политик|approval|подтвержд|доступ|роль|приглас|бюджет).*?(настро|измен|установ|выдай|созда|открой)|(настро|измен|установ|выдай|созда|открой).*?(политик|approval|подтвержд|доступ|роль|приглас)|^(?:\/approve|\/policy)/i, weight: 8 },
   { domain: "tgcli", pattern: /(?:\btgcli\b|tg[-_ ]?cli\b|telegram[-_ ]?(?:cli|сервис|клиент|аккаунт)|gramjs|gram\.js|userbot|мой\s+телеграм|моего\s+телеграм|телеграм[-_ ]?(?:аккаунт|клиент|сервис)|подключ[а-яё]*\s+(?:мой\s+)?(?:telegram|телеграм)|api[_\s-]?id\b|api[_\s-]?hash\b|код\s+подтверждени[а-яё]*|двухфактор|пароль\s+2fa|\b2fa\b|список\s+чатов|мои\s+чаты|чаты\s+(?:в\s+)?телеграм|найти\s+в\s+телеграм|прочитай\s+чат|отправ[ьи][^.!?]{0,80}(?:в\s+телеграм|от\s+меня|через\s+(?:мой\s+)?аккаунт))/i, weight: 14 },
@@ -483,6 +507,15 @@ const DOMAIN_ACTIONS: Record<Domain, Array<{ pattern: RegExp; action: string; we
     { pattern: /(отмени|останови|cancel).*(workflow|запуск|сценари)|workflow_cancel/i, action: "workflow.cancel", weight: 12 },
     { pattern: /(сигнал|signal).*(workflow|запуск)|workflow_signal/i, action: "workflow.signal", weight: 12 },
     { pattern: /./i, action: "workflow.start", weight: 1 },
+  ],
+  cli: [
+    { pattern: /(список|покажи|какие|покажи).*(cli|инструмент)|cli_tools_list|cli_tool_describe/i, action: "cli.list", weight: 12 },
+    { pattern: /(подготов|провер|установ).*(cli|github|релиз)|cli_install_prepare/i, action: "cli.install.prepare", weight: 12 },
+    { pattern: /cli_install_apply|установи.*(?:cli|github)/i, action: "cli.install", weight: 12 },
+    { pattern: /(обнов|update).*(cli|github)|cli_tool_update/i, action: "cli.update", weight: 11 },
+    { pattern: /(удал|remove|rollback|откат).*(cli|github)|cli_tool_(?:remove|rollback)/i, action: "cli.remove", weight: 11 },
+    { pattern: /(настро|config|секрет|токен).*(cli)|cli_tool_config/i, action: "cli.config", weight: 10 },
+    { pattern: /cli_tool_call|./i, action: "cli.invoke", weight: 1 },
   ],
   host: [
     { pattern: /(установи|install|добавь).*(пакет|зависимост)|npm\s+install|pnpm\s+add/i, action: "host.install", weight: 12 },
@@ -657,7 +690,32 @@ function selectCanonicalTools(
   }
   const packs = selectedPacks.map((pack) => pack.id);
   if (selected.includes("http_request") && domain !== "web") packs.push("web.cross_domain");
+  for (const name of matchingDynamicToolNames(input, input.text)) {
+    if (!selected.includes(name)) {
+      selected.push(name);
+      reasons.push(`dynamic:${name}`);
+    }
+  }
   return { canonical: mergeBase(selected), reasons, packs, baseTools: [...baseTools] };
+}
+
+function manifestLookup(name: string, input: DecisionInput): ToolManifestEntry | undefined {
+  const staticEntry = DEFAULT_TOOL_MANIFEST.find((tool) => tool.name === name || tool.aliases?.includes(name));
+  if (staticEntry) return staticEntry;
+  return input.dynamicTools?.find((tool) => tool.name === name || tool.aliases?.includes(name));
+}
+
+function matchingDynamicToolNames(input: DecisionInput, text: string): string[] {
+  const lower = text.toLowerCase();
+  const names: string[] = [];
+  for (const tool of input.dynamicTools ?? []) {
+    const keywords = [tool.name, ...(tool.aliases ?? []), ...(tool.keywords ?? [])]
+      .map((keyword) => keyword.toLowerCase().trim())
+      .filter((keyword) => keyword.length >= 3);
+    if (!keywords.some((keyword) => lower.includes(keyword))) continue;
+    if (!names.includes(tool.name)) names.push(tool.name);
+  }
+  return names;
 }
 
 function resolveAvailableTools(canonical: string[], input: DecisionInput): { allowed: string[]; rejected: string[] } {
@@ -670,7 +728,7 @@ function resolveAvailableTools(canonical: string[], input: DecisionInput): { all
       rejected.push(name);
       continue;
     }
-    const entry = DEFAULT_TOOL_MANIFEST.find((tool) => tool.name === name || tool.aliases?.includes(name));
+    const entry = manifestLookup(name, input);
     if (!entry) {
       rejected.push(name);
       continue;
@@ -733,14 +791,15 @@ function buildMemoryPlan(domain: Domain, action: string, input: DecisionInput): 
 export function buildDecisionPlan(input: DecisionInput): DecisionPlan {
   const text = normalizeText(input.text);
   const scored = scoreDomain(text);
-  const domain = scored.domain;
-  const action = scored.action;
+  const matchedDynamic = matchingDynamicToolNames(input, text);
+  const domain: Domain = scored.domain === "chat" && matchedDynamic.length > 0 && input.role !== "employee" && input.role !== "viewer" ? "cli" : scored.domain;
+  const action = domain === "cli" && scored.domain === "chat" ? "cli.invoke" : scored.action;
   const confidence = domain === "chat" ? 0.5 : Math.min(1, scored.score / 10);
   const skillChoice = selectSkill(input, domain, text);
   const canonical = selectCanonicalTools(domain, action, input);
   const disabledTools = new Set(input.disabledSkills ?? []);
   const filteredCanonical = canonical.canonical.filter((name) => {
-    const manifest = toolManifestFor(name);
+    const manifest = manifestLookup(name, input);
     return !(manifest?.featureFlag && disabledTools.has(manifest.featureFlag));
   });
   const available = resolveAvailableTools(filteredCanonical, input);
@@ -776,7 +835,7 @@ export function buildDecisionPlan(input: DecisionInput): DecisionPlan {
     mode,
     skill: skillChoice.skill,
     allowedTools: mode === "chat" ? [] : available.allowed,
-    toolset: [...new Set(filteredCanonical.map((name) => DEFAULT_TOOL_MANIFEST.find((entry) => entry.name === name)?.toolset ?? "core"))],
+    toolset: [...new Set(filteredCanonical.map((name) => manifestLookup(name, input)?.toolset ?? "core"))],
     toolPacks: canonical.packs,
     memoryPlan,
     approval: { required: approvalRequired, ...(approvalRequired ? { action } : {}), reason: approvalReason },

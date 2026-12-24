@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import Database from "better-sqlite3";
 import { hasCapability, ROLE_CAPABILITIES, startOfDayInTimeZone, startOfMonthInTimeZone, type SecretUsageMode } from "@griha/secretary-core";
 import { getConfigDir } from "@griha/config";
+import type { CliApp, CliAppVersion, CliEnabledCliTool, CliInstallPlan, CliInstallPlanInput, CliManifest } from "@griha/cli-tools";
 import type {
   AppApproval,
   AppSecretMetadata,
@@ -177,6 +178,60 @@ CREATE TABLE IF NOT EXISTS host_operations (
   finished_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_host_operations_user ON host_operations(tenant_id, user_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS cli_install_plans (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  source_url TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'prepared',
+  plan_hash TEXT NOT NULL,
+  manifest_hash TEXT,
+  plan_json TEXT NOT NULL,
+  error TEXT,
+  approval_id TEXT,
+  created_at TEXT NOT NULL,
+  expires_at TEXT,
+  completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cli_install_plans_user ON cli_install_plans(tenant_id, user_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS cli_apps (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  host_id TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  description TEXT,
+  source_kind TEXT NOT NULL,
+  source_url TEXT NOT NULL,
+  repo_owner TEXT,
+  repo_name TEXT,
+  active_version_id TEXT,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'awaiting_manifest',
+  config_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(tenant_id, user_id, slug)
+);
+CREATE INDEX IF NOT EXISTS idx_cli_apps_user ON cli_apps(tenant_id, user_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS cli_app_versions (
+  id TEXT PRIMARY KEY,
+  app_id TEXT NOT NULL,
+  version TEXT NOT NULL,
+  resolved_ref TEXT,
+  resolved_commit TEXT,
+  install_dir TEXT NOT NULL,
+  binary_relpath TEXT,
+  binary_sha256 TEXT,
+  manifest_json TEXT,
+  manifest_hash TEXT,
+  status TEXT NOT NULL DEFAULT 'staged',
+  installed_at TEXT NOT NULL,
+  removed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cli_app_versions_app ON cli_app_versions(app_id, installed_at DESC);
 CREATE TABLE IF NOT EXISTS self_change_proposals (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -1170,6 +1225,66 @@ function rowToMemory(row: Record<string, unknown>): MemoryItem {
   };
 }
 
+function rowToCliApp(row: Record<string, unknown>): CliApp {
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    userId: String(row.user_id),
+    hostId: String(row.host_id),
+    slug: String(row.slug),
+    displayName: String(row.display_name),
+    ...(row.description ? { description: String(row.description) } : {}),
+    sourceKind: String(row.source_kind),
+    sourceUrl: String(row.source_url),
+    ...(row.repo_owner ? { repoOwner: String(row.repo_owner) } : {}),
+    ...(row.repo_name ? { repoName: String(row.repo_name) } : {}),
+    ...(row.active_version_id ? { activeVersionId: String(row.active_version_id) } : {}),
+    enabled: Number(row.enabled) !== 0,
+    status: String(row.status),
+    config: parseJson<Record<string, string>>(row.config_json as string, {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function rowToCliAppVersion(row: Record<string, unknown>): CliAppVersion {
+  return {
+    id: String(row.id),
+    appId: String(row.app_id),
+    version: String(row.version),
+    ...(row.resolved_ref ? { resolvedRef: String(row.resolved_ref) } : {}),
+    ...(row.resolved_commit ? { resolvedCommit: String(row.resolved_commit) } : {}),
+    installDir: String(row.install_dir),
+    ...(row.binary_relpath ? { binaryRelpath: String(row.binary_relpath) } : {}),
+    ...(row.binary_sha256 ? { binarySha256: String(row.binary_sha256) } : {}),
+    ...(row.manifest_json ? { manifestJson: String(row.manifest_json) } : {}),
+    ...(row.manifest_hash ? { manifestHash: String(row.manifest_hash) } : {}),
+    status: String(row.status) as CliAppVersion["status"],
+    installedAt: String(row.installed_at),
+    ...(row.removed_at ? { removedAt: String(row.removed_at) } : {}),
+  };
+}
+
+function rowToCliInstallPlan(row: Record<string, unknown>): CliInstallPlan {
+  const stored = parseJson<Record<string, unknown>>(row.plan_json as string, {});
+  return {
+    ...(stored as unknown as CliInstallPlan),
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    userId: String(row.user_id),
+    kind: String(row.kind) as CliInstallPlan["kind"],
+    sourceUrl: String(row.source_url),
+    status: String(row.status) as CliInstallPlan["status"],
+    planHash: String(row.plan_hash),
+    ...(row.manifest_hash ? { manifestHash: String(row.manifest_hash) } : {}),
+    ...(row.error ? { error: String(row.error) } : {}),
+    ...(row.approval_id ? { approvalId: String(row.approval_id) } : {}),
+    createdAt: String(row.created_at),
+    ...(row.expires_at ? { expiresAt: String(row.expires_at) } : {}),
+    ...(row.completed_at ? { completedAt: String(row.completed_at) } : {}),
+  };
+}
+
 export class SecretaryStore {
   readonly db: Database.Database;
   private ftsEnabled = false;
@@ -2052,6 +2167,293 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       createdAt: String(row.created_at),
       ...(row.finished_at ? { finishedAt: String(row.finished_at) } : {}),
     }));
+  }
+
+  // ---------- installed CLI tools ----------
+  createCliInstallPlan(input: CliInstallPlanInput): CliInstallPlan {
+    const id = input.id ?? shortId("cpl");
+    const createdAt = input.createdAt ?? this.nowIso;
+    const plan: CliInstallPlan = {
+      ...(input as Omit<CliInstallPlan, "id" | "planHash" | "status" | "createdAt">),
+      id,
+      planHash: input.planHash ?? "",
+      status: input.status ?? "prepared",
+      createdAt,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO cli_install_plans (id, tenant_id, user_id, kind, source_url, status, plan_hash, manifest_hash, plan_json, error, approval_id, created_at, expires_at, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        plan.id,
+        plan.tenantId,
+        plan.userId,
+        plan.kind,
+        plan.sourceUrl,
+        plan.status,
+        plan.planHash,
+        plan.manifestHash ?? null,
+        JSON.stringify(plan),
+        plan.error ?? null,
+        plan.approvalId ?? null,
+        plan.createdAt,
+        plan.expiresAt ?? null,
+        plan.completedAt ?? null,
+      );
+    return this.getCliInstallPlan(plan.id, plan.tenantId, plan.userId)!;
+  }
+
+  getCliInstallPlan(id: string, tenantId: string, userId: string): CliInstallPlan | null {
+    const row = this.db
+      .prepare(`SELECT * FROM cli_install_plans WHERE id = ? AND tenant_id = ? AND user_id = ?`)
+      .get(id, tenantId, userId) as Record<string, unknown> | undefined;
+    return row ? rowToCliInstallPlan(row) : null;
+  }
+
+  listCliInstallPlans(tenantId: string, userId: string, limit = 50): CliInstallPlan[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM cli_install_plans WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ?`)
+      .all(tenantId, userId, Math.max(1, Math.min(200, limit))) as Array<Record<string, unknown>>;
+    return rows.map(rowToCliInstallPlan);
+  }
+
+  updateCliInstallPlan(
+    id: string,
+    tenantId: string,
+    userId: string,
+    patch: Partial<Pick<CliInstallPlan, "status" | "error" | "approvalId" | "completedAt" | "manifestJson" | "manifestHash" | "planHash" | "binaryRelpath">>,
+  ): void {
+    const current = this.getCliInstallPlan(id, tenantId, userId);
+    if (!current) return;
+    const next: CliInstallPlan = {
+      ...current,
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.error !== undefined ? { error: patch.error } : {}),
+      ...(patch.approvalId !== undefined ? { approvalId: patch.approvalId } : {}),
+      ...(patch.completedAt !== undefined ? { completedAt: patch.completedAt } : {}),
+      ...(patch.manifestJson !== undefined ? { manifestJson: patch.manifestJson } : {}),
+      ...(patch.manifestHash !== undefined ? { manifestHash: patch.manifestHash } : {}),
+      ...(patch.planHash !== undefined ? { planHash: patch.planHash } : {}),
+      ...(patch.binaryRelpath !== undefined ? { binaryRelpath: patch.binaryRelpath } : {}),
+    };
+    this.db
+      .prepare(
+        `UPDATE cli_install_plans SET status = ?, plan_hash = ?, manifest_hash = ?, plan_json = ?, error = ?, approval_id = ?, completed_at = ? WHERE id = ? AND tenant_id = ? AND user_id = ?`,
+      )
+      .run(
+        next.status,
+        next.planHash,
+        next.manifestHash ?? null,
+        JSON.stringify(next),
+        next.error ?? null,
+        next.approvalId ?? null,
+        next.completedAt ?? null,
+        id,
+        tenantId,
+        userId,
+      );
+  }
+
+  createCliApp(input: Omit<CliApp, "id" | "createdAt" | "updatedAt"> & { id?: string }): CliApp {
+    const id = input.id ?? shortId("capp");
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO cli_apps (id, tenant_id, user_id, host_id, slug, display_name, description, source_kind, source_url, repo_owner, repo_name, active_version_id, enabled, status, config_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.tenantId,
+        input.userId,
+        input.hostId,
+        input.slug,
+        input.displayName,
+        input.description ?? null,
+        input.sourceKind,
+        input.sourceUrl,
+        input.repoOwner ?? null,
+        input.repoName ?? null,
+        input.activeVersionId ?? null,
+        input.enabled ? 1 : 0,
+        input.status,
+        JSON.stringify(input.config ?? {}),
+        ts,
+        ts,
+      );
+    return this.getCliAppById(id, input.tenantId, input.userId)!;
+  }
+
+  getCliAppBySlug(tenantId: string, userId: string, slug: string): CliApp | null {
+    const row = this.db
+      .prepare(`SELECT * FROM cli_apps WHERE tenant_id = ? AND user_id = ? AND slug = ?`)
+      .get(tenantId, userId, slug) as Record<string, unknown> | undefined;
+    return row ? rowToCliApp(row) : null;
+  }
+
+  getCliAppById(id: string, tenantId: string, userId: string): CliApp | null {
+    const row = this.db
+      .prepare(`SELECT * FROM cli_apps WHERE id = ? AND tenant_id = ? AND user_id = ?`)
+      .get(id, tenantId, userId) as Record<string, unknown> | undefined;
+    return row ? rowToCliApp(row) : null;
+  }
+
+  listCliApps(tenantId: string, userId: string): CliApp[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM cli_apps WHERE tenant_id = ? AND user_id = ? ORDER BY updated_at DESC`)
+      .all(tenantId, userId) as Array<Record<string, unknown>>;
+    return rows.map(rowToCliApp);
+  }
+
+  updateCliApp(
+    id: string,
+    tenantId: string,
+    userId: string,
+    patch: Partial<Pick<CliApp, "displayName" | "description" | "activeVersionId" | "enabled" | "status" | "config">>,
+  ): void {
+    const current = this.getCliAppById(id, tenantId, userId);
+    if (!current) return;
+    const next = {
+      displayName: patch.displayName ?? current.displayName,
+      description: patch.description !== undefined ? patch.description : current.description ?? null,
+      activeVersionId: patch.activeVersionId !== undefined ? patch.activeVersionId : current.activeVersionId ?? null,
+      enabled: patch.enabled !== undefined ? patch.enabled : current.enabled,
+      status: patch.status ?? current.status,
+      config: patch.config ?? current.config,
+    };
+    this.db
+      .prepare(
+        `UPDATE cli_apps SET display_name = ?, description = ?, active_version_id = ?, enabled = ?, status = ?, config_json = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND user_id = ?`,
+      )
+      .run(
+        next.displayName,
+        next.description,
+        next.activeVersionId,
+        next.enabled ? 1 : 0,
+        next.status,
+        JSON.stringify(next.config),
+        this.nowIso,
+        id,
+        tenantId,
+        userId,
+      );
+  }
+
+  createCliAppVersion(input: Omit<CliAppVersion, "id" | "installedAt"> & { id?: string; installedAt?: string }): CliAppVersion {
+    const id = input.id ?? shortId("cver");
+    const installedAt = input.installedAt ?? this.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO cli_app_versions (id, app_id, version, resolved_ref, resolved_commit, install_dir, binary_relpath, binary_sha256, manifest_json, manifest_hash, status, installed_at, removed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.appId,
+        input.version,
+        input.resolvedRef ?? null,
+        input.resolvedCommit ?? null,
+        input.installDir,
+        input.binaryRelpath ?? null,
+        input.binarySha256 ?? null,
+        input.manifestJson ?? null,
+        input.manifestHash ?? null,
+        input.status,
+        installedAt,
+        input.removedAt ?? null,
+      );
+    return this.getCliAppVersion(id)!;
+  }
+
+  getCliAppVersion(id: string): CliAppVersion | null {
+    const row = this.db.prepare(`SELECT * FROM cli_app_versions WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? rowToCliAppVersion(row) : null;
+  }
+
+  listCliAppVersions(appId: string): CliAppVersion[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM cli_app_versions WHERE app_id = ? ORDER BY installed_at DESC`)
+      .all(appId) as Array<Record<string, unknown>>;
+    return rows.map(rowToCliAppVersion);
+  }
+
+  getActiveCliAppVersion(appId: string): CliAppVersion | null {
+    const row = this.db
+      .prepare(`SELECT * FROM cli_app_versions WHERE app_id = ? AND status = 'active' ORDER BY installed_at DESC LIMIT 1`)
+      .get(appId) as Record<string, unknown> | undefined;
+    return row ? rowToCliAppVersion(row) : null;
+  }
+
+  updateCliAppVersion(
+    id: string,
+    patch: Partial<Pick<CliAppVersion, "manifestJson" | "manifestHash" | "binaryRelpath" | "binarySha256" | "status" | "removedAt">>,
+  ): void {
+    const current = this.getCliAppVersion(id);
+    if (!current) return;
+    const next = {
+      manifestJson: patch.manifestJson !== undefined ? patch.manifestJson : current.manifestJson ?? null,
+      manifestHash: patch.manifestHash !== undefined ? patch.manifestHash : current.manifestHash ?? null,
+      binaryRelpath: patch.binaryRelpath !== undefined ? patch.binaryRelpath : current.binaryRelpath ?? null,
+      binarySha256: patch.binarySha256 !== undefined ? patch.binarySha256 : current.binarySha256 ?? null,
+      status: patch.status ?? current.status,
+      removedAt: patch.removedAt !== undefined ? patch.removedAt : current.removedAt ?? null,
+    };
+    this.db
+      .prepare(
+        `UPDATE cli_app_versions SET manifest_json = ?, manifest_hash = ?, binary_relpath = ?, binary_sha256 = ?, status = ?, removed_at = ? WHERE id = ?`,
+      )
+      .run(
+        next.manifestJson,
+        next.manifestHash,
+        next.binaryRelpath,
+        next.binarySha256,
+        next.status,
+        next.removedAt,
+        id,
+      );
+  }
+
+  listEnabledCliTools(tenantId: string, userId: string): CliEnabledCliTool[] {
+    const rows = this.db
+      .prepare(
+        `SELECT a.*, v.id AS v_id, v.app_id AS v_app_id, v.version AS v_version, v.resolved_ref AS v_resolved_ref, v.resolved_commit AS v_resolved_commit,
+                v.install_dir AS v_install_dir, v.binary_relpath AS v_binary_relpath, v.binary_sha256 AS v_binary_sha256,
+                v.manifest_json AS v_manifest_json, v.manifest_hash AS v_manifest_hash, v.status AS v_status, v.installed_at AS v_installed_at, v.removed_at AS v_removed_at
+         FROM cli_apps a
+         JOIN cli_app_versions v ON v.id = a.active_version_id
+         WHERE a.tenant_id = ? AND a.user_id = ? AND a.enabled = 1 AND v.manifest_json IS NOT NULL
+         ORDER BY a.updated_at DESC`,
+      )
+      .all(tenantId, userId) as Array<Record<string, unknown>>;
+    const entries: CliEnabledCliTool[] = [];
+    for (const row of rows) {
+      let manifest: CliManifest;
+      try {
+        manifest = parseJson<CliManifest>(String(row.v_manifest_json), {} as CliManifest);
+        if (!manifest || !Array.isArray(manifest.actions)) continue;
+      } catch {
+        continue;
+      }
+      const app = rowToCliApp(row);
+      const version = rowToCliAppVersion({
+        id: row.v_id,
+        app_id: row.v_app_id,
+        version: row.v_version,
+        resolved_ref: row.v_resolved_ref,
+        resolved_commit: row.v_resolved_commit,
+        install_dir: row.v_install_dir,
+        binary_relpath: row.v_binary_relpath,
+        binary_sha256: row.v_binary_sha256,
+        manifest_json: row.v_manifest_json,
+        manifest_hash: row.v_manifest_hash,
+        status: row.v_status,
+        installed_at: row.v_installed_at,
+        removed_at: row.v_removed_at,
+      });
+      entries.push({ app, version, manifest });
+    }
+    return entries;
   }
 
   revokeClientDevice(id: string, tenantId: string, userId: string): boolean {
