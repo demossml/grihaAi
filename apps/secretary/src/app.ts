@@ -12,6 +12,15 @@ import {
   type SkillPack,
   type SkillSummary,
 } from "./screens/skills.js";
+import { tasksScreenHtml, type ReminderItem, type TaskItem } from "./screens/tasks.js";
+import {
+  financeScreenHtml,
+  type FinanceCurrencySummary,
+  type FinanceExpenseItem,
+  type FinanceInvoiceItem,
+} from "./screens/finance.js";
+import { hostScreenHtml } from "./screens/host.js";
+import { moreScreenHtml } from "./screens/more.js";
 import {
   createInstallPromptController,
   dismissOnboarding,
@@ -107,12 +116,9 @@ interface ChatMessage {
   attachments?: AttachmentMeta[];
   ui?: unknown;
 }
-interface FinanceCurrencySummary { currency: string; total: number; totalMinor: number; count: number; byCategory: Record<string, number>; }
-interface FinanceExpenseItem { id: string; date: string; vendor: string; amount: number; currency: string; category?: string; }
-interface FinanceInvoiceItem { id: string; number: string; vendor?: string; amount: number; currency: string; dueDate?: string; status: string; }
+
 interface ProviderPublic { id: string; kind: string; label?: string; baseUrl?: string; models: { main: string; fast?: string; reasoning?: string; vision?: string }; enabled: boolean; hasApiKey: boolean; keyHint?: string; legacyModels?: string[]; }
-interface TaskItem { id: string; title: string; details?: string; status: string; dueAt?: string; priority?: string; timezone: string; }
-interface ReminderItem { id: string; text: string; nextRunAt?: string; status: string; timezone: string; channel: string; schedule: { kind: string; at?: string; dtstart?: string; rrule?: string }; }
+
 interface MemoryItem { id: string; kind: string; text: string; status: string; importance: number; updatedAt: string; sourceConversationId?: string; sourceMessageId?: string; }
 interface WidgetSummary { id: string; title: string; description?: string; kind: string; status: string; version: number; updatedAt: string; }
 interface ConnectorSummary { provider: string; title: string; description: string; configured: boolean; connected: boolean; status: string; scopes: string[]; accountLabel?: string; supportsCalendar: boolean; supportsEmail: boolean; }
@@ -3099,58 +3105,6 @@ function renderThread(app: HTMLElement): void {
   afterThreadRender();
 }
 
-function tasksHtml(): string {
-  const tasks = state.tasks.length
-    ? state.tasks
-        .map(
-          (t) => `<div class="provider-item">
-            <div class="row between"><b>${esc(t.title)}</b><span class="chip ${t.status === "done" ? "ok" : "warn"}">${esc(t.status)}</span></div>
-            ${t.dueAt ? `<div class="tiny">Срок: ${esc(fmtDate(t.dueAt))}</div>` : ""}
-            <div class="row-actions">
-              ${t.status !== "done" ? `<button class="btn small sec" data-action="task-done" data-id="${esc(t.id)}">Готово</button>` : ""}
-              <button class="btn small sec" data-action="task-delete" data-id="${esc(t.id)}">Удалить</button>
-            </div>
-          </div>`,
-        )
-        .join("")
-    : `<div class="empty"><div class="tiny">Задач пока нет</div></div>`;
-  const reminders = state.reminders.length
-    ? state.reminders
-        .map(
-          (r) => `<div class="provider-item">
-            <div class="row between"><b>${esc(r.text)}</b><span class="chip ${r.status === "active" ? "ok" : ""}">${esc(r.status)}</span></div>
-            <div class="tiny">${r.nextRunAt ? esc(fmtDate(r.nextRunAt)) : ""} · ${esc(r.channel)}</div>
-            <div class="row-actions">
-              <button class="btn small sec" data-action="reminder-snooze" data-id="${esc(r.id)}">+15 мин</button>
-              <button class="btn small sec" data-action="reminder-delete" data-id="${esc(r.id)}">Удалить</button>
-            </div>
-          </div>`,
-        )
-        .join("")
-    : `<div class="empty"><div class="tiny">Напоминаний пока нет</div></div>`;
-  return `
-    <div class="card">
-      <div class="card-title">Новая задача</div>
-      <input id="task-title" type="text" placeholder="Что сделать?" />
-      <div style="height:6px"></div>
-      <input id="task-due" type="datetime-local" />
-      <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="create-task">Добавить задачу</button></div>
-    </div>
-    <div class="card">
-      <div class="card-title">Новое напоминание</div>
-      <input id="reminder-text" type="text" placeholder="О чём напомнить?" />
-      <div style="height:6px"></div>
-      <input id="reminder-at" type="datetime-local" />
-      <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="create-reminder">Добавить напоминание</button></div>
-      <div class="tiny" style="margin-top:6px">Напоминания доставляются в Telegram/Web Push после настройки канала.</div>
-    </div>
-    <div class="section-title">Задачи (${state.tasks.length})</div>
-    <div class="card">${tasks}</div>
-    <div class="section-title">Напоминания (${state.reminders.length})</div>
-    <div class="card">${reminders}</div>
-  `;
-}
-
 function memoryHtml(): string {
   const items = state.memory.length
     ? state.memory
@@ -3509,49 +3463,6 @@ async function loadHost(): Promise<void> {
   workflowRuns = workflows.workflows;
 }
 
-function hostHtml(): string {
-  const proposals = hostProposals.length
-    ? hostProposals.map((item) => `<div class="provider-item"><div class="row between"><b>${esc(item.title)}</b><span class="chip ${item.status === "proposed" ? "warn" : "ok"}">${esc(item.status)}</span></div><div class="tiny">${esc(item.goal)}</div><div class="tiny">${esc(item.branch)} · риск ${esc(item.riskLevel)} · ${esc(fmtDate(item.createdAt))}</div></div>`).join("")
-    : `<div class="empty"><div class="tiny">Предложений изменений пока нет</div></div>`;
-  const operations = hostOperations.length
-    ? hostOperations.slice(0, 30).map((item) => `<div class="provider-item"><div class="row between"><b>${esc(item.kind)}</b><span class="chip ${item.status === "failed" ? "warn" : "ok"}">${esc(item.status)}</span></div><div class="tiny">${esc(item.cwd ?? "")} · риск ${esc(item.riskLevel)} · ${esc(fmtDate(item.createdAt))}</div>${item.errorMessage ? `<div class="tiny">${esc(item.errorMessage)}</div>` : ""}</div>`).join("")
-    : `<div class="empty"><div class="tiny">Операций на машине пока нет</div></div>`;
-  const workflows = workflowRuns.length
-    ? workflowRuns.slice(0, 30).map((item) => `<div class="provider-item"><div class="row between"><b>${esc(item.name)}</b><span class="chip ${item.status === "completed" ? "ok" : item.status === "failed" ? "warn" : ""}">${esc(item.status)}</span></div><div class="tiny">${esc(item.id)} · ${esc(fmtDate(item.createdAt))}</div>${item.currentStep ? `<div class="tiny">Шаг: ${esc(item.currentStep)}</div>` : ""}${item.errorMessage ? `<div class="tiny">${esc(item.errorMessage)}</div>` : ""}${item.status === "queued" || item.status === "running" ? `<div class="row-actions"><button class="btn small sec" data-action="workflow-cancel" data-id="${esc(item.id)}">Отменить</button></div>` : ""}</div>`).join("")
-    : `<div class="empty"><div class="tiny">Workflow пока не запускались</div></div>`;
-  return `<div class="section-title">Workflows</div><div class="card">${workflows}</div><div class="section-title">Self-changes</div><div class="card">${proposals}</div><div class="section-title">Операции на машине</div><div class="card">${operations}</div>`;
-}
-
-
-function moreHtml(): string {
-  // R-33: hide sections the role cannot use.
-  const button = (capability: string | undefined, attrs: string, label: string): string =>
-    canUse(capability) ? `<button class="btn sec" style="width:100%;margin-bottom:8px" ${attrs}>${label}</button>` : "";
-  return `
-    <div class="card">
-      ${button("providers.read", 'data-action="go-screen" data-screen="providers"', "Провайдеры и API-ключи")}
-      ${button("approvals.read", 'data-action="go-screen" data-screen="approvals"', "Подтверждения")}
-      ${button("chat", 'data-action="open-search"', "Поиск по всему (Ctrl+K)")}
-      ${button("tasks", 'data-action="go-screen" data-screen="digest"', "Сводка дня")}
-      ${button("widgets.read", 'data-action="go-screen" data-screen="widgets"', "Виджеты")}
-      ${button("jobs.read", 'data-action="go-screen" data-screen="jobs"', "Фоновые задачи")}
-      ${button("usage.read", 'data-action="go-screen" data-screen="traces"', "Рабочие чаты и трейсы")}
-      ${button("finance.read", 'data-action="go-screen" data-screen="finance"', "Финансы")}
-      ${button("integrations", 'data-action="go-screen" data-screen="connectors"', "Коннекторы (календарь/почта)")}
-      ${button("remote.control", 'data-action="go-screen" data-screen="environments"', "Окружения и MCP")}
-      ${button("chat", 'data-action="go-screen" data-screen="skills"', "Скиллы")}
-      ${button("chat", 'data-action="go-screen" data-screen="workflows"', "Workflows")}
-      ${button("chat", 'data-action="go-screen" data-screen="devices"', "Устройства и pairing")}
-      ${state.me?.user.role === "owner" ? button("chat", 'data-action="go-screen" data-screen="host"', "Доступ к машине / self-changes") : ""}
-      ${button("remote.control", 'data-action="go-screen" data-screen="members"', "Участники и права")}
-      ${button("assignments.read", 'data-action="go-screen" data-screen="assignments"', "Поручения сотрудникам")}
-      ${button("chat", 'data-action="new-shared-chat"', "Создать общий чат")}
-      <button class="btn sec" style="width:100%" data-action="go-screen" data-screen="settings">Настройки</button>
-    </div>
-    <div class="card flat"><div class="muted">Гриша-Секретарь: чат, голос, задачи, память, BYOK. Тот же агент, что в Telegram.</div></div>
-  `;
-}
-
 async function uploadAttachmentFiles(files: FileList | null): Promise<void> {
   if (!files || files.length === 0) return;
   for (const file of Array.from(files)) {
@@ -3606,36 +3517,6 @@ async function loadFinance(): Promise<void> {
   state.financeMixed = summary.mixedCurrencies;
   state.financeExpenses = expenses.items;
   state.financeInvoices = invoices.invoices;
-}
-
-function financeHtml(): string {
-  const summary = state.financeSummary.length
-    ? state.financeSummary.map((bucket) => `<div class="kv-line"><span>${esc(bucket.currency)} · ${bucket.count} операций</span><span><b>${esc(bucket.total)}</b></span></div>`).join("")
-    : `<div class="muted">Расходов пока нет.</div>`;
-  const expenses = state.financeExpenses.length
-    ? state.financeExpenses.slice(0, 20).map((item) => `<div class="provider-item"><div class="row between"><b>${esc(item.vendor)}</b><span>${esc(item.amount)} ${esc(item.currency)}</span></div><div class="tiny">${esc(item.date)}${item.category ? ` · ${esc(item.category)}` : ""}</div></div>`).join("")
-    : `<div class="empty"><div class="tiny">Записей нет</div></div>`;
-  const invoices = state.financeInvoices.length
-    ? state.financeInvoices.slice(0, 20).map((item) => `<div class="provider-item"><div class="row between"><b>${esc(item.number)}</b><span class="chip">${esc(item.status)}</span></div><div class="tiny">${esc(item.vendor ?? "")} ${esc(item.amount)} ${esc(item.currency)}${item.dueDate ? ` · до ${esc(item.dueDate.slice(0, 10))}` : ""}</div></div>`).join("")
-    : `<div class="empty"><div class="tiny">Счетов нет</div></div>`;
-  return `<div class="card">
-    <div class="row between"><div class="card-title">Финансы</div><button class="btn small sec" type="button" data-action="finance-refresh">Обновить</button></div>
-    ${state.financeMixed ? `<div class="tiny warn">Валюты показываются раздельно</div>` : ""}
-    ${summary}
-  </div>
-  <div class="card">
-    <div class="card-title">Новый расход</div>
-    <div class="row" style="gap:6px;flex-wrap:wrap">
-      <input id="fin-date" type="date" value="${new Date().toISOString().slice(0, 10)}" />
-      <input id="fin-vendor" type="text" placeholder="Поставщик" />
-      <input id="fin-amount" type="number" min="0.01" step="0.01" placeholder="Сумма" />
-      <input id="fin-currency" type="text" value="RUB" maxlength="3" style="width:70px" />
-      <input id="fin-category" type="text" placeholder="Категория" />
-      <button class="btn small" type="button" data-action="finance-add-expense">Записать</button>
-    </div>
-  </div>
-  <div class="section-title">Расходы</div><div class="card">${expenses}</div>
-  <div class="section-title">Счета</div><div class="card">${invoices}</div>`;
 }
 
 async function loadConnectors(): Promise<void> {
@@ -3945,7 +3826,8 @@ function screenBodyHtml(): string {
   switch (state.screen) {
     case "chat": return threadTimelineHtml();
     case "rooms": return roomsHtml();
-    case "tasks": return tasksHtml();
+    case "tasks":
+      return tasksScreenHtml({ tasks: state.tasks, reminders: state.reminders });
     case "memory": return memoryHtml();
     case "providers": return providersHtml();
     case "widgets": return widgetsHtml();
@@ -3965,17 +3847,25 @@ function screenBodyHtml(): string {
         importPreview: state.skillImportPreview,
         importApprovalId: state.skillImportApprovalId,
       });
-    case "finance": return financeHtml();
+    case "finance":
+      return financeScreenHtml({
+        summary: state.financeSummary,
+        mixed: state.financeMixed,
+        expenses: state.financeExpenses,
+        invoices: state.financeInvoices,
+      });
     case "members": return membersHtml();
     case "assignments": return assignmentsHtml();
     case "search": return searchHtml();
   case "digest": return digestHtml();
-  case "host": return hostHtml();
+  case "host":
+    return hostScreenHtml({ proposals: hostProposals, operations: hostOperations, workflowRuns });
   case "devices": return devicesHtml();
     case "workflows": return workflowsHtml();
     case "traces": return tracesScreenHtml({ chats: state.workingChats, trace: state.selectedTrace });
     case "settings": return settingsHtml();
-    case "more": return moreHtml();
+    case "more":
+      return moreScreenHtml({ canUse, isOwner: state.me?.user.role === "owner" });
   }
 }
 

@@ -1,0 +1,29 @@
+/** "More" screen with capability-gated navigation (pure renderer). */
+
+export function moreScreenHtml(input: { canUse: (capability?: string) => boolean; isOwner: boolean }): string {
+  const button = (capability: string | undefined, attrs: string, label: string): string =>
+    input.canUse(capability) ? `<button class="btn sec" style="width:100%;margin-bottom:8px" ${attrs}>${label}</button>` : "";
+  return `
+    <div class="card">
+      ${button("providers.read", 'data-action="go-screen" data-screen="providers"', "Провайдеры и API-ключи")}
+      ${button("approvals.read", 'data-action="go-screen" data-screen="approvals"', "Подтверждения")}
+      ${button("chat", 'data-action="open-search"', "Поиск по всему (Ctrl+K)")}
+      ${button("tasks", 'data-action="go-screen" data-screen="digest"', "Сводка дня")}
+      ${button("widgets.read", 'data-action="go-screen" data-screen="widgets"', "Виджеты")}
+      ${button("jobs.read", 'data-action="go-screen" data-screen="jobs"', "Фоновые задачи")}
+      ${button("usage.read", 'data-action="go-screen" data-screen="traces"', "Рабочие чаты и трейсы")}
+      ${button("finance.read", 'data-action="go-screen" data-screen="finance"', "Финансы")}
+      ${button("integrations", 'data-action="go-screen" data-screen="connectors"', "Коннекторы (календарь/почта)")}
+      ${button("remote.control", 'data-action="go-screen" data-screen="environments"', "Окружения и MCP")}
+      ${button("chat", 'data-action="go-screen" data-screen="skills"', "Скиллы")}
+      ${button("chat", 'data-action="go-screen" data-screen="workflows"', "Workflows")}
+      ${button("chat", 'data-action="go-screen" data-screen="devices"', "Устройства и pairing")}
+      ${input.isOwner ? button("chat", 'data-action="go-screen" data-screen="host"', "Доступ к машине / self-changes") : ""}
+      ${button("remote.control", 'data-action="go-screen" data-screen="members"', "Участники и права")}
+      ${button("assignments.read", 'data-action="go-screen" data-screen="assignments"', "Поручения сотрудникам")}
+      ${button("chat", 'data-action="new-shared-chat"', "Создать общий чат")}
+      <button class="btn sec" style="width:100%" data-action="go-screen" data-screen="settings">Настройки</button>
+    </div>
+    <div class="card flat"><div class="muted">Гриша-Секретарь: чат, голос, задачи, память, BYOK. Тот же агент, что в Telegram.</div></div>
+  `;
+}
