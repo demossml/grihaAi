@@ -13,7 +13,9 @@ Feedback-to-dataset export: `GET /api/app/observability/feedback/export?rating=-
 
 Local promotion helper: `npm run eval:feedback:prepare -- --rating -1 --limit 50 --out evals/feedback-candidates.json` writes a reviewable candidate file with `scenario` skeletons for golden-dialogue review. It never edits `golden-dialogues.json` automatically.
 
+Optional automatic refresh: set `GRIHA_FEEDBACK_CANDIDATES=1` to have the API worker write the same candidate snapshot on `GRIHA_FEEDBACK_CANDIDATES_INTERVAL_MS` (default 24h) to `GRIHA_FEEDBACK_CANDIDATES_PATH` or `<config>/evals/feedback-candidates.json` (mode 0600). It still requires human review; candidates are not applied automatically.
+
 Review flow:
 1. Edit selected candidates in the candidate file: fill a deterministic `scenario.expect.*` (for example `replyIncludes`, `tools`, `taskTitle`, `promptExcludes`), optionally set `role`/`mode`, and set `approved: true`.
-2. Run `npm run eval:feedback:prepare -- --apply --from evals/feedback-candidates.json --target evals/golden-dialogues.json` to merge approved scenarios. Use `--ids feedback-123` to select explicitly, `--dry-run` to preview, and empty `expect` is rejected. Existing ids are skipped; the target file is written atomically.
+2. Run `npm run eval:feedback:apply -- --from evals/feedback-candidates.json --target evals/golden-dialogues.json` to merge approved scenarios (or `npm run eval:feedback:prepare -- --apply ...`). Use `--ids feedback-123` to select explicitly, `--dry-run` to preview, and empty `expect` is rejected. Existing ids are skipped; the target file is written atomically.
 3. Run `npm run eval:all` (or the relevant suite) against the updated golden file.

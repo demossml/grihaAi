@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { buildFeedbackCandidates } from "./feedback-candidates.js";
 import { openSecretaryStore } from "./store.js";
 
 describe("audit chain, voice, feedback, skills registry", () => {
@@ -39,6 +40,13 @@ describe("audit chain, voice, feedback, skills registry", () => {
       assert.equal(candidates[0]?.turnId, turn.id);
       assert.equal(candidates[0]?.userMessage, "вопрос");
       assert.equal(candidates[0]?.assistantMessage, "ответ");
+      const payload = buildFeedbackCandidates(candidates, "2026-12-24T00:00:00.000Z");
+      assert.equal(payload.version, 1);
+      assert.equal(payload.source, "turn_feedback");
+      assert.equal(payload.generatedAt, "2026-12-24T00:00:00.000Z");
+      assert.equal(payload.items[0]?.approved, false);
+      assert.equal(payload.items[0]?.scenario.id, `feedback-${candidates[0]!.id}`);
+      assert.equal(payload.items[0]?.scenario.user, "вопрос");
       assert.equal(store.listTurnFeedbackCandidates({ tenantId: owner.tenantId, userId: owner.id, rating: -1 }).length, 1);
       const space = store.ensureDefaultSpaceForTenant(owner.tenantId)!;
       store.setSpaceSkillEnabled(space.id, "demo", false, owner.id);

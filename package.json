@@ -30,7 +30,8 @@
     "eval:all": "tsx scripts/eval.ts --suite all",
     "eval:security": "tsx scripts/eval.ts --suite security",
     "eval:skills": "tsx scripts/eval.ts --suite skills",
-    "eval:feedback:prepare": "tsx scripts/promote-feedback.ts"
+    "eval:feedback:prepare": "tsx scripts/promote-feedback.ts",
+    "eval:feedback:apply": "tsx scripts/promote-feedback.ts --apply"
   },
   "overrides": {
     "exceljs": {

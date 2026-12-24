@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { openSecretaryStore } from "@griha/secretary-data";
+import { buildFeedbackCandidates, openSecretaryStore } from "@griha/secretary-data";
 
 const GOLDEN_EXPECT_KEYS = [
   "replyIncludes",
@@ -104,25 +104,7 @@ function prepareCandidates(): void {
       ...(rating !== undefined ? { rating } : {}),
       limit,
     });
-    const payload = {
-      version: 1,
-      generatedAt: new Date().toISOString(),
-      source: "turn_feedback",
-      items: items.map((item) => ({
-        ...item,
-        approved: false,
-        scenario: {
-          id: `feedback-${item.id}`,
-          name: `Feedback candidate (${item.rating === -1 ? "negative" : item.rating === 1 ? "positive" : "neutral"}): ${item.turnId}`,
-          kind: "turn",
-          role: "owner",
-          user: item.userMessage ?? "",
-          expect: {
-            replyIncludes: "",
-          },
-        },
-      })),
-    };
+    const payload = buildFeedbackCandidates(items);
     writeJsonAtomic(outPath, payload);
     console.log(`feedback candidates: ${items.length} → ${outPath}`);
     console.log("Review each scenario: fill a deterministic expect.* and set approved=true (or pass --ids on --apply).");

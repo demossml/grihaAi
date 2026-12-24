@@ -3,9 +3,10 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
+import { getConfigDir } from "@griha/config";
 import { BoundaryGuard } from "@griha/core";
 import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, toolApprovalDecision, type BackgroundJob, type Conversation, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
-import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
+import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, buildFeedbackCandidates, type SecretaryStore } from "@griha/secretary-data";
 import {
   ProviderError,
   type ChatImage,
@@ -162,6 +163,7 @@ export class TurnWorker {
   private readonly webSearchService = createWebSearchService(this.webConfig);
   private readonly evolutionClient: EvolutionClient | undefined = createEvolutionClientFromEnv();
   private lastCleanupAt = 0;
+  private lastFeedbackCandidatesAt = 0;
   private readonly secretVault: AppSecretVault;
   private readonly pendingUi = new Map<string, unknown>();
   private readonly traceWriter = new TraceWriter();
@@ -296,6 +298,7 @@ export class TurnWorker {
         if (this.voiceDir) cleanupOrphanVoiceFiles({ voiceDir: this.voiceDir, store: this.store });
         this.store.checkpointWal();
       }
+      this.maybeExportFeedbackCandidates(nowMs);
       this.dispatchDueReminders();
       const notificationResult = this.notifications ? await this.notifications.dispatchDue(20) : undefined;
       const roomTelegramResult = await dispatchRoomTelegramOutbox({
@@ -328,6 +331,25 @@ export class TurnWorker {
     } finally {
       this.lastTickFinishedAtMs = Date.now();
       this.running = false;
+    }
+  }
+
+  private maybeExportFeedbackCandidates(nowMs: number): void {
+    if (process.env.GRIHA_FEEDBACK_CANDIDATES !== "1") return;
+    const intervalRaw = Number(process.env.GRIHA_FEEDBACK_CANDIDATES_INTERVAL_MS ?? 24 * 60 * 60_000);
+    const intervalMs = Number.isFinite(intervalRaw) && intervalRaw > 0 ? intervalRaw : 24 * 60 * 60_000;
+    if (nowMs - this.lastFeedbackCandidatesAt < intervalMs) return;
+    this.lastFeedbackCandidatesAt = nowMs;
+    const outPath = process.env.GRIHA_FEEDBACK_CANDIDATES_PATH?.trim() || path.join(getConfigDir(), "evals", "feedback-candidates.json");
+    try {
+      const items = this.store.listTurnFeedbackCandidates({ limit: 200 });
+      const payload = buildFeedbackCandidates(items, this.now().toISOString());
+      fs.mkdirSync(path.dirname(outPath), { recursive: true, mode: 0o700 });
+      const tempPath = `${outPath}.${process.pid}.tmp`;
+      fs.writeFileSync(tempPath, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+      fs.renameSync(tempPath, outPath);
+    } catch (error) {
+      console.warn("[app-worker] feedback candidates export failed:", error instanceof Error ? error.message : String(error));
     }
   }
 

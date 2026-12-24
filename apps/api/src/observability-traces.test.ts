@@ -202,6 +202,26 @@ describe("working chat traces", () => {
     assert.equal(forbidden.status, 403);
     const invalid = await authed("/api/app/observability/feedback/export?rating=2", ownerCookie);
     assert.equal(invalid.status, 400);
+
+    const candidatesPath = path.join(home, "eval-candidates.json");
+    process.env.GRIHA_FEEDBACK_CANDIDATES = "1";
+    process.env.GRIHA_FEEDBACK_CANDIDATES_PATH = candidatesPath;
+    try {
+      await runtime.worker.tick();
+    } finally {
+      delete process.env.GRIHA_FEEDBACK_CANDIDATES;
+      delete process.env.GRIHA_FEEDBACK_CANDIDATES_PATH;
+    }
+    assert.equal(fs.existsSync(candidatesPath), true, "worker must export feedback candidates");
+    const candidatesBody = JSON.parse(fs.readFileSync(candidatesPath, "utf8")) as {
+      source: string;
+      items: Array<{ turnId: string; approved: boolean; scenario?: { id: string } }>;
+    };
+    assert.equal(candidatesBody.source, "turn_feedback");
+    const candidate = candidatesBody.items.find((entry) => entry.turnId === turn.id);
+    assert.ok(candidate);
+    assert.equal(candidate.approved, false);
+    assert.match(candidate.scenario?.id ?? "", /^feedback-\d+$/);
   });
 
   it("groups traces by working chat with conversation title and counts", async () => {
