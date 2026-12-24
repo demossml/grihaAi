@@ -7,6 +7,8 @@ import {
   discoverSkills,
   discoverSkillsSync,
   getImportedSkillsRoot,
+  getSkillPack,
+  listSkillPacks,
   previewGitHubSkill,
   removeImportedSkillDir,
   type SkillImportPlan,
@@ -21,6 +23,11 @@ const PreviewSchema = z.object({
   repo: z.string().min(3),
   path: z.string().min(1),
   ref: z.string().min(1).optional(),
+});
+
+const PackApplySchema = z.object({
+  spaceId: z.string().trim().min(1),
+  enabled: z.boolean(),
 });
 
 function requireOwner(user: { role: string }): void {
@@ -121,6 +128,66 @@ export function createSkillRoutes(store: SecretaryStore, options: SkillRoutesOpt
           ...(skill.scripts?.length ? { scripts: skill.scripts } : {}),
           ...(skill.provenance ? { provenance: skill.provenance } : {}),
         })),
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/packs", async (c) => {
+    try {
+      const user = appUser(c);
+      const spaceId = c.req.query("spaceId")?.trim() || undefined;
+      let spaceSettings: Record<string, boolean> | undefined;
+      if (spaceId) {
+        assertSpaceAccess(store, user, spaceId, "read");
+        spaceSettings = store.listSpaceSkillSettings(spaceId);
+      }
+      const available = new Set((await discoverSkills()).map((skill) => skill.name));
+      return c.json({
+        ok: true,
+        ...(spaceId ? { spaceId, spaceSettings } : {}),
+        packs: listSkillPacks().map((pack) => {
+          const skills = pack.skills.filter((name) => available.has(name));
+          const missing = pack.skills.filter((name) => !available.has(name));
+          return { ...pack, skills, ...(missing.length ? { missing } : {}) };
+        }),
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/packs/:packId/apply", async (c) => {
+    try {
+      const user = appUser(c);
+      const pack = getSkillPack(c.req.param("packId"));
+      if (!pack) throw new AppError(404, "skill_pack_not_found");
+      const parsed = PackApplySchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      assertSpaceAccess(store, user, parsed.data.spaceId, "manage");
+      const available = new Set((await discoverSkills()).map((skill) => skill.name));
+      const skills = pack.skills.filter((name) => available.has(name));
+      const missing = pack.skills.filter((name) => !available.has(name));
+      if (skills.length === 0) throw new AppError(409, "skill_pack_unavailable");
+      store.setSpaceSkillsEnabled(
+        parsed.data.spaceId,
+        skills.map((name) => ({ name, enabled: parsed.data.enabled })),
+        user.id,
+      );
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "skill.pack.apply",
+        targetType: "skill_pack",
+        targetId: pack.id,
+        meta: { spaceId: parsed.data.spaceId, enabled: parsed.data.enabled, skills, ...(missing.length ? { missing } : {}) },
+      });
+      return c.json({
+        ok: true,
+        pack: { id: pack.id, skills, ...(missing.length ? { missing } : {}) },
+        spaceId: parsed.data.spaceId,
+        enabled: parsed.data.enabled,
       });
     } catch (error) {
       return appErrorResponse(error);

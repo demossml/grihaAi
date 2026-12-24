@@ -211,6 +211,74 @@ describe("OpenJarvis adoption features", () => {
     assert.ok(audit.some((entry) => entry.targetId === "http-client" && entry.meta?.spaceId === space.id));
   });
 
+  it("lists curated skill packs and applies them to a space", async () => {
+    const owner = store.getUserByTelegramId(OWNER)!;
+    const space = store.ensureDefaultSpaceForTenant(owner.tenantId)!;
+
+    const packsRes = await authed(`/api/app/skills/packs?spaceId=${encodeURIComponent(space.id)}`);
+    assert.equal(packsRes.status, 200);
+    const packsBody = (await packsRes.json()) as {
+      spaceId: string;
+      spaceSettings: Record<string, boolean>;
+      packs: Array<{ id: string; name: string; skills: string[]; missing?: string[] }>;
+    };
+    assert.equal(packsBody.spaceId, space.id);
+    const finance = packsBody.packs.find((pack) => pack.id === "finance");
+    assert.ok(finance);
+    assert.ok(finance.skills.includes("financial-report"));
+    assert.equal(finance.missing, undefined);
+
+    const unknown = await authed("/api/app/skills/packs/nope/apply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ spaceId: space.id, enabled: false }),
+    });
+    assert.equal(unknown.status, 404);
+    assert.equal(((await unknown.json()) as { error: string }).error, "skill_pack_not_found");
+
+    const invalid = await authed("/api/app/skills/packs/finance/apply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(invalid.status, 400);
+
+    const disable = await authed("/api/app/skills/packs/finance/apply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ spaceId: space.id, enabled: false }),
+    });
+    assert.equal(disable.status, 200);
+    const disableBody = (await disable.json()) as { pack: { skills: string[] }; enabled: boolean };
+    assert.equal(disableBody.enabled, false);
+    assert.ok(disableBody.pack.skills.includes("financial-report"));
+    const disabledSettings = store.listSpaceSkillSettings(space.id);
+    assert.equal(disabledSettings["expenses"], false);
+    assert.equal(disabledSettings["financial-report"], false);
+
+    const enable = await authed("/api/app/skills/packs/finance/apply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ spaceId: space.id, enabled: true }),
+    });
+    assert.equal(enable.status, 200);
+    assert.equal(store.listSpaceSkillSettings(space.id)["financial-report"], true);
+
+    const member = store.createUser({ tenantId: owner.tenantId, displayName: "Pack member", role: "employee" });
+    store.addSpaceMember({ spaceId: space.id, tenantId: owner.tenantId, userId: member.id, role: "member", addedBy: owner.id });
+    const session = store.createSession(member.id);
+    const forbidden = await app.request("/api/app/skills/packs/finance/apply", {
+      method: "POST",
+      headers: { Cookie: `griha_app_session=${session.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ spaceId: space.id, enabled: false }),
+    });
+    assert.equal(forbidden.status, 403);
+    assert.equal(((await forbidden.json()) as { error: string }).error, "space_manage_forbidden");
+
+    const audit = store.listAudit({ tenantId: owner.tenantId, action: "skill.pack.apply", limit: 10 });
+    assert.ok(audit.some((entry) => entry.targetId === "finance" && entry.meta?.spaceId === space.id && entry.meta?.enabled === true));
+  });
+
   it("scopes skill enablement to a room and records the room policy", async () => {
     const owner = store.getUserByTelegramId(OWNER)!;
     const space = store.ensureDefaultSpaceForTenant(owner.tenantId)!;

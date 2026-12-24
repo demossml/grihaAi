@@ -184,6 +184,29 @@ test("attaches a text file and opens the skills catalog", async ({ page }) => {
   expect(pageErrors).toEqual([]);
 });
 
+test("applies a curated skill pack to a space from the skills screen", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+
+  await page.locator('[data-action="chat-back"]').click();
+  await page.locator('[data-action="go-screen"][data-screen="skills"]').click();
+  await expect(page.getByText("Доступные скиллы")).toBeVisible();
+
+  const spaceSelect = page.locator("#skill-space-select");
+  await expect(spaceSelect).toBeVisible();
+  const spaceValue = await spaceSelect.locator("option").nth(1).getAttribute("value");
+  expect(spaceValue).toBeTruthy();
+  await spaceSelect.selectOption(spaceValue ?? "");
+  await expect(page.getByText("Наборы skills для пространства")).toBeVisible();
+
+  const financeEnable = page.locator('[data-action="skill-pack-apply"][data-pack="finance"][data-mode="enable"]');
+  await expect(financeEnable).toBeVisible();
+  await financeEnable.click();
+  await expect(page.locator('.card.flat').filter({ has: page.locator('[data-action="toggle-space-skill"][data-name="financial-report"]') })).toContainText("пространство: вкл");
+  expect(pageErrors).toEqual([]);
+});
+
 test("shared chat is mention-only and call-grisha triggers a reply", async ({ page }) => {
   await loginDev(page);
   await page.locator('[data-action="chat-back"]').click();

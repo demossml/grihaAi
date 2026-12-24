@@ -89,6 +89,31 @@ input
 | inbox-triage | classify/summarize (LLM); чтение — только с connector | email.read | — |
 | travel-coordination | `travel_item_add/list/itinerary` (`travel.sqlite`) | travel.book | travel.book |
 
+## Наборы skills (packs)
+
+`@griha/skills` содержит курируемые наборы (`SKILL_PACKS`), чтобы владелец или
+администратор пространства мог одним действием включить/выключить группу skills
+для пространства. Пакет — это ссылки на bundled skills из
+`packages/skills/skills/<name>`, а не второй источник контента.
+
+| Pack | Назначение | Skills |
+|---|---|---|
+| `executive` | Руководитель | daily-briefing, owner-daily-brief, delegation-triage, contact-context-briefing, commitment-tracking, focus-time-protection |
+| `meetings` | Встречи | meeting-prep, meeting-notes, meeting-minutes, meeting-followup, commitment-tracking, calendar-scheduling |
+| `finance` | Финансы | expenses, document-intake-ocr, expense-invoice-tracking, transaction-categorization, invoice-followup, financial-report, anomaly-watch, approval-thresholds |
+| `sales` | Продажи и клиенты | client-notes-crm, sales-report, document-drafting, contact-context-briefing, calendar-scheduling |
+
+API:
+
+- `GET /api/app/skills/packs?spaceId=<id>` — список наборов; при `spaceId` возвращает
+  `spaceSettings` и отбрасывает отсутствующие skills в `missing`.
+- `POST /api/app/skills/packs/:packId/apply` с `{ spaceId, enabled }` — требует
+  `space_owner`/`space_admin` (`space_manage_forbidden` иначе), пишет
+  `space_skill_settings` транзакционно и аудит `skill.pack.apply`.
+
+Политика пространства применяется в `context-builder` и накладывается на
+пользовательские настройки: явное действие пользователя имеет приоритет.
+
 ## Shared entities (единые, без дубликатов)
 
 - `Commitment` — commitments.sqlite

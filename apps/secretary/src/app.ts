@@ -109,6 +109,13 @@ interface SkillSummary {
   scripts?: string[];
   provenance?: { source?: string; repo?: string; commit?: string; path?: string; importedAt?: string };
 }
+interface SkillPack {
+  id: string;
+  name: string;
+  description: string;
+  skills: string[];
+  missing?: string[];
+}
 interface SkillImportPreview {
   planId: string;
   planHash: string;
@@ -307,6 +314,7 @@ interface AppState {
   devices: Array<{ id: string; name: string; platform?: string; scopes: string[]; createdAt: string; revokedAt?: string }>;
   devicesPairCode: string | null;
   skills: SkillSummary[];
+  skillPacks: SkillPack[];
   skillSpaceId: string | null;
   skillRoomId: string | null;
   skillRooms: RoomItem[];
@@ -414,6 +422,7 @@ const state: AppState = {
   devices: [],
   devicesPairCode: null,
   skills: [],
+  skillPacks: [],
   skillSpaceId: null,
   skillRoomId: null,
   skillRooms: [],
@@ -3647,8 +3656,12 @@ async function loadSkills(): Promise<void> {
   if (state.skillSpaceId) params.set("spaceId", state.skillSpaceId);
   if (state.skillSpaceId && state.skillRoomId) params.set("roomId", state.skillRoomId);
   const query = params.toString() ? `?${params.toString()}` : "";
-  const res = await apiFetch<{ skills: SkillSummary[] }>(`/skills${query}`);
+  const [res, packsRes] = await Promise.all([
+    apiFetch<{ skills: SkillSummary[] }>(`/skills${query}`),
+    apiFetch<{ packs: SkillPack[] }>("/skills/packs").catch(() => ({ packs: [] })),
+  ]);
   state.skills = res.skills;
+  state.skillPacks = packsRes.packs;
 }
 
 async function loadFinance(): Promise<void> {
@@ -3709,6 +3722,30 @@ function skillsHtml(): string {
       <option value="">Не ограничено</option>${roomOptions}
     </select>` : ""}
   </div>`;
+  const packCards = state.skillPacks.map((pack) => {
+    const packSkills = pack.skills
+      .map((name) => state.skills.find((skill) => skill.name === name))
+      .filter((skill): skill is SkillSummary => Boolean(skill));
+    const enabledCount = packSkills.filter((skill) => skill.spaceEnabled === true).length;
+    const disabledCount = packSkills.filter((skill) => skill.spaceEnabled === false).length;
+    return `<div class="card flat" style="margin-bottom:8px">
+      <div class="row between"><b>${esc(pack.name)}</b><span class="tiny">${enabledCount} вкл · ${disabledCount} выкл из ${packSkills.length}</span></div>
+      <div class="tiny">${esc(pack.description)}</div>
+      <div class="tiny" style="margin-top:4px">${esc(pack.skills.join(", "))}</div>
+      ${pack.missing?.length ? `<div class="tiny warn">Нет в каталоге: ${esc(pack.missing.join(", "))}</div>` : ""}
+      <div class="btn-row" style="margin-top:6px">
+        <button class="btn small" type="button" data-action="skill-pack-apply" data-pack="${esc(pack.id)}" data-mode="enable">Включить в пространстве</button>
+        <button class="btn small sec" type="button" data-action="skill-pack-apply" data-pack="${esc(pack.id)}" data-mode="disable">Выключить в пространстве</button>
+      </div>
+    </div>`;
+  }).join("");
+  const packsCard = state.skillSpaceId
+    ? `<div class="card" style="margin-bottom:8px">
+    <div class="card-title">Наборы skills для пространства</div>
+    <div class="tiny">Одним действием включите или выключите набор skills для выбранного пространства.</div>
+    <div style="margin-top:10px">${packCards || `<div class="tiny">Наборы недоступны</div>`}</div>
+  </div>`
+    : "";
   const cards = state.skills.map((skill) => `<div class="card flat" style="margin-bottom:8px">
     <div class="row between"><b>${esc(skill.name)}</b><span class="row" style="gap:6px;align-items:center">${skill.trustTier ? `<span class="chip ${skill.trustTier === "unreviewed" ? "warn" : ""}">${esc(skill.trustTier)}</span>` : ""}<span class="chip ${skill.enabled === false ? "warn" : "ok"}">${skill.enabled === false ? "выключен" : "включён"}</span>${state.skillSpaceId ? `<span class="chip ${skill.spaceEnabled === false ? "warn" : skill.spaceEnabled === true ? "ok" : ""}">пространство: ${skill.spaceEnabled === false ? "выкл" : skill.spaceEnabled === true ? "вкл" : "по умолчанию"}</span><button class="btn small sec" type="button" data-action="toggle-space-skill" data-name="${esc(skill.name)}">${skill.spaceEnabled === false ? "Включить в пространстве" : "Выключить в пространстве"}</button>` : ""}${state.skillRoomId ? `<span class="chip ${skill.roomEnabled === false ? "warn" : skill.roomEnabled === true ? "ok" : ""}">комната: ${skill.roomEnabled === false ? "выкл" : skill.roomEnabled === true ? "вкл" : "по умолчанию"}</span><button class="btn small sec" type="button" data-action="toggle-room-skill" data-name="${esc(skill.name)}">${skill.roomEnabled === false ? "Включить в комнате" : "Выключить в комнате"}</button>` : ""}<button class="btn small ${skill.enabled === false ? "" : "sec"}" type="button" data-action="toggle-skill" data-name="${esc(skill.name)}">${skill.enabled === false ? "Включить" : "Выключить"}</button>${skill.version ? `<span class="chip">v${esc(skill.version)}</span>` : ""}${owner && skill.trustTier && skill.trustTier !== "bundled" ? `<button class="btn small sec" type="button" data-action="skill-delete" data-name="${esc(skill.name)}">Удалить</button>` : ""}</span></div>
     <div class="tiny">${esc(skill.description)}</div>
@@ -3744,7 +3781,7 @@ function skillsHtml(): string {
       ${state.skillImportApprovalId ? `<div class="tiny">Approval создан. Подтвердите его в «Подтверждения», затем нажмите «Применить».</div>` : ""}
     </div>` : ""}
   </div>` : "";
-  return `${spacePolicy}${importForm}<div class="card">
+  return `${spacePolicy}${packsCard}${importForm}<div class="card">
     <div class="card-title">Доступные скиллы</div>
     <div class="tiny">Bundled-скиллы включены; unreviewed включаются только явно и требуют нужных capabilities.</div>
     <div style="margin-top:10px">${cards || `<div class="tiny">Скиллы не найдены</div>`}</div>
@@ -4278,6 +4315,19 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         await loadSkills();
         render();
         toast("Скилл импортирован");
+        return;
+      }
+      case "skill-pack-apply": {
+        if (!state.skillSpaceId) return;
+        const packId = el.dataset.pack ?? "";
+        const enabled = el.dataset.mode === "enable";
+        const res = await apiFetch<{ pack: { id: string; skills: string[] } }>(`/skills/packs/${encodeURIComponent(packId)}/apply`, {
+          method: "POST",
+          body: JSON.stringify({ spaceId: state.skillSpaceId, enabled }),
+        });
+        await loadSkills();
+        render();
+        toast(`${enabled ? "Набор включён" : "Набор выключен"}: ${res.pack.skills.length} skills`);
         return;
       }
       case "toggle-space-skill": {

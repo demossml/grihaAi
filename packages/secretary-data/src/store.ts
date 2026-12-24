@@ -6508,6 +6508,12 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return out;
   }
 
+  setSpaceSkillsEnabled(spaceId: string, skills: ReadonlyArray<{ name: string; enabled: boolean }>, updatedBy?: string): void {
+    this.runInTransaction(() => {
+      for (const skill of skills) this.setSpaceSkillEnabled(spaceId, skill.name, skill.enabled, updatedBy);
+    });
+  }
+
   setRoomSkillEnabled(roomId: string, skillName: string, enabled: boolean, updatedBy?: string): void {
     this.db
       .prepare(
