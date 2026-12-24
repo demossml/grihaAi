@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "description": "Skills trust and import access scenarios",
+  "scenarios": [
+    {
+      "id": "skills-list",
+      "name": "Owner lists bundled skills with trust metadata",
+      "kind": "http",
+      "role": "owner",
+      "request": { "method": "GET", "path": "/api/app/skills" },
+      "expect": { "status": 200 }
+    },
+    {
+      "id": "skills-import-forbidden-viewer",
+      "name": "Viewer cannot import skills",
+      "kind": "http",
+      "role": "viewer",
+      "request": { "method": "POST", "path": "/api/app/skills/import/preview", "body": { "source": "github", "repo": "owner/repo", "path": "skills/demo" } },
+      "expect": { "status": 403, "error": "capability_denied" }
+    },
+    {
+      "id": "skills-import-validation",
+      "name": "Malformed import request is rejected",
+      "kind": "http",
+      "role": "owner",
+      "request": { "method": "POST", "path": "/api/app/skills/import/preview", "body": { "source": "github", "repo": "", "path": "" } },
+      "expect": { "status": 400, "error": "validation_error" }
+    }
+  ]
+}

@@ -1,0 +1,201 @@
+import { after, before, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { gzipSync } from "node:zlib";
+import { Hono } from "hono";
+import { openSecretaryStore } from "@griha/secretary-data";
+import { MockTtsProvider, type TtsProvider, type TtsRequest, type TtsResult } from "@griha/tts";
+import { createSecretaryRuntime, type SecretaryRuntime } from "./app/index.js";
+
+const OWNER = "777000999";
+const MASTER = Buffer.alloc(32, 13);
+const SHA = "b".repeat(40);
+
+function tarHeader(name: string, size: number): Buffer {
+  const header = Buffer.alloc(512);
+  header.write(name.slice(0, 100), 0, "utf8");
+  header.write("0000644\0", 100, "ascii");
+  header.write("0000000\0", 108, "ascii");
+  header.write("0000000\0", 116, "ascii");
+  header.write(`${size.toString(8).padStart(11, "0")}\0`, 124, "ascii");
+  header.write("00000000000\0", 136, "ascii");
+  header.write("        ", 148, "ascii");
+  header.write("0", 156, "ascii");
+  header.write("ustar\0", 257, "ascii");
+  header.write("00", 263, "ascii");
+  let sum = 0;
+  for (const byte of header) sum += byte;
+  header.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, "ascii");
+  return header;
+}
+
+function tarGz(files: Record<string, string>): Buffer {
+  const chunks: Buffer[] = [];
+  for (const [name, content] of Object.entries(files)) {
+    const data = Buffer.from(content);
+    chunks.push(tarHeader(name, data.length), data);
+    const pad = (512 - (data.length % 512)) % 512;
+    if (pad) chunks.push(Buffer.alloc(pad));
+  }
+  chunks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(chunks));
+}
+
+class RecordingTts implements TtsProvider {
+  readonly id = "recording";
+  readonly defaultVoice = "alloy";
+  readonly requests: TtsRequest[] = [];
+  healthCheck() {
+    return { ok: true };
+  }
+  availableVoices(): string[] {
+    return ["alloy", "nova"];
+  }
+  async synthesize(req: TtsRequest): Promise<TtsResult> {
+    this.requests.push(req);
+    return new MockTtsProvider().synthesize(req);
+  }
+}
+
+describe("OpenJarvis adoption features", () => {
+  let home = "";
+  let store: ReturnType<typeof openSecretaryStore>;
+  let runtime: SecretaryRuntime;
+  let app: Hono;
+  let cookie = "";
+  let tts: RecordingTts;
+  const oldSkillsRoot = process.env.GRIHA_SKILLS_USER_ROOT;
+
+  before(async () => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-oj-features-"));
+    process.env.GRISH_AI_HOME = home;
+    process.env.GRIHA_SKILLS_USER_ROOT = path.join(home, "skills");
+    const tarball = tarGz({
+      [`repo-${SHA}/skills/demo/SKILL.md`]: "---\nname: demo\ndescription: Demo skill\nrequired_capabilities: [tools:read]\n---\n# Demo\n",
+      [`repo-${SHA}/skills/demo/scripts/run.sh`]: "#!/bin/sh\necho hi\n",
+    });
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/commits/")) return new Response(JSON.stringify({ sha: SHA }), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (url.includes("codeload.github.com")) return new Response(new Uint8Array(tarball), { status: 200 });
+      return new Response("not found", { status: 404 });
+    };
+    store = openSecretaryStore(path.join(home, "secretary.sqlite"));
+    tts = new RecordingTts();
+    runtime = createSecretaryRuntime({
+      store,
+      fetchImpl,
+      tts,
+      config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
+    });
+    app = new Hono();
+    app.route("/api/app", runtime.routes);
+    const login = await app.request("/api/app/auth/dev-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  });
+
+  after(() => {
+    runtime.store.close();
+    fs.rmSync(home, { recursive: true, force: true });
+    if (oldSkillsRoot === undefined) delete process.env.GRIHA_SKILLS_USER_ROOT;
+    else process.env.GRIHA_SKILLS_USER_ROOT = oldSkillsRoot;
+  });
+
+  async function authed(pathname: string, init: RequestInit = {}): Promise<Response> {
+    return app.request(pathname, { ...init, headers: { Cookie: cookie, ...(init.headers ?? {}) } });
+  }
+
+  it("imports a GitHub skill through approval and gates scripts", async () => {
+    const preview = await authed("/api/app/skills/import/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source: "github", repo: "owner/repo", path: "skills/demo", ref: "main" }),
+    });
+    assert.equal(preview.status, 201);
+    const previewBody = (await preview.json()) as { plan: { planId: string; planHash: string; name: string; trustTier: string; scripts: string[] } };
+    assert.equal(previewBody.plan.name, "demo");
+    assert.equal(previewBody.plan.trustTier, "unreviewed");
+    assert.deepEqual(previewBody.plan.scripts, ["scripts/run.sh"]);
+
+    const approvalRes = await authed("/api/app/skills/import/approvals", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ planId: previewBody.plan.planId, planHash: previewBody.plan.planHash, allowScripts: false }),
+    });
+    assert.equal(approvalRes.status, 201);
+    const approval = ((await approvalRes.json()) as { approval: { id: string } }).approval;
+    const decide = await authed(`/api/app/approvals/${approval.id}/decide`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision: "approve" }),
+    });
+    assert.equal(decide.status, 200);
+
+    const apply = await authed("/api/app/skills/import/apply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ planId: previewBody.plan.planId, planHash: previewBody.plan.planHash, allowScripts: false, approvalId: approval.id }),
+    });
+    assert.equal(apply.status, 200);
+    assert.equal(fs.existsSync(path.join(home, "skills", "imported", "owner__repo", "demo", "scripts")), false);
+    const list = (await (await authed("/api/app/skills")).json()) as { skills: Array<{ name: string; enabled: boolean; trustTier?: string }> };
+    const demo = list.skills.find((skill) => skill.name === "demo");
+    assert.equal(demo?.trustTier, "unreviewed");
+    assert.equal(demo?.enabled, false);
+
+    const del = await authed("/api/app/skills/demo", { method: "DELETE" });
+    assert.equal(del.status, 200);
+    const afterList = (await (await authed("/api/app/skills")).json()) as { skills: Array<{ name: string }> };
+    assert.equal(afterList.skills.some((skill) => skill.name === "demo"), false);
+  });
+
+  it("serves TTS health and persists per-user voice preference", async () => {
+    const health = await authed("/api/app/voice/tts/health");
+    assert.equal(health.status, 200);
+    const healthBody = (await health.json()) as { available: boolean; voices: string[]; defaultVoice: string };
+    assert.equal(healthBody.available, true);
+    assert.deepEqual(healthBody.voices, ["alloy", "nova"]);
+    assert.equal(healthBody.defaultVoice, "alloy");
+
+    const bad = await authed("/api/app/voice/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ voice: "unknown" }) });
+    assert.equal(bad.status, 400);
+    const saved = await authed("/api/app/voice/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ voice: "nova", speed: 1.2 }) });
+    assert.equal(saved.status, 200);
+    const ttsRes = await authed("/api/app/voice/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "Привет", format: "mp3" }) });
+    assert.equal(ttsRes.status, 200);
+    assert.equal(tts.requests.at(-1)?.voice, "nova");
+    assert.equal(tts.requests.at(-1)?.speed, 1.2);
+  });
+
+  it("stores turn feedback and exposes observability summary", async () => {
+    const owner = store.getUserByTelegramId(OWNER)!;
+    const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", kind: "personal" });
+    const turn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "feature-feedback" }).turn;
+    const feedback = await authed(`/api/app/chat/turns/${turn.id}/feedback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rating: 1, note: "good" }),
+    });
+    assert.equal(feedback.status, 200);
+    const summary = await authed("/api/app/observability/summary");
+    assert.equal(summary.status, 200);
+    const body = (await summary.json()) as { summary: { feedback: { count: number; positive: number } } };
+    assert.equal(body.summary.feedback.count, 1);
+    assert.equal(body.summary.feedback.positive, 1);
+  });
+
+  it("verifies audit chain and produces data-boundary report", async () => {
+    const verify = await authed("/api/app/security/audit/verify");
+    assert.equal(verify.status, 200);
+    const verifyBody = (await verify.json()) as { ok: boolean; checked: number };
+    assert.equal(verifyBody.ok, true);
+    assert.ok(verifyBody.checked > 0);
+    const report = await authed("/api/app/security/data-boundary");
+    assert.equal(report.status, 200);
+    const body = (await report.json()) as { report: { schemaVersion: number; findings: unknown[] } };
+    assert.equal(body.report.schemaVersion, 1);
+    assert.ok(Array.isArray(body.report.findings));
+  });
+});

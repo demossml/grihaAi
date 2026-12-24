@@ -5,7 +5,7 @@ import { maxTurnOutputTokens } from "@griha/core";
 import { TGCLI_SETUP_GUIDE_RU } from "@griha/tgcli";
 import { UI_SYSTEM_RULE } from "@griha/generative-ui";
 import { buildDecisionPlan, inheritFollowUpPlan, type DecisionPlan } from "@griha/decision-core";
-import { discoverSkillsSync, formatSkillsForPrompt } from "@griha/skills";
+import { discoverSkillsSync, filterSkillsForCapabilities, formatSkillsForPrompt, type SkillMeta } from "@griha/skills";
 import { readFileSync } from "node:fs";
 import type { CliToolDescriptor } from "@griha/cli-tools";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection, wrapExternalContent } from "../security/prompt-guard.js";
@@ -181,6 +181,14 @@ function historyMessages(store: SecretaryStore, turn: Turn, userMessage: string,
   return { messages: picked, tokens };
 }
 
+function skillCapabilitiesForUser(user: User): string[] {
+  if (user.role === "owner") return ["*"];
+  if (user.role === "admin") return ["chat:read", "chat:send", "tools:read", "mcp:call"];
+  if (user.role === "employee") return ["chat:read", "chat:send", "tools:read"];
+  if (user.role === "member") return ["chat:read", "chat:send", "tools:read"];
+  return ["chat:read"];
+}
+
 export function buildDialogueContext(input: {
   store: SecretaryStore;
   turn: Turn;
@@ -316,22 +324,57 @@ export function buildDialogueContext(input: {
   // Surface available skills (markdown) to the PWA model, mirroring the Telegram
   // core-agent. Metadata is always listed; the full body is injected for skills
   // whose tags match the message so the model gets actionable instructions.
+  let skillToolAllowlist: Set<string> | null = null;
   try {
     const allSkills = discoverSkillsSync();
-    const enabledSkills = allSkills.filter((skill) => !disabledSkills.includes(skill.name));
-    if (enabledSkills.length > 0) {
-      dynamicParts.push("## Available skills", formatSkillsForPrompt(enabledSkills));
+    const trustedEnabled = allSkills.filter((skill) => {
+      const explicit = skillSettings[skill.name];
+      if (explicit !== undefined) return explicit;
+      return skill.trustTier !== "unreviewed";
+    });
+    const grantedSkillCaps = skillCapabilitiesForUser(user);
+    const enabledSkills = filterSkillsForCapabilities(trustedEnabled, grantedSkillCaps);
+    const sanitizedSkills = enabledSkills.map((skill) => {
+      const descScan = scanForInjection(skill.description, "tool-result");
+      return descScan.issues.length > 0
+        ? { ...skill, description: sanitizeForAgent(skill.description, "document").text }
+        : skill;
+    });
+    if (sanitizedSkills.length > 0) {
+      dynamicParts.push("## Available skills", formatSkillsForPrompt(sanitizedSkills));
     }
     const messageLower = userMessage.toLowerCase();
-    for (const skill of enabledSkills) {
+    const activeSkills: SkillMeta[] = [];
+    for (const skill of sanitizedSkills) {
+      if (decisionPlan.skill?.id === skill.name) activeSkills.push(skill);
       const tags = (skill.tags ?? []).map((tag) => tag.toLowerCase()).filter(Boolean);
       if (!tags.some((tag) => messageLower.includes(tag))) continue;
+      if (!activeSkills.includes(skill)) activeSkills.push(skill);
       try {
         const body = readFileSync(skill.path, "utf8");
-        if (body.trim()) dynamicParts.push(`## Skill: ${skill.name}\n${body.trim()}`);
+        const scan = scanForInjection(body, "document");
+        if (scan.blocked) {
+          store.appendAudit({
+            tenantId: turn.tenantId,
+            userId: turn.userId,
+            action: "skill.body_blocked",
+            targetType: "skill",
+            targetId: skill.name,
+            meta: { issues: scan.issues },
+          });
+          continue;
+        }
+        const safeBody = sanitizeForAgent(body, "document").text;
+        if (safeBody.trim()) dynamicParts.push(`## Skill: ${skill.name}\n${safeBody.trim()}`);
       } catch {
         // unreadable skill body — the metadata listed above still stands
       }
+    }
+    for (const skill of activeSkills) {
+      if (!skill.allowedTools?.length) continue;
+      const allowed = new Set<string>(skill.allowedTools);
+      const existing: Set<string> | null = skillToolAllowlist;
+      skillToolAllowlist = existing ? new Set([...existing].filter((toolName: string) => allowed.has(toolName))) : allowed;
     }
   } catch {
     // skills are optional — never fail a turn over them
@@ -370,6 +413,7 @@ export function buildDialogueContext(input: {
   // (e.g. invoice_add for a coffee sales-rating request) to the model.
   const selectedToolNames = decisionPlan.allowedTools
     .filter((name) => !allowedToolNames || allowedToolNames.has(name))
+    .filter((name) => !skillToolAllowlist || skillToolAllowlist.has(name))
     .slice(0, budget.maxToolSchemas);
   const messages: ChatMessage[] = [{ role: "system", content: system }];
   if (dynamic) messages.push({ role: "system", content: dynamic });

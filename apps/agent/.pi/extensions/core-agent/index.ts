@@ -1,11 +1,12 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { discoverSkills, formatSkillsForPrompt } from "@griha/skills";
+import { discoverSkills, filterSkillsForCapabilities, formatSkillsForPrompt } from "@griha/skills";
 import { buildDecisionPlan, explainDecision, inheritFollowUpPlan } from "@griha/decision-core";
 import { dynamicManifestEntriesFromDescriptors } from "@griha/cli-tools";
 import { loadCliDescriptorsForTelegramUser } from "../cli-tools/loader.js";
 import { TGCLI_SETUP_GUIDE_RU } from "@griha/tgcli";
 import { getSessionDecisionPlan, setSessionDecisionPlan } from "../../../src/runtime/decision/plan-registry.js";
+import { getSessionScopes, scopesForMode } from "../../../src/runtime/security/capabilities.js";
 import { loadConfig } from "@griha/config";
 import { buildRouterHint } from "../../../src/utils/routing/adaptive-router.js";
 import { runtimeObservability } from "../../../src/utils/routing/runtime-observability.js";
@@ -294,7 +295,10 @@ export default function coreAgent(pi: ExtensionAPI): void {
       recordSessionSkillUsed(sessionId, skillPrompt[1]);
     }
     const allSkills = await discoverSkills();
-    const skills = filterSkillsForWorkspace(allSkills, getEnabledSkillsForChat(tctx?.chatId));
+    const grantedSkillCaps = (sessionId ? getSessionScopes(sessionId) : undefined) ?? scopesForMode("full");
+    const capabilitySkills = filterSkillsForCapabilities(allSkills, grantedSkillCaps);
+    const visibleSkills = capabilitySkills.filter((skill) => skill.trustTier !== "unreviewed" || process.env.GRIHA_SKILLS_ALLOW_UNREVIEWED === "1");
+    const skills = filterSkillsForWorkspace(visibleSkills, getEnabledSkillsForChat(tctx?.chatId));
     const previousPlan = sessionId ? getSessionDecisionPlan(sessionId) : undefined;
     const cliDescriptors = tctx?.userId ? loadCliDescriptorsForTelegramUser(tctx.userId) : [];
     const dynamicCliManifest = dynamicManifestEntriesFromDescriptors(cliDescriptors);
@@ -314,11 +318,17 @@ export default function coreAgent(pi: ExtensionAPI): void {
           now: new Date().toISOString(),
         })
       : null;
-    const decisionPlan = rawDecisionPlan ? inheritFollowUpPlan(rawDecisionPlan, previousPlan) : null;
-    if (sessionId && decisionPlan) setSessionDecisionPlan(sessionId, decisionPlan);
-    const plannedSkills = decisionPlan?.skill
-      ? skills.filter((skill) => skill.name === decisionPlan.skill?.id)
+    let decisionPlan = rawDecisionPlan ? inheritFollowUpPlan(rawDecisionPlan, previousPlan) : null;
+    const plannedSkillId = decisionPlan?.skill?.id;
+    const plannedSkills = plannedSkillId
+      ? skills.filter((skill) => skill.name === plannedSkillId)
       : skills;
+    const constrainedSkill = plannedSkills.find((skill) => skill.allowedTools?.length);
+    if (decisionPlan && constrainedSkill?.allowedTools?.length) {
+      const allowed = new Set<string>(constrainedSkill.allowedTools);
+      decisionPlan = { ...decisionPlan, allowedTools: decisionPlan.allowedTools.filter((toolName) => allowed.has(toolName)) };
+    }
+    if (sessionId && decisionPlan) setSessionDecisionPlan(sessionId, decisionPlan);
     const sections = [DELEGATION_POLICY, ORCHESTRATION_POLICY, MEMORY_POLICY];
     if (plannedSkills.length > 0) {
       sections.unshift("## Available skills", formatSkillsForPrompt(plannedSkills), LEARNING_LOOP_POLICY);
@@ -500,7 +510,11 @@ export default function coreAgent(pi: ExtensionAPI): void {
     description: "List available skills",
     async handler(_args: string, ctx: ExtensionContext) {
       const tctx = getSessionContext(ctx?.sessionManager?.getSessionId() ?? "");
-      const skills = filterSkillsForWorkspace(await discoverSkills(), getEnabledSkillsForChat(tctx?.chatId));
+      const allSkills = await discoverSkills();
+      const skills = filterSkillsForWorkspace(
+        allSkills.filter((skill) => skill.trustTier !== "unreviewed" || process.env.GRIHA_SKILLS_ALLOW_UNREVIEWED === "1"),
+        getEnabledSkillsForChat(tctx?.chatId),
+      );
       const text =
         skills.length === 0
           ? "No skills found."

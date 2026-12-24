@@ -74,6 +74,9 @@ export async function runTurnLoop<M extends TurnLoopMessage>(
   let hadToolCalls = false;
   let budgetStopped = false;
   const toolCallCounts = new Map<string, number>();
+  const loopGuardV2 = process.env.GRIHA_LOOP_GUARD_V2 === "1";
+  const toolSequence: string[] = [];
+  const perToolCounts = new Map<string, number>();
 
   for (let iteration = 0; iteration < maxIterations; iteration++) {
     iterationsRun += 1;
@@ -138,7 +141,19 @@ export async function runTurnLoop<M extends TurnLoopMessage>(
       const key = `${toolCall.name}:${toolCall.arguments}`;
       return (toolCallCounts.get(key) ?? 0) >= 2;
     });
-    if (repeated.length > 0) {
+    const v2Blocked = loopGuardV2
+      ? call.toolCalls.some((toolCall) => {
+          const nextSequence = [...toolSequence, toolCall.name].slice(-12);
+          const pingPong = [2, 3].some((period) => {
+            if (nextSequence.length < period * 2) return false;
+            const tail = nextSequence.slice(-period * 2);
+            return tail.every((name, index) => name === tail[index % period]);
+          });
+          const pollExceeded = (perToolCounts.get(toolCall.name) ?? 0) >= 5;
+          return pingPong || pollExceeded;
+        })
+      : false;
+    if (repeated.length > 0 || v2Blocked) {
       messages.push({
         role: "assistant",
         content: text,
@@ -152,10 +167,20 @@ export async function runTurnLoop<M extends TurnLoopMessage>(
         messages.push({
           role: "tool",
           tool_call_id: toolCall.id,
-          content: JSON.stringify({ ok: false, error: "repeated_tool_call_blocked", message: "The same tool call failed repeatedly; change arguments, use another tool, or answer honestly." }),
+          content: JSON.stringify({
+            ok: false,
+            error: v2Blocked ? "tool_loop_guard_blocked" : "repeated_tool_call_blocked",
+            message: v2Blocked
+              ? "Repetitive or excessive tool calling detected; change approach or answer with the data you have."
+              : "The same tool call failed repeatedly; change arguments, use another tool, or answer honestly.",
+          }),
         } as unknown as M);
       }
       continue;
+    }
+    for (const toolCall of call.toolCalls) {
+      toolSequence.push(toolCall.name);
+      perToolCounts.set(toolCall.name, (perToolCounts.get(toolCall.name) ?? 0) + 1);
     }
     for (const toolCall of call.toolCalls) {
       const key = `${toolCall.name}:${toolCall.arguments}`;

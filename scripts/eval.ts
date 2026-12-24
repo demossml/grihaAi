@@ -321,13 +321,42 @@ async function runGroup(scenario: Scenario): Promise<ScenarioResult> {
   }
 }
 
+interface SuiteSpec {
+  version: number;
+  description?: string;
+  scenarios: Scenario[];
+}
+
+function loadSuite(name: string): { suite: string; scenarios: Scenario[] } {
+  const goldenPath = path.join(ROOT, "evals", "golden-dialogues.json");
+  const suiteDir = path.join(ROOT, "evals", "suites");
+  const load = (file: string): Scenario[] => {
+    const spec = JSON.parse(fs.readFileSync(file, "utf8")) as SuiteSpec;
+    if (!Array.isArray(spec.scenarios)) throw new Error(`invalid eval suite: ${file}`);
+    return spec.scenarios;
+  };
+  if (name === "golden" || name === "all") {
+    const scenarios = load(goldenPath);
+    if (name === "golden") return { suite: "golden", scenarios };
+    for (const file of fs.readdirSync(suiteDir).filter((entry) => entry.endsWith(".json")).sort()) {
+      scenarios.push(...load(path.join(suiteDir, file)));
+    }
+    return { suite: "all", scenarios };
+  }
+  const file = path.join(suiteDir, `${name}.json`);
+  if (!fs.existsSync(file)) throw new Error(`unknown eval suite: ${name}`);
+  return { suite: name, scenarios: load(file) };
+}
+
 async function main(): Promise<void> {
   const outIndex = process.argv.indexOf("--out");
+  const suiteIndex = process.argv.indexOf("--suite");
+  const suiteName = suiteIndex > 0 && process.argv[suiteIndex + 1] ? process.argv[suiteIndex + 1]! : "golden";
   const outPath = outIndex > 0 && process.argv[outIndex + 1] ? path.resolve(process.argv[outIndex + 1]) : path.join(ROOT, "evals", "eval-report.json");
-  const spec = JSON.parse(fs.readFileSync(path.join(ROOT, "evals", "golden-dialogues.json"), "utf8")) as { version: number; scenarios: Scenario[] };
+  const loaded = loadSuite(suiteName);
   const startedAt = Date.now();
   const results: ScenarioResult[] = [];
-  for (const scenario of spec.scenarios) {
+  for (const scenario of loaded.scenarios) {
     let result: ScenarioResult;
     if (scenario.kind === "turn") result = await runTurn(scenario);
     else if (scenario.kind === "unit") result = runUnit(scenario);
@@ -340,6 +369,7 @@ async function main(): Promise<void> {
   const failed = results.filter((result) => !result.ok);
   const report = {
     generatedAt: new Date().toISOString(),
+    suite: loaded.suite,
     durationMs: Date.now() - startedAt,
     scenarios: results.length,
     passed: results.length - failed.length,
@@ -350,9 +380,17 @@ async function main(): Promise<void> {
   };
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, JSON.stringify(report, null, 2));
-  console.log(`\neval: ${report.passed}/${report.scenarios} passed, ${report.totalTokens} tokens, $${report.totalCostUsd}`);
-  if (report.scenarios < 10) {
+  console.log(`\neval[${loaded.suite}]: ${report.passed}/${report.scenarios} passed, ${report.totalTokens} tokens, $${report.totalCostUsd}`);
+  if (loaded.suite !== "golden" && loaded.suite !== "all" && report.scenarios === 0) {
+    console.error("eval: suite has no scenarios");
+    process.exit(1);
+  }
+  if (loaded.suite === "golden" && report.scenarios < 10) {
     console.error("eval: expected at least 10 scenarios");
+    process.exit(1);
+  }
+  if (loaded.suite === "all" && report.scenarios < 14) {
+    console.error("eval: expected at least 14 scenarios in all suites");
     process.exit(1);
   }
   if (failed.length > 0) process.exit(1);

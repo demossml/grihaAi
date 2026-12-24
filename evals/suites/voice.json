@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "description": "Voice settings and health scenarios",
+  "scenarios": [
+    {
+      "id": "voice-tts-health",
+      "name": "TTS health endpoint is available",
+      "kind": "http",
+      "role": "owner",
+      "request": { "method": "GET", "path": "/api/app/voice/tts/health" },
+      "expect": { "status": 200 }
+    },
+    {
+      "id": "voice-settings-get",
+      "name": "Per-user voice settings are readable",
+      "kind": "http",
+      "role": "owner",
+      "request": { "method": "GET", "path": "/api/app/voice/settings" },
+      "expect": { "status": 200 }
+    },
+    {
+      "id": "voice-settings-invalid-speed",
+      "name": "Invalid voice speed is rejected",
+      "kind": "http",
+      "role": "owner",
+      "request": { "method": "PATCH", "path": "/api/app/voice/settings", "body": { "speed": 9 } },
+      "expect": { "status": 400, "error": "validation_error" }
+    },
+    {
+      "id": "voice-settings-save",
+      "name": "Owner can save voice speed",
+      "kind": "http",
+      "role": "owner",
+      "request": { "method": "PATCH", "path": "/api/app/voice/settings", "body": { "speed": 1.2 } },
+      "expect": { "status": 200 }
+    }
+  ]
+}

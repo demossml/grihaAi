@@ -25,7 +25,11 @@
     "restore-drill": "tsx scripts/restore-drill.ts",
     "pg-export": "tsx scripts/pg-migration.ts export",
     "pg-verify": "tsx scripts/pg-migration.ts verify",
-    "test:coverage": "turbo run test:coverage"
+    "test:coverage": "turbo run test:coverage",
+    "security:scan": "tsx scripts/data-boundary.ts",
+    "eval:all": "tsx scripts/eval.ts --suite all",
+    "eval:security": "tsx scripts/eval.ts --suite security",
+    "eval:skills": "tsx scripts/eval.ts --suite skills"
   },
   "overrides": {
     "exceljs": {

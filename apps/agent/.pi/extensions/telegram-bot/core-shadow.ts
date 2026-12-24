@@ -1,5 +1,5 @@
 import { buildDecisionPlan, inheritFollowUpPlan } from "@griha/decision-core";
-import { discoverSkillsSync } from "@griha/skills";
+import { discoverSkillsSync, filterSkillsForCapabilities } from "@griha/skills";
 import { getSessionDecisionPlan } from "../../../src/runtime/decision/plan-registry.js";
 import { getPiToolRegistry } from "./pi-tool-bridge.js";
 
@@ -51,7 +51,9 @@ export function buildCoreShadowRecord(
   input: CoreShadowInput,
   legacy: CoreShadowLegacyRouting,
 ): CoreShadowRecord {
-  const skills = discoverSkillsSync();
+  const skills = filterSkillsForCapabilities(discoverSkillsSync(), ["*"]).filter(
+    (skill) => skill.trustTier !== "unreviewed" || process.env.GRIHA_SKILLS_ALLOW_UNREVIEWED === "1",
+  );
   const registry = getPiToolRegistry(input.sessionId);
   const rawPlan = buildDecisionPlan({
     tenantId: input.chatId ?? "default",

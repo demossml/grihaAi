@@ -10,6 +10,7 @@ import {
   type ToolDefinition,
 } from "@griha/providers";
 import type { ProviderService } from "../providers/service.js";
+import { BoundaryGuard } from "@griha/core";
 import { estimateTokens } from "./context-builder.js";
 
 export interface ProviderCallUsage {
@@ -137,12 +138,25 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
 
   const model = options.model ?? resolveModel(config, options.role ?? "main");
   const adapter = createProviderAdapter(config);
+  const localKinds = new Set(["mock", "ollama", "llama.cpp", "llamacpp", "vllm", "local"]);
+  let outboundMessages = options.messages;
+  if (!localKinds.has(config.kind)) {
+    const guard = new BoundaryGuard();
+    outboundMessages = options.messages.map((message) => {
+      if (typeof message.content !== "string" || !message.content) return message;
+      const scan = guard.scanOutbound(message.content, "llm_cloud");
+      if (scan.blocked) throw new Error("boundary_blocked");
+      return scan.redacted ? { ...message, content: scan.content } : message;
+    });
+  }
   const reported: ProviderCallUsage = { inputTokens: 0, outputTokens: 0, cacheHitTokens: 0 };
   let usageReported = false;
   const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
   let text = "";
   let attempted = false;
   let finished = false;
+  const callStartedAt = Date.now();
+  let firstTokenAt: number | null = null;
   let recorded: { usage: ProviderCallUsage; costUsd: number; estimated: boolean } | null = null;
   try {
     attempted = true;
@@ -156,7 +170,7 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
           apiKey,
           ...(options.role ? { role: options.role } : {}),
           model,
-          messages: options.messages,
+          messages: outboundMessages,
           ...(options.tools?.length ? { tools: options.tools } : {}),
           ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
           maxTokens: options.maxTokens,
@@ -167,9 +181,11 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
         })) {
           started = true;
           if (chunk.type === "text" && chunk.text) {
+            if (firstTokenAt === null) firstTokenAt = Date.now();
             text += chunk.text;
             options.onText?.(chunk.text);
           } else if (chunk.type === "tool_call" && chunk.toolCall) {
+            if (firstTokenAt === null) firstTokenAt = Date.now();
             toolCalls.push(chunk.toolCall);
             options.onToolCall?.(chunk.toolCall);
           } else if (chunk.type === "usage" && chunk.usage) {
@@ -247,6 +263,8 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
           ...(attribution.toolSchemaTokens !== undefined ? { toolSchemaTokens: attribution.toolSchemaTokens } : {}),
           estimated,
           estimateMethod,
+          latencyMs: Math.max(0, Date.now() - callStartedAt),
+          ...(firstTokenAt !== null ? { ttftMs: Math.max(0, firstTokenAt - callStartedAt) } : {}),
         });
       } catch (error) {
         // Usage recording must never mask the original call error.

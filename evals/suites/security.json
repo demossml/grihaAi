@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "description": "Security API smoke scenarios",
+  "scenarios": [
+    {
+      "id": "security-audit-verify",
+      "name": "Audit chain verification is available to owner",
+      "kind": "http",
+      "role": "owner",
+      "request": { "method": "GET", "path": "/api/app/security/audit/verify" },
+      "expect": { "status": 200 }
+    },
+    {
+      "id": "security-data-boundary",
+      "name": "Data boundary report is available to owner",
+      "kind": "http",
+      "role": "owner",
+      "request": { "method": "GET", "path": "/api/app/security/data-boundary" },
+      "expect": { "status": 200 }
+    },
+    {
+      "id": "security-viewer-denied",
+      "name": "Viewer cannot read security diagnostics",
+      "kind": "http",
+      "role": "viewer",
+      "request": { "method": "GET", "path": "/api/app/security/data-boundary" },
+      "expect": { "status": 403, "error": "capability_denied" }
+    }
+  ]
+}

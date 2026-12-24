@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "description": "MCP endpoint smoke scenarios",
+  "scenarios": [
+    {
+      "id": "mcp-endpoint",
+      "name": "MCP endpoint metadata is available",
+      "kind": "http",
+      "role": "owner",
+      "request": { "method": "GET", "path": "/api/app/mcp" },
+      "expect": { "status": 200 }
+    }
+  ]
+}

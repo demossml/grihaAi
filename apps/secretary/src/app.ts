@@ -78,7 +78,36 @@ interface ChatMessage {
   attachments?: AttachmentMeta[];
   ui?: unknown;
 }
-interface SkillSummary { name: string; description: string; version?: string; tags?: string[]; commands?: string[]; autoCreated?: boolean; enabled?: boolean; }
+interface SkillSummary {
+  name: string;
+  description: string;
+  version?: string;
+  tags?: string[];
+  commands?: string[];
+  autoCreated?: boolean;
+  enabled?: boolean;
+  trustTier?: string;
+  license?: string;
+  compatibility?: string;
+  requiredCapabilities?: string[];
+  allowedTools?: string[];
+  scripts?: string[];
+  provenance?: { source?: string; repo?: string; commit?: string; path?: string; importedAt?: string };
+}
+interface SkillImportPreview {
+  planId: string;
+  planHash: string;
+  name: string;
+  version?: string;
+  trustTier: string;
+  files: Array<{ path: string; sha256: string }>;
+  scripts: string[];
+  requiredCapabilities: string[];
+  allowedTools: string[];
+  warnings: string[];
+  repo: string;
+  commit: string;
+}
 interface FinanceCurrencySummary { currency: string; total: number; totalMinor: number; count: number; byCategory: Record<string, number>; }
 interface FinanceExpenseItem { id: string; date: string; vendor: string; amount: number; currency: string; category?: string; }
 interface FinanceInvoiceItem { id: string; number: string; vendor?: string; amount: number; currency: string; dueDate?: string; status: string; }
@@ -224,6 +253,8 @@ interface AppState {
   devices: Array<{ id: string; name: string; platform?: string; scopes: string[]; createdAt: string; revokedAt?: string }>;
   devicesPairCode: string | null;
   skills: SkillSummary[];
+  skillImportPreview: SkillImportPreview | null;
+  skillImportApprovalId: string | null;
   financeSummary: FinanceCurrencySummary[];
   financeMixed: boolean;
   financeExpenses: FinanceExpenseItem[];
@@ -244,6 +275,7 @@ interface AppState {
   continuousVoice: boolean;
   voiceActive: boolean;
   liveVoice: boolean;
+  voiceSettings: { voice?: string; speed?: number; voices: string[]; defaultVoice?: string; providerId?: string | null };
   searchQuery: string;
   searchResults: SearchResults | null;
   digest: DigestData | null;
@@ -305,6 +337,8 @@ const state: AppState = {
   devices: [],
   devicesPairCode: null,
   skills: [],
+  skillImportPreview: null,
+  skillImportApprovalId: null,
   financeSummary: [],
   financeMixed: false,
   financeExpenses: [],
@@ -323,6 +357,7 @@ const state: AppState = {
   continuousVoice: false,
   voiceActive: false,
   liveVoice: false,
+  voiceSettings: { voices: [] },
   searchQuery: "",
   searchResults: null,
   digest: null,
@@ -618,7 +653,7 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "environments") await loadEnvironments();
     else if (state.screen === "skills") await loadSkills();
     else if (state.screen === "finance") await loadFinance();
-    else if (state.screen === "settings") await Promise.all([loadUsage(), loadPushState()]);
+    else if (state.screen === "settings") await Promise.all([loadUsage(), loadPushState(), loadVoiceSettings()]);
     else if (state.screen === "members") await loadMembers();
     else if (state.screen === "assignments") await loadAssignments();
     else if (state.screen === "search") await loadSearch();
@@ -1816,7 +1851,12 @@ async function speakQueueNext(): Promise<void> {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: next.slice(0, 4000), format: "mp3" }),
+        body: JSON.stringify({
+          text: next.slice(0, 4000),
+          format: "mp3",
+          ...(state.voiceSettings.voice ? { voice: state.voiceSettings.voice } : {}),
+          ...(state.voiceSettings.speed !== undefined ? { speed: state.voiceSettings.speed } : {}),
+        }),
       });
       if (res.ok) {
         const blob = await res.blob();
@@ -2966,15 +3006,45 @@ function financeHtml(): string {
 }
 
 function skillsHtml(): string {
+  const owner = state.me?.user.role === "owner";
   const cards = state.skills.map((skill) => `<div class="card flat" style="margin-bottom:8px">
-    <div class="row between"><b>${esc(skill.name)}</b><span class="row" style="gap:6px;align-items:center"><span class="chip ${skill.enabled === false ? "warn" : "ok"}">${skill.enabled === false ? "выключен" : "включён"}</span><button class="btn small ${skill.enabled === false ? "" : "sec"}" type="button" data-action="toggle-skill" data-name="${esc(skill.name)}">${skill.enabled === false ? "Включить" : "Выключить"}</button>${skill.version ? `<span class="chip">v${esc(skill.version)}</span>` : ""}</span></div>
+    <div class="row between"><b>${esc(skill.name)}</b><span class="row" style="gap:6px;align-items:center">${skill.trustTier ? `<span class="chip ${skill.trustTier === "unreviewed" ? "warn" : ""}">${esc(skill.trustTier)}</span>` : ""}<span class="chip ${skill.enabled === false ? "warn" : "ok"}">${skill.enabled === false ? "выключен" : "включён"}</span><button class="btn small ${skill.enabled === false ? "" : "sec"}" type="button" data-action="toggle-skill" data-name="${esc(skill.name)}">${skill.enabled === false ? "Включить" : "Выключить"}</button>${skill.version ? `<span class="chip">v${esc(skill.version)}</span>` : ""}${owner && skill.trustTier && skill.trustTier !== "bundled" ? `<button class="btn small sec" type="button" data-action="skill-delete" data-name="${esc(skill.name)}">Удалить</button>` : ""}</span></div>
     <div class="tiny">${esc(skill.description)}</div>
+    ${skill.provenance?.repo ? `<div class="tiny" style="margin-top:4px">${esc(skill.provenance.repo)}${skill.provenance.commit ? ` @ ${esc(skill.provenance.commit.slice(0, 8))}` : ""}${skill.provenance.importedAt ? ` · ${esc(fmtDate(skill.provenance.importedAt))}` : ""}</div>` : ""}
+    ${skill.requiredCapabilities?.length ? `<div class="tiny" style="margin-top:4px">Нужны capabilities: ${esc(skill.requiredCapabilities.join(", "))}</div>` : ""}
+    ${skill.allowedTools?.length ? `<div class="tiny" style="margin-top:4px">Только инструменты: ${esc(skill.allowedTools.join(", "))}</div>` : ""}
+    ${skill.scripts?.length ? `<div class="tiny warn" style="margin-top:4px">Содержит scripts: ${esc(skill.scripts.join(", "))}</div>` : ""}
     ${skill.commands?.length ? `<div class="tiny" style="margin-top:6px">Команды: ${esc(skill.commands.join(", "))}</div>` : ""}
     ${skill.tags?.length ? `<div class="chips" style="margin-top:6px">${skill.tags.map((tag) => `<span class="chip">${esc(tag)}</span>`).join("")}</div>` : ""}
   </div>`).join("");
-  return `<div class="card">
+  const preview = state.skillImportPreview;
+  const importForm = owner ? `<div class="card">
+    <div class="card-title">Импорт скилла из GitHub</div>
+    <div class="tiny">Только owner. Импорт привязывается к commit SHA, проходит approval и по умолчанию не копирует scripts.</div>
+    <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">
+      <input id="skill-import-repo" type="text" placeholder="owner/repo" />
+      <input id="skill-import-path" type="text" placeholder="skills/my-skill" />
+      <input id="skill-import-ref" type="text" placeholder="main (optional)" />
+      <button class="btn small" type="button" data-action="skill-import-preview">Preview</button>
+    </div>
+    ${preview ? `<div class="card flat" style="margin-top:8px">
+      <div><b>${esc(preview.name)}</b> <span class="chip">${esc(preview.trustTier)}</span> <span class="tiny">${esc(preview.repo)} @ ${esc(preview.commit.slice(0, 8))}</span></div>
+      <div class="tiny">Файлы: ${esc(preview.files.map((file) => file.path).join(", "))}</div>
+      ${preview.scripts.length ? `<div class="tiny warn">scripts: ${esc(preview.scripts.join(", "))} (копировать только с явным разрешением)</div>` : ""}
+      ${preview.requiredCapabilities.length ? `<div class="tiny">capabilities: ${esc(preview.requiredCapabilities.join(", "))}</div>` : ""}
+      ${preview.allowedTools.length ? `<div class="tiny">allowedTools: ${esc(preview.allowedTools.join(", "))}</div>` : ""}
+      ${preview.warnings.length ? `<div class="tiny warn">${esc(preview.warnings.join("; "))}</div>` : ""}
+      <label class="tiny" style="display:block;margin-top:6px"><input id="skill-import-allow-scripts" type="checkbox" /> Разрешить scripts</label>
+      <div class="btn-row" style="margin-top:8px">
+        <button class="btn small" type="button" data-action="skill-import-request">Запросить approval</button>
+        ${state.skillImportApprovalId ? `<button class="btn small" type="button" data-action="skill-import-apply">Применить</button>` : ""}
+      </div>
+      ${state.skillImportApprovalId ? `<div class="tiny">Approval создан. Подтвердите его в «Подтверждения», затем нажмите «Применить».</div>` : ""}
+    </div>` : ""}
+  </div>` : "";
+  return `${importForm}<div class="card">
     <div class="card-title">Доступные скиллы</div>
-    <div class="tiny">Скиллы включены по умолчанию; можно выключить для своего профиля.</div>
+    <div class="tiny">Bundled-скиллы включены; unreviewed включаются только явно и требуют нужных capabilities.</div>
     <div style="margin-top:10px">${cards || `<div class="tiny">Скиллы не найдены</div>`}</div>
   </div>`;
 }
@@ -3060,6 +3130,26 @@ async function loadUsage(): Promise<void> {
   const res = await apiFetch<{ usage: UsageSummary; dailyTokenBudget: number }>("/usage");
   state.usage = res.usage;
   state.dailyTokenBudget = res.dailyTokenBudget;
+}
+
+async function loadVoiceSettings(): Promise<void> {
+  try {
+    const res = await apiFetch<{
+      settings: { voice?: string; speed?: number };
+      providerId?: string | null;
+      defaultVoice?: string | null;
+      voices: string[];
+    }>("/voice/settings");
+    state.voiceSettings = {
+      voices: res.voices ?? [],
+      ...(res.settings.voice ? { voice: res.settings.voice } : {}),
+      ...(res.settings.speed !== undefined ? { speed: res.settings.speed } : {}),
+      ...(res.defaultVoice ? { defaultVoice: res.defaultVoice } : {}),
+      ...(res.providerId !== undefined ? { providerId: res.providerId } : {}),
+    };
+  } catch {
+    state.voiceSettings = { voices: [] };
+  }
 }
 
 async function loadPushState(): Promise<void> {
@@ -3223,6 +3313,15 @@ function settingsHtml(): string {
       ${user?.role === "owner" || user?.role === "admin" ? `<label class="field-label" style="margin-top:8px">Дневной лимит токенов (0 — без лимита)</label>
       <input id="daily-budget" type="number" min="0" step="1000" value="${esc(state.dailyTokenBudget || 0)}" />
       <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="save-budget">Сохранить лимит</button></div>` : `<div class="tiny" style="margin-top:8px">Дневной лимит задаётся администратором: ${esc(state.dailyTokenBudget || 0)} ток.</div>`}
+    </div>
+    <div class="card">
+      <div class="card-title">Голос</div>
+      <div class="kv-line"><span>Серверный TTS</span><span>${state.meta?.features.serverTts ? "доступен" : "не настроен"}</span></div>
+      ${state.voiceSettings.voices.length > 0 ? `<div style="margin-top:8px"><label class="field-label">Голос</label><select id="tts-voice"><option value="">По умолчанию${state.voiceSettings.defaultVoice ? ` (${esc(state.voiceSettings.defaultVoice)})` : ""}</option>${state.voiceSettings.voices.map((voice) => `<option value="${esc(voice)}" ${state.voiceSettings.voice === voice ? "selected" : ""}>${esc(voice)}</option>`).join("")}</select></div>` : `<div class="tiny" style="margin-top:8px">Список голосов недоступен для текущего TTS-провайдера.</div>`}
+      <div style="margin-top:8px"><label class="field-label">Скорость (0.5–2.0)</label><input id="tts-speed" type="number" min="0.5" max="2" step="0.1" value="${esc(state.voiceSettings.speed ?? 1)}" /></div>
+      <div class="btn-row" style="margin-top:8px">
+        <button class="btn small" data-action="save-voice-settings">Сохранить голос</button>
+      </div>
     </div>
     <div class="card">
       <div class="card-title">Уведомления</div>
@@ -3429,6 +3528,54 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         toast("Окружение отключено");
         return;
       }
+      case "skill-delete": {
+        await apiFetch(`/skills/${encodeURIComponent(el.dataset.name ?? "")}`, { method: "DELETE" });
+        await loadSkills();
+        render();
+        toast("Скилл удалён");
+        return;
+      }
+      case "skill-import-preview": {
+        const repo = readValue("skill-import-repo");
+        const skillPath = readValue("skill-import-path");
+        const ref = readValue("skill-import-ref");
+        const res = await apiFetch<{ plan: SkillImportPreview }>("/skills/import/preview", {
+          method: "POST",
+          body: JSON.stringify({ source: "github", repo, path: skillPath, ...(ref ? { ref } : {}) }),
+        });
+        state.skillImportPreview = res.plan;
+        state.skillImportApprovalId = null;
+        render();
+        return;
+      }
+      case "skill-import-request": {
+        const preview = state.skillImportPreview;
+        if (!preview) return;
+        const allowScripts = Boolean((document.getElementById("skill-import-allow-scripts") as HTMLInputElement | null)?.checked);
+        const res = await apiFetch<{ approval: { id: string } }>("/skills/import/approvals", {
+          method: "POST",
+          body: JSON.stringify({ planId: preview.planId, planHash: preview.planHash, allowScripts }),
+        });
+        state.skillImportApprovalId = res.approval.id;
+        render();
+        toast("Approval создан — подтвердите в «Подтверждения»");
+        return;
+      }
+      case "skill-import-apply": {
+        const preview = state.skillImportPreview;
+        if (!preview || !state.skillImportApprovalId) return;
+        const allowScripts = Boolean((document.getElementById("skill-import-allow-scripts") as HTMLInputElement | null)?.checked);
+        await apiFetch("/skills/import/apply", {
+          method: "POST",
+          body: JSON.stringify({ planId: preview.planId, planHash: preview.planHash, allowScripts, approvalId: state.skillImportApprovalId }),
+        });
+        state.skillImportPreview = null;
+        state.skillImportApprovalId = null;
+        await loadSkills();
+        render();
+        toast("Скилл импортирован");
+        return;
+      }
       case "toggle-skill": {
         const name = el.dataset.name ?? "";
         const current = state.skills.find((skill) => skill.name === name);
@@ -3501,6 +3648,19 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         await loadUsage();
         render();
         toast("Лимит сохранён");
+        return;
+      }
+      case "save-voice-settings": {
+        const voice = readValue("tts-voice");
+        const speedRaw = Number(readValue("tts-speed") || "1");
+        const speed = Number.isFinite(speedRaw) ? Math.min(2, Math.max(0.5, speedRaw)) : 1;
+        const res = await apiFetch<{ settings: { voice?: string; speed?: number } }>("/voice/settings", {
+          method: "PATCH",
+          body: JSON.stringify({ ...(voice ? { voice } : {}), speed }),
+        });
+        state.voiceSettings = { ...state.voiceSettings, ...res.settings };
+        render();
+        toast("Голос сохранён");
         return;
       }
       case "save-permission-mode": {

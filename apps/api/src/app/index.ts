@@ -44,6 +44,8 @@ import { createConnectorRoutes } from "../routes/app/connectors.js";
 import { createInviteRoutes } from "../routes/app/invites.js";
 import { createAttachmentRoutes } from "../routes/app/attachments.js";
 import { createSkillRoutes } from "../routes/app/skills.js";
+import { createSecurityRoutes } from "../routes/app/security.js";
+import { createFeedbackRoutes, createObservabilityRoutes } from "../routes/app/observability.js";
 import { createSecretRoutes } from "../routes/app/secrets.js";
 import { createMemberRoutes } from "../routes/app/members.js";
 import { createAssignmentRoutes } from "../routes/app/assignments.js";
@@ -262,7 +264,10 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/assignments", createAssignmentRoutes(store));
   routes.route("/grants", createGrantRoutes(store));
   routes.route("/attachments", createAttachmentRoutes(store, config, repositories));
-  routes.route("/skills", createSkillRoutes(store));
+  routes.route("/skills", createSkillRoutes(store, { ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}), now }));
+  routes.route("/security", createSecurityRoutes(store, { now }));
+  routes.route("/observability", createObservabilityRoutes(store));
+  routes.route("/chat", createFeedbackRoutes(store));
   routes.route("/environments", createEnvironmentRoutes(peerStore, store));
   routes.get("/mcp", (c) => {
     try {

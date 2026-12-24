@@ -1,11 +1,92 @@
 import { Hono } from "hono";
-import { discoverSkills } from "@griha/skills";
+import { z } from "zod";
+import { actionHash } from "@griha/secretary-core";
+import {
+  SkillImportError,
+  applySkillImportPlan,
+  discoverSkills,
+  discoverSkillsSync,
+  getImportedSkillsRoot,
+  previewGitHubSkill,
+  removeImportedSkillDir,
+  type SkillImportPlan,
+} from "@griha/skills";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 
-export function createSkillRoutes(store: SecretaryStore): Hono {
+const PreviewSchema = z.object({
+  source: z.literal("github").default("github"),
+  repo: z.string().min(3),
+  path: z.string().min(1),
+  ref: z.string().min(1).optional(),
+});
+
+function requireOwner(user: { role: string }): void {
+  if (user.role !== "owner") throw new AppError(403, "owner_only");
+}
+
+function importAllowed(): boolean {
+  return process.env.GRIHA_SKILLS_IMPORT !== "0";
+}
+
+export function skillRouteActionHash(tool: string, payload: Record<string, unknown>): string {
+  return actionHash({ scope: "skill_route", tool, payload });
+}
+
+function publicPlan(plan: SkillImportPlan): Record<string, unknown> {
+  return {
+    planId: plan.planId,
+    source: plan.source,
+    repo: plan.repo,
+    ...(plan.ref ? { ref: plan.ref } : {}),
+    commit: plan.commit,
+    path: plan.path,
+    name: plan.name,
+    ...(plan.version ? { version: plan.version } : {}),
+    description: plan.description,
+    ...(plan.license ? { license: plan.license } : {}),
+    ...(plan.compatibility ? { compatibility: plan.compatibility } : {}),
+    manifestHash: plan.manifestHash,
+    planHash: plan.planHash,
+    trustTier: plan.trustTier,
+    files: plan.files.map((file) => ({ path: file.path, sha256: file.sha256 })),
+    scripts: plan.scripts,
+    requiredCapabilities: plan.requiredCapabilities,
+    allowedTools: plan.allowedTools,
+    warnings: plan.warnings,
+    expiresAt: plan.expiresAt,
+  };
+}
+
+function consumeSkillRouteApproval(
+  store: SecretaryStore,
+  user: { id: string; tenantId: string },
+  approvalId: unknown,
+  requiredTool: string,
+  payload: Record<string, unknown>,
+): void {
+  const id = typeof approvalId === "string" ? approvalId.trim() : "";
+  if (!id) throw new AppError(403, "approval_required");
+  const approval = store.getApproval(id);
+  if (!approval || approval.userId !== user.id || approval.tenantId !== user.tenantId) throw new AppError(403, "approval_invalid");
+  if (approval.toolName !== requiredTool) throw new AppError(403, "approval_tool_mismatch");
+  if (approval.status !== "approved") throw new AppError(403, "approval_required");
+  const expected = skillRouteActionHash(requiredTool, payload);
+  if (approval.actionHash !== expected) throw new AppError(403, "approval_payload_mismatch");
+  if (!store.consumeApproval(id, expected)) throw new AppError(403, "approval_required");
+}
+
+export interface SkillRoutesOptions {
+  fetchImpl?: typeof fetch;
+  now?: () => Date;
+  /** Override imported skills root (tests/isolated installs). */
+  skillsRoot?: string;
+}
+
+export function createSkillRoutes(store: SecretaryStore, options: SkillRoutesOptions = {}): Hono {
   const app = new Hono();
+
   app.get("/", async (c) => {
     try {
       const user = appUser(c);
@@ -16,17 +97,173 @@ export function createSkillRoutes(store: SecretaryStore): Hono {
         skills: skills.map((skill) => ({
           name: skill.name,
           description: skill.description,
-          enabled: settings[skill.name] ?? true,
+          enabled: settings[skill.name] ?? (skill.trustTier === "unreviewed" ? false : true),
           ...(skill.version ? { version: skill.version } : {}),
           ...(skill.tags?.length ? { tags: skill.tags } : {}),
           ...(skill.commands?.length ? { commands: skill.commands } : {}),
           ...(skill.autoCreated ? { autoCreated: true } : {}),
+          ...(skill.trustTier ? { trustTier: skill.trustTier } : {}),
+          ...(skill.license ? { license: skill.license } : {}),
+          ...(skill.compatibility ? { compatibility: skill.compatibility } : {}),
+          ...(skill.requiredCapabilities?.length ? { requiredCapabilities: skill.requiredCapabilities } : {}),
+          ...(skill.allowedTools?.length ? { allowedTools: skill.allowedTools } : {}),
+          ...(skill.scripts?.length ? { scripts: skill.scripts } : {}),
+          ...(skill.provenance ? { provenance: skill.provenance } : {}),
         })),
       });
     } catch (error) {
       return appErrorResponse(error);
     }
   });
+
+  app.post("/import/preview", async (c) => {
+    try {
+      const user = appUser(c);
+      requireOwner(user);
+      if (!importAllowed()) throw new AppError(403, "skill_import_disabled");
+      const parsed = PreviewSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const plan = await previewGitHubSkill({
+        source: parsed.data.source,
+        repo: parsed.data.repo,
+        path: parsed.data.path,
+        ...(parsed.data.ref ? { ref: parsed.data.ref } : {}),
+        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+        ...(options.now ? { now: options.now } : {}),
+      });
+      if (discoverSkillsSync().some((skill) => skill.name === plan.name && skill.trustTier === "bundled")) {
+        throw new AppError(400, "skill_name_conflict");
+      }
+      store.expireSkillImportPlans();
+      store.createSkillImportPlan({
+        id: plan.planId,
+        tenantId: user.tenantId,
+        userId: user.id,
+        source: plan.source,
+        repo: plan.repo,
+        ...(plan.ref ? { ref: plan.ref } : {}),
+        commitSha: plan.commit,
+        path: plan.path,
+        name: plan.name,
+        manifestHash: plan.manifestHash,
+        planHash: plan.planHash,
+        planJson: plan as unknown as Record<string, unknown>,
+        expiresAt: plan.expiresAt,
+      });
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "skill.import.preview",
+        targetType: "skill",
+        targetId: plan.name,
+        meta: { planId: plan.planId, repo: plan.repo, commit: plan.commit, scripts: plan.scripts.length },
+      });
+      return c.json({ ok: true, plan: publicPlan(plan) }, 201);
+    } catch (error) {
+      if (error instanceof SkillImportError) {
+        return appErrorResponse(new AppError(error.status ?? 400, error.code, { message: error.message }));
+      }
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/import/approvals", async (c) => {
+    try {
+      const user = appUser(c);
+      requireOwner(user);
+      if (!importAllowed()) throw new AppError(403, "skill_import_disabled");
+      const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+      const planId = typeof body?.planId === "string" ? body.planId.trim() : "";
+      const planHash = typeof body?.planHash === "string" ? body.planHash.trim() : "";
+      const allowScripts = body?.allowScripts === true;
+      if (!planId || !planHash) throw new AppError(400, "validation_error");
+      const record = store.getSkillImportPlan(planId, user.tenantId, user.id);
+      if (!record || record.status !== "prepared") throw new AppError(404, "skill_plan_not_found");
+      if (record.expiresAt && Date.parse(record.expiresAt) <= (options.now ? options.now() : new Date()).getTime()) throw new AppError(410, "skill_plan_expired");
+      if (record.planHash !== planHash) throw new AppError(409, "skill_plan_mismatch");
+      const payload = { planId, planHash, allowScripts };
+      const now = options.now ? options.now() : new Date();
+      const approval = store.createApproval({
+        tenantId: user.tenantId,
+        userId: user.id,
+        toolName: "skill_import_apply",
+        actionHash: skillRouteActionHash("skill_import_apply", payload),
+        argsRedacted: payload,
+        risk: "high",
+        expiresAt: new Date(now.getTime() + 10 * 60_000).toISOString(),
+      });
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "skill.import.approval.request",
+        targetType: "approval",
+        targetId: approval.id,
+        meta: { planId, allowScripts },
+      });
+      return c.json({ ok: true, approval }, 201);
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/import/apply", async (c) => {
+    try {
+      const user = appUser(c);
+      requireOwner(user);
+      if (!importAllowed()) throw new AppError(403, "skill_import_disabled");
+      const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+      const planId = typeof body?.planId === "string" ? body.planId.trim() : "";
+      const planHash = typeof body?.planHash === "string" ? body.planHash.trim() : "";
+      const allowScripts = body?.allowScripts === true;
+      if (!planId || !planHash) throw new AppError(400, "validation_error");
+      const record = store.getSkillImportPlan(planId, user.tenantId, user.id);
+      if (!record || record.status !== "prepared") throw new AppError(404, "skill_plan_not_found");
+      if (record.expiresAt && Date.parse(record.expiresAt) <= (options.now ? options.now() : new Date()).getTime()) throw new AppError(410, "skill_plan_expired");
+      if (record.planHash !== planHash) throw new AppError(409, "skill_plan_mismatch");
+      const payload = { planId, planHash, allowScripts };
+      consumeSkillRouteApproval(store, user, body?.approvalId, "skill_import_apply", payload);
+      const plan = record.planJson as unknown as SkillImportPlan;
+      const bundled = discoverSkillsSync().some((skill) => skill.name === plan.name && skill.trustTier === "bundled");
+      if (bundled) throw new AppError(400, "skill_name_conflict");
+      const applied = applySkillImportPlan({
+        plan,
+        allowScripts,
+        root: options.skillsRoot ?? getImportedSkillsRoot(),
+        importedBy: user.id,
+        ...(options.now ? { now: options.now } : {}),
+      });
+      store.upsertSkillRegistry({
+        name: plan.name,
+        source: "github",
+        repo: plan.repo,
+        ...(plan.commit ? { commitSha: plan.commit } : {}),
+        path: plan.path,
+        trustTier: plan.trustTier,
+        manifestHash: plan.manifestHash,
+        ...(plan.license ? { license: plan.license } : {}),
+        requiredCapabilities: plan.requiredCapabilities,
+        allowedTools: plan.allowedTools,
+        scripts: allowScripts ? plan.scripts : [],
+        installedBy: user.id,
+      });
+      store.markSkillImportPlan(planId, "applied");
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "skill.import.apply",
+        targetType: "skill",
+        targetId: plan.name,
+        meta: { planId, repo: plan.repo, commit: plan.commit, allowScripts, path: applied.targetPath },
+      });
+      return c.json({ ok: true, skill: { name: plan.name, trustTier: plan.trustTier, scripts: allowScripts ? plan.scripts : [] } });
+    } catch (error) {
+      if (error instanceof SkillImportError) {
+        return appErrorResponse(new AppError(error.status ?? 400, error.code, { message: error.message }));
+      }
+      return appErrorResponse(error);
+    }
+  });
+
   app.patch("/:name", async (c) => {
     try {
       const user = appUser(c);
@@ -51,5 +288,34 @@ export function createSkillRoutes(store: SecretaryStore): Hono {
       return appErrorResponse(error);
     }
   });
+
+  app.delete("/:name", async (c) => {
+    try {
+      const user = appUser(c);
+      requireOwner(user);
+      const name = c.req.param("name");
+      const skills = await discoverSkills();
+      const skill = skills.find((item) => item.name === name);
+      if (!skill) throw new AppError(404, "skill_not_found");
+      if (skill.trustTier === "bundled") throw new AppError(403, "skill_bundled_readonly");
+      removeImportedSkillDir(name, options.skillsRoot ?? getImportedSkillsRoot());
+      store.deleteSkillRegistry(name);
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "skill.remove",
+        targetType: "skill",
+        targetId: name,
+        meta: { trustTier: skill.trustTier ?? "unknown" },
+      });
+      return c.json({ ok: true, removed: name });
+    } catch (error) {
+      if (error instanceof SkillImportError) {
+        return appErrorResponse(new AppError(error.status ?? 400, error.code, { message: error.message }));
+      }
+      return appErrorResponse(error);
+    }
+  });
+
   return app;
 }

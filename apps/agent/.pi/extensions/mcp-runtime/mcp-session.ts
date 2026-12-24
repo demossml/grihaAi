@@ -76,8 +76,11 @@ export class McpSessionRuntime {
 
   private isAllowed(serverName: string, toolName: string): boolean {
     const cfg = this.configByName.get(serverName);
-    if (!cfg?.allowedTools || cfg.allowedTools.length === 0) return true;
-    return cfg.allowedTools.includes(toolName);
+    if (!cfg) return false;
+    const include = cfg.includeTools ?? cfg.allowedTools;
+    if (include && include.length > 0 && !include.includes(toolName)) return false;
+    if (cfg.excludeTools && cfg.excludeTools.includes(toolName)) return false;
+    return true;
   }
 
   /** Discovery одного сервера; регистрирует tools в registry. */
@@ -105,6 +108,12 @@ export class McpSessionRuntime {
       }
       return { ok: true, tools };
     } catch (error) {
+      try {
+        transport.close();
+      } catch {
+        /* best effort cleanup */
+      }
+      this.transports.delete(serverName);
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   }

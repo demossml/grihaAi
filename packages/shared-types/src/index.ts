@@ -111,8 +111,12 @@ export interface McpServerConfig {
    * Действует только за флагом GRIHA_AGENT_RUNTIME.
    */
   sandbox?: "none" | "runsc";
-  /** Явный allowlist инструментов (пусто = все обнаруженные). */
+  /** Явный allowlist инструментов (legacy alias for includeTools). */
   allowedTools?: string[];
+  /** Whitelist инструментов (применяется раньше excludeTools). */
+  includeTools?: string[];
+  /** Blacklist инструментов (вычитается после includeTools). */
+  excludeTools?: string[];
 }
 
 // --- User Rules ---

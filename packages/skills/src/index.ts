@@ -1,4 +1,26 @@
-export type { SkillMeta } from "./types.js";
-export { getSkillsRoot } from "./paths.js";
-export { discoverSkills, discoverSkillsSync } from "./discover.js";
+export type { SkillMeta, SkillProvenance, SkillTrustTier } from "./types.js";
+export { getSkillsRoot, getUserSkillsRoot, getWorkspaceSkillsRoot, getImportedSkillsRoot } from "./paths.js";
+export { discoverSkills, discoverSkillsSync, filterSkillsForCapabilities } from "./discover.js";
 export { formatSkillsForPrompt } from "./format.js";
+export { parseFrontmatter, parseStringList, type SkillFrontmatter } from "./parse.js";
+export {
+  SKILL_CAPABILITIES,
+  DANGEROUS_SKILL_CAPABILITIES,
+  classifySkillTrust,
+  hasDangerousCapabilities,
+  missingCapabilities,
+  normalizeSkillCapabilities,
+  type SkillCapability,
+} from "./trust.js";
+export { extractTarGzSafe, normalizeArchivePath, SkillArchiveError } from "./archive.js";
+export {
+  SkillImportError,
+  applySkillImportPlan,
+  parseGitHubRepo,
+  previewGitHubSkill,
+  removeImportedSkillDir,
+  type ApplySkillPlanOptions,
+  type PreviewGitHubSkillInput,
+  type SkillImportPlan,
+  type SkillImportPlanFile,
+} from "./importer.js";

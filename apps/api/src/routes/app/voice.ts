@@ -22,6 +22,85 @@ export function createVoiceRoutes(options: VoiceRoutesOptions): Hono {
   const { store, config } = options;
   const app = new Hono();
 
+  const voicesFor = async (): Promise<string[]> => {
+    if (!options.tts?.availableVoices) return [];
+    try {
+      return await options.tts.availableVoices();
+    } catch {
+      return [];
+    }
+  };
+
+  app.get("/tts/health", async (c) => {
+    try {
+      appUser(c);
+      const health = options.tts?.healthCheck?.() ?? { ok: Boolean(options.tts) };
+      const voices = await voicesFor();
+      return c.json({
+        ok: health.ok,
+        providerId: options.tts?.id ?? null,
+        available: health.ok,
+        ...(health.detail ? { detail: health.detail } : {}),
+        ...(options.tts?.defaultVoice ? { defaultVoice: options.tts.defaultVoice } : {}),
+        voices,
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/settings", async (c) => {
+    try {
+      const user = appUser(c);
+      const settings = store.getVoiceSettings(user.id);
+      const voices = await voicesFor();
+      return c.json({
+        ok: true,
+        settings: {
+          ...(settings.voice ? { voice: settings.voice } : {}),
+          ...(settings.speed !== undefined ? { speed: settings.speed } : {}),
+        },
+        providerId: options.tts?.id ?? null,
+        defaultVoice: options.tts?.defaultVoice ?? null,
+        voices,
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.patch("/settings", async (c) => {
+    try {
+      const user = appUser(c);
+      const parsed = z
+        .object({
+          voice: z.string().trim().max(80).optional(),
+          speed: z.number().finite().min(0.5).max(2).optional(),
+        })
+        .safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const voices = await voicesFor();
+      if (parsed.data.voice && voices.length > 0 && !voices.includes(parsed.data.voice)) {
+        throw new AppError(400, "tts_voice_unknown");
+      }
+      const updated = store.setVoiceSettings(user.id, {
+        ...(parsed.data.voice !== undefined ? { voice: parsed.data.voice } : {}),
+        ...(parsed.data.speed !== undefined ? { speed: parsed.data.speed } : {}),
+      });
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "voice.settings.update",
+        targetType: "user",
+        targetId: user.id,
+        meta: { ...(updated.voice ? { voice: updated.voice } : {}), ...(updated.speed !== undefined ? { speed: updated.speed } : {}) },
+      });
+      return c.json({ ok: true, settings: updated });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
   app.post("/transcribe", async (c) => {
     try {
       const user = appUser(c);
@@ -112,8 +191,19 @@ export function createVoiceRoutes(options: VoiceRoutesOptions): Hono {
     try {
       const user = appUser(c);
       if (!options.tts) throw new AppError(503, "tts_not_configured");
-      const parsed = z.object({ text: z.string().trim().min(1).max(4000), voice: z.string().optional(), format: z.enum(["mp3", "opus", "wav"]).optional() }).safeParse(await c.req.json().catch(() => null));
+      const parsed = z.object({
+        text: z.string().trim().min(1).max(4000),
+        voice: z.string().optional(),
+        speed: z.number().finite().min(0.5).max(2).optional(),
+        format: z.enum(["mp3", "opus", "wav"]).optional(),
+      }).safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
+      const userSettings = store.getVoiceSettings(user.id);
+      const requestedVoice = parsed.data.voice ?? userSettings.voice;
+      const requestedSpeed = parsed.data.speed ?? userSettings.speed;
+      const availableVoices = await voicesFor();
+      const voiceUnsupported = Boolean(requestedVoice && availableVoices.length > 0 && !availableVoices.includes(requestedVoice));
+      const effectiveVoice = voiceUnsupported ? undefined : requestedVoice;
       // R-23: daily TTS character quota (GRIHA_TTS_DAILY_CHARS, default 20 000 chars/day).
       const chars = parsed.data.text.length;
       const usedCharsToday = store.ttsCharsToday(user.tenantId, user.id);
@@ -123,9 +213,20 @@ export function createVoiceRoutes(options: VoiceRoutesOptions): Hono {
       const startedAt = Date.now();
       const result = await options.tts.synthesize({
         text: parsed.data.text,
-        ...(parsed.data.voice ? { voice: parsed.data.voice } : {}),
+        ...(effectiveVoice ? { voice: effectiveVoice } : {}),
+        ...(requestedSpeed !== undefined ? { speed: requestedSpeed } : {}),
         ...(parsed.data.format ? { format: parsed.data.format } : {}),
       });
+      if (voiceUnsupported) {
+        store.appendAudit({
+          tenantId: user.tenantId,
+          userId: user.id,
+          action: "voice.tts.fallback",
+          targetType: "tts",
+          targetId: options.tts.id,
+          meta: { requestedVoice, fallbackVoice: options.tts.defaultVoice ?? null },
+        });
+      }
       const latencyMs = Date.now() - startedAt;
       store.recordTtsChars(user.tenantId, user.id, chars);
       store.appendAudit({
@@ -134,7 +235,7 @@ export function createVoiceRoutes(options: VoiceRoutesOptions): Hono {
         action: "voice.tts",
         targetType: "tts",
         targetId: options.tts.id,
-        meta: { latencyMs, chars, mime: result.mime },
+        meta: { latencyMs, chars, mime: result.mime, ...(effectiveVoice ? { voice: effectiveVoice } : {}), ...(requestedSpeed !== undefined ? { speed: requestedSpeed } : {}) },
       });
       return new Response(new Uint8Array(result.audio), {
         headers: {

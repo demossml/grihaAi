@@ -262,4 +262,17 @@ describe("McpSessionRuntime (W9)", () => {
     assert.equal(list.ok, true);
     rt.dispose();
   });
+
+  it("includeTools применяется раньше excludeTools", async () => {
+    const { factory } = makeFactory();
+    const rt = new McpSessionRuntime(
+      [{ name: "files", transport: "stdio", command: "fs-server", includeTools: ["a", "secret"], excludeTools: ["secret"] }],
+      ON,
+      factory,
+    );
+    const list = await rt.listTools("files");
+    assert.equal(list.ok, true);
+    assert.deepEqual((list.tools ?? []).map((tool) => tool.name), ["a"]);
+    rt.dispose();
+  });
 });

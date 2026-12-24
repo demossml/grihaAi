@@ -430,9 +430,12 @@ export class LiveVoiceSession {
         const item = this.ttsQueue.shift()!;
         if (item.generation !== this.ttsGeneration) continue;
         try {
+          const prefs = this.store.getVoiceSettings(this.user.id);
           const result = await this.tts.synthesize({
             text: item.text,
             format: "mp3",
+            ...(prefs.voice ? { voice: prefs.voice } : {}),
+            ...(prefs.speed !== undefined ? { speed: prefs.speed } : {}),
           });
           if (this.closed || item.generation !== this.ttsGeneration) continue;
           this.ttsSequence++;

@@ -631,6 +631,52 @@ CREATE TABLE IF NOT EXISTS audit_events (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_tenant_id ON audit_events(tenant_id, id DESC);
+CREATE TABLE IF NOT EXISTS turn_feedback (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  turn_id TEXT NOT NULL,
+  rating INTEGER NOT NULL CHECK (rating IN (-1, 0, 1)),
+  note TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (tenant_id, user_id, turn_id)
+);
+CREATE INDEX IF NOT EXISTS idx_turn_feedback_turn ON turn_feedback(turn_id);
+CREATE TABLE IF NOT EXISTS skill_import_plans (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  repo TEXT NOT NULL,
+  ref TEXT,
+  commit_sha TEXT NOT NULL,
+  path TEXT NOT NULL,
+  name TEXT NOT NULL,
+  manifest_hash TEXT NOT NULL,
+  plan_hash TEXT NOT NULL,
+  plan_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'prepared',
+  created_at TEXT NOT NULL,
+  expires_at TEXT,
+  completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_skill_import_plans_user ON skill_import_plans(tenant_id, user_id, status);
+CREATE TABLE IF NOT EXISTS skill_registry (
+  name TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  repo TEXT,
+  commit_sha TEXT,
+  path TEXT,
+  trust_tier TEXT NOT NULL,
+  manifest_hash TEXT NOT NULL,
+  license TEXT,
+  required_capabilities_json TEXT,
+  allowed_tools_json TEXT,
+  scripts_json TEXT,
+  installed_by TEXT,
+  installed_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS user_settings (
   user_id TEXT PRIMARY KEY,
   permission_mode TEXT NOT NULL DEFAULT 'default',
@@ -782,6 +828,64 @@ CREATE INDEX IF NOT EXISTS idx_provider_usage_created ON provider_usage(created_
 const DEFAULT_TENANT_ID = "default";
 const DEFAULT_TIMEZONE = "Europe/Moscow";
 
+export interface SkillImportPlanRecord {
+  id: string;
+  tenantId: string;
+  userId: string;
+  source: string;
+  repo: string;
+  ref?: string;
+  commitSha: string;
+  path: string;
+  name: string;
+  manifestHash: string;
+  planHash: string;
+  planJson: Record<string, unknown>;
+  status: "prepared" | "applied" | "failed" | "expired";
+  createdAt: string;
+  expiresAt?: string;
+  completedAt?: string;
+}
+
+export interface SkillRegistryRecord {
+  name: string;
+  source: string;
+  repo?: string;
+  commitSha?: string;
+  path?: string;
+  trustTier: string;
+  manifestHash: string;
+  license?: string;
+  requiredCapabilitiesJson?: string;
+  allowedToolsJson?: string;
+  scriptsJson?: string;
+  installedBy?: string;
+  installedAt: string;
+  updatedAt: string;
+}
+
+export interface TurnFeedbackRecord {
+  id: number;
+  tenantId: string;
+  userId: string;
+  turnId: string;
+  rating: -1 | 0 | 1;
+  note?: string;
+  createdAt: string;
+}
+
+export interface VoiceSettingsRecord {
+  voice?: string;
+  speed?: number;
+}
+
+export interface ObservabilitySummary {
+  turns: { total: number; completed: number; failed: number; cancelled: number };
+  usage: { calls: number; inputTokens: number; outputTokens: number; totalTokens: number; costUsd: number; avgLatencyMs: number | null; p95LatencyMs: number | null; avgTtftMs: number | null };
+  tools: { events: number; errors: number };
+  feedback: { count: number; positive: number; negative: number; mean: number | null };
+}
+
 function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
@@ -792,6 +896,16 @@ function shortId(prefix: string): string {
 
 function nowIso(now: () => Date): string {
   return now().toISOString();
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value ?? null);
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+  const record = value as Record<string, unknown>;
+  return `{${Object.keys(record)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+    .join(",")}}`;
 }
 
 function parseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -1347,8 +1461,14 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.ensureColumn("provider_usage", "summary_tokens", "INTEGER");
     this.ensureColumn("provider_usage", "memory_tokens", "INTEGER");
     this.ensureColumn("provider_usage", "tool_schema_tokens", "INTEGER");
+    this.ensureColumn("provider_usage", "latency_ms", "INTEGER");
+    this.ensureColumn("provider_usage", "ttft_ms", "INTEGER");
+    this.ensureColumn("audit_events", "prev_hash", "TEXT");
+    this.ensureColumn("audit_events", "row_hash", "TEXT");
     this.ensureColumn("user_settings", "daily_token_budget", "INTEGER");
     this.ensureColumn("user_settings", "http_skill_enabled", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("user_settings", "tts_voice", "TEXT");
+    this.ensureColumn("user_settings", "tts_speed", "REAL");
     this.ensureColumn("conversations", "visibility", "TEXT NOT NULL DEFAULT 'private'");
     this.ensureColumn("conversations", "kind", "TEXT NOT NULL DEFAULT 'personal'");
     this.ensureColumn("conversations", "ai_mode", "TEXT NOT NULL DEFAULT 'always'");
@@ -4797,17 +4917,70 @@ this.ensureColumn("messages", "ui_json", "TEXT");
 
   // ---------- audit/usage ----------
   appendAudit(event: Omit<AuditEvent, "id" | "createdAt">): void {
-    this.db
-      .prepare(`INSERT INTO audit_events (tenant_id, user_id, action, target_type, target_id, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-      .run(
-        event.tenantId ?? null,
-        event.userId ?? null,
-        event.action,
-        event.targetType ?? null,
-        event.targetId ?? null,
-        event.meta ? JSON.stringify(event.meta) : null,
-        this.nowIso,
-      );
+    const createdAt = this.nowIso;
+    const metaJson = event.meta ? JSON.stringify(event.meta) : null;
+    const payload = {
+      tenantId: event.tenantId ?? null,
+      userId: event.userId ?? null,
+      action: event.action,
+      targetType: event.targetType ?? null,
+      targetId: event.targetId ?? null,
+      meta: event.meta ?? null,
+      createdAt,
+    };
+    const tx = this.db.transaction(() => {
+      const tail = this.db
+        .prepare(`SELECT row_hash FROM audit_events WHERE row_hash IS NOT NULL AND row_hash != '' ORDER BY id DESC LIMIT 1`)
+        .get() as { row_hash?: string } | undefined;
+      const prevHash = tail?.row_hash ?? "";
+      const rowHash = hash(`${prevHash}|${canonicalJson(payload)}`);
+      this.db
+        .prepare(`INSERT INTO audit_events (tenant_id, user_id, action, target_type, target_id, meta_json, created_at, prev_hash, row_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(
+          event.tenantId ?? null,
+          event.userId ?? null,
+          event.action,
+          event.targetType ?? null,
+          event.targetId ?? null,
+          metaJson,
+          createdAt,
+          prevHash,
+          rowHash,
+        );
+    });
+    tx();
+  }
+
+  verifyAuditChain(): { ok: boolean; checked: number; brokenAt: number | null; legacyRows: number } {
+    const rows = this.db
+      .prepare(`SELECT id, tenant_id, user_id, action, target_type, target_id, meta_json, created_at, prev_hash, row_hash FROM audit_events ORDER BY id ASC`)
+      .all() as Array<Record<string, unknown>>;
+    let expectedPrev = "";
+    let checked = 0;
+    let legacyRows = 0;
+    for (const row of rows) {
+      const rowHash = row.row_hash ? String(row.row_hash) : "";
+      if (!rowHash) {
+        legacyRows++;
+        continue;
+      }
+      const storedPrev = row.prev_hash ? String(row.prev_hash) : "";
+      if (storedPrev !== expectedPrev) return { ok: false, checked, brokenAt: Number(row.id), legacyRows };
+      const payload = {
+        tenantId: row.tenant_id ?? null,
+        userId: row.user_id ?? null,
+        action: String(row.action),
+        targetType: row.target_type ?? null,
+        targetId: row.target_id ?? null,
+        meta: row.meta_json ? parseJson(row.meta_json as string, null) : null,
+        createdAt: String(row.created_at),
+      };
+      const computed = hash(`${storedPrev}|${canonicalJson(payload)}`);
+      checked++;
+      if (computed !== rowHash) return { ok: false, checked, brokenAt: Number(row.id), legacyRows };
+      expectedPrev = rowHash;
+    }
+    return { ok: true, checked, brokenAt: null, legacyRows };
   }
 
   listAudit(
@@ -4875,11 +5048,13 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     toolSchemaTokens?: number;
     estimated?: boolean;
     estimateMethod?: string;
+    latencyMs?: number;
+    ttftMs?: number;
   }): void {
     this.db
       .prepare(
-        `INSERT INTO provider_usage (tenant_id, user_id, provider_config_id, model, turn_id, input_tokens, output_tokens, cost_usd, mode, cache_hit_tokens, context_tokens, summary_tokens, memory_tokens, tool_schema_tokens, conversation_id, billing_user_id, job_id, estimated, estimate_method, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO provider_usage (tenant_id, user_id, provider_config_id, model, turn_id, input_tokens, output_tokens, cost_usd, mode, cache_hit_tokens, context_tokens, summary_tokens, memory_tokens, tool_schema_tokens, conversation_id, billing_user_id, job_id, estimated, estimate_method, latency_ms, ttft_ms, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.tenantId,
@@ -4901,8 +5076,299 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         input.jobId ?? null,
         input.estimated ? 1 : 0,
         input.estimateMethod ?? null,
+        input.latencyMs ?? null,
+        input.ttftMs ?? null,
         this.nowIso,
       );
+  }
+
+  getVoiceSettings(userId: string): VoiceSettingsRecord {
+    const row = this.db.prepare(`SELECT tts_voice, tts_speed FROM user_settings WHERE user_id = ?`).get(userId) as { tts_voice?: string | null; tts_speed?: number | null } | undefined;
+    return {
+      ...(row?.tts_voice ? { voice: String(row.tts_voice) } : {}),
+      ...(row?.tts_speed !== undefined && row?.tts_speed !== null ? { speed: Number(row.tts_speed) } : {}),
+    };
+  }
+
+  setVoiceSettings(userId: string, patch: VoiceSettingsRecord): VoiceSettingsRecord {
+    const current = this.getVoiceSettings(userId);
+    const next: VoiceSettingsRecord = {
+      ...(patch.voice !== undefined ? (patch.voice.trim() ? { voice: patch.voice.trim() } : {}) : current.voice ? { voice: current.voice } : {}),
+      ...(patch.speed !== undefined ? { speed: patch.speed } : current.speed !== undefined ? { speed: current.speed } : {}),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO user_settings (user_id, permission_mode, tts_voice, tts_speed, updated_at)
+         VALUES (?, 'default', ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET tts_voice = ?, tts_speed = ?, updated_at = excluded.updated_at`,
+      )
+      .run(userId, next.voice ?? null, next.speed ?? null, this.nowIso, next.voice ?? null, next.speed ?? null);
+    return next;
+  }
+
+  recordTurnFeedback(input: { tenantId: string; userId: string; turnId: string; rating: -1 | 0 | 1; note?: string }): TurnFeedbackRecord {
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO turn_feedback (tenant_id, user_id, turn_id, rating, note, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(tenant_id, user_id, turn_id) DO UPDATE SET rating = excluded.rating, note = excluded.note, created_at = excluded.created_at`,
+      )
+      .run(input.tenantId, input.userId, input.turnId, input.rating, input.note ?? null, ts);
+    return this.getTurnFeedback(input.tenantId, input.userId, input.turnId)!;
+  }
+
+  getTurnFeedback(tenantId: string, userId: string, turnId: string): TurnFeedbackRecord | null {
+    const row = this.db
+      .prepare(`SELECT * FROM turn_feedback WHERE tenant_id = ? AND user_id = ? AND turn_id = ?`)
+      .get(tenantId, userId, turnId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      id: Number(row.id),
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      turnId: String(row.turn_id),
+      rating: Number(row.rating) as -1 | 0 | 1,
+      ...(row.note ? { note: String(row.note) } : {}),
+      createdAt: String(row.created_at),
+    };
+  }
+
+  getObservabilitySummary(
+    tenantId: string,
+    userId: string,
+    range: { since?: string; until?: string } = {},
+  ): ObservabilitySummary {
+    const where: string[] = ["tenant_id = ?", "user_id = ?"];
+    const params: unknown[] = [tenantId, userId];
+    if (range.since) {
+      where.push("created_at >= ?");
+      params.push(range.since);
+    }
+    if (range.until) {
+      where.push("created_at <= ?");
+      params.push(range.until);
+    }
+    const filter = where.join(" AND ");
+    const turns = this.db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+                SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
+                SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+                SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled
+         FROM turns WHERE ${filter}`,
+      )
+      .get(...params) as Record<string, unknown>;
+    const usage = this.db
+      .prepare(
+        `SELECT COUNT(*) AS calls,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(cost_usd), 0) AS cost_usd,
+                COALESCE(AVG(latency_ms), 0) AS avg_latency,
+                COALESCE(AVG(ttft_ms), 0) AS avg_ttft
+         FROM provider_usage WHERE ${filter}`,
+      )
+      .get(...params) as Record<string, unknown>;
+    const latencies = this.db
+      .prepare(`SELECT latency_ms FROM provider_usage WHERE ${filter} AND latency_ms IS NOT NULL ORDER BY latency_ms ASC`)
+      .all(...params) as Array<{ latency_ms: number }>;
+    const p95 = latencies.length > 0 ? Number(latencies[Math.min(latencies.length - 1, Math.floor(latencies.length * 0.95))]?.latency_ms ?? 0) : null;
+    const toolRows = this.db
+      .prepare(
+        `SELECT e.payload_json FROM turn_events e JOIN turns t ON t.id = e.turn_id
+         WHERE t.tenant_id = ? AND t.user_id = ? AND e.type LIKE 'tool.%'`,
+      )
+      .all(tenantId, userId) as Array<{ payload_json?: string | null }>;
+    let toolErrors = 0;
+    for (const row of toolRows) {
+      const payload = parseJson<{ ok?: boolean }>(row.payload_json ?? null, {});
+      if (payload.ok === false) toolErrors++;
+    }
+    const feedback = this.db
+      .prepare(
+        `SELECT COUNT(*) AS count,
+                COALESCE(SUM(CASE WHEN rating > 0 THEN 1 ELSE 0 END), 0) AS positive,
+                COALESCE(SUM(CASE WHEN rating < 0 THEN 1 ELSE 0 END), 0) AS negative,
+                AVG(rating) AS mean
+         FROM turn_feedback WHERE tenant_id = ? AND user_id = ?`,
+      )
+      .get(tenantId, userId) as Record<string, unknown>;
+    const inputTokens = Number(usage.input_tokens ?? 0);
+    const outputTokens = Number(usage.output_tokens ?? 0);
+    const calls = Number(usage.calls ?? 0);
+    return {
+      turns: {
+        total: Number(turns.total ?? 0),
+        completed: Number(turns.completed ?? 0),
+        failed: Number(turns.failed ?? 0),
+        cancelled: Number(turns.cancelled ?? 0),
+      },
+      usage: {
+        calls,
+        inputTokens,
+        outputTokens,
+        totalTokens: inputTokens + outputTokens,
+        costUsd: Number(usage.cost_usd ?? 0),
+        avgLatencyMs: calls > 0 && Number(usage.avg_latency ?? 0) > 0 ? Math.round(Number(usage.avg_latency)) : null,
+        p95LatencyMs: p95 !== null ? Math.round(p95) : null,
+        avgTtftMs: calls > 0 && Number(usage.avg_ttft ?? 0) > 0 ? Math.round(Number(usage.avg_ttft)) : null,
+      },
+      tools: { events: toolRows.length, errors: toolErrors },
+      feedback: {
+        count: Number(feedback.count ?? 0),
+        positive: Number(feedback.positive ?? 0),
+        negative: Number(feedback.negative ?? 0),
+        mean: feedback.mean === null || feedback.mean === undefined ? null : Number(Number(feedback.mean).toFixed(3)),
+      },
+    };
+  }
+
+  createSkillImportPlan(input: {
+    id: string;
+    tenantId: string;
+    userId: string;
+    source: string;
+    repo: string;
+    ref?: string;
+    commitSha: string;
+    path: string;
+    name: string;
+    manifestHash: string;
+    planHash: string;
+    planJson: Record<string, unknown>;
+    expiresAt?: string;
+  }): SkillImportPlanRecord {
+    this.db
+      .prepare(
+        `INSERT INTO skill_import_plans (id, tenant_id, user_id, source, repo, ref, commit_sha, path, name, manifest_hash, plan_hash, plan_json, status, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'prepared', ?, ?)`,
+      )
+      .run(
+        input.id,
+        input.tenantId,
+        input.userId,
+        input.source,
+        input.repo,
+        input.ref ?? null,
+        input.commitSha,
+        input.path,
+        input.name,
+        input.manifestHash,
+        input.planHash,
+        JSON.stringify(input.planJson),
+        this.nowIso,
+        input.expiresAt ?? null,
+      );
+    return this.getSkillImportPlan(input.id, input.tenantId, input.userId)!;
+  }
+
+  getSkillImportPlan(id: string, tenantId: string, userId: string): SkillImportPlanRecord | null {
+    const row = this.db
+      .prepare(`SELECT * FROM skill_import_plans WHERE id = ? AND tenant_id = ? AND user_id = ?`)
+      .get(id, tenantId, userId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      source: String(row.source),
+      repo: String(row.repo),
+      ...(row.ref ? { ref: String(row.ref) } : {}),
+      commitSha: String(row.commit_sha),
+      path: String(row.path),
+      name: String(row.name),
+      manifestHash: String(row.manifest_hash),
+      planHash: String(row.plan_hash),
+      planJson: parseJson<Record<string, unknown>>(row.plan_json as string, {}),
+      status: String(row.status) as SkillImportPlanRecord["status"],
+      createdAt: String(row.created_at),
+      ...(row.expires_at ? { expiresAt: String(row.expires_at) } : {}),
+      ...(row.completed_at ? { completedAt: String(row.completed_at) } : {}),
+    };
+  }
+
+  markSkillImportPlan(id: string, status: "applied" | "failed" | "expired"): void {
+    this.db
+      .prepare(`UPDATE skill_import_plans SET status = ?, completed_at = ? WHERE id = ?`)
+      .run(status, this.nowIso, id);
+  }
+
+  expireSkillImportPlans(): number {
+    const info = this.db
+      .prepare(`UPDATE skill_import_plans SET status = 'expired', completed_at = ? WHERE status = 'prepared' AND expires_at IS NOT NULL AND expires_at <= ?`)
+      .run(this.nowIso, this.nowIso);
+    return info.changes;
+  }
+
+  upsertSkillRegistry(input: {
+    name: string;
+    source: string;
+    repo?: string;
+    commitSha?: string;
+    path?: string;
+    trustTier: string;
+    manifestHash: string;
+    license?: string;
+    requiredCapabilities?: string[];
+    allowedTools?: string[];
+    scripts?: string[];
+    installedBy?: string;
+  }): SkillRegistryRecord {
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO skill_registry (name, source, repo, commit_sha, path, trust_tier, manifest_hash, license, required_capabilities_json, allowed_tools_json, scripts_json, installed_by, installed_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(name) DO UPDATE SET source = excluded.source, repo = excluded.repo, commit_sha = excluded.commit_sha, path = excluded.path, trust_tier = excluded.trust_tier, manifest_hash = excluded.manifest_hash, license = excluded.license, required_capabilities_json = excluded.required_capabilities_json, allowed_tools_json = excluded.allowed_tools_json, scripts_json = excluded.scripts_json, installed_by = excluded.installed_by, updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.name,
+        input.source,
+        input.repo ?? null,
+        input.commitSha ?? null,
+        input.path ?? null,
+        input.trustTier,
+        input.manifestHash,
+        input.license ?? null,
+        input.requiredCapabilities ? JSON.stringify(input.requiredCapabilities) : null,
+        input.allowedTools ? JSON.stringify(input.allowedTools) : null,
+        input.scripts ? JSON.stringify(input.scripts) : null,
+        input.installedBy ?? null,
+        ts,
+        ts,
+      );
+    return this.getSkillRegistry(input.name)!;
+  }
+
+  getSkillRegistry(name: string): SkillRegistryRecord | null {
+    const row = this.db.prepare(`SELECT * FROM skill_registry WHERE name = ?`).get(name) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      name: String(row.name),
+      source: String(row.source),
+      ...(row.repo ? { repo: String(row.repo) } : {}),
+      ...(row.commit_sha ? { commitSha: String(row.commit_sha) } : {}),
+      ...(row.path ? { path: String(row.path) } : {}),
+      trustTier: String(row.trust_tier),
+      manifestHash: String(row.manifest_hash),
+      ...(row.license ? { license: String(row.license) } : {}),
+      ...(row.required_capabilities_json ? { requiredCapabilitiesJson: String(row.required_capabilities_json) } : {}),
+      ...(row.allowed_tools_json ? { allowedToolsJson: String(row.allowed_tools_json) } : {}),
+      ...(row.scripts_json ? { scriptsJson: String(row.scripts_json) } : {}),
+      ...(row.installed_by ? { installedBy: String(row.installed_by) } : {}),
+      installedAt: String(row.installed_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  listSkillRegistry(): SkillRegistryRecord[] {
+    const rows = this.db.prepare(`SELECT name FROM skill_registry ORDER BY name ASC`).all() as Array<{ name: string }>;
+    return rows.map((row) => this.getSkillRegistry(row.name)).filter((item): item is SkillRegistryRecord => item !== null);
+  }
+
+  deleteSkillRegistry(name: string): boolean {
+    return this.db.prepare(`DELETE FROM skill_registry WHERE name = ?`).run(name).changes > 0;
   }
 
   getUsageSummary(tenantId: string, userId: string): {

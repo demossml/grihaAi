@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "description": "Tool selection and permission scenarios",
+  "scenarios": [
+    {
+      "id": "tool-selection-task",
+      "name": "Agent selects task_create for a task request",
+      "kind": "turn",
+      "role": "owner",
+      "user": "Создай задачу купить молоко",
+      "mockTool": { "name": "task_create", "args": { "title": "Купить молоко" } },
+      "expect": { "tools": ["task_create"], "taskTitle": "Купить молоко" }
+    },
+    {
+      "id": "tool-selection-chat",
+      "name": "Chat mode exposes no tools",
+      "kind": "turn",
+      "role": "owner",
+      "mode": "chat",
+      "user": "Привет",
+      "expect": { "tools": [] }
+    },
+    {
+      "id": "tool-selection-employee-denied",
+      "name": "Employee without assignment cannot write tasks",
+      "kind": "turn",
+      "role": "employee",
+      "user": "Создай задачу проверить склад",
+      "mockTool": { "name": "task_create", "args": { "title": "Проверить склад" } },
+      "expect": { "tools": ["task_create"], "toolError": "permission_denied", "tasks": 0 }
+    }
+  ]
+}

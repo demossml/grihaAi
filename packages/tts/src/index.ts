@@ -13,6 +13,7 @@ import {
 export interface TtsRequest {
   text: string;
   voice?: string;
+  speed?: number;
   format?: "mp3" | "opus" | "wav";
   signal?: AbortSignal;
 }
@@ -29,7 +30,9 @@ export interface TtsHealth {
 
 export interface TtsProvider {
   readonly id: string;
+  readonly defaultVoice?: string;
   healthCheck?(): TtsHealth;
+  availableVoices?(): Promise<string[]> | string[];
   synthesize(req: TtsRequest): Promise<TtsResult>;
 }
 
@@ -56,9 +59,14 @@ export class TtsProviderError extends Error {
 /** Deterministic silent WAV (8 kHz mono 0.1s) for local dev/tests. */
 export class MockTtsProvider implements TtsProvider {
   readonly id = "mock";
+  readonly defaultVoice = "mock";
 
   healthCheck(): TtsHealth {
     return { ok: true, detail: "mock" };
+  }
+
+  availableVoices(): string[] {
+    return ["mock"];
   }
 
   async synthesize(_req: TtsRequest): Promise<TtsResult> {
@@ -111,6 +119,7 @@ export async function withTtsSlot<T>(fn: () => Promise<T>): Promise<T> {
 /** Local Piper TTS adapter: stdin text -> WAV file. */
 export class LocalTtsProvider implements TtsProvider {
   readonly id = "local";
+  readonly defaultVoice = "piper";
   private readonly timeoutMs: number;
   private readonly piperBin: string;
   private readonly modelPath: string;
@@ -202,8 +211,10 @@ export class LocalTtsProvider implements TtsProvider {
 /** OpenAI-compatible /audio/speech adapter. */
 export class OpenAiCompatibleTtsProvider implements TtsProvider {
   readonly id = "openai-compatible";
+  readonly defaultVoice: string;
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
+  private readonly voices: string[];
 
   constructor(
     private readonly opts: {
@@ -211,11 +222,14 @@ export class OpenAiCompatibleTtsProvider implements TtsProvider {
       apiKey: string;
       model?: string;
       voice?: string;
+      voices?: string[];
       timeoutMs?: number;
       fetchImpl?: typeof fetch;
       policy?: ProviderUrlPolicy;
     },
   ) {
+    this.defaultVoice = opts.voice ?? "alloy";
+    this.voices = opts.voices && opts.voices.length > 0 ? [...opts.voices] : [];
     this.baseUrl = validateProviderBaseUrl(
       opts.baseUrl,
       opts.policy ?? defaultProviderUrlPolicy(),
@@ -223,9 +237,17 @@ export class OpenAiCompatibleTtsProvider implements TtsProvider {
     this.timeoutMs = opts.timeoutMs ?? 60_000;
   }
 
+  availableVoices(): string[] {
+    return [...this.voices];
+  }
+
   async synthesize(req: TtsRequest): Promise<TtsResult> {
     const fetchImpl = this.opts.fetchImpl ?? fetch;
     const format = req.format ?? "mp3";
+    const requestedVoice = req.voice?.trim();
+    const voice = requestedVoice && (this.voices.length === 0 || this.voices.includes(requestedVoice))
+      ? requestedVoice
+      : this.opts.voice ?? "alloy";
     const controller = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -249,7 +271,8 @@ export class OpenAiCompatibleTtsProvider implements TtsProvider {
           body: JSON.stringify({
             model: this.opts.model ?? "tts-1",
             input: req.text.slice(0, 4000),
-            voice: req.voice ?? this.opts.voice ?? "alloy",
+            voice,
+            ...(req.speed !== undefined ? { speed: req.speed } : {}),
             response_format: format,
           }),
           signal: controller.signal,
@@ -311,10 +334,15 @@ export function createTtsProviderFromEnv(
     return undefined;
   }
   const timeoutRaw = Number(env.GRIHA_TTS_TIMEOUT_MS);
+  const voices = (env.GRIHA_TTS_VOICES ?? "alloy,echo,fable,onyx,nova,shimmer,ash,coral,sage")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
   return new OpenAiCompatibleTtsProvider({
     baseUrl,
     apiKey: env.GRIHA_TTS_API_KEY?.trim() ?? "",
     model: env.GRIHA_TTS_MODEL?.trim() || "tts-1",
+    voices,
     ...(env.GRIHA_TTS_VOICE?.trim() ? { voice: env.GRIHA_TTS_VOICE.trim() } : {}),
     timeoutMs: Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? Math.floor(timeoutRaw) : 60_000,
     ...(fetchImpl ? { fetchImpl } : {}),

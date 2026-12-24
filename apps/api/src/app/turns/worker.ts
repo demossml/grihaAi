@@ -3,6 +3,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
+import { BoundaryGuard } from "@griha/core";
 import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, toolApprovalDecision, type BackgroundJob, type Conversation, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, type SecretaryStore } from "@griha/secretary-data";
 import {
@@ -1992,8 +1993,8 @@ export class TurnWorker {
     for (let i = 0; i < toolCalls.length; i++) {
       const tc = toolCalls[i]!;
       const parsedArgs = parseToolArgs(tc.arguments);
-      const args = parsedArgs.args;
-      const digest = actionHash({ tool: tc.name, args, turnId: turn.id, toolCallId: tc.id });
+      let args = parsedArgs.args;
+      const digestBeforeBoundary = actionHash({ tool: tc.name, args, turnId: turn.id, toolCallId: tc.id });
       if (parsedArgs.error) {
         const result = {
           ok: false,
@@ -2001,10 +2002,27 @@ export class TurnWorker {
           message: parsedArgs.error === "invalid_json" ? "arguments must be a valid JSON object" : "arguments must be a JSON object",
           hint: "Передай аргументы инструмента как валидный JSON-объект.",
         };
-        this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "invalid_tool_arguments" });
+        this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digestBeforeBoundary, error: "invalid_tool_arguments" });
         messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
         continue;
       }
+      const boundaryScan = new BoundaryGuard().scanOutbound(JSON.stringify(args), tc.name);
+      if (boundaryScan.blocked) {
+        const result = { ok: false, error: "boundary_blocked", message: "Secrets or PII detected in tool arguments." };
+        this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digestBeforeBoundary, error: "boundary_blocked" });
+        this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "security.boundary", targetType: "turn", targetId: turn.id, meta: { tool: tc.name, direction: "tool_args", labels: boundaryScan.findings.map((f) => f.label), action: "block" } });
+        messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
+        continue;
+      }
+      if (boundaryScan.redacted) {
+        try {
+          const parsedRedacted = JSON.parse(boundaryScan.content) as Record<string, unknown>;
+          args = parsedRedacted;
+        } catch {
+          /* keep original args if redaction is not valid JSON */
+        }
+      }
+      const digest = actionHash({ tool: tc.name, args, turnId: turn.id, toolCallId: tc.id });
       const meta = turnTools.metaFor(tc.name, args);
       let result: unknown;
       if (meta && !isToolAllowedForUser({ role: user?.role ?? "member", toolName: tc.name, assignments: employeeAssignments, enforce: enforceToolAllowlist })) {

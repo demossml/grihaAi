@@ -50,3 +50,26 @@ exec only via `GRIHA_EXECUTE_CODE_ALLOW_LOCAL=1` + non-production. Env scrubbed
 
 ## Limitations
 Legacy voice path may still lack scan — see STATUS.
+
+## Skills trust and import (OpenJarvis adoption)
+- Bundled skills (`packages/skills/skills`) are immutable; user/imported skills live under `<config>/skills`.
+- `SKILL.md` supports `required_capabilities`, `allowed-tools`, `license`, `compatibility`; unknown capabilities disable the skill until fixed.
+- Imported skills are `unreviewed` and disabled by default. Import is owner-only behind `remote.control`, pinned to a GitHub commit SHA, and gated by an approval bound to `{planId, planHash, allowScripts}` via the same route-approval hash mechanism as CLI tools.
+- Tar archives reject absolute paths, `..`, symlink/hardlink entries, oversize buffers and too many files. `scripts/` is copied only when the approval explicitly sets `allowScripts: true`; scripts are never executed automatically.
+- `unreviewed` skills require explicit per-user enable in PWA; Telegram agent hides them unless `GRIHA_SKILLS_ALLOW_UNREVIEWED=1`.
+- Skill bodies are injection-scanned before being injected into PWA context; descriptions are sanitized. `allowedTools` intersects the tool pack when the skill is active.
+
+## Audit hash chain
+- New `audit_events` rows carry `prev_hash`/`row_hash` (SHA-256 chain over canonical event payload).
+- `GET /api/app/security/audit/verify` returns `{ ok, checked, brokenAt, legacyRows }`; rows written before the migration remain valid legacy rows.
+
+## Outbound secret/PII boundary
+- `packages/core/src/boundary.ts` scans outbound cloud-provider messages and tool arguments for high-confidence secrets/PII.
+- Default `GRIHA_BOUNDARY_MODE=warn` never blocks or rewrites; `redact` masks matches; `block` refuses configured sinks. Audit events record labels/destination only, never raw values.
+- This complements prompt-injection guardrails; it is not a full information-flow-control system.
+
+## Data-boundary diagnostics
+- `GET /api/app/security/data-boundary` (owner/admin via `audit.read`) and `npm run security:scan -- --json [--strict]` report cloud providers, connectors, enabled CLI tools, unreviewed/scripts skills, storage paths, credential env presence (names only) and boundary mode. Secret values are never read or printed.
+
+## Voice settings
+- Per-user TTS voice/speed is stored in `user_settings` (`tts_voice`, `tts_speed`), validated against provider `availableVoices` and bounded to 0.5–2.0. Unknown voice on synthesis falls back to provider default with an audit event; quotas/redaction are unchanged.
