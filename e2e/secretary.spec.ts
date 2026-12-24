@@ -224,6 +224,17 @@ test("queues an offline message and sends it on reconnect", async ({ page }) => 
   expect(pageErrors).toEqual([]);
 });
 
+test("persists composer draft per chat across reload", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await page.locator("#composer-input").fill("Черновик e2e");
+  await page.reload();
+  await expect(page.locator(".thread-mode")).toBeVisible();
+  await expect(page.locator("#composer-input")).toHaveValue("Черновик e2e");
+  expect(pageErrors).toEqual([]);
+});
+
 test("applies a curated skill pack to a space from the skills screen", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));

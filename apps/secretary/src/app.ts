@@ -3,7 +3,46 @@
  * Chat, voice input, tasks/reminders, memory, BYOK providers, widgets, settings.
  */
 import type { ConversationSnapshot, GrihaSyncClient, JoinEvent, SyncTransport } from "@griha/client-runtime";
-import { esc, fmtDate, icon } from "./lib/html.js";
+import { esc, icon } from "./lib/html.js";
+import type {
+  AppNotification,
+  AppState,
+  AppUser,
+  ApprovalItem,
+  AssignmentSummary,
+  AttachmentMeta,
+  BackgroundJob,
+  ChatMessage,
+  ConnectorSummary,
+  Conversation,
+  DigestData,
+  EnvironmentSummary,
+  FinanceCurrencySummary,
+  FinanceExpenseItem,
+  FinanceInvoiceItem,
+  McpToolSummary,
+  MemberSummary,
+  MemoryItem,
+  MetaInfo,
+  PermissionMode,
+  ProviderPublic,
+  ReminderItem,
+  RoomItem,
+  RoomMemberItem,
+  Screen,
+  SearchGroups,
+  SkillPack,
+  SkillSummary,
+  SpaceItem,
+  SpaceMemberItem,
+  TaskItem,
+  Toast,
+  UsageSummary,
+  WidgetDetail,
+  WidgetSummary,
+  WorkingChatSummary,
+  WorkingTrace,
+} from "./types.js";
 import {
   base64ToBytes,
   bytesToBase64,
@@ -13,49 +52,26 @@ import {
   parseQuickReminder,
   preferredAudioMime,
 } from "./lib/helpers.js";
-import { readOutbox, writeOutbox, type OutboxItem } from "./pwa/outbox.js";
-import { tracesScreenHtml, type WorkingChatSummary, type WorkingTrace } from "./screens/traces.js";
-import {
-  skillsScreenHtml,
-  type SkillImportPreview,
-  type SkillPack,
-  type SkillSummary,
-} from "./screens/skills.js";
-import { tasksScreenHtml, type ReminderItem, type TaskItem } from "./screens/tasks.js";
-import {
-  financeScreenHtml,
-  type FinanceCurrencySummary,
-  type FinanceExpenseItem,
-  type FinanceInvoiceItem,
-} from "./screens/finance.js";
+import { readOutbox, writeOutbox } from "./pwa/outbox.js";
+import { state } from "./state.js";
+import { draftKey, readDraft, writeDraft } from "./pwa/drafts.js";
+import { handleAdminAction } from "./events/admin.js";
+import { handleRoomsAction } from "./events/rooms.js";
+import { handleWorkspaceAction } from "./events/workspace.js";
+import { handleChangeElement, handleInputElement, handleKeydownEvent } from "./events/input.js";
+import { tracesScreenHtml } from "./screens/traces.js";
+import { skillsScreenHtml } from "./screens/skills.js";
+import { tasksScreenHtml } from "./screens/tasks.js";
+import { financeScreenHtml } from "./screens/finance.js";
 import { hostScreenHtml, workflowsScreenHtml } from "./screens/host.js";
 import { moreScreenHtml } from "./screens/more.js";
-import { memoryScreenHtml, type MemoryItem } from "./screens/memory.js";
+import { memoryScreenHtml } from "./screens/memory.js";
 import { approvalsScreenHtml, devicesScreenHtml, jobsScreenHtml } from "./screens/ops.js";
 import { digestScreenHtml, searchScreenHtml } from "./screens/search.js";
-import {
-  providersScreenHtml,
-  widgetsScreenHtml,
-  type ProviderPublic,
-  type WidgetDetail,
-  type WidgetSummary,
-} from "./screens/providers.js";
-import {
-  connectorsScreenHtml,
-  environmentsScreenHtml,
-  type ConnectorResult,
-  type ConnectorSummary,
-  type EnvironmentSummary,
-  type McpToolSummary,
-} from "./screens/connectors.js";
-import {
-  assignmentsScreenHtml,
-  membersScreenHtml,
-  type AssignmentEvent,
-  type AssignmentSummary,
-  type MemberSummary,
-} from "./screens/members.js";
-import { settingsScreenHtml, type UsageSummary } from "./screens/settings.js";
+import { providersScreenHtml, widgetsScreenHtml } from "./screens/providers.js";
+import { connectorsScreenHtml, environmentsScreenHtml } from "./screens/connectors.js";
+import { assignmentsScreenHtml, membersScreenHtml } from "./screens/members.js";
+import { settingsScreenHtml } from "./screens/settings.js";
 import { roomsScreenHtml } from "./screens/rooms.js";
 import {
   roomPanelScreenHtml,
@@ -82,92 +98,6 @@ const API_BASE = (() => {
   return "/api/app";
 })();
 
-type Screen = "chat" | "rooms" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "host" | "devices" | "workflows" | "traces" | "more" | "settings";
-
-interface AppUser {
-  id: string;
-  tenantId: string;
-  telegramId?: string;
-  displayName?: string;
-  role: string;
-  timezone?: string;
-}
-interface MetaInfo {
-  ok: boolean;
-  name: string;
-  version: string;
-  features: {
-    pwa: boolean;
-    voice: boolean;
-    providers: boolean;
-    push: boolean;
-    widgets: boolean;
-    dialogueMode?: boolean;
-    tokenUsage?: boolean;
-    serverStt?: boolean;
-    serverTts?: boolean;
-    continuousVoice?: boolean;
-    realtimeVoice?: boolean;
-    liveStt?: boolean;
-    connectors?: boolean;
-    environments?: boolean;
-    mcp?: boolean;
-  };
-  devLogin: boolean;
-  ownerConfigured: boolean;
-  appBaseUrl: string;
-  botUsername?: string;
-}
-interface Conversation {
-  id: string;
-  title?: string;
-  channel: string;
-  visibility?: "private" | "shared";
-  kind?: "personal" | "group";
-  roomKey?: string;
-  roomIcon?: string;
-  roomDescription?: string;
-  announcementsOnly?: boolean;
-  aiMode?: "always" | "mention_only" | "silent";
-  passiveContext?: boolean;
-  proactiveReminders?: boolean;
-  tokenBudgetDaily?: number;
-  pinned?: boolean;
-  archived?: boolean;
-  updatedAt: string;
-}
-
-interface SpaceItem { id: string; name: string; kind: string; icon?: string; createdBy: string; createdAt: string; updatedAt: string; role?: string; roomCount?: number; unreadCount?: number; settings?: { adminSeesAll?: boolean } }
-interface SpaceMemberItem { spaceId: string; userId: string; role: string; displayName?: string; telegramId?: string; createdAt: string }
-interface RoomItem { id: string; spaceId: string; type: "group" | "direct"; visibility: "members" | "space"; title: string; icon?: string; description?: string; postingMode: "all_members" | "owners_only"; aiMode: "off" | "mention_only" | "always"; createdBy: string; createdAt: string; updatedAt: string; archivedAt?: string; role?: string | null; unreadCount?: number; lastReadSeq?: number; lastMessage?: { id: string; authorId?: string; authorType: string; preview: string; createdAt: string } }
-interface RoomMemberItem { roomId: string; userId: string; role: string; displayName?: string; telegramId?: string; createdAt: string }
-interface RoomInviteItem { id: string; role: string; expiresAt: string; maxUses: number; usedCount: number; revokedAt?: string; createdAt: string; url?: string; token?: string }
-interface RoomTelegramBindingItem { chatId: string; mode: "inbound" | "outbound" | "both"; updatedAt?: string }
-interface RoomTelegramState { enabled: boolean; binding: RoomTelegramBindingItem | null }
-
-interface AttachmentMeta { id: string; name: string; mime?: string; kind?: string; sizeBytes?: number; url?: string; }
-interface ChatMessage {
-  id: string;
-  role: string;
-  kind?: "text" | "reminder" | "system";
-  content: string;
-  createdAt: string;
-  turnId?: string;
-  authorId?: string;
-  authorName?: string;
-  addressedToAi?: boolean;
-  replyToMessageId?: string;
-  threadRootId?: string;
-  replyCount?: number;
-  attachments?: AttachmentMeta[];
-  ui?: unknown;
-}
-
-
-
-
-
-
 class ApiError extends Error {
   status: number;
   code: string;
@@ -180,275 +110,6 @@ class ApiError extends Error {
     this.details = details;
   }
 }
-
-interface Toast { text: string; kind: "ok" | "error"; }
-
-type ApprovalItem = {
-  id: string;
-  toolName: string;
-  risk: "low" | "medium" | "high";
-  status: "pending" | "approved" | "rejected" | "expired" | "consumed";
-  reason?: string;
-  argsRedacted?: Record<string, unknown>;
-  createdAt: string;
-};
-
-type PermissionMode = "readonly" | "strict" | "default" | "auto_safe";
-type DialogueMode = "auto" | "chat" | "agent";
-
-interface SearchMessage { id: string; conversationId: string; conversationTitle?: string; role: string; content: string; createdAt: string; }
-interface SearchGroups { conversations: Conversation[]; messages: SearchMessage[]; tasks: TaskItem[]; memory: MemoryItem[]; widgets: WidgetSummary[]; }
-interface SearchResults { query: string; total: number; groups: SearchGroups; }
-interface DigestData {
-  generatedAt: string;
-  tasks: { overdue: TaskItem[]; dueSoon: TaskItem[]; openCount: number };
-  reminders: ReminderItem[];
-  notifications: AppNotification[];
-  conversations: Conversation[];
-  usage: { today: UsageSummary["today"]; month: UsageSummary["month"]; breakdown: UsageSummary["breakdown"] };
-}
-interface AppNotification {
-  id: string;
-  kind: string;
-  payload: { title: string; body: string; url?: string; tag?: string };
-  status: string;
-  createdAt: string;
-}
-interface BackgroundJob {
-  id: string;
-  kind: string;
-  status: string;
-  input: Record<string, unknown>;
-  result?: unknown;
-  error?: string;
-  attempts: number;
-  createdAt: string;
-}
-
-interface AppState {
-  meta: MetaInfo | null;
-  me: { user: AppUser; capabilities: string[] } | null;
-  booting: boolean;
-  online: boolean;
-  onboardingDismissed: boolean;
-  outbox: OutboxItem[];
-  screen: Screen;
-  error: string | null;
-  authError: string | null;
-  theme: "light" | "dark";
-  toast: Toast | null;
-  devPairCode: string | null;
-  // chat
-  chatReturnScreen: Screen;
-  chatPinnedToBottom: boolean;
-  conversations: Conversation[];
-  conversationId: string | null;
-  messages: ChatMessage[];
-  turnFeedback: Record<string, -1 | 0 | 1>;
-  composerText: string;
-  pendingAttachments: AttachmentMeta[];
-  sending: boolean;
-  turnId: string | null;
-  streamingText: string;
-  activity: string | null;
-  eventSource: EventSource | null;
-  conversationEvents: EventSource | null;
-  replyTo: { id: string; preview: string } | null;
-  // tasks
-  tasks: TaskItem[];
-  reminders: ReminderItem[];
-  // memory
-  memory: MemoryItem[];
-  memoryQuery: string;
-  // providers
-  providers: ProviderPublic[];
-  approvals: ApprovalItem[];
-  permissionMode: PermissionMode;
-  dialogueMode: DialogueMode;
-  speakNextReply: boolean;
-  ttsBuffer: string;
-  ttsHadDelta: boolean;
-  usage: UsageSummary | null;
-  dailyTokenBudget: number;
-  pushSubscribed: boolean;
-  notifications: AppNotification[];
-  members: MemberSummary[];
-  assignments: AssignmentSummary[];
-  assignmentEvents: AssignmentEvent[] | null;
-  assignmentEventsTitle: string;
-  shareInviteUrl: string | null;
-  shareTelegramUrl: string | null;
-  inviteCode: string;
-  jobs: BackgroundJob[];
-  connectors: ConnectorSummary[];
-  connectorResult: ConnectorResult | null;
-  environments: EnvironmentSummary[];
-  mcpTools: McpToolSummary[];
-  devices: Array<{ id: string; name: string; platform?: string; scopes: string[]; createdAt: string; revokedAt?: string }>;
-  devicesPairCode: string | null;
-  skills: SkillSummary[];
-  skillPacks: SkillPack[];
-  skillSpaceId: string | null;
-  skillRoomId: string | null;
-  skillRooms: RoomItem[];
-  skillImportPreview: SkillImportPreview | null;
-  skillImportApprovalId: string | null;
-  financeSummary: FinanceCurrencySummary[];
-  financeMixed: boolean;
-  financeExpenses: FinanceExpenseItem[];
-  financeInvoices: FinanceInvoiceItem[];
-  // widgets
-  widgets: WidgetSummary[];
-  widgetDoc: WidgetDetail | null;
-  // voice
-  recording: boolean;
-  recognition: { stop: () => void } | null;
-  mediaRecorder: MediaRecorder | null;
-  mediaStream: MediaStream | null;
-  voiceStartedAt: number | null;
-  voiceTimer: number | null;
-  voiceTimerLabel: string;
-  voiceTranscribing: boolean;
-  microphoneError: string | null;
-  continuousVoice: boolean;
-  voiceActive: boolean;
-  liveVoice: boolean;
-  voiceSettings: { voice?: string; speed?: number; voices: string[]; defaultVoice?: string; providerId?: string | null };
-  searchQuery: string;
-  searchResults: SearchResults | null;
-  digest: DigestData | null;
-  workingChats: WorkingChatSummary[];
-  selectedTrace: WorkingTrace | null;
-  roomThread: { rootId: string; root: ChatMessage | null; replies: ChatMessage[] } | null;
-  chatMenuOpen: boolean;
-  slashHelp: boolean;
-  spaces: SpaceItem[];
-  activeSpaceId: string | null;
-  rooms: RoomItem[];
-  roomPanel: "members" | "invite" | "telegram" | null;
-  activeRoomId: string | null;
-  activeRoom: RoomItem | null;
-  roomAccess: { role: string | null; spaceRole?: string; canPostRoot: boolean; canReply: boolean; canManageMembers: boolean; canManageRoom: boolean } | null;
-  roomMessages: ChatMessage[];
-  roomMembers: RoomMemberItem[];
-  spaceMembers: SpaceMemberItem[];
-  roomInvites: RoomInviteItem[];
-  roomTelegram: RoomTelegramState | null;
-  roomHasMore: boolean;
-  roomBefore: string | null;
-  spacesLoading: boolean;
-  roomsLoading: boolean;
-}
-
-const state: AppState = {
-  meta: null,
-  me: null,
-  booting: true,
-  online: true,
-  onboardingDismissed: false,
-  outbox: [],
-  screen: "chat",
-  error: null,
-  authError: null,
-  theme: "light",
-  toast: null,
-  devPairCode: null,
-  chatReturnScreen: "more",
-  chatPinnedToBottom: true,
-  conversations: [],
-  conversationId: null,
-  messages: [],
-  turnFeedback: {},
-  composerText: "",
-  pendingAttachments: [],
-  sending: false,
-  turnId: null,
-  streamingText: "",
-  activity: null,
-  eventSource: null,
-  conversationEvents: null,
-  replyTo: null,
-  tasks: [],
-  reminders: [],
-  memory: [],
-  memoryQuery: "",
-  providers: [],
-  approvals: [],
-  permissionMode: "default",
-  dialogueMode: ((localStorage.getItem("griha_dialogue_mode") as DialogueMode) || "auto"),
-  speakNextReply: false,
-  ttsBuffer: "",
-  ttsHadDelta: false,
-  usage: null,
-  dailyTokenBudget: 0,
-  pushSubscribed: false,
-  notifications: [],
-  members: [],
-  assignments: [],
-  assignmentEvents: null,
-  assignmentEventsTitle: "",
-  shareInviteUrl: null,
-  shareTelegramUrl: null,
-  inviteCode: new URLSearchParams(location.search).get("invite") ?? "",
-  jobs: [],
-  connectors: [],
-  connectorResult: null,
-  environments: [],
-  mcpTools: [],
-  devices: [],
-  devicesPairCode: null,
-  skills: [],
-  skillPacks: [],
-  skillSpaceId: null,
-  skillRoomId: null,
-  skillRooms: [],
-  skillImportPreview: null,
-  skillImportApprovalId: null,
-  financeSummary: [],
-  financeMixed: false,
-  financeExpenses: [],
-  financeInvoices: [],
-  widgets: [],
-  widgetDoc: null,
-  recording: false,
-  recognition: null,
-  mediaRecorder: null,
-  mediaStream: null,
-  voiceStartedAt: null,
-  voiceTimer: null,
-  voiceTimerLabel: "0:00",
-  voiceTranscribing: false,
-  microphoneError: null,
-  continuousVoice: false,
-  voiceActive: false,
-  liveVoice: false,
-  voiceSettings: { voices: [] },
-  searchQuery: "",
-  searchResults: null,
-  digest: null,
-  workingChats: [],
-  selectedTrace: null,
-  roomThread: null,
-  chatMenuOpen: false,
-  slashHelp: false,
-  spaces: [],
-  activeSpaceId: null,
-  rooms: [],
-  roomPanel: null,
-  activeRoomId: null,
-  activeRoom: null,
-  roomAccess: null,
-  roomMessages: [],
-  roomMembers: [],
-  spaceMembers: [],
-  roomInvites: [],
-  roomTelegram: null,
-  roomHasMore: false,
-  roomBefore: null,
-  spacesLoading: false,
-  roomsLoading: false,
-};
-
 
 let installPrompt: InstallPromptController | null = null;
 
@@ -896,6 +557,7 @@ async function openRoom(roomId: string): Promise<void> {
   state.roomBefore = null;
   state.conversationId = roomId;
   state.roomTelegram = null;
+  state.composerText = readDraft(draftKey(state.conversationId, state.activeRoomId));
   state.screen = "chat";
   render();
   await loadActiveRoom();
@@ -946,6 +608,7 @@ async function loadChat(): Promise<void> {
     if (preferred) state.conversationId = preferred.id;
   }
   state.chatPinnedToBottom = true;
+  if (!state.composerText) state.composerText = readDraft(draftKey(state.conversationId, null));
   if (state.conversationId) {
     await loadMessages();
     subscribeConversation(state.conversationId);
@@ -1233,6 +896,7 @@ async function sendMessage(fromOutbox = false): Promise<boolean> {
     try {
       await apiFetch(`/chat/turns/${encodeURIComponent(state.turnId)}/steer`, { method: "POST", body: JSON.stringify({ text }) });
       state.composerText = "";
+      writeDraft(draftKey(state.conversationId, state.activeRoomId), "");
       toast("Уточнение отправлено");
       render();
       return true;
@@ -1244,6 +908,7 @@ async function sendMessage(fromOutbox = false): Promise<boolean> {
   if ((!text && pendingAttachments.length === 0) || state.sending || state.recording || state.voiceTranscribing) return false;
   if (pendingAttachments.length === 0 && text.startsWith("/") && (await handleSlashCommand(text))) {
     state.composerText = "";
+    writeDraft(draftKey(state.conversationId, state.activeRoomId), "");
     state.slashHelp = false;
     render();
     focusComposer();
@@ -1254,16 +919,19 @@ async function sendMessage(fromOutbox = false): Promise<boolean> {
   const replyTarget = state.replyTo ?? (state.roomThread
     ? { id: state.roomThread.rootId, preview: state.roomThread.root?.content.slice(0, 80) ?? "" }
     : null);
-  if (!fromOutbox && !state.online && text.length > 0 && pendingAttachments.length === 0 && !replyTarget) {
+  if (!fromOutbox && !state.online && (text.length > 0 || pendingAttachments.length > 0)) {
     state.outbox.push({
       id: makeIdempotencyKey(),
       text,
       conversationId: state.conversationId,
       activeRoomId: state.activeRoomId,
       createdAt: new Date().toISOString(),
+      replyTo: replyTarget,
+      attachments: pendingAttachments.map((a) => ({ id: a.id, name: a.name })),
     });
     writeOutbox(state.outbox);
     state.composerText = "";
+    writeDraft(draftKey(state.conversationId, state.activeRoomId), "");
     state.slashHelp = false;
     toast("Нет сети — сообщение сохранено в очередь");
     return true;
@@ -1272,6 +940,7 @@ async function sendMessage(fromOutbox = false): Promise<boolean> {
   state.sending = true;
   state.error = null;
   state.composerText = "";
+  writeDraft(draftKey(state.conversationId, state.activeRoomId), "");
   state.pendingAttachments = [];
   state.streamingText = "";
   state.activity = null;
@@ -1342,8 +1011,15 @@ async function flushOutbox(): Promise<void> {
     const item = state.outbox[0]!;
     if (item.conversationId !== state.conversationId || item.activeRoomId !== state.activeRoomId) break;
     state.composerText = item.text;
+    state.replyTo = item.replyTo ?? null;
+    state.pendingAttachments = (item.attachments ?? []).map((a) => ({ id: a.id, name: a.name }));
     const ok = await sendMessage(true);
-    if (!ok) break;
+    if (!ok) {
+      state.replyTo = null;
+      state.pendingAttachments = [];
+      render();
+      break;
+    }
     state.outbox.shift();
     writeOutbox(state.outbox);
     flushed++;
@@ -1541,6 +1217,7 @@ function newChat(): void {
   state.turnId = null;
   state.sending = false;
   state.chatPinnedToBottom = true;
+  state.composerText = readDraft(draftKey(null, null));
   render();
   focusComposer();
 }
@@ -3163,8 +2840,97 @@ function render(): void {
 }
 
 // ---------- events ----------
+function adminActionContext() {
+  return {
+    apiFetch,
+    render,
+    toast,
+    readValue,
+    kickDevWorker,
+    openScreen,
+    openWidget,
+    loadTrace,
+    loadJobs,
+    loadDevices,
+    loadHost,
+    loadConnectors,
+    loadEnvironments,
+    loadSkills,
+    loadApprovals,
+    loadUsage,
+    loadSearch,
+    loadDigest,
+    loadFinance,
+    loadMembers,
+    loadAssignments,
+    loadWidgets,
+  };
+}
+
+function roomsActionContext() {
+  return {
+    apiFetch,
+    render,
+    toast,
+    readValue,
+    handleError,
+    openScreen,
+    openRoom,
+    loadOlderRoomMessages,
+    createRoom,
+    openDirectRoom,
+    createSpace,
+    loadRooms,
+    loadRoomThread,
+    activeConversation,
+    focusComposer,
+    scrollThreadToBottom,
+    updateThreadScrollButton,
+    setComposerText,
+    newChat,
+  };
+}
+
+function workspaceActionContext() {
+  return {
+    apiFetch,
+    render,
+    toast,
+    readValue,
+    openScreen,
+    openRoom,
+    activeConversation,
+    setComposerText,
+    focusComposer,
+    scrollThreadToBottom,
+    boot,
+    loadCurrent,
+    kickDevWorker,
+    subscribeTurn,
+    sendMessage,
+    cancelTurn,
+    toggleVoice,
+    toggleContinuousVoice,
+    toggleLiveVoice,
+    speak,
+    loadTasks,
+    createTask,
+    createReminder,
+    loadMemory,
+    addMemory,
+    createProvider,
+    loadProviders,
+    loadWidgets,
+    enablePush,
+    disablePush,
+  };
+}
+
 async function handleAction(action: string, el: HTMLElement): Promise<void> {
   try {
+    if (await handleAdminAction(action, el, adminActionContext())) return;
+    if (await handleRoomsAction(action, el, roomsActionContext())) return;
+    if (await handleWorkspaceAction(action, el, workspaceActionContext())) return;
     switch (action) {
       case "flush-outbox": {
         await flushOutbox();
@@ -3196,991 +2962,9 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         if (screen) await openScreen(screen);
         return;
       }
-      case "job-create": {
-        const kind = readValue("job-kind") || "digest";
-        const prompt = readValue("job-prompt");
-        await apiFetch("/jobs", { method: "POST", body: JSON.stringify({ kind, ...(kind === "subagent" ? { input: { prompt } } : {}) }) });
-        toast("Задача поставлена");
-        if (state.meta?.devLogin) kickDevWorker();
-        await loadJobs();
-        render();
-        return;
-      }
-      case "job-refresh": {
-        await loadJobs();
-        render();
-        return;
-      }
-      case "job-cancel": {
-        const id = el.dataset.id;
-        if (!id) return;
-        await apiFetch(`/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" });
-        toast("Отменено");
-        await loadJobs();
-        render();
-        return;
-      }
-      case "device-pair-create": {
-        const res = await apiFetch<{ code: string }>("/auth/pair/create", { method: "POST", body: "{}" });
-        state.devicesPairCode = res.code;
-        await loadDevices();
-        render();
-        return;
-      }
-      case "device-revoke": {
-        const id = el.dataset.id;
-        if (!id) return;
-        await apiFetch(`/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
-        await loadDevices();
-        render();
-        toast("Устройство отозвано");
-        return;
-      }
-      case "workflow-cancel": {
-        const id = el.dataset.id;
-        if (!id) return;
-        await apiFetch(`/workflows/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" });
-        await loadHost();
-        render();
-        toast("Workflow отменён");
-        return;
-      }
-      case "connector-connect": {
-        const provider = el.dataset.provider ?? "";
-        const res = await apiFetch<{ url: string }>(`/connectors/${encodeURIComponent(provider)}/connect`, { method: "POST", body: "{}" });
-        window.location.href = res.url;
-        return;
-      }
-      case "connector-disconnect": {
-        const provider = el.dataset.provider ?? "";
-        await apiFetch(`/connectors/${encodeURIComponent(provider)}/disconnect`, { method: "POST", body: "{}" });
-        await loadConnectors();
-        render();
-        toast("Коннектор отключён");
-        return;
-      }
-      case "connector-calendar": {
-        const provider = el.dataset.provider ?? "";
-        const res = await apiFetch<{ events: Array<{ title: string; start: string; end: string; location?: string }> }>(`/connectors/${encodeURIComponent(provider)}/calendar/events`);
-        state.connectorResult = {
-          title: "События календаря",
-          lines: res.events.length ? res.events.map((event) => `${event.title} · ${event.start}${event.location ? ` · ${event.location}` : ""}`) : ["Событий нет"],
-        };
-        render();
-        return;
-      }
-      case "connector-email": {
-        const provider = el.dataset.provider ?? "";
-        const res = await apiFetch<{ messages: Array<{ subject: string; from: string; date: string }> }>(`/connectors/${encodeURIComponent(provider)}/email/summary`);
-        state.connectorResult = {
-          title: "Последние письма",
-          lines: res.messages.length ? res.messages.map((message) => `${message.subject} · ${message.from}`) : ["Писем нет"],
-        };
-        render();
-        return;
-      }
-      case "environment-add": {
-        const name = readValue("env-name");
-        const baseUrl = readValue("env-url");
-        const token = readValue("env-token");
-        const modeCeiling = readValue("env-mode") || "standard";
-        if (!name || !baseUrl || !token) {
-          toast("Заполните название, URL и token", "error");
-          return;
-        }
-        await apiFetch("/environments", { method: "POST", body: JSON.stringify({ name, baseUrl, token, modeCeiling }) });
-        await loadEnvironments();
-        render();
-        toast("Окружение добавлено");
-        return;
-      }
-      case "environment-revoke": {
-        await apiFetch(`/environments/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "DELETE" });
-        await loadEnvironments();
-        render();
-        toast("Окружение отключено");
-        return;
-      }
-      case "skill-delete": {
-        await apiFetch(`/skills/${encodeURIComponent(el.dataset.name ?? "")}`, { method: "DELETE" });
-        await loadSkills();
-        render();
-        toast("Скилл удалён");
-        return;
-      }
-      case "skill-import-preview": {
-        const repo = readValue("skill-import-repo");
-        const skillPath = readValue("skill-import-path");
-        const ref = readValue("skill-import-ref");
-        const res = await apiFetch<{ plan: SkillImportPreview }>("/skills/import/preview", {
-          method: "POST",
-          body: JSON.stringify({ source: "github", repo, path: skillPath, ...(ref ? { ref } : {}) }),
-        });
-        state.skillImportPreview = res.plan;
-        state.skillImportApprovalId = null;
-        render();
-        return;
-      }
-      case "skill-import-request": {
-        const preview = state.skillImportPreview;
-        if (!preview) return;
-        const allowScripts = Boolean((document.getElementById("skill-import-allow-scripts") as HTMLInputElement | null)?.checked);
-        const res = await apiFetch<{ approval: { id: string } }>("/skills/import/approvals", {
-          method: "POST",
-          body: JSON.stringify({ planId: preview.planId, planHash: preview.planHash, allowScripts }),
-        });
-        state.skillImportApprovalId = res.approval.id;
-        render();
-        toast("Approval создан — подтвердите в «Подтверждения»");
-        return;
-      }
-      case "skill-import-apply": {
-        const preview = state.skillImportPreview;
-        if (!preview || !state.skillImportApprovalId) return;
-        const allowScripts = Boolean((document.getElementById("skill-import-allow-scripts") as HTMLInputElement | null)?.checked);
-        await apiFetch("/skills/import/apply", {
-          method: "POST",
-          body: JSON.stringify({ planId: preview.planId, planHash: preview.planHash, allowScripts, approvalId: state.skillImportApprovalId }),
-        });
-        state.skillImportPreview = null;
-        state.skillImportApprovalId = null;
-        await loadSkills();
-        render();
-        toast("Скилл импортирован");
-        return;
-      }
-      case "skill-pack-apply": {
-        if (!state.skillSpaceId) return;
-        const packId = el.dataset.pack ?? "";
-        const enabled = el.dataset.mode === "enable";
-        const res = await apiFetch<{ pack: { id: string; skills: string[] } }>(`/skills/packs/${encodeURIComponent(packId)}/apply`, {
-          method: "POST",
-          body: JSON.stringify({ spaceId: state.skillSpaceId, enabled }),
-        });
-        await loadSkills();
-        render();
-        toast(`${enabled ? "Набор включён" : "Набор выключен"}: ${res.pack.skills.length} skills`);
-        return;
-      }
-      case "toggle-space-skill": {
-        if (!state.skillSpaceId) return;
-        const name = el.dataset.name ?? "";
-        const current = state.skills.find((skill) => skill.name === name);
-        if (!current) return;
-        const nextEnabled = current.spaceEnabled !== false;
-        await apiFetch(`/skills/${encodeURIComponent(name)}/space`, {
-          method: "PATCH",
-          body: JSON.stringify({ spaceId: state.skillSpaceId, enabled: !nextEnabled }),
-        });
-        await loadSkills();
-        render();
-        toast(!nextEnabled ? "Skill включён для пространства" : "Skill выключен для пространства");
-        return;
-      }
-      case "toggle-room-skill": {
-        if (!state.skillRoomId) return;
-        const name = el.dataset.name ?? "";
-        const current = state.skills.find((skill) => skill.name === name);
-        if (!current) return;
-        const nextEnabled = current.roomEnabled !== false;
-        await apiFetch(`/skills/${encodeURIComponent(name)}/room`, {
-          method: "PATCH",
-          body: JSON.stringify({ roomId: state.skillRoomId, enabled: !nextEnabled }),
-        });
-        await loadSkills();
-        render();
-        toast(!nextEnabled ? "Skill включён для комнаты" : "Skill выключен для комнаты");
-        return;
-      }
-      case "toggle-skill": {
-        const name = el.dataset.name ?? "";
-        const current = state.skills.find((skill) => skill.name === name);
-        if (!current) return;
-        const res = await apiFetch<{ skill: { name: string; enabled: boolean } }>(`/skills/${encodeURIComponent(name)}`, {
-          method: "PATCH",
-          body: JSON.stringify({ enabled: !(current.enabled !== false) }),
-        });
-        const item = state.skills.find((skill) => skill.name === res.skill.name);
-        if (item) item.enabled = res.skill.enabled;
-        render();
-        toast(res.skill.enabled ? "Скилл включён" : "Скилл выключен");
-        return;
-      }
       case "go-screen": {
         const screen = el.dataset.screen as Screen | undefined;
         if (screen) await openScreen(screen);
-        return;
-      }
-      case "open-trace": {
-        const id = el.dataset.id;
-        if (!id) return;
-        await loadTrace(id);
-        render();
-        return;
-      }
-      case "open-working-chat": {
-        const id = el.dataset.id;
-        if (!id) return;
-        state.chatReturnScreen = "traces";
-        const room = await apiFetch<{ room: RoomItem }>(`/rooms/${encodeURIComponent(id)}`).catch(() => null);
-        if (room) {
-          await openRoom(id);
-        } else {
-          state.activeRoomId = null;
-          state.conversationId = id;
-          await openScreen("chat");
-        }
-        return;
-      }
-      case "turn-feedback": {
-        const turnId = el.dataset.turnId ?? "";
-        const ratingRaw = Number(el.dataset.rating);
-        const rating = ratingRaw === 1 ? 1 : ratingRaw === -1 ? -1 : 0;
-        if (!turnId) return;
-        const nextRating = state.turnFeedback[turnId] === rating ? 0 : rating;
-        await apiFetch(`/chat/turns/${encodeURIComponent(turnId)}/feedback`, {
-          method: "POST",
-          body: JSON.stringify({ rating: nextRating }),
-        });
-        state.turnFeedback[turnId] = nextRating;
-        render();
-        toast(nextRating === 1 ? "Спасибо за оценку" : nextRating === -1 ? "Спасибо, разберёмся" : "Оценка снята");
-        return;
-      }
-      case "retry": {
-        state.error = null;
-        await loadCurrent();
-        render();
-        return;
-      }
-      case "pair-claim": {
-        const code = readValue("pair-code");
-        if (!code) return;
-        await apiFetch("/auth/pair/claim", { method: "POST", body: JSON.stringify({ code }) });
-        await boot();
-        return;
-      }
-      case "dev-login": {
-        await apiFetch("/auth/dev-login", { method: "POST", body: "{}" });
-        await boot();
-        return;
-      }
-      case "pair-request": {
-        const res = await apiFetch<{ code: string }>("/auth/pair/request", { method: "POST", body: "{}" });
-        state.devPairCode = res.code;
-        render();
-        return;
-      }
-      case "approval-approve": {
-        await apiFetch(`/approvals/${encodeURIComponent(el.dataset.id ?? "")}/decide`, { method: "POST", body: JSON.stringify({ decision: "approve" }) });
-        await loadApprovals();
-        render();
-        toast("Подтверждено");
-        return;
-      }
-      case "approval-reject": {
-        await apiFetch(`/approvals/${encodeURIComponent(el.dataset.id ?? "")}/decide`, { method: "POST", body: JSON.stringify({ decision: "reject" }) });
-        await loadApprovals();
-        render();
-        toast("Отклонено");
-        return;
-      }
-      case "cycle-dialogue-mode": {
-        const next: DialogueMode = state.dialogueMode === "auto" ? "chat" : state.dialogueMode === "chat" ? "agent" : "auto";
-        state.dialogueMode = next;
-        localStorage.setItem("griha_dialogue_mode", next);
-        render();
-        toast(next === "chat" ? "Режим: Диалог — короткие ответы, голос" : next === "agent" ? "Режим: Секретарь — инструменты" : "Режим: Авто — по запросу");
-        return;
-      }
-      case "save-budget": {
-        const budget = Number(readValue("daily-budget") || "0");
-        const res = await apiFetch<{ dailyTokenBudget: number }>("/me", { method: "PATCH", body: JSON.stringify({ dailyTokenBudget: Number.isFinite(budget) ? budget : 0 }) });
-        state.dailyTokenBudget = res.dailyTokenBudget;
-        await loadUsage();
-        render();
-        toast("Лимит сохранён");
-        return;
-      }
-      case "save-voice-settings": {
-        const voice = readValue("tts-voice");
-        const speedRaw = Number(readValue("tts-speed") || "1");
-        const speed = Number.isFinite(speedRaw) ? Math.min(2, Math.max(0.5, speedRaw)) : 1;
-        const res = await apiFetch<{ settings: { voice?: string; speed?: number } }>("/voice/settings", {
-          method: "PATCH",
-          body: JSON.stringify({ ...(voice ? { voice } : {}), speed }),
-        });
-        state.voiceSettings = { ...state.voiceSettings, ...res.settings };
-        render();
-        toast("Голос сохранён");
-        return;
-      }
-      case "save-permission-mode": {
-        const mode = readValue("perm-mode") || "default";
-        const res = await apiFetch<{ permissionMode: PermissionMode }>("/me", { method: "PATCH", body: JSON.stringify({ permissionMode: mode }) });
-        state.permissionMode = res.permissionMode;
-        render();
-        toast("Режим сохранён");
-        return;
-      }
-      case "send-message": {
-        await sendMessage();
-        return;
-      }
-      case "cancel-turn": {
-        await cancelTurn();
-        return;
-      }
-      case "open-search": {
-        await openScreen("search");
-        return;
-      }
-      case "search-run": {
-        state.searchQuery = readValue("search-input");
-        await loadSearch();
-        render();
-        return;
-      }
-      case "search-open": {
-        const kind = el.dataset.kind ?? "";
-        const id = el.dataset.id ?? "";
-        if (kind === "conversation" || kind === "message") {
-          state.conversationId = id;
-          await openScreen("chat");
-        } else if (kind === "task") {
-          await openScreen("tasks");
-        } else if (kind === "memory") {
-          await openScreen("memory");
-        } else if (kind === "widget") {
-          await openScreen("widgets");
-        }
-        return;
-      }
-      case "digest-refresh": {
-        await loadDigest();
-        render();
-        return;
-      }
-      case "chat-menu": {
-        state.chatMenuOpen = !state.chatMenuOpen;
-        render();
-        return;
-      }
-      case "rename-chat": {
-        if (!state.conversationId) return;
-        const title = window.prompt("Название чата", activeConversation()?.title ?? "");
-        if (!title || !title.trim()) return;
-        const res = await apiFetch<{ conversation: Conversation }>(`/chat/${encodeURIComponent(state.conversationId)}/settings`, { method: "PATCH", body: JSON.stringify({ title: title.trim().slice(0, 120) }) });
-        const idx = state.conversations.findIndex((item) => item.id === res.conversation.id);
-        if (idx >= 0) state.conversations[idx] = res.conversation;
-        state.chatMenuOpen = false;
-        render();
-        toast("Чат переименован");
-        return;
-      }
-      case "toggle-pin-chat": {
-        if (!state.conversationId) return;
-        const current = activeConversation();
-        const res = await apiFetch<{ conversation: Conversation }>(`/chat/${encodeURIComponent(state.conversationId)}/settings`, { method: "PATCH", body: JSON.stringify({ pinned: !current?.pinned }) });
-        const idx = state.conversations.findIndex((item) => item.id === res.conversation.id);
-        if (idx >= 0) state.conversations[idx] = res.conversation;
-        state.conversations.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-        state.chatMenuOpen = false;
-        render();
-        toast(res.conversation.pinned ? "Чат закреплён" : "Чат откреплён");
-        return;
-      }
-      case "archive-chat": {
-        if (!state.conversationId) return;
-        if (!window.confirm("Архивировать этот чат?")) return;
-        const id = state.conversationId;
-        await apiFetch(`/chat/${encodeURIComponent(id)}`, { method: "DELETE" });
-        state.conversations = state.conversations.filter((item) => item.id !== id);
-        state.conversationId = state.conversations[0]?.id ?? null;
-        state.messages = [];
-        state.chatMenuOpen = false;
-        render();
-        toast("Чат архивирован");
-        return;
-      }
-      case "finance-refresh": {
-        await loadFinance();
-        render();
-        return;
-      }
-      case "finance-add-expense": {
-        const date = (document.getElementById("fin-date") as HTMLInputElement | null)?.value ?? "";
-        const vendor = (document.getElementById("fin-vendor") as HTMLInputElement | null)?.value.trim() ?? "";
-        const amount = Number((document.getElementById("fin-amount") as HTMLInputElement | null)?.value ?? "");
-        const currency = (document.getElementById("fin-currency") as HTMLInputElement | null)?.value.trim() || "RUB";
-        const category = (document.getElementById("fin-category") as HTMLInputElement | null)?.value.trim();
-        if (!vendor || !Number.isFinite(amount) || amount <= 0) {
-          toast("Укажите поставщика и положительную сумму", "error");
-          return;
-        }
-        await apiFetch("/finance/expenses", { method: "POST", body: JSON.stringify({ date, vendor, amount, currency, ...(category ? { category } : {}) }) });
-        await loadFinance();
-        render();
-        toast("Расход записан");
-        return;
-      }
-      case "slash-help": {
-        state.slashHelp = !state.slashHelp;
-        render();
-        return;
-      }
-      case "slash-insert": {
-        setComposerText(el.dataset.text ?? "/");
-        state.slashHelp = false;
-        render();
-        focusComposer();
-        return;
-      }
-      case "regenerate": {
-        const messageId = el.dataset.id ?? "";
-        if (!state.conversationId || !messageId) return;
-        const res = await apiFetch<{ turnId: string }>(`/chat/${encodeURIComponent(state.conversationId)}/messages/${encodeURIComponent(messageId)}/regenerate`, { method: "POST", body: JSON.stringify({ dialogueMode: state.dialogueMode }) });
-        state.messages = state.messages.filter((item) => item.id !== messageId);
-        state.sending = true;
-        state.turnId = res.turnId;
-        state.streamingText = "";
-        state.activity = null;
-        state.chatPinnedToBottom = true;
-        render();
-        scrollThreadToBottom(false);
-        if (state.meta?.devLogin) kickDevWorker();
-        subscribeTurn(res.turnId);
-        return;
-      }
-      case "chat-back": {
-        if (state.activeRoomId) {
-          state.activeRoomId = null;
-          state.activeRoom = null;
-          state.roomAccess = null;
-          state.roomMessages = [];
-          state.roomMembers = [];
-          state.conversationEvents?.close();
-          state.conversationEvents = null;
-          await openScreen("rooms");
-          return;
-        }
-        if (activeConversation()?.roomKey) {
-          await openScreen("rooms");
-          return;
-        }
-        await openScreen(state.chatReturnScreen || "more");
-        return;
-      }
-      case "open-room": {
-        const id = el.dataset.id;
-        if (!id) return;
-        state.chatReturnScreen = "rooms";
-        await openRoom(id);
-        return;
-      }
-      case "load-older-room": {
-        await loadOlderRoomMessages();
-        return;
-      }
-      case "create-room": {
-        const title = readValue("room-title").trim();
-        if (!title) {
-          toast("Укажите название комнаты", "error");
-          return;
-        }
-        if (!state.activeSpaceId) {
-          toast("Сначала создайте пространство", "error");
-          return;
-        }
-        const icon = readValue("room-icon").trim() || "💬";
-        const description = readValue("room-description").trim();
-        const visibility = (document.getElementById("room-visibility") as HTMLSelectElement | null)?.value || "members";
-        const postingMode = (document.getElementById("room-posting") as HTMLSelectElement | null)?.value || "all_members";
-        const aiMode = (document.getElementById("room-ai") as HTMLSelectElement | null)?.value || "mention_only";
-        await createRoom({ title, icon, ...(description ? { description } : {}), visibility, postingMode, aiMode });
-        toast("Комната создана");
-        return;
-      }
-      case "create-direct": {
-        const userId = (document.getElementById("direct-user") as HTMLSelectElement | null)?.value ?? "";
-        if (!userId) return;
-        await openDirectRoom(userId);
-        return;
-      }
-      case "create-space": {
-        const name = readValue("space-name").trim();
-        if (!name) {
-          toast("Укажите название пространства", "error");
-          return;
-        }
-        const icon = readValue("space-icon").trim() || "🏠";
-        const kind = (document.getElementById("space-kind") as HTMLSelectElement | null)?.value || "other";
-        const withDefaultRooms = Boolean((document.getElementById("space-default-rooms") as HTMLInputElement | null)?.checked);
-        await createSpace({ name, kind, icon, withDefaultRooms });
-        toast("Пространство создано");
-        return;
-      }
-      case "create-room-templates": {
-        if (!state.activeSpaceId) return;
-        await apiFetch(`/spaces/${encodeURIComponent(state.activeSpaceId)}/room-templates`, { method: "POST", body: JSON.stringify({ template: "business" }) });
-        await loadRooms();
-        render();
-        toast("Базовые комнаты добавлены");
-        return;
-      }
-      case "room-members": {
-        if (!state.activeRoomId) return;
-        const activeSpaceId = state.activeRoom?.spaceId;
-        const [membersRes, spaceRes] = await Promise.all([
-          apiFetch<{ members: RoomMemberItem[] }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/members`),
-          activeSpaceId
-            ? apiFetch<{ members: SpaceMemberItem[] }>(`/spaces/${encodeURIComponent(activeSpaceId)}/members`).catch(() => null)
-            : Promise.resolve(null),
-        ]);
-        state.roomMembers = membersRes.members;
-        if (spaceRes) state.spaceMembers = spaceRes.members;
-        state.roomPanel = "members";
-        render();
-        return;
-      }
-      case "room-invite": {
-        if (!state.activeRoomId) return;
-        const invitesRes = await apiFetch<{ invites: RoomInviteItem[] }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/invites`);
-        state.roomInvites = invitesRes.invites;
-        state.roomPanel = "invite";
-        render();
-        return;
-      }
-      case "room-telegram": {
-        if (!state.activeRoomId) return;
-        const telegramRes = await apiFetch<RoomTelegramState>(`/rooms/${encodeURIComponent(state.activeRoomId)}/telegram`);
-        state.roomTelegram = telegramRes;
-        state.roomPanel = "telegram";
-        render();
-        return;
-      }
-      case "room-telegram-save": {
-        if (!state.activeRoomId) return;
-        const chatId = readValue("room-telegram-chat").trim();
-        const mode = (document.getElementById("room-telegram-mode") as HTMLSelectElement | null)?.value ?? "inbound";
-        if (!chatId) {
-          toast("Укажите Telegram chat", "error");
-          return;
-        }
-        const res = await apiFetch<{ binding: RoomTelegramBindingItem }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/telegram`, {
-          method: "PATCH",
-          body: JSON.stringify({ chatId, mode }),
-        });
-        state.roomTelegram = { enabled: true, binding: res.binding };
-        render();
-        toast("Telegram-чат привязан");
-        return;
-      }
-      case "room-telegram-unbind": {
-        if (!state.activeRoomId) return;
-        await apiFetch(`/rooms/${encodeURIComponent(state.activeRoomId)}/telegram`, { method: "DELETE" });
-        state.roomTelegram = { enabled: true, binding: null };
-        render();
-        toast("Telegram-чат отвязан");
-        return;
-      }
-      case "room-panel-close": {
-        state.roomPanel = null;
-        render();
-        return;
-      }
-      case "room-member-add": {
-        if (!state.activeRoomId) return;
-        const userId = (document.getElementById("room-member-select") as HTMLSelectElement | null)?.value ?? "";
-        const role = (document.getElementById("room-member-role") as HTMLSelectElement | null)?.value ?? "editor";
-        if (!userId) return;
-        await apiFetch(`/rooms/${encodeURIComponent(state.activeRoomId)}/members`, { method: "POST", body: JSON.stringify({ userId, role }) });
-        const membersRes = await apiFetch<{ members: RoomMemberItem[] }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/members`);
-        state.roomMembers = membersRes.members;
-        render();
-        toast("Участник добавлен");
-        return;
-      }
-      case "room-member-remove": {
-        if (!state.activeRoomId) return;
-        const userId = el.dataset.id ?? "";
-        if (!userId) return;
-        await apiFetch(`/rooms/${encodeURIComponent(state.activeRoomId)}/members/${encodeURIComponent(userId)}`, { method: "DELETE" });
-        state.roomMembers = state.roomMembers.filter((member) => member.userId !== userId);
-        render();
-        toast("Участник удалён");
-        return;
-      }
-      case "room-invite-create": {
-        if (!state.activeRoomId) return;
-        const role = (document.getElementById("room-invite-role") as HTMLSelectElement | null)?.value ?? "editor";
-        const maxUses = Number((document.getElementById("room-invite-max") as HTMLInputElement | null)?.value ?? "1") || 1;
-        const res = await apiFetch<{ invite: RoomInviteItem; url: string; token: string }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/invites`, { method: "POST", body: JSON.stringify({ role, maxUses }) });
-        state.roomInvites.unshift({ ...res.invite, url: res.url, token: res.token });
-        state.shareInviteUrl = `${location.origin}${res.url}`;
-        render();
-        toast("Ссылка-приглашение создана");
-        return;
-      }
-      case "room-invite-revoke": {
-        if (!state.activeRoomId) return;
-        const inviteId = el.dataset.id ?? "";
-        if (!inviteId) return;
-        await apiFetch(`/rooms/${encodeURIComponent(state.activeRoomId)}/invites/${encodeURIComponent(inviteId)}`, { method: "DELETE" });
-        state.roomInvites = state.roomInvites.map((invite) => invite.id === inviteId ? { ...invite, revokedAt: new Date().toISOString() } : invite);
-        render();
-        return;
-      }
-      case "open-thread": {
-        const id = el.dataset.id;
-        if (!id) return;
-        await loadRoomThread(id);
-        const root = state.roomThread?.root;
-        if (root) {
-          state.replyTo = { id: root.id, preview: root.content.slice(0, 80) };
-          render();
-          focusComposer();
-        }
-        return;
-      }
-      case "close-thread": {
-        state.roomThread = null;
-        if (state.replyTo) state.replyTo = null;
-        render();
-        return;
-      }
-      case "scroll-bottom": {
-        state.chatPinnedToBottom = true;
-        scrollThreadToBottom(true);
-        updateThreadScrollButton();
-        return;
-      }
-      case "suggest": {
-        setComposerText(el.dataset.text ?? "");
-        return;
-      }
-      case "reply": {
-        const idx = Number(el.dataset.index ?? "-1");
-        const msg = state.messages[idx];
-        if (!msg) return;
-        if (!activeConversation()?.roomKey && msg.role !== "user") return;
-        state.replyTo = { id: msg.id, preview: msg.content.slice(0, 80) };
-        if (activeConversation()?.roomKey) {
-          if (!state.roomThread || state.roomThread.rootId !== msg.id) {
-            try { await loadRoomThread(msg.id); } catch { /* ignore */ }
-          }
-        }
-        render();
-        focusComposer();
-        return;
-      }
-      case "cancel-reply": {
-        state.replyTo = null;
-        render();
-        focusComposer();
-        return;
-      }
-      case "copy": {
-        const idx = Number(el.dataset.index ?? "-1");
-        const msg = state.messages[idx];
-        if (!msg) return;
-        try {
-          await navigator.clipboard.writeText(msg.content);
-          toast("Скопировано");
-        } catch {
-          toast("Не удалось скопировать", "error");
-        }
-        return;
-      }
-      case "attach": {
-        const input = document.getElementById("attachment-input") as HTMLInputElement | null;
-        input?.click();
-        return;
-      }
-      case "remove-attachment": {
-        const id = el.dataset.id ?? "";
-        state.pendingAttachments = state.pendingAttachments.filter((item) => item.id !== id);
-        render();
-        return;
-      }
-      case "new-chat": {
-        newChat();
-        return;
-      }
-      case "new-shared-chat": {
-        const res = await apiFetch<{ conversation: Conversation }>("/chat", { method: "POST", body: JSON.stringify({ title: "Общий чат", kind: "group", aiMode: "mention_only", proactiveReminders: true }) });
-        state.conversations.unshift(res.conversation);
-        state.conversationId = res.conversation.id;
-        await openScreen("chat");
-        return;
-      }
-      case "cycle-chat-ai-mode": {
-        if (!state.conversationId) return;
-        const current = activeConversation();
-        if (!current || current.kind !== "group") return;
-        const next = current.aiMode === "mention_only" ? "always" : current.aiMode === "always" ? "silent" : "mention_only";
-        try {
-          const res = await apiFetch<{ conversation: Conversation }>(`/chat/${encodeURIComponent(state.conversationId)}/settings`, { method: "PATCH", body: JSON.stringify({ aiMode: next }) });
-          const idx = state.conversations.findIndex((c) => c.id === res.conversation.id);
-          if (idx >= 0) state.conversations[idx] = res.conversation;
-          toast(next === "always" ? "Гриша отвечает на всё" : next === "silent" ? "Гриша выключен" : "Гриша отвечает по имени");
-          render();
-        } catch (error) {
-          handleError(error);
-        }
-        return;
-      }
-      case "call-grisha": {
-        const current = state.composerText.trim();
-        setComposerText(current ? `Гриша, ${current}` : "Гриша, ");
-        const input = document.getElementById("composer-input") as HTMLTextAreaElement | null;
-        input?.focus();
-        return;
-      }
-      case "share-chat": {
-        if (!state.conversationId) return;
-        const res = await apiFetch<{ invite: { code: string } }>("/invites", { method: "POST", body: JSON.stringify({ conversationId: state.conversationId, role: "member", conversationRole: "editor", ttlHours: 24 }) });
-        state.shareInviteUrl = `${location.origin}/app/?invite=${res.invite.code}`;
-        state.shareTelegramUrl = state.meta?.botUsername ? `https://t.me/${state.meta.botUsername}?start=inv_${res.invite.code}` : null;
-        try { await navigator.clipboard.writeText(state.shareInviteUrl); toast("Ссылка-приглашение скопирована"); } catch { toast("Ссылка готова"); }
-        render();
-        return;
-      }
-      case "copy-share": {
-        if (!state.shareInviteUrl) return;
-        try { await navigator.clipboard.writeText(state.shareInviteUrl); toast("Ссылка скопирована"); } catch { toast("Не удалось скопировать", "error"); }
-        return;
-      }
-      case "dismiss-share": {
-        state.shareInviteUrl = null;
-        state.shareTelegramUrl = null;
-        render();
-        return;
-      }
-      case "member-save": {
-        const id = el.dataset.id ?? "";
-        const select = document.getElementById(`member-role-${id}`) as HTMLSelectElement | null;
-        if (!id || !select) return;
-        const budgetInput = document.getElementById(`member-budget-${id}`) as HTMLInputElement | null;
-        const budget = budgetInput ? Number(budgetInput.value) : Number.NaN;
-        await apiFetch(`/members/${encodeURIComponent(id)}`, {
-          method: "PATCH",
-          body: JSON.stringify({ role: select.value, ...(Number.isFinite(budget) && budget >= 0 ? { dailyTokenBudget: Math.floor(budget) } : {}) }),
-        });
-        await loadMembers();
-        render();
-        toast("Права обновлены");
-        return;
-      }
-      case "invite-employee": {
-        const res = await apiFetch<{ invite: { code: string } }>("/invites", { method: "POST", body: JSON.stringify({ role: "employee", ttlHours: 168 }) });
-        state.shareInviteUrl = `${location.origin}/app/?invite=${res.invite.code}`;
-        state.shareTelegramUrl = state.meta?.botUsername ? `https://t.me/${state.meta.botUsername}?start=inv_${res.invite.code}` : null;
-        try { await navigator.clipboard.writeText(state.shareInviteUrl); toast("Приглашение сотруднику скопировано"); } catch { toast("Приглашение готово"); }
-        render();
-        return;
-      }
-      case "assignment-create": {
-        const assignee = (document.getElementById("assignment-assignee") as HTMLSelectElement | null)?.value ?? "";
-        const title = (document.getElementById("assignment-title") as HTMLInputElement | null)?.value.trim() ?? "";
-        const instructions = (document.getElementById("assignment-instructions") as HTMLTextAreaElement | null)?.value.trim() ?? "";
-        const toolsRaw = (document.getElementById("assignment-tools") as HTMLInputElement | null)?.value ?? "";
-        if (!assignee || !title || !instructions) { toast("Заполните сотрудника, название и инструкцию", "error"); return; }
-        const allowedTools = toolsRaw.split(",").map((s) => s.trim()).filter(Boolean);
-        await apiFetch("/assignments", { method: "POST", body: JSON.stringify({ assigneeUserId: assignee, title, instructions, allowedTools }) });
-        await loadAssignments();
-        render();
-        toast("Поручение создано");
-        return;
-      }
-      case "assignment-status": {
-        const id = el.dataset.id ?? "";
-        const status = el.dataset.status ?? "active";
-        await apiFetch(`/assignments/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ status }) });
-        await loadAssignments();
-        render();
-        toast("Статус обновлён");
-        return;
-      }
-      case "assignment-events": {
-        const id = el.dataset.id ?? "";
-        const res = await apiFetch<{ events: AssignmentEvent[] }>(`/assignments/${encodeURIComponent(id)}/events`);
-        state.assignmentEvents = res.events;
-        state.assignmentEventsTitle = el.dataset.title ?? "";
-        render();
-        return;
-      }
-      case "claim-invite": {
-        const nameInput = document.getElementById("invite-name") as HTMLInputElement | null;
-        await apiFetch("/auth/invite/claim", { method: "POST", body: JSON.stringify({ code: state.inviteCode, displayName: nameInput?.value.trim() || "User" }) });
-        state.inviteCode = "";
-        await boot();
-        return;
-      }
-      case "toggle-voice": {
-        toggleVoice();
-        return;
-      }
-      case "toggle-continuous": {
-        toggleContinuousVoice();
-        return;
-      }
-      case "toggle-live": {
-        toggleLiveVoice();
-        return;
-      }
-      case "clear-microphone-error": {
-        state.microphoneError = null;
-        render();
-        return;
-      }
-      case "speak": {
-        const idx = Number(el.dataset.index ?? "-1");
-        const msg = state.messages[idx];
-        if (msg) speak(msg.content);
-        return;
-      }
-      case "task-done": {
-        await apiFetch(`/tasks/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "PATCH", body: JSON.stringify({ status: "done" }) });
-        await loadTasks();
-        render();
-        return;
-      }
-      case "task-delete": {
-        await apiFetch(`/tasks/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "DELETE" });
-        await loadTasks();
-        render();
-        return;
-      }
-      case "create-task": {
-        await createTask();
-        return;
-      }
-      case "create-reminder": {
-        await createReminder();
-        return;
-      }
-      case "reminder-snooze": {
-        await apiFetch(`/reminders/${encodeURIComponent(el.dataset.id ?? "")}/snooze`, { method: "POST", body: JSON.stringify({ minutes: 15 }) });
-        await loadTasks();
-        render();
-        return;
-      }
-      case "reminder-delete": {
-        await apiFetch(`/reminders/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "DELETE" });
-        await loadTasks();
-        render();
-        return;
-      }
-      case "memory-add": {
-        await addMemory();
-        return;
-      }
-      case "memory-source": {
-        const id = el.dataset.id ?? "";
-        const res = await apiFetch<{
-          ok: boolean;
-          source: { conversationId: string; messageId?: string; title?: string; channel?: string } | null;
-        }>(`/memory/${encodeURIComponent(id)}/source`);
-        if (!res.source) {
-          toast("Исходное сообщение недоступно", "error");
-          return;
-        }
-        state.conversationId = res.source.conversationId;
-        state.chatPinnedToBottom = false;
-        await openScreen("chat");
-        if (res.source.messageId) {
-          const target = document.getElementById(`msg-${res.source.messageId}`);
-          if (target) {
-            target.scrollIntoView({ behavior: "smooth", block: "center" });
-            target.style.outline = "2px solid var(--primary)";
-            window.setTimeout(() => {
-              target.style.outline = "";
-            }, 2500);
-          }
-        }
-        return;
-      }
-      case "memory-delete": {
-        await apiFetch(`/memory/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "DELETE" });
-        await loadMemory();
-        render();
-        return;
-      }
-      case "memory-search": {
-        state.memoryQuery = readValue("memory-query");
-        await loadMemory();
-        render();
-        return;
-      }
-      case "provider-create": {
-        await createProvider();
-        return;
-      }
-      case "provider-test": {
-        const id = el.dataset.id ?? "";
-        const res = await apiFetch<{ ok: boolean; message?: string }>(`/providers/${encodeURIComponent(id)}/test`, { method: "POST" });
-        toast(res.ok ? "Подключение работает" : `Ошибка: ${res.message ?? "test_failed"}`, res.ok ? "ok" : "error");
-        return;
-      }
-      case "provider-activate": {
-        await apiFetch(`/providers/${encodeURIComponent(el.dataset.id ?? "")}/activate`, { method: "POST" });
-        await loadProviders();
-        render();
-        return;
-      }
-      case "provider-delete": {
-        await apiFetch(`/providers/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "DELETE" });
-        await loadProviders();
-        render();
-        return;
-      }
-      case "widget-create": {
-        const title = readValue("widget-title");
-        if (!title) return;
-        await apiFetch("/widgets", { method: "POST", body: JSON.stringify({ title }) });
-        await loadWidgets();
-        render();
-        toast("Виджет создан");
-        return;
-      }
-      case "widget-open": {
-        await openWidget(el.dataset.id ?? "");
-        return;
-      }
-      case "widget-close": {
-        state.widgetDoc = null;
-        render();
-        return;
-      }
-      case "widget-delete": {
-        await apiFetch(`/widgets/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "DELETE" });
-        if (state.widgetDoc?.id === el.dataset.id) state.widgetDoc = null;
-        await loadWidgets();
-        render();
-        return;
-      }
-      case "profile-save": {
-        const displayName = readValue("profile-name");
-        const timezone = readValue("profile-tz");
-        const res = await apiFetch<{ user: AppUser }>("/me", { method: "PATCH", body: JSON.stringify({ displayName, timezone }) });
-        if (state.me) state.me = { ...state.me, user: res.user };
-        render();
-        toast("Профиль сохранён");
-        return;
-      }
-      case "push-enable": {
-        await enablePush();
-        return;
-      }
-      case "push-disable": {
-        await disablePush();
-        return;
-      }
-      case "logout": {
-        await apiFetch("/auth/logout", { method: "POST", body: "{}" });
-        state.me = null;
-        render();
         return;
       }
       default:
@@ -4191,97 +2975,24 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
   }
 }
 
-function handleChange(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement): void {
-  if (el instanceof HTMLInputElement && el.id === "attachment-input") {
-    void uploadAttachmentFiles(el.files);
-    el.value = "";
-    return;
-  }
-  const kind = el.dataset.change;
-  if (kind === "select-space" && el instanceof HTMLSelectElement) {
-    if (el.value) void selectSpace(el.value).catch(handleError);
-    return;
-  }
-  if (kind === "skill-space" && el instanceof HTMLSelectElement) {
-    state.skillSpaceId = el.value || null;
-    state.skillRoomId = null;
-    state.skillRooms = [];
-    void loadSkills()
-      .then(() => render())
-      .catch(handleError);
-    return;
-  }
-  if (kind === "skill-room" && el instanceof HTMLSelectElement) {
-    state.skillRoomId = el.value || null;
-    void loadSkills()
-      .then(() => render())
-      .catch(handleError);
-    return;
-  }
-  if (kind === "select-conversation" && el instanceof HTMLSelectElement) {
-    const id = el.value;
-    if (id) {
-      state.activeRoomId = null;
-      state.activeRoom = null;
-      state.roomAccess = null;
-      state.conversationId = id;
-      state.chatPinnedToBottom = true;
-      state.roomThread = null;
-      state.replyTo = null;
-      subscribeConversation(id);
-      void loadMessages()
-        .then(() => {
-          render();
-          scrollThreadToBottom(false);
-        })
-        .catch(handleError);
-    } else {
-      newChat();
-    }
-  }
-}
-
-function handleInput(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement): void {
-  const kind = el.dataset.input;
-  if (kind === "composer") {
-    state.composerText = el.value;
-    if (el instanceof HTMLTextAreaElement) autoGrowComposer(el);
-    updateComposerControlsDOM();
-  } else if (kind === "memory-query") {
-    state.memoryQuery = el.value;
-  } else if (kind === "search-query") {
-    state.searchQuery = el.value;
-  }
-}
-
-function handleKeydown(event: KeyboardEvent): void {
-  const target = event.target as HTMLElement | null;
-  if (target?.id === "composer-input" && event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-    event.preventDefault();
-    void sendMessage();
-  }
-  if (target?.id === "memory-query" && event.key === "Enter") {
-    event.preventDefault();
-    state.memoryQuery = (target as HTMLTextAreaElement).value;
-    void loadMemory().then(render).catch(handleError);
-  }
-  if (target?.id === "search-input" && event.key === "Enter") {
-    event.preventDefault();
-    state.searchQuery = (target as HTMLInputElement).value;
-    void loadSearch().then(render).catch(handleError);
-  }
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-    event.preventDefault();
-    void openScreen("search").then(() => {
-      const input = document.getElementById("search-input") as HTMLInputElement | null;
-      input?.focus();
-    });
-  }
-  if (event.key === "Escape" && (state.chatMenuOpen || state.slashHelp)) {
-    state.chatMenuOpen = false;
-    state.slashHelp = false;
-    render();
-  }
+function inputEventContext() {
+  return {
+    render,
+    handleError,
+    selectSpace,
+    loadSkills,
+    subscribeConversation,
+    loadMessages,
+    scrollThreadToBottom,
+    newChat,
+    uploadAttachmentFiles,
+    autoGrowComposer,
+    updateComposerControlsDOM,
+    sendMessage,
+    loadMemory,
+    loadSearch,
+    openScreen,
+  };
 }
 
 document.addEventListener("click", (event) => {
@@ -4294,13 +3005,13 @@ document.addEventListener("click", (event) => {
 });
 document.addEventListener("change", (event) => {
   const el = event.target;
-  if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) handleChange(el);
+  if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) handleChangeElement(el, inputEventContext());
 });
 document.addEventListener("input", (event) => {
   const el = event.target;
-  if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) handleInput(el);
+  if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) handleInputElement(el, inputEventContext());
 });
-document.addEventListener("keydown", handleKeydown);
+document.addEventListener("keydown", (event) => handleKeydownEvent(event, inputEventContext()));
 document.addEventListener("submit", (event) => {
   const form = event.target;
   if (form instanceof HTMLFormElement && form.dataset.form === "composer") {

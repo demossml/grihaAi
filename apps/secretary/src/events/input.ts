@@ -1,0 +1,123 @@
+/** DOM change/input/keydown event handling for the Secretary PWA. */
+import { state } from "../state.js";
+import { draftKey, readDraft, writeDraft } from "../pwa/drafts.js";
+import type { Screen } from "../types.js";
+
+export interface InputEventContext {
+  render: () => void;
+  handleError: (error: unknown) => void;
+  selectSpace: (id: string) => Promise<void>;
+  loadSkills: () => Promise<void>;
+  subscribeConversation: (id: string | null) => void;
+  loadMessages: () => Promise<void>;
+  scrollThreadToBottom: (smooth?: boolean) => void;
+  newChat: () => void;
+  uploadAttachmentFiles: (files: FileList | null) => Promise<void>;
+  autoGrowComposer: (el: HTMLTextAreaElement) => void;
+  updateComposerControlsDOM: () => void;
+  sendMessage: () => Promise<unknown>;
+  loadMemory: () => Promise<void>;
+  loadSearch: () => Promise<void>;
+  openScreen: (screen: Screen) => Promise<void>;
+}
+
+export function handleChangeElement(
+  el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement,
+  ctx: InputEventContext,
+): void {
+  if (el instanceof HTMLInputElement && el.id === "attachment-input") {
+    void ctx.uploadAttachmentFiles(el.files);
+    el.value = "";
+    return;
+  }
+  const kind = el.dataset.change;
+  if (kind === "select-space" && el instanceof HTMLSelectElement) {
+    if (el.value) void ctx.selectSpace(el.value).catch(ctx.handleError);
+    return;
+  }
+  if (kind === "skill-space" && el instanceof HTMLSelectElement) {
+    state.skillSpaceId = el.value || null;
+    state.skillRoomId = null;
+    state.skillRooms = [];
+    void ctx.loadSkills()
+      .then(() => ctx.render())
+      .catch(ctx.handleError);
+    return;
+  }
+  if (kind === "skill-room" && el instanceof HTMLSelectElement) {
+    state.skillRoomId = el.value || null;
+    void ctx.loadSkills()
+      .then(() => ctx.render())
+      .catch(ctx.handleError);
+    return;
+  }
+  if (kind === "select-conversation" && el instanceof HTMLSelectElement) {
+    const id = el.value;
+    if (id) {
+      state.activeRoomId = null;
+      state.activeRoom = null;
+      state.roomAccess = null;
+      state.conversationId = id;
+      state.chatPinnedToBottom = true;
+      state.roomThread = null;
+      state.replyTo = null;
+      state.composerText = readDraft(draftKey(id, null));
+      ctx.subscribeConversation(id);
+      void ctx.loadMessages()
+        .then(() => {
+          ctx.render();
+          ctx.scrollThreadToBottom(false);
+        })
+        .catch(ctx.handleError);
+    } else {
+      ctx.newChat();
+    }
+  }
+}
+
+export function handleInputElement(
+  el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement,
+  ctx: Pick<InputEventContext, "autoGrowComposer" | "updateComposerControlsDOM">,
+): void {
+  const kind = el.dataset.input;
+  if (kind === "composer") {
+    state.composerText = el.value;
+    writeDraft(draftKey(state.conversationId, state.activeRoomId), el.value);
+    if (el instanceof HTMLTextAreaElement) ctx.autoGrowComposer(el);
+    ctx.updateComposerControlsDOM();
+  } else if (kind === "memory-query") {
+    state.memoryQuery = el.value;
+  } else if (kind === "search-query") {
+    state.searchQuery = el.value;
+  }
+}
+
+export function handleKeydownEvent(event: KeyboardEvent, ctx: InputEventContext): void {
+  const target = event.target as HTMLElement | null;
+  if (target?.id === "composer-input" && event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    void ctx.sendMessage();
+  }
+  if (target?.id === "memory-query" && event.key === "Enter") {
+    event.preventDefault();
+    state.memoryQuery = (target as HTMLTextAreaElement).value;
+    void ctx.loadMemory().then(ctx.render).catch(ctx.handleError);
+  }
+  if (target?.id === "search-input" && event.key === "Enter") {
+    event.preventDefault();
+    state.searchQuery = (target as HTMLInputElement).value;
+    void ctx.loadSearch().then(ctx.render).catch(ctx.handleError);
+  }
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    void ctx.openScreen("search").then(() => {
+      const input = document.getElementById("search-input") as HTMLInputElement | null;
+      input?.focus();
+    });
+  }
+  if (event.key === "Escape" && (state.chatMenuOpen || state.slashHelp)) {
+    state.chatMenuOpen = false;
+    state.slashHelp = false;
+    ctx.render();
+  }
+}

@@ -6,7 +6,7 @@ PWA — устанавливаемый web-клиент Гриши: чат, го
 
 ## Компоненты
 
-- `apps/secretary` — PWA на vanilla TypeScript + shadcn-style CSS; собирается в `dist` (`app.js`, `styles.css`, модули `lib/html.js`, `lib/helpers.js`, `pwa/lifecycle.js`, `pwa/outbox.js`, `screens/traces.js`, `screens/skills.js`, `screens/tasks.js`, `screens/finance.js`, `screens/host.js`, `screens/more.js`, `screens/memory.js`, `screens/ops.js`, `screens/search.js`, `screens/providers.js`, `screens/connectors.js`, `screens/members.js`, `screens/settings.js`, `screens/thread.js`, `screens/rooms.js`) и browser-бандлы `griha-runtime.js` (`@griha/client-runtime`) и `griha-widgets.js` (ECharts/json-render renderer). Статика отдаётся по вложенным путям `/app/*` с проверкой сегментов.
+- `apps/secretary` — PWA на vanilla TypeScript + shadcn-style CSS; собирается в `dist` (`app.js`, `styles.css`, модули `lib/html.js`, `lib/helpers.js`, `pwa/lifecycle.js`, `pwa/outbox.js`, `pwa/drafts.js`, `state.js`, `types.js`, `events/admin.js`, `events/input.js`, `events/rooms.js`, `events/workspace.js`, `screens/traces.js`, `screens/skills.js`, `screens/tasks.js`, `screens/finance.js`, `screens/host.js`, `screens/more.js`, `screens/memory.js`, `screens/ops.js`, `screens/search.js`, `screens/providers.js`, `screens/connectors.js`, `screens/members.js`, `screens/settings.js`, `screens/thread.js`, `screens/rooms.js`) и browser-бандлы `griha-runtime.js` (`@griha/client-runtime`) и `griha-widgets.js` (ECharts/json-render renderer). Статика отдаётся по вложенным путям `/app/*` с проверкой сегментов.
 - `packages/client-runtime` — reconnect/backoff, offline cache, snapshot+delta sync, идемпотентные команды.
 - `packages/secretary-core` — доменные типы, роли/capabilities.
 - `packages/secretary-data` — SQLite `secretary.sqlite`: users/tenants, pairing/sessions/client_devices, conversations/messages/turns/events, memory/FTS5, knowledge/FTS5, workflows, host/self-change, approvals, audit, providers, widgets, finance.
@@ -61,7 +61,8 @@ PWA — устанавливаемый web-клиент Гриши: чат, го
 - Мобильные e2e: `npx playwright test e2e/mobile.spec.ts`.
 - Offline/online баннер появляется при потере сети (`navigator.onLine` и события `online`/`offline`); предустановка приложения показывается кнопкой, если браузер прислал `beforeinstallprompt`.
 - Первый запуск личного чата показывает онбординг-карточку «С чего начать»; закрытие запоминается в `localStorage` (`griha_secretary_onboarding_v1`).
-- Текстовые сообщения без вложений/ответов, отправленные без сети, сохраняются в очередь (`griha_secretary_outbox_v1`) и автоматически отправляются при возврате связи в том же чате; очередь привязана к `conversationId`/`activeRoomId`.
+- Сообщения, отправленные без сети, сохраняются в очередь (`griha_secretary_outbox_v1`) вместе с reply-to и уже загруженными вложениями и автоматически отправляются при возврате связи в том же чате; очередь привязана к `conversationId`/`activeRoomId`.
+- Черновики композера сохраняются per-chat (`griha_secretary_drafts_v1`) и восстанавливаются при перезагрузке/переключении чата или комнаты.
 
 ## Голос
 

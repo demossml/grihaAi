@@ -1,11 +1,23 @@
 /** Persisted text-only outbox for messages composed while offline. */
 
+export interface OutboxReplyTo {
+  id: string;
+  preview: string;
+}
+
+export interface OutboxAttachment {
+  id: string;
+  name: string;
+}
+
 export interface OutboxItem {
   id: string;
   text: string;
   conversationId: string | null;
   activeRoomId: string | null;
   createdAt: string;
+  replyTo?: OutboxReplyTo | null;
+  attachments?: OutboxAttachment[];
 }
 
 export interface OutboxStorage {

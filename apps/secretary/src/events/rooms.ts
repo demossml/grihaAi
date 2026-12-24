@@ -1,0 +1,358 @@
+/** Room, thread and chat toolbar action handlers. */
+import { state } from "../state.js";
+import type { Conversation, RoomInviteItem, RoomMemberItem, RoomTelegramBindingItem, RoomTelegramState, Screen, SpaceMemberItem } from "../types.js";
+
+export interface RoomsActionContext {
+  apiFetch: <T>(path: string, options?: RequestInit) => Promise<T>;
+  render: () => void;
+  toast: (text: string, kind?: "ok" | "error") => void;
+  readValue: (id: string) => string;
+  handleError: (error: unknown) => void;
+  openScreen: (screen: Screen) => Promise<void>;
+  openRoom: (id: string) => Promise<void>;
+  loadOlderRoomMessages: () => Promise<void>;
+  createRoom: (input: { title: string; icon?: string; description?: string; visibility?: string; postingMode?: string; aiMode?: string }) => Promise<void>;
+  openDirectRoom: (userId: string) => Promise<void>;
+  createSpace: (input: { name: string; kind: string; icon?: string; withDefaultRooms?: boolean }) => Promise<void>;
+  loadRooms: () => Promise<void>;
+  loadRoomThread: (rootId: string) => Promise<void>;
+  activeConversation: () => Conversation | undefined;
+  focusComposer: () => void;
+  scrollThreadToBottom: (smooth?: boolean) => void;
+  updateThreadScrollButton: () => void;
+  setComposerText: (text: string) => void;
+  newChat: () => void;
+}
+
+export async function handleRoomsAction(action: string, el: HTMLElement, ctx: RoomsActionContext): Promise<boolean> {
+  const {
+    apiFetch,
+    render,
+    toast,
+    readValue,
+    handleError,
+    openScreen,
+    openRoom,
+    loadOlderRoomMessages,
+    createRoom,
+    openDirectRoom,
+    createSpace,
+    loadRooms,
+    loadRoomThread,
+    activeConversation,
+    focusComposer,
+    scrollThreadToBottom,
+    updateThreadScrollButton,
+    setComposerText,
+    newChat,
+  } = ctx;
+  switch (action) {
+    case "chat-back": {
+      if (state.activeRoomId) {
+        state.activeRoomId = null;
+        state.activeRoom = null;
+        state.roomAccess = null;
+        state.roomMessages = [];
+        state.roomMembers = [];
+        state.conversationEvents?.close();
+        state.conversationEvents = null;
+        await openScreen("rooms");
+        return true;
+      }
+      if (activeConversation()?.roomKey) {
+        await openScreen("rooms");
+        return true;
+      }
+      await openScreen(state.chatReturnScreen || "more");
+      return true;
+    }
+    case "open-room": {
+      const id = el.dataset.id;
+      if (!id) return true;
+      state.chatReturnScreen = "rooms";
+      await openRoom(id);
+      return true;
+    }
+    case "load-older-room": {
+      await loadOlderRoomMessages();
+      return true;
+    }
+    case "create-room": {
+      const title = readValue("room-title").trim();
+      if (!title) {
+        toast("Укажите название комнаты", "error");
+        return true;
+      }
+      if (!state.activeSpaceId) {
+        toast("Сначала создайте пространство", "error");
+        return true;
+      }
+      const icon = readValue("room-icon").trim() || "💬";
+      const description = readValue("room-description").trim();
+      const visibility = (document.getElementById("room-visibility") as HTMLSelectElement | null)?.value || "members";
+      const postingMode = (document.getElementById("room-posting") as HTMLSelectElement | null)?.value || "all_members";
+      const aiMode = (document.getElementById("room-ai") as HTMLSelectElement | null)?.value || "mention_only";
+      await createRoom({ title, icon, ...(description ? { description } : {}), visibility, postingMode, aiMode });
+      toast("Комната создана");
+      return true;
+    }
+    case "create-direct": {
+      const userId = (document.getElementById("direct-user") as HTMLSelectElement | null)?.value ?? "";
+      if (!userId) return true;
+      await openDirectRoom(userId);
+      return true;
+    }
+    case "create-space": {
+      const name = readValue("space-name").trim();
+      if (!name) {
+        toast("Укажите название пространства", "error");
+        return true;
+      }
+      const icon = readValue("space-icon").trim() || "🏠";
+      const kind = (document.getElementById("space-kind") as HTMLSelectElement | null)?.value || "other";
+      const withDefaultRooms = Boolean((document.getElementById("space-default-rooms") as HTMLInputElement | null)?.checked);
+      await createSpace({ name, kind, icon, withDefaultRooms });
+      toast("Пространство создано");
+      return true;
+    }
+    case "create-room-templates": {
+      if (!state.activeSpaceId) return true;
+      await apiFetch(`/spaces/${encodeURIComponent(state.activeSpaceId)}/room-templates`, { method: "POST", body: JSON.stringify({ template: "business" }) });
+      await loadRooms();
+      render();
+      toast("Базовые комнаты добавлены");
+      return true;
+    }
+    case "room-members": {
+      if (!state.activeRoomId) return true;
+      const activeSpaceId = state.activeRoom?.spaceId;
+      const [membersRes, spaceRes] = await Promise.all([
+        apiFetch<{ members: RoomMemberItem[] }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/members`),
+        activeSpaceId
+          ? apiFetch<{ members: SpaceMemberItem[] }>(`/spaces/${encodeURIComponent(activeSpaceId)}/members`).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      state.roomMembers = membersRes.members;
+      if (spaceRes) state.spaceMembers = spaceRes.members;
+      state.roomPanel = "members";
+      render();
+      return true;
+    }
+    case "room-invite": {
+      if (!state.activeRoomId) return true;
+      const invitesRes = await apiFetch<{ invites: RoomInviteItem[] }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/invites`);
+      state.roomInvites = invitesRes.invites;
+      state.roomPanel = "invite";
+      render();
+      return true;
+    }
+    case "room-telegram": {
+      if (!state.activeRoomId) return true;
+      const telegramRes = await apiFetch<RoomTelegramState>(`/rooms/${encodeURIComponent(state.activeRoomId)}/telegram`);
+      state.roomTelegram = telegramRes;
+      state.roomPanel = "telegram";
+      render();
+      return true;
+    }
+    case "room-telegram-save": {
+      if (!state.activeRoomId) return true;
+      const chatId = readValue("room-telegram-chat").trim();
+      const mode = (document.getElementById("room-telegram-mode") as HTMLSelectElement | null)?.value ?? "inbound";
+      if (!chatId) {
+        toast("Укажите Telegram chat", "error");
+        return true;
+      }
+      const res = await apiFetch<{ binding: RoomTelegramBindingItem }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/telegram`, {
+        method: "PATCH",
+        body: JSON.stringify({ chatId, mode }),
+      });
+      state.roomTelegram = { enabled: true, binding: res.binding };
+      render();
+      toast("Telegram-чат привязан");
+      return true;
+    }
+    case "room-telegram-unbind": {
+      if (!state.activeRoomId) return true;
+      await apiFetch(`/rooms/${encodeURIComponent(state.activeRoomId)}/telegram`, { method: "DELETE" });
+      state.roomTelegram = { enabled: true, binding: null };
+      render();
+      toast("Telegram-чат отвязан");
+      return true;
+    }
+    case "room-panel-close": {
+      state.roomPanel = null;
+      render();
+      return true;
+    }
+    case "room-member-add": {
+      if (!state.activeRoomId) return true;
+      const userId = (document.getElementById("room-member-select") as HTMLSelectElement | null)?.value ?? "";
+      const role = (document.getElementById("room-member-role") as HTMLSelectElement | null)?.value ?? "editor";
+      if (!userId) return true;
+      await apiFetch(`/rooms/${encodeURIComponent(state.activeRoomId)}/members`, { method: "POST", body: JSON.stringify({ userId, role }) });
+      const membersRes = await apiFetch<{ members: RoomMemberItem[] }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/members`);
+      state.roomMembers = membersRes.members;
+      render();
+      toast("Участник добавлен");
+      return true;
+    }
+    case "room-member-remove": {
+      if (!state.activeRoomId) return true;
+      const userId = el.dataset.id ?? "";
+      if (!userId) return true;
+      await apiFetch(`/rooms/${encodeURIComponent(state.activeRoomId)}/members/${encodeURIComponent(userId)}`, { method: "DELETE" });
+      state.roomMembers = state.roomMembers.filter((member) => member.userId !== userId);
+      render();
+      toast("Участник удалён");
+      return true;
+    }
+    case "room-invite-create": {
+      if (!state.activeRoomId) return true;
+      const role = (document.getElementById("room-invite-role") as HTMLSelectElement | null)?.value ?? "editor";
+      const maxUses = Number((document.getElementById("room-invite-max") as HTMLInputElement | null)?.value ?? "1") || 1;
+      const res = await apiFetch<{ invite: RoomInviteItem; url: string; token: string }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/invites`, { method: "POST", body: JSON.stringify({ role, maxUses }) });
+      state.roomInvites.unshift({ ...res.invite, url: res.url, token: res.token });
+      state.shareInviteUrl = `${location.origin}${res.url}`;
+      render();
+      toast("Ссылка-приглашение создана");
+      return true;
+    }
+    case "room-invite-revoke": {
+      if (!state.activeRoomId) return true;
+      const inviteId = el.dataset.id ?? "";
+      if (!inviteId) return true;
+      await apiFetch(`/rooms/${encodeURIComponent(state.activeRoomId)}/invites/${encodeURIComponent(inviteId)}`, { method: "DELETE" });
+      state.roomInvites = state.roomInvites.map((invite) => invite.id === inviteId ? { ...invite, revokedAt: new Date().toISOString() } : invite);
+      render();
+      return true;
+    }
+    case "open-thread": {
+      const id = el.dataset.id;
+      if (!id) return true;
+      await loadRoomThread(id);
+      const root = state.roomThread?.root;
+      if (root) {
+        state.replyTo = { id: root.id, preview: root.content.slice(0, 80) };
+        render();
+        focusComposer();
+      }
+      return true;
+    }
+    case "close-thread": {
+      state.roomThread = null;
+      if (state.replyTo) state.replyTo = null;
+      render();
+      return true;
+    }
+    case "scroll-bottom": {
+      state.chatPinnedToBottom = true;
+      scrollThreadToBottom(true);
+      updateThreadScrollButton();
+      return true;
+    }
+    case "suggest": {
+      setComposerText(el.dataset.text ?? "");
+      return true;
+    }
+    case "reply": {
+      const idx = Number(el.dataset.index ?? "-1");
+      const msg = state.messages[idx];
+      if (!msg) return true;
+      if (!activeConversation()?.roomKey && msg.role !== "user") return true;
+      state.replyTo = { id: msg.id, preview: msg.content.slice(0, 80) };
+      if (activeConversation()?.roomKey) {
+        if (!state.roomThread || state.roomThread.rootId !== msg.id) {
+          try { await loadRoomThread(msg.id); } catch { /* ignore */ }
+        }
+      }
+      render();
+      focusComposer();
+      return true;
+    }
+    case "cancel-reply": {
+      state.replyTo = null;
+      render();
+      focusComposer();
+      return true;
+    }
+    case "copy": {
+      const idx = Number(el.dataset.index ?? "-1");
+      const msg = state.messages[idx];
+      if (!msg) return true;
+      try {
+        await navigator.clipboard.writeText(msg.content);
+        toast("Скопировано");
+      } catch {
+        toast("Не удалось скопировать", "error");
+      }
+      return true;
+    }
+    case "attach": {
+      const input = document.getElementById("attachment-input") as HTMLInputElement | null;
+      input?.click();
+      return true;
+    }
+    case "remove-attachment": {
+      const id = el.dataset.id ?? "";
+      state.pendingAttachments = state.pendingAttachments.filter((item) => item.id !== id);
+      render();
+      return true;
+    }
+    case "new-chat": {
+      newChat();
+      return true;
+    }
+    case "new-shared-chat": {
+      const res = await apiFetch<{ conversation: Conversation }>("/chat", { method: "POST", body: JSON.stringify({ title: "Общий чат", kind: "group", aiMode: "mention_only", proactiveReminders: true }) });
+      state.conversations.unshift(res.conversation);
+      state.conversationId = res.conversation.id;
+      await openScreen("chat");
+      return true;
+    }
+    case "cycle-chat-ai-mode": {
+      if (!state.conversationId) return true;
+      const current = activeConversation();
+      if (!current || current.kind !== "group") return true;
+      const next = current.aiMode === "mention_only" ? "always" : current.aiMode === "always" ? "silent" : "mention_only";
+      try {
+        const res = await apiFetch<{ conversation: Conversation }>(`/chat/${encodeURIComponent(state.conversationId)}/settings`, { method: "PATCH", body: JSON.stringify({ aiMode: next }) });
+        const idx = state.conversations.findIndex((c) => c.id === res.conversation.id);
+        if (idx >= 0) state.conversations[idx] = res.conversation;
+        toast(next === "always" ? "Гриша отвечает на всё" : next === "silent" ? "Гриша выключен" : "Гриша отвечает по имени");
+        render();
+      } catch (error) {
+        handleError(error);
+      }
+      return true;
+    }
+    case "call-grisha": {
+      const current = state.composerText.trim();
+      setComposerText(current ? `Гриша, ${current}` : "Гриша, ");
+      const input = document.getElementById("composer-input") as HTMLTextAreaElement | null;
+      input?.focus();
+      return true;
+    }
+    case "share-chat": {
+      if (!state.conversationId) return true;
+      const res = await apiFetch<{ invite: { code: string } }>("/invites", { method: "POST", body: JSON.stringify({ conversationId: state.conversationId, role: "member", conversationRole: "editor", ttlHours: 24 }) });
+      state.shareInviteUrl = `${location.origin}/app/?invite=${res.invite.code}`;
+      state.shareTelegramUrl = state.meta?.botUsername ? `https://t.me/${state.meta.botUsername}?start=inv_${res.invite.code}` : null;
+      try { await navigator.clipboard.writeText(state.shareInviteUrl); toast("Ссылка-приглашение скопирована"); } catch { toast("Ссылка готова"); }
+      render();
+      return true;
+    }
+    case "copy-share": {
+      if (!state.shareInviteUrl) return true;
+      try { await navigator.clipboard.writeText(state.shareInviteUrl); toast("Ссылка скопирована"); } catch { toast("Не удалось скопировать", "error"); }
+      return true;
+    }
+    case "dismiss-share": {
+      state.shareInviteUrl = null;
+      state.shareTelegramUrl = null;
+      render();
+      return true;
+    }
+    default:
+      return false;
+  }
+}
