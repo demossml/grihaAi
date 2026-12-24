@@ -3,6 +3,8 @@
 ## Turn/worker resilience
 
 - Turns имеют lease (`lease_until`, `worker_id`), stale turns/jobs переочередиваются (`requeueStaleTurns`, `requeueStaleJobs`).
+- Provider retry backoff прерывается `AbortSignal`; cancel turn не ждёт окончания delay.
+- Voice orphan-файлы (`va_*` без строки в `voice_assets`) удаляются в hourly cleanup после grace-периода (`GRIHA_VOICE_ORPHAN_AGE_MS`, default 1h).
 - Provider retries ограничены; budget reservations не дают уйти за дневной/часовой лимит.
 - `runTurnLoop` блокирует повторный одинаковый tool-call после 2 попыток (`repeated_tool_call_blocked`), чтобы модель не зацикливалась.
 - Turn/approval/expiry: просроченные approvals завершают waiting turn как failed, а не оставляют его навсегда.
@@ -27,7 +29,9 @@
 
 - `deploy/update-safe.sh` делает snapshot/backup, `npm ci`, build, рестарт и проверку `/ready`.
 - Не делайте ручной `git pull` перед `update-safe.sh`, если нужен корректный previous SHA в backup metadata.
-- `/ready` проверяет config/storage/worker/queue/provider; `vectorIndex` не проверяется, так как векторной памяти больше нет.
+- `/ready` проверяет config/БД (`quick_check`)/storage/worker/workerHeartbeat/queue/provider; `workerHeartbeat` появляется при `autoStartWorker` и отслеживает свежесть heartbeat и ошибку последнего tick. `vectorIndex` не проверяется, так как векторной памяти больше нет.
+- Restore drill проверяет `secretary.sqlite` и дополнительную SQLite-БД (`agent-archive.sqlite`), manifest checksums и `quick_check`.
+- `/metrics` отдаёт uptime, память, очередь/лаг, состояние БД, worker heartbeat/ticks/ошибку и операционные счётчики turns/notifications.
 - Для восстановления используйте backup из `~/grihaAi/.state/update/backup-*` и `deploy/update-safe.sh` / ручной restore по backup metadata.
 
 ## Проверки

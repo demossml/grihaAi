@@ -155,6 +155,55 @@ describe("working chat traces", () => {
     assert.equal(employeeQuery.status, 403);
   });
 
+  it("exports feedback candidates with turn context and enforces scope", async () => {
+    const owner = store.getUser(ownerId)!;
+    const feedbackConv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "Feedback" });
+    const turn = store.createTurn({
+      conversationId: feedbackConv.id,
+      userId: owner.id,
+      tenantId: owner.tenantId,
+      channel: "pwa",
+      idempotencyKey: "feedback-export-1",
+    }).turn;
+    store.appendMessage({ conversationId: feedbackConv.id, turnId: turn.id, role: "user", authorId: owner.id, content: "Сделай отчёт" });
+    store.appendMessage({ conversationId: feedbackConv.id, turnId: turn.id, role: "assistant", content: "Отчёт готов" });
+    const feedbackRes = await authed(`/api/app/chat/turns/${turn.id}/feedback`, ownerCookie, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rating: -1, note: "Неверные цифры" }),
+    });
+    assert.equal(feedbackRes.status, 200);
+
+    const exported = await authed("/api/app/observability/feedback/export?rating=-1", ownerCookie);
+    assert.equal(exported.status, 200);
+    const exportedBody = (await exported.json()) as {
+      dataset: { items: Array<{ turnId: string; traceId?: string; rating: number; note?: string; userMessage?: string; assistantMessage?: string }> };
+    };
+    const item = exportedBody.dataset.items.find((entry) => entry.turnId === turn.id);
+    assert.ok(item);
+    assert.equal(item.rating, -1);
+    assert.equal(item.note, "Неверные цифры");
+    assert.equal(item.userMessage, "Сделай отчёт");
+    assert.equal(item.assistantMessage, "Отчёт готов");
+    assert.equal(item.traceId, `pwa:${turn.id}`);
+
+    const ownFeedback = await authed(`/api/app/chat/feedback?turnIds=${encodeURIComponent(turn.id)},missing`);
+    assert.equal(ownFeedback.status, 200);
+    const ownFeedbackBody = (await ownFeedback.json()) as { feedback: Record<string, { rating: number; note?: string }> };
+    assert.equal(ownFeedbackBody.feedback[turn.id]?.rating, -1);
+    assert.equal(ownFeedbackBody.feedback[turn.id]?.note, "Неверные цифры");
+    assert.equal(ownFeedbackBody.feedback.missing, undefined);
+    const employeeFeedback = await authed(`/api/app/chat/feedback?turnIds=${encodeURIComponent(turn.id)}`, employeeCookie);
+    assert.equal(employeeFeedback.status, 200);
+    const employeeFeedbackBody = (await employeeFeedback.json()) as { feedback: Record<string, { rating: number }> };
+    assert.equal(employeeFeedbackBody.feedback[turn.id], undefined);
+
+    const forbidden = await authed(`/api/app/observability/feedback/export?userId=${ownerId}`, employeeCookie);
+    assert.equal(forbidden.status, 403);
+    const invalid = await authed("/api/app/observability/feedback/export?rating=2", ownerCookie);
+    assert.equal(invalid.status, 400);
+  });
+
   it("groups traces by working chat with conversation title and counts", async () => {
     const res = await authed("/api/app/observability/chats");
     assert.equal(res.status, 200);

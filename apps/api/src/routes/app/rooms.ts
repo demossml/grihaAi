@@ -4,6 +4,8 @@ import { detectGrishaAddress, redactSecretTokens, type Message, type RoomMessage
 import { createSqliteRepositories, type Repositories, type SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
+import { keysEqual } from "../../auth.js";
+import { enqueueRoomTelegramMirror, isRoomTelegramSyncEnabled, roomTelegramBridgeToken } from "../../app/rooms/telegram-bridge.js";
 import { assertRoomAccess, assertRoomAction, assertSpaceAccess, getRoomAccess } from "../../app/room-access.js";
 import { notifyRoomMessage } from "../../app/rooms/notifications.js";
 import { resolveInitialEventSeq } from "./chat.js";
@@ -45,6 +47,17 @@ const InviteSchema = z.object({
 });
 const ReadSchema = z.object({ seq: z.number().int().min(0).optional() });
 const NotificationSettingsSchema = z.object({ mode: z.enum(["all", "mentions", "muted"]) });
+const TelegramBindingSchema = z.object({
+  chatId: z.string().trim().min(1).max(120).regex(/^(?:-?\d+|@[A-Za-z0-9_]{5,})$/, "invalid_chat_id"),
+  mode: z.enum(["inbound", "outbound", "both"]).optional(),
+});
+const TelegramInboundSchema = z.object({
+  roomId: z.string().min(1).optional(),
+  chatId: z.string().min(1),
+  telegramMessageId: z.string().trim().min(1).max(64),
+  text: z.string().trim().min(1).max(20_000),
+  authorName: z.string().trim().max(120).optional(),
+});
 
 function mapStoreError(error: unknown): never {
   const message = error instanceof Error ? error.message : "";
@@ -55,6 +68,7 @@ function mapStoreError(error: unknown): never {
   if (message === "direct_self") throw new AppError(400, "direct_self");
   if (message === "attachment_not_found") throw new AppError(404, "attachment_not_found");
   if (message === "attachment_already_bound") throw new AppError(409, "attachment_already_bound");
+  if (message === "telegram_chat_already_bound") throw new AppError(409, "telegram_chat_already_bound");
   throw error;
 }
 
@@ -168,6 +182,108 @@ export function createRoomRoutes(
   const app = new Hono();
   const activeStreams = new Map<string, number>();
   const maxStreamsPerUser = Math.max(1, Number(process.env.GRIHA_APP_MAX_SSE_PER_USER ?? 5) || 5);
+
+  app.post("/bridge/inbound", async (c) => {
+    try {
+      if (!isRoomTelegramSyncEnabled()) throw new AppError(404, "not_found");
+      const expected = roomTelegramBridgeToken();
+      if (!expected) throw new AppError(503, "room_bridge_not_configured");
+      const auth = c.req.header("Authorization") ?? "";
+      const provided = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length).trim() : "";
+      if (!provided || !keysEqual(provided, expected)) throw new AppError(401, "unauthorized");
+      const parsed = TelegramInboundSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const binding = parsed.data.roomId
+        ? store.getRoomTelegramBinding(parsed.data.roomId)
+        : store.getRoomTelegramBindingByChat(parsed.data.chatId);
+      if (!binding || binding.chatId !== parsed.data.chatId || (binding.mode !== "inbound" && binding.mode !== "both")) {
+        throw new AppError(404, "room_not_found");
+      }
+      const room = store.getRoom(binding.roomId, binding.tenantId);
+      if (!room || room.archivedAt) throw new AppError(404, "room_not_found");
+      const idempotencyKey = `telegram:${parsed.data.chatId}:${parsed.data.telegramMessageId}`;
+      const saved = store.appendMessage({
+        conversationId: room.id,
+        role: "user",
+        authorType: "telegram",
+        content: parsed.data.text,
+        addressedToAi: false,
+        idempotencyKey,
+      });
+      store.recordRoomTelegramInbound({
+        tenantId: binding.tenantId,
+        roomId: room.id,
+        chatId: binding.chatId,
+        telegramMessageId: parsed.data.telegramMessageId,
+        messageId: saved.id,
+      });
+      notifyRoomMessage(store, {
+        tenantId: binding.tenantId,
+        room,
+        message: toRoomMessage(saved),
+        ...(parsed.data.authorName ? { actorDisplayName: parsed.data.authorName } : {}),
+      });
+      return c.json({ ok: true, roomId: room.id, message: toRoomMessage(saved) }, 201);
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/:id/telegram", (c) => {
+    try {
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "read");
+      return c.json({
+        ok: true,
+        enabled: isRoomTelegramSyncEnabled(),
+        binding: store.getRoomTelegramBinding(access.room.id, user.tenantId),
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.patch("/:id/telegram", async (c) => {
+    try {
+      if (!isRoomTelegramSyncEnabled()) throw new AppError(404, "not_found");
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "manage_room");
+      const parsed = TelegramBindingSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const binding = store.upsertRoomTelegramBinding({
+        roomId: access.room.id,
+        tenantId: user.tenantId,
+        chatId: parsed.data.chatId,
+        mode: parsed.data.mode ?? "inbound",
+        createdBy: user.id,
+      });
+      store.appendConversationEvent(access.room.id, "room.telegram.updated", { roomId: access.room.id, chatId: binding.chatId, mode: binding.mode });
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "room.telegram.bind", targetType: "room", targetId: access.room.id, meta: { chatId: binding.chatId, mode: binding.mode } });
+      return c.json({ ok: true, binding });
+    } catch (error) {
+      try {
+        mapStoreError(error);
+      } catch (mapped) {
+        return appErrorResponse(mapped);
+      }
+    }
+  });
+
+  app.delete("/:id/telegram", (c) => {
+    try {
+      if (!isRoomTelegramSyncEnabled()) throw new AppError(404, "not_found");
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "manage_room");
+      const unbound = store.deleteRoomTelegramBinding(access.room.id, user.tenantId);
+      if (unbound) {
+        store.appendConversationEvent(access.room.id, "room.telegram.unbound", { roomId: access.room.id });
+        store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "room.telegram.unbind", targetType: "room", targetId: access.room.id });
+      }
+      return c.json({ ok: true, unbound });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
 
   app.get("/:id", (c) => {
     try {
@@ -438,6 +554,7 @@ export function createRoomRoutes(
           if (attachmentIds.length) store.bindRoomAttachments({ tenantId: user.tenantId, roomId, messageId: saved.id, uploaderId: user.id, attachmentIds });
           return saved;
         });
+        enqueueRoomTelegramMirror(store, writeAccess.room, message);
         notifyRoomMessage(store, {
           tenantId: user.tenantId,
           room: { ...writeAccess.room, tenantId: user.tenantId },
@@ -480,6 +597,7 @@ export function createRoomRoutes(
         return { created, stored };
       });
       const { created, stored } = result;
+      enqueueRoomTelegramMirror(store, writeAccess.room, stored);
       notifyRoomMessage(store, {
         tenantId: user.tenantId,
         room: { ...writeAccess.room, tenantId: user.tenantId },

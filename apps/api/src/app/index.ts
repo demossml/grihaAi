@@ -115,6 +115,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     secretVault,
     evolutionSink,
     options.fetchImpl,
+    config.voiceDir,
+    options.fetchImpl,
   );
   const widgetRepo = options.widgetRepo ?? createWidgetRepository(undefined, now);
   const routes = new Hono();
@@ -160,7 +162,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   // the /api/app and /pult/api/app prefixes.
   const isPublicAppPath = (path: string): boolean => {
     const normalized = path.replace(/^\/(?:pult\/api\/app|api\/app)(?=\/|$)/, "") || "/";
-    return normalized === "/meta" || normalized.startsWith("/auth/") || normalized === "/usage/record";
+    return normalized === "/meta" || normalized.startsWith("/auth/") || normalized === "/usage/record" || normalized === "/rooms/bridge/inbound";
   };
   routes.use("*", async (c, next) => {
     if (isPublicAppPath(c.req.path)) {
@@ -373,11 +375,22 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
       const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(Math.trunc(limitRaw), 1), 200) : 50;
       const beforeRaw = Number(c.req.query("before") ?? "");
       const action = c.req.query("action")?.trim() || undefined;
+      const userId = c.req.query("userId")?.trim() || undefined;
+      const fromRaw = c.req.query("from")?.trim() || undefined;
+      const toRaw = c.req.query("to")?.trim() || undefined;
+      const fromDate = fromRaw ? new Date(fromRaw) : undefined;
+      const toDate = toRaw ? new Date(toRaw) : undefined;
+      if ((fromDate && Number.isNaN(fromDate.getTime())) || (toDate && Number.isNaN(toDate.getTime()))) {
+        throw new AppError(400, "validation_error", { field: fromDate && Number.isNaN(fromDate.getTime()) ? "from" : "to" });
+      }
       const entries = store.listAudit({
         tenantId: user.tenantId,
         limit: limit + 1,
         ...(Number.isFinite(beforeRaw) && beforeRaw > 0 ? { beforeId: beforeRaw } : {}),
         ...(action ? { action } : {}),
+        ...(userId ? { userId } : {}),
+        ...(fromDate ? { from: fromDate.toISOString() } : {}),
+        ...(toDate ? { to: toDate.toISOString() } : {}),
       });
       const hasMore = entries.length > limit;
       const page = hasMore ? entries.slice(0, limit) : entries;

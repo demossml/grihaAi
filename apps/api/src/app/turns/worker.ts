@@ -13,6 +13,8 @@ import {
 } from "@griha/providers";
 import type { ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
+import { cleanupOrphanVoiceFiles } from "../voice/cleanup.js";
+import { dispatchRoomTelegramOutbox } from "../rooms/telegram-bridge.js";
 import { TraceWriter, type TraceWriteStep, type TraceWriteStatus, type TraceWriteTrace } from "../observability/trace-writer.js";
 import type { ConnectorService } from "../connectors/service.js";
 import { createEvolutionClientFromEnv, createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, emptyResponseText, evaluateToolPolicy, MAX_DELEGATION_PROMPT_CHARS, parseEvolutionCommand, requiredHostScope, resolveHostPath as resolvePolicyHostPath, sanitizeHostEnv, scopeAllowsHostTool, runTurnLoop, type EvolutionClient, type EvolutionSink } from "@griha/core";
@@ -146,7 +148,13 @@ export function nextRecurrence(schedule: ReminderRecord["schedule"], fromIso: st
 
 export class TurnWorker {
   private timer: NodeJS.Timeout | null = null;
+  private heartbeatTimer: NodeJS.Timeout | null = null;
   private running = false;
+  private lastHeartbeatAtMs: number | null = null;
+  private lastTickStartedAtMs: number | null = null;
+  private lastTickFinishedAtMs: number | null = null;
+  private lastTickError: string | null = null;
+  private tickCount = 0;
   private readonly workerId = `worker_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
   private readonly httpClient = createHttpToolClientFromEnv();
   private readonly webConfig = loadWebToolsConfig();
@@ -167,12 +175,20 @@ export class TurnWorker {
     secretVault?: AppSecretVault,
     private readonly evolution?: EvolutionSink,
     private readonly cliFetchImpl?: typeof fetch,
+    private readonly voiceDir?: string,
+    private readonly roomBridgeFetchImpl?: typeof fetch,
   ) {
     this.secretVault = secretVault ?? new AppSecretVault(store);
   }
 
   start(intervalMs = 200): void {
     if (this.timer) return;
+    this.lastHeartbeatAtMs = Date.now();
+    const heartbeatMs = Math.max(1_000, Number(process.env.GRIHA_WORKER_HEARTBEAT_MS ?? 5_000) || 5_000);
+    this.heartbeatTimer = setInterval(() => {
+      this.lastHeartbeatAtMs = Date.now();
+    }, heartbeatMs);
+    this.heartbeatTimer.unref?.();
     this.timer = setInterval(() => {
       void this.tick().catch((err: unknown) => console.error("[app-worker]", err instanceof Error ? err.message : String(err)));
     }, intervalMs);
@@ -183,11 +199,39 @@ export class TurnWorker {
     return this.timer !== null;
   }
 
+  /** Process-liveness snapshot for /ready and /metrics. */
+  liveness(nowMs = Date.now()): {
+    started: boolean;
+    running: boolean;
+    lastHeartbeatAt: string | null;
+    lastHeartbeatAgeMs: number | null;
+    lastTickAt: string | null;
+    lastTickError: string | null;
+    tickCount: number;
+  } {
+    const started = this.timer !== null;
+    const lastTickMs = this.lastTickFinishedAtMs ?? this.lastTickStartedAtMs;
+    return {
+      started,
+      running: this.running,
+      lastHeartbeatAt: this.lastHeartbeatAtMs === null ? null : new Date(this.lastHeartbeatAtMs).toISOString(),
+      lastHeartbeatAgeMs: this.lastHeartbeatAtMs === null ? null : Math.max(0, nowMs - this.lastHeartbeatAtMs),
+      lastTickAt: lastTickMs === null ? null : new Date(lastTickMs).toISOString(),
+      lastTickError: this.lastTickError,
+      tickCount: this.tickCount,
+    };
+  }
+
   stop(): void {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
     }
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    this.lastHeartbeatAtMs = null;
   }
 
   private concurrency(): number {
@@ -222,6 +266,7 @@ export class TurnWorker {
   async tick(): Promise<boolean> {
     if (this.running) return false;
     this.running = true;
+    this.lastTickStartedAtMs = Date.now();
     try {
       this.store.requeueStaleTurns();
       this.store.requeueStaleJobs();
@@ -248,24 +293,40 @@ export class TurnWorker {
         this.lastCleanupAt = nowMs;
         this.store.cleanupRetention({ now: this.now() });
         this.store.cleanupPendingAttachments(this.now().toISOString(), 24 * 60 * 60_000);
+        if (this.voiceDir) cleanupOrphanVoiceFiles({ voiceDir: this.voiceDir, store: this.store });
         this.store.checkpointWal();
       }
       this.dispatchDueReminders();
       const notificationResult = this.notifications ? await this.notifications.dispatchDue(20) : undefined;
+      const roomTelegramResult = await dispatchRoomTelegramOutbox({
+        store: this.store,
+        now: this.now,
+        ...(this.roomBridgeFetchImpl ? { fetchImpl: this.roomBridgeFetchImpl } : {}),
+      });
       if (work.length > 0) {
         await Promise.allSettled(work);
+        this.lastTickError = null;
+        this.tickCount += 1;
         return true;
       }
-      return Boolean(
+      const didWork = Boolean(
         workflowProcessed ||
         scheduledWorkflows > 0 ||
         notificationResult &&
           (notificationResult.delivered > 0 ||
             notificationResult.partial > 0 ||
             notificationResult.failed > 0 ||
-            notificationResult.retried > 0),
+            notificationResult.retried > 0) ||
+        roomTelegramResult.processed > 0
       );
+      this.lastTickError = null;
+      this.tickCount += 1;
+      return didWork;
+    } catch (error) {
+      this.lastTickError = error instanceof Error ? error.message : "tick_error";
+      throw error;
     } finally {
+      this.lastTickFinishedAtMs = Date.now();
       this.running = false;
     }
   }
@@ -332,6 +393,8 @@ export class TurnWorker {
       processed = true;
       let failed = false;
       let waiting = false;
+      const workflowTools = this.toolRegistryForTurn(turn);
+      const workflowMode = this.store.getPermissionMode(turn.userId);
       while (index < steps.length) {
         const step = steps[index]!;
         if (step.kind === "delay") {
@@ -427,6 +490,19 @@ export class TurnWorker {
         }
         if (!step.tool || !isSafeWorkflowTool(step.tool)) {
           this.store.updateWorkflowRun(id, { status: "failed", currentStep: step.id, errorMessage: `workflow_tool_not_allowed:${step.tool ?? "missing"}`, completedAt: this.now().toISOString() });
+          failed = true;
+          break;
+        }
+        const workflowToolMeta = workflowTools.metaFor(step.tool, step.args);
+        if (!workflowToolMeta) {
+          this.store.updateWorkflowRun(id, { status: "failed", currentStep: step.id, errorMessage: `workflow_tool_unknown:${step.tool}`, completedAt: this.now().toISOString() });
+          failed = true;
+          break;
+        }
+        const workflowToolDecision = toolApprovalDecision(workflowMode, workflowToolMeta.risk, workflowToolMeta.requiresApproval === true);
+        if (workflowToolDecision !== "allow") {
+          const error = workflowToolDecision === "require_approval" ? "workflow_tool_requires_approval" : "workflow_tool_denied";
+          this.store.updateWorkflowRun(id, { status: "failed", currentStep: step.id, errorMessage: `${error}:${step.tool}`, completedAt: this.now().toISOString() });
           failed = true;
           break;
         }
@@ -2092,7 +2168,7 @@ export class TurnWorker {
         messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
         continue;
       }
-      const decision = toolApprovalDecision(mode, meta.risk);
+      const decision = toolApprovalDecision(mode, meta.risk, meta.requiresApproval === true);
       if (decision === "deny" || (mode === "readonly" && meta.write)) {
         result = { ok: false, error: "permission_denied" };
         this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "permission_denied" });

@@ -247,7 +247,7 @@ PWA push-to-talk → Web Speech API (или MediaRecorder + /voice/transcribe)
 - Tasks/reminders CRUD + snooze; memory CRUD/search; widgets CRUD; approvals list/decide; jobs list/create/get/cancel; push subscriptions/vapid/notifications; voice transcribe/tts/assets.
 - Capability middleware: route→capability table; per-route audit denials; permission modes; approval actionHash/consume; expiry/negative tests.
 - Rate limiting: auth, chat messages/steer, stream requests + per-user active SSE limit, voice upload/TTS, generic fallback; voice daily bytes quota.
-- Readiness `/ready`: config, DB `quick_check`, master key, storage writable, worker started (if auto-start).
+- Readiness `/ready`: config, DB `quick_check`, master key, storage writable, worker started and fresh heartbeat (if auto-start), queue lag, provider configuration.
 - Deps upgrade: `@earendil-works/pi-*` 1.10.0, overrides; `npm audit --omit=dev`: 0 critical/high, 8 moderate (на 2026-12-19).
 - Local tests: core 4, data 4, providers 9, API 69, agent 2032; PWA E2E (headless Chrome) сценарии чата/режима/настроек/voice.
 
@@ -387,7 +387,7 @@ PWA push-to-talk → Web Speech API (или MediaRecorder + /voice/transcribe)
 - **FR-WGT-6:** XSS-safe renderer (schema-only, без HTML/JS).
 
 ### 7.9 Инфраструктура, эксплуатация, security (P0/P1)
-- **FR-OPS-1:** `/health`, `/ready` (config, DB quick_check, master key, storage, worker), статус 200/503.
+- **FR-OPS-1:** `/health`, `/ready` (config, DB quick_check, master key, storage, worker + heartbeat, queue, provider), статус 200/503.
 - **FR-OPS-2:** Backup SQLite/JSON перед обновлением; restore; update-safe с проверкой ready и rollback-командой.
 - **FR-OPS-3:** Env-документация и разделение dev/prod; Caddy TLS; proxy для API/Telegram при необходимости.
 - **FR-OPS-4:** Rate limiting auth/chat/voice/SSE/widgets; voice daily quota; лимиты размеров.
@@ -567,6 +567,7 @@ SSE headers: `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: n
 | `GRISH_AI_SECRETARY_DB` | Путь к `secretary.sqlite` |
 | `GRIHA_SECRETARY_PWA=1` | Включает `/api/app` и `/app` статику (по умолчанию выключено) |
 | `GRIHA_SECRETARY_WORKER=1` | Авто-старт TurnWorker (без него turn не обрабатываются, кроме dev tick) |
+| `GRIHA_WORKER_HEARTBEAT_MS` / `GRIHA_WORKER_HEARTBEAT_MAX_MS` | Интервал heartbeat worker и допустимый возраст для `/ready` (defaults 5000/30000 ms) |
 | `GRIHA_SECRETARY_DEV=1` + `GRIHA_SECRETARY_DEV_TOKEN` | Dev endpoints; запрещён при `NODE_ENV=production`; вне loopback нужен token |
 | `GRIHA_APP_URL` | Публичный URL PWA (например `https://mini.67coffee.ru/app`) |
 | `GRIHA_MASTER_KEY` | Base64 32-byte ключ AES-256-GCM; иначе файл `master.key` (0600) |

@@ -7,6 +7,7 @@ import { Hono } from "hono";
 import { openSecretaryStore } from "@griha/secretary-data";
 import { AUTH_RATE_RULES, createRateLimiter, MemoryRateLimitStore, resolveClientIp, trustedProxyHops, type RateLimitStore } from "./app/rate-limit.js";
 import { createSecretaryRuntime } from "./app/index.js";
+import { resolveSecretaryConfig } from "./app/config.js";
 import { createApp } from "./index.js";
 import { AuthStore } from "./auth-store.js";
 import { keysEqual } from "./auth.js";
@@ -79,6 +80,20 @@ describe("rate-limit IP resolution and control-auth limiter (R-29)", () => {
 });
 
 describe("auth hardening: pairing code entropy, timing-safe keys, dev-guard, path allowlist (R-29)", () => {
+  it("refuses dev mode in production config", () => {
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      assert.throws(
+        () => resolveSecretaryConfig({ devMode: true, masterKey: Buffer.alloc(32, 31) }),
+        /GRIHA_SECRETARY_DEV is forbidden when NODE_ENV=production/,
+      );
+    } finally {
+      if (previous === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previous;
+    }
+  });
+
   it("issues pairing codes with at least 16 hex characters and compares keys in constant time", () => {
     const authStore = new AuthStore();
     const pair = authStore.createPairingCode({ userId: "u1" } as unknown as Parameters<AuthStore["createPairingCode"]>[0]);

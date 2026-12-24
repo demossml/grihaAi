@@ -1,5 +1,5 @@
 import { Readability } from "@mozilla/readability";
-import { parseHTML } from "linkedom";
+import { JSDOM } from "jsdom";
 import TurndownService from "turndown";
 
 export interface ExtractedPage {
@@ -38,7 +38,7 @@ export function extractReadableContent(input: {
     return { text: input.body, extractor: "raw", contentType };
   }
 
-  const { document } = parseHTML(input.body);
+  const { document } = new JSDOM(input.body).window;
   const title = document.querySelector("title")?.textContent?.trim() || undefined;
   let article: { title?: string; content?: string; textContent?: string } | null = null;
   try {

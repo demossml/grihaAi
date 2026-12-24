@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { openSecretaryStore } from "@griha/secretary-data";
-import { createApp } from "./index.js";
+import { createApp, createAppWithRuntime } from "./index.js";
 
 const OWNER_TG = "777000111";
 
@@ -29,7 +29,20 @@ describe("metrics and readiness (R-34)", () => {
       assert.equal(res.status, 200);
       assert.match(res.headers.get("content-type") ?? "", /text\/plain/);
       const text = await res.text();
-      for (const metric of ["griha_uptime_seconds", "griha_process_resident_memory_bytes", "griha_turns_queued 1", "griha_jobs_queued 1", "griha_db_healthy 1"]) {
+      for (const metric of [
+        "griha_uptime_seconds",
+        "griha_process_resident_memory_bytes",
+        "griha_turns_queued 1",
+        "griha_jobs_queued 1",
+        "griha_db_healthy 1",
+        "griha_worker_started 0",
+        "griha_worker_heartbeat_age_seconds -1",
+        "griha_worker_ticks 0",
+        "griha_turns_completed 0",
+        "griha_turns_failed 0",
+        "griha_notifications_pending 0",
+        "griha_notifications_delivery_ratio 0",
+      ]) {
         assert.ok(text.includes(metric), `missing metric: ${metric}`);
       }
       assert.ok(text.includes("# TYPE griha_turns_queued gauge"));
@@ -77,6 +90,85 @@ describe("metrics and readiness (R-34)", () => {
       assert.match(stuckBody.checks.queue?.detail ?? "", /oldest=\d+s/);
       assert.equal(stuckBody.ok, true, "queue lag is a degradation signal, not a fatal readiness failure");
     } finally {
+      store.close();
+      delete process.env.GRISH_AI_HOME;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("reports worker heartbeat and operational counters in /ready and /metrics", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-worker-live-"));
+    process.env.GRISH_AI_HOME = home;
+    const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
+    const { app, secretaryRuntime: runtime } = createAppWithRuntime({
+      apiKey: "live-key",
+      secretary: {
+        store,
+        config: {
+          enabled: true,
+          devMode: true,
+          autoStartWorker: true,
+          ownerTelegramId: OWNER_TG,
+          masterKey: Buffer.alloc(32, 81),
+          voiceDir: path.join(home, "voice"),
+        },
+      },
+    });
+    try {
+      assert.ok(runtime);
+      const owner = store.ensureOwner(OWNER_TG, "Owner");
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "Live" });
+      const turn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "live-turn" }).turn;
+      store.finishTurn(turn.id, "completed");
+      const { notification } = store.createNotification({
+        tenantId: owner.tenantId,
+        userId: owner.id,
+        kind: "system",
+        channels: ["telegram"],
+        payload: { title: "Ready", body: "Delivered" },
+        idempotencyKey: "live-notification",
+      });
+      store.finishNotification(notification.id, "delivered");
+
+      runtime.worker.stop();
+      runtime.worker.start(60_000);
+      await runtime.worker.tick();
+      const live = runtime.worker.liveness();
+      assert.equal(live.started, true);
+      assert.ok(live.lastHeartbeatAt);
+      assert.ok(live.lastTickAt);
+      assert.equal(live.lastTickError, null);
+
+      const ready = await app.request("/ready");
+      assert.equal(ready.status, 200);
+      const readyBody = (await ready.json()) as { checks: Record<string, { ok: boolean; detail?: string }> };
+      assert.equal(readyBody.checks.worker?.ok, true);
+      assert.equal(readyBody.checks.workerHeartbeat?.ok, true);
+
+      const metrics = await app.request("/metrics", { headers: { Authorization: "Bearer live-key" } });
+      assert.equal(metrics.status, 200);
+      const text = await metrics.text();
+      for (const metric of [
+        "griha_worker_started 1",
+        "griha_worker_last_tick_ok 1",
+        "griha_turns_completed 1",
+        "griha_notifications_delivered 1",
+        "griha_notifications_delivery_ratio 1",
+      ]) {
+        assert.ok(text.includes(metric), `missing metric: ${metric}`);
+      }
+      assert.match(text, /griha_worker_heartbeat_age_seconds \d+/);
+      assert.match(text, /griha_worker_ticks [1-9]\d*/);
+
+      runtime.worker.stop();
+      const stopped = await app.request("/ready");
+      assert.equal(stopped.status, 503);
+      const stoppedBody = (await stopped.json()) as { checks: Record<string, { ok: boolean; detail?: string }> };
+      assert.equal(stoppedBody.checks.worker?.ok, false);
+      assert.equal(stoppedBody.checks.workerHeartbeat?.ok, false);
+      assert.equal(stoppedBody.checks.workerHeartbeat?.detail, "worker_not_started");
+    } finally {
+      runtime?.worker.stop();
       store.close();
       delete process.env.GRISH_AI_HOME;
       fs.rmSync(home, { recursive: true, force: true });

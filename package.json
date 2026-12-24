@@ -29,7 +29,8 @@
     "security:scan": "tsx scripts/data-boundary.ts",
     "eval:all": "tsx scripts/eval.ts --suite all",
     "eval:security": "tsx scripts/eval.ts --suite security",
-    "eval:skills": "tsx scripts/eval.ts --suite skills"
+    "eval:skills": "tsx scripts/eval.ts --suite skills",
+    "eval:feedback:prepare": "tsx scripts/promote-feedback.ts"
   },
   "overrides": {
     "exceljs": {

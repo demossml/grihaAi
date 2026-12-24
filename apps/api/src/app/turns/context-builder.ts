@@ -211,7 +211,13 @@ export function buildDialogueContext(input: {
   const conversation = store.getConversation(turn.conversationId);
   const isGroupChat = conversation?.kind === "group";
   const skillSettings = store.listSkillSettings(turn.userId);
-  const disabledSkills = Object.entries(skillSettings).filter(([, enabled]) => !enabled).map(([name]) => name);
+  const spaceSkillSettings = conversation?.spaceId ? store.listSpaceSkillSettings(conversation.spaceId) : {};
+  const disabledSkills = [
+    ...new Set([
+      ...Object.entries(skillSettings).filter(([, enabled]) => !enabled).map(([name]) => name),
+      ...Object.entries(spaceSkillSettings).filter(([, enabled]) => !enabled).map(([name]) => name),
+    ]),
+  ];
   // R-09: group chats use the same bounded context budget as personal chats (600 tokens / 8 messages),
   // so a busy group does not inflate every turn by ~50% of context.
   const history = historyMessages(store, turn, userMessage, budget);
@@ -333,8 +339,11 @@ export function buildDialogueContext(input: {
   try {
     const allSkills = discoverSkillsSync();
     const trustedEnabled = allSkills.filter((skill) => {
+      const spaceExplicit = spaceSkillSettings[skill.name];
+      if (spaceExplicit === false) return false;
       const explicit = skillSettings[skill.name];
       if (explicit !== undefined) return explicit;
+      if (spaceExplicit === true) return true;
       return skill.trustTier !== "unreviewed";
     });
     const grantedSkillCaps = skillCapabilitiesForUser(user);

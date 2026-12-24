@@ -133,7 +133,7 @@ export const EventSchema = z
     error_message: z.string().nullable().optional(),
     fingerprint: z.string().nullable().optional(),
     stack_trace: z.string().nullable().optional(),
-    metadata: z.record(z.unknown()).default({}),
+    metadata: z.record(z.string(), z.unknown()).prefault({}),
   })
   .passthrough();
 

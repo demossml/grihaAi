@@ -128,6 +128,25 @@ export function createAppWithRuntime(options: CreateAppOptions = {}): { app: Hon
       add("griha_oldest_queued_turn_age_seconds", queue.oldestQueuedTurnAt ? Math.max(0, Math.round((Date.now() - Date.parse(queue.oldestQueuedTurnAt)) / 1000)) : 0, "Age of the oldest queued turn");
       const health = secretaryRuntime.store.healthCheck();
       add("griha_db_healthy", health.ok ? 1 : 0, "1 when the SQLite quick_check passes");
+      const live = secretaryRuntime.worker.liveness();
+      add("griha_worker_started", live.started ? 1 : 0, "1 when the secretary worker loop is started");
+      add("griha_worker_heartbeat_age_seconds", live.lastHeartbeatAgeMs === null ? -1 : Math.round(live.lastHeartbeatAgeMs / 1000), "Age of the worker heartbeat in seconds (-1 when stopped)");
+      add("griha_worker_ticks", live.tickCount, "Successful worker ticks since process start");
+      add("griha_worker_last_tick_ok", live.lastTickAt !== null && live.lastTickError === null ? 1 : 0, "1 when the last worker tick completed without error");
+      const ops = secretaryRuntime.store.operationalStats();
+      add("griha_turns_completed", ops.turnsCompleted, "Completed turns currently in the store");
+      add("griha_turns_failed", ops.turnsFailed, "Failed turns currently in the store");
+      add("griha_turns_cancelled", ops.turnsCancelled, "Cancelled turns currently in the store");
+      add("griha_turns_stalled", ops.stalledTurns, "Running turns whose lease has expired");
+      add("griha_notifications_pending", ops.notificationsPending, "Notifications waiting for delivery");
+      add("griha_notifications_sending", ops.notificationsSending, "Notifications currently being delivered");
+      add("griha_notifications_delivered", ops.notificationsDelivered, "Delivered notifications currently in the store");
+      add("griha_notifications_partial", ops.notificationsPartial, "Partially delivered notifications currently in the store");
+      add("griha_notifications_failed", ops.notificationsFailed, "Failed notifications currently in the store");
+      add("griha_notifications_retrying", ops.notificationsRetrying, "Pending notifications that have already had at least one delivery attempt");
+      add("griha_notifications_attempts", ops.notificationAttempts, "Total notification delivery attempts recorded in the store");
+      const terminalNotifications = ops.notificationsDelivered + ops.notificationsPartial + ops.notificationsFailed;
+      add("griha_notifications_delivery_ratio", terminalNotifications > 0 ? Number((ops.notificationsDelivered / terminalNotifications).toFixed(4)) : 0, "Delivered notifications divided by terminal notifications (0 when no terminal rows)");
     }
     return new Response(`${lines.join("\n")}\n`, { headers: { "Content-Type": "text/plain; version=0.0.4; charset=utf-8", "Cache-Control": "no-store" } });
   });
@@ -153,8 +172,27 @@ export function createAppWithRuntime(options: CreateAppOptions = {}): { app: Hon
           storageOk = false;
         }
         checks.storage = { ok: storageOk };
-        const workerOk = !secretaryRuntime.config.autoStartWorker || secretaryRuntime.worker.isStarted();
-        checks.worker = { ok: workerOk, ...(workerOk ? {} : { detail: "worker_not_started" }) };
+        const live = secretaryRuntime.worker.liveness();
+        const workerStartedOk = !secretaryRuntime.config.autoStartWorker || live.started;
+        checks.worker = { ok: workerStartedOk, ...(workerStartedOk ? {} : { detail: "worker_not_started" }) };
+        let workerOk = workerStartedOk;
+        if (secretaryRuntime.config.autoStartWorker) {
+          const maxHeartbeatMs = Math.max(1_000, Number(process.env.GRIHA_WORKER_HEARTBEAT_MAX_MS ?? 30_000) || 30_000);
+          const heartbeatOk =
+            live.started &&
+            live.lastHeartbeatAgeMs !== null &&
+            live.lastHeartbeatAgeMs <= maxHeartbeatMs &&
+            live.lastTickError === null;
+          const heartbeatDetail = !live.started
+            ? "worker_not_started"
+            : live.lastTickError
+              ? `worker_tick_error:${live.lastTickError}`
+              : live.lastHeartbeatAgeMs === null
+                ? "worker_heartbeat_missing"
+                : `heartbeat_age=${Math.round(live.lastHeartbeatAgeMs / 1000)}s,tick_count=${live.tickCount}`;
+          checks.workerHeartbeat = { ok: heartbeatOk, ...(heartbeatOk ? {} : { detail: heartbeatDetail }) };
+          workerOk = workerStartedOk && heartbeatOk;
+        }
         if (secretaryRuntime.config.realtimeVoice) {
           const liveHealth = secretaryRuntime.streamingStt?.healthCheck?.();
           const liveOk = Boolean(secretaryRuntime.streamingStt && liveHealth?.ok && workerOk);

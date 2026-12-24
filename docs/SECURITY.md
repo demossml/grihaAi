@@ -34,6 +34,20 @@ by guessing a path.
 exec only via `GRIHA_EXECUTE_CODE_ALLOW_LOCAL=1` + non-production. Env scrubbed
 (`buildSandboxEnv`). No host spawn for automation without a user in the loop.
 
+## Permission modes and approvals
+- `toolApprovalDecision` is the single gate for model tool calls: `readonly` allows only low-risk non-explicitly-approval tools; `strict` asks approval for medium/high; `default` asks for high; `auto_safe` asks for high or explicitly `requiresApproval`.
+- Explicit catalog `requiresApproval` (including CLI manifest actions and `invoice_set_status` paid/cancelled) is enforced independently of risk severity.
+- Approvals are bound to the canonical `actionHash` and consumed once; CLI/HTTP route approvals also verify the exact payload.
+- Workflow tool steps use the same permission-mode and approval decision; a step that requires approval fails closed instead of bypassing the gate.
+- Audit API filters (`action`, `userId`, `from`, `to`, `before`) run in SQL before pagination.
+
+## Room Telegram bridge
+- Disabled unless `GRIHA_ROOM_TELEGRAM_SYNC=1`; binding endpoints return 404 while disabled.
+- Binding changes require room `manage_room`; only numeric chat ids or `@username` are accepted.
+- Inbound `POST /api/app/rooms/bridge/inbound` is token-protected (`GRIHA_ROOM_BRIDGE_TOKEN`) and only accepts messages for a room bound to that exact chat id and an `inbound`/`both` mode.
+- Inbound messages are idempotent by `(room, chat, telegramMessageId)` and never echo back to Telegram.
+- Outbound room messages are queued in `room_telegram_deliveries` (idempotent per local message id), sent by the worker with retry/backoff and audit entries.
+
 ## CLI tools
 - Owner-only (`cli_install_*`, `cli_tool_*`); employees and group chats get no CLI tools.
 - Device scopes: lifecycle requires `host:install`, invocation requires `host:exec`, list/describe require `host:read`.
@@ -57,6 +71,7 @@ Legacy voice path may still lack scan — see STATUS.
 - Imported skills are `unreviewed` and disabled by default. Import is owner-only behind `remote.control`, pinned to a GitHub commit SHA, and gated by an approval bound to `{planId, planHash, allowScripts}` via the same route-approval hash mechanism as CLI tools.
 - Tar archives reject absolute paths, `..`, symlink/hardlink entries, oversize buffers and too many files. `scripts/` is copied only when the approval explicitly sets `allowScripts: true`; scripts are never executed automatically.
 - `unreviewed` skills require explicit per-user enable in PWA; Telegram agent hides them unless `GRIHA_SKILLS_ALLOW_UNREVIEWED=1`.
+- Space owners/admins can set a per-space skill policy via `PATCH /api/app/skills/:name/space`; explicit `false` disables the skill for that space, explicit `true` enables reviewed/unreviewed skills for that space unless the user disabled them.
 - Skill bodies are injection-scanned before being injected into PWA context; descriptions are sanitized. `allowedTools` intersects the tool pack when the skill is active.
 
 ## Audit hash chain

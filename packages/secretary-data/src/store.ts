@@ -45,6 +45,10 @@ import type {
   RoomMessage,
   RoomNotificationMode,
   RoomSummary,
+  RoomTelegramBinding,
+  RoomTelegramDelivery,
+  RoomTelegramOutboundDelivery,
+  RoomTelegramSyncMode,
   RoomUserState,
   Space,
   SpaceKind,
@@ -400,6 +404,36 @@ CREATE TABLE IF NOT EXISTS room_invites (
 );
 CREATE INDEX IF NOT EXISTS idx_room_invites_room ON room_invites(room_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_room_invites_tenant ON room_invites(tenant_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS room_telegram_bindings (
+  room_id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'inbound',
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_room_telegram_bindings_chat ON room_telegram_bindings(tenant_id, chat_id);
+CREATE TABLE IF NOT EXISTS room_telegram_deliveries (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  room_id TEXT NOT NULL,
+  direction TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  message_id TEXT,
+  telegram_message_id TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  next_attempt_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  delivered_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_room_tg_outbound_message
+  ON room_telegram_deliveries(room_id, direction, message_id) WHERE message_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_room_tg_inbound_telegram
+  ON room_telegram_deliveries(room_id, direction, chat_id, telegram_message_id) WHERE telegram_message_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS message_mentions (
   message_id TEXT NOT NULL,
   conversation_id TEXT NOT NULL,
@@ -758,6 +792,15 @@ CREATE TABLE IF NOT EXISTS user_settings (
   permission_mode TEXT NOT NULL DEFAULT 'default',
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS space_skill_settings (
+  space_id TEXT NOT NULL,
+  skill_name TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_by TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (space_id, skill_name)
+);
+CREATE INDEX IF NOT EXISTS idx_space_skill_settings_space ON space_skill_settings(space_id);
 CREATE TABLE IF NOT EXISTS user_skill_settings (
   user_id TEXT NOT NULL,
   skill_name TEXT NOT NULL,
@@ -950,7 +993,15 @@ export interface TurnFeedbackRecord {
   createdAt: string;
 }
 
+export interface TurnFeedbackCandidateRecord extends TurnFeedbackRecord {
+  conversationId?: string;
   traceId?: string;
+  turnStatus?: string;
+  turnMode?: string;
+  userMessage?: string;
+  assistantMessage?: string;
+}
+
 export interface VoiceSettingsRecord {
   voice?: string;
   speed?: number;
@@ -1135,6 +1186,40 @@ function rowToRoomUserState(row: Record<string, unknown>): RoomUserState {
     notificationMode: (row.notification_mode === "mentions" || row.notification_mode === "muted" ? row.notification_mode : "all") as RoomNotificationMode,
     lastReadSeq: Number(row.last_read_seq ?? 0),
     updatedAt: String(row.updated_at),
+  };
+}
+
+function rowToRoomTelegramBinding(row: Record<string, unknown>): RoomTelegramBinding {
+  const mode = row.mode === "outbound" || row.mode === "both" ? row.mode : "inbound";
+  return {
+    roomId: String(row.room_id),
+    tenantId: String(row.tenant_id),
+    chatId: String(row.chat_id),
+    mode: mode as RoomTelegramSyncMode,
+    createdBy: String(row.created_by),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function rowToRoomTelegramDelivery(row: Record<string, unknown>): RoomTelegramDelivery {
+  const direction = row.direction === "inbound" ? "inbound" : "outbound";
+  const status = row.status === "sending" || row.status === "delivered" || row.status === "failed" ? row.status : "pending";
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    roomId: String(row.room_id),
+    direction,
+    chatId: String(row.chat_id),
+    ...(row.message_id ? { messageId: String(row.message_id) } : {}),
+    ...(row.telegram_message_id ? { telegramMessageId: String(row.telegram_message_id) } : {}),
+    status,
+    attempts: Number(row.attempts ?? 0),
+    ...(row.error ? { error: String(row.error) } : {}),
+    ...(row.next_attempt_at ? { nextAttemptAt: String(row.next_attempt_at) } : {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    ...(row.delivered_at ? { deliveredAt: String(row.delivered_at) } : {}),
   };
 }
 
@@ -4201,6 +4286,144 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return tx();
   }
 
+  getRoomTelegramBinding(roomId: string, tenantId?: string): RoomTelegramBinding | null {
+    const row = (tenantId
+      ? this.db.prepare(`SELECT * FROM room_telegram_bindings WHERE room_id = ? AND tenant_id = ?`).get(roomId, tenantId)
+      : this.db.prepare(`SELECT * FROM room_telegram_bindings WHERE room_id = ?`).get(roomId)) as Record<string, unknown> | undefined;
+    return row ? rowToRoomTelegramBinding(row) : null;
+  }
+
+  getRoomTelegramBindingByChat(chatId: string): RoomTelegramBinding | null {
+    const row = this.db
+      .prepare(`SELECT * FROM room_telegram_bindings WHERE chat_id = ? ORDER BY updated_at DESC LIMIT 1`)
+      .get(chatId) as Record<string, unknown> | undefined;
+    return row ? rowToRoomTelegramBinding(row) : null;
+  }
+
+  upsertRoomTelegramBinding(input: {
+    roomId: string;
+    tenantId: string;
+    chatId: string;
+    mode: RoomTelegramSyncMode;
+    createdBy: string;
+  }): RoomTelegramBinding {
+    if (!this.getRoom(input.roomId, input.tenantId)) throw new Error("room_not_found");
+    const conflict = this.db
+      .prepare(`SELECT room_id FROM room_telegram_bindings WHERE chat_id = ? AND room_id != ?`)
+      .get(input.chatId, input.roomId) as { room_id?: string } | undefined;
+    if (conflict) throw new Error("telegram_chat_already_bound");
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO room_telegram_bindings (room_id, tenant_id, chat_id, mode, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(room_id) DO UPDATE SET
+           tenant_id = excluded.tenant_id,
+           chat_id = excluded.chat_id,
+           mode = excluded.mode,
+           updated_at = excluded.updated_at`,
+      )
+      .run(input.roomId, input.tenantId, input.chatId, input.mode, input.createdBy, ts, ts);
+    return this.getRoomTelegramBinding(input.roomId, input.tenantId)!;
+  }
+
+  deleteRoomTelegramBinding(roomId: string, tenantId: string): boolean {
+    return this.db.prepare(`DELETE FROM room_telegram_bindings WHERE room_id = ? AND tenant_id = ?`).run(roomId, tenantId).changes > 0;
+  }
+
+  enqueueRoomTelegramOutbound(input: {
+    tenantId: string;
+    roomId: string;
+    chatId: string;
+    messageId: string;
+  }): { delivery: RoomTelegramDelivery; created: boolean } {
+    const existing = this.db
+      .prepare(
+        `SELECT * FROM room_telegram_deliveries
+         WHERE room_id = ? AND direction = 'outbound' AND message_id = ?`,
+      )
+      .get(input.roomId, input.messageId) as Record<string, unknown> | undefined;
+    if (existing) return { delivery: rowToRoomTelegramDelivery(existing), created: false };
+    const id = shortId("rtd");
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO room_telegram_deliveries
+         (id, tenant_id, room_id, direction, chat_id, message_id, status, attempts, next_attempt_at, created_at, updated_at)
+         VALUES (?, ?, ?, 'outbound', ?, ?, 'pending', 0, ?, ?, ?)`,
+      )
+      .run(id, input.tenantId, input.roomId, input.chatId, input.messageId, ts, ts, ts);
+    return { delivery: rowToRoomTelegramDelivery(this.db.prepare(`SELECT * FROM room_telegram_deliveries WHERE id = ?`).get(id) as Record<string, unknown>), created: true };
+  }
+
+  claimDueRoomTelegramDeliveries(nowIso: string, limit = 20): RoomTelegramOutboundDelivery[] {
+    const rows = this.db
+      .prepare(
+        `SELECT d.*, m.content AS message_content
+         FROM room_telegram_deliveries d
+         LEFT JOIN messages m ON m.id = d.message_id
+         WHERE d.direction = 'outbound' AND d.status = 'pending'
+           AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?)
+         ORDER BY d.created_at ASC LIMIT ?`,
+      )
+      .all(nowIso, Math.min(Math.max(limit, 1), 200)) as Array<Record<string, unknown>>;
+    if (rows.length === 0) return [];
+    const claim = this.db.transaction(() =>
+      rows.map((row) => {
+        const id = String(row.id);
+        this.db
+          .prepare(`UPDATE room_telegram_deliveries SET status = 'sending', attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = 'pending'`)
+          .run(nowIso, id);
+        const delivery = rowToRoomTelegramDelivery({ ...row, status: "sending", attempts: Number(row.attempts ?? 0) + 1, updated_at: nowIso });
+        return {
+          ...delivery,
+          ...(typeof row.message_content === "string" ? { messageContent: row.message_content } : {}),
+        };
+      }),
+    );
+    return claim();
+  }
+
+  finishRoomTelegramDelivery(
+    id: string,
+    status: "delivered" | "failed" | "pending",
+    options: { error?: string; nextAttemptAt?: string } = {},
+  ): void {
+    const ts = this.nowIso;
+    if (status === "delivered") {
+      this.db
+        .prepare(`UPDATE room_telegram_deliveries SET status = 'delivered', error = NULL, next_attempt_at = NULL, delivered_at = ?, updated_at = ? WHERE id = ?`)
+        .run(ts, ts, id);
+      return;
+    }
+    if (status === "pending") {
+      this.db
+        .prepare(`UPDATE room_telegram_deliveries SET status = 'pending', error = ?, next_attempt_at = ?, updated_at = ? WHERE id = ?`)
+        .run(options.error ?? null, options.nextAttemptAt ?? ts, ts, id);
+      return;
+    }
+    this.db
+      .prepare(`UPDATE room_telegram_deliveries SET status = 'failed', error = ?, next_attempt_at = NULL, updated_at = ? WHERE id = ?`)
+      .run(options.error ?? null, ts, id);
+  }
+
+  recordRoomTelegramInbound(input: {
+    tenantId: string;
+    roomId: string;
+    chatId: string;
+    telegramMessageId: string;
+    messageId: string;
+  }): void {
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO room_telegram_deliveries
+         (id, tenant_id, room_id, direction, chat_id, message_id, telegram_message_id, status, attempts, created_at, updated_at, delivered_at)
+         VALUES (?, ?, ?, 'inbound', ?, ?, ?, 'delivered', 1, ?, ?, ?)`,
+      )
+      .run(shortId("rtd"), input.tenantId, input.roomId, input.chatId, input.messageId, input.telegramMessageId, ts, ts, ts);
+  }
+
   listRoomMessages(input: { roomId: string; limit?: number; before?: string; rootOnly?: boolean }): RoomMessage[] {
     const rows = this.listMessages(input.roomId, {
       ...(input.limit !== undefined ? { limit: input.limit } : {}),
@@ -6104,6 +6327,11 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return this.db.prepare(`DELETE FROM voice_assets WHERE id = ?`).run(id).changes > 0;
   }
 
+  listVoiceAssetPaths(): string[] {
+    const rows = this.db.prepare(`SELECT path FROM voice_assets WHERE path IS NOT NULL AND path != ''`).all() as Array<{ path?: string }>;
+    return rows.map((row) => String(row.path ?? "")).filter(Boolean);
+  }
+
   // ---------- provider cooldown (R-27) ----------
   setProviderCooldown(providerConfigId: string, untilIso: string, reason?: string): void {
     this.db
@@ -6142,6 +6370,52 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       waitingApprovals: count(`SELECT COUNT(*) AS c FROM turns WHERE status = 'waiting_approval'`),
       queuedJobs: count(`SELECT COUNT(*) AS c FROM background_jobs WHERE status = 'queued'`),
       ...(oldest?.oldest ? { oldestQueuedTurnAt: String(oldest.oldest) } : {}),
+    };
+  }
+
+  /** Operational counters for readiness/metrics: current DB state, not process-local history. */
+  operationalStats(): {
+    turnsCompleted: number;
+    turnsFailed: number;
+    turnsCancelled: number;
+    stalledTurns: number;
+    notificationsPending: number;
+    notificationsSending: number;
+    notificationsDelivered: number;
+    notificationsPartial: number;
+    notificationsFailed: number;
+    notificationAttempts: number;
+    notificationsRetrying: number;
+  } {
+    const turnRows = this.db
+      .prepare(`SELECT status, COUNT(*) AS c FROM turns GROUP BY status`)
+      .all() as Array<{ status: string; c: number }>;
+    const turns = Object.fromEntries(turnRows.map((row) => [String(row.status), Number(row.c)]));
+    const notificationRows = this.db
+      .prepare(`SELECT status, COUNT(*) AS c FROM notifications GROUP BY status`)
+      .all() as Array<{ status: string; c: number }>;
+    const notifications = Object.fromEntries(notificationRows.map((row) => [String(row.status), Number(row.c)]));
+    const stalled = this.db
+      .prepare(`SELECT COUNT(*) AS c FROM turns WHERE status = 'running' AND lease_until IS NOT NULL AND lease_until <= ?`)
+      .get(this.nowIso) as { c?: number } | undefined;
+    const notificationAttempts = this.db
+      .prepare(`SELECT COALESCE(SUM(attempts), 0) AS c FROM notifications`)
+      .get() as { c?: number } | undefined;
+    const notificationsRetrying = this.db
+      .prepare(`SELECT COUNT(*) AS c FROM notifications WHERE status = 'pending' AND attempts > 0`)
+      .get() as { c?: number } | undefined;
+    return {
+      turnsCompleted: turns.completed ?? 0,
+      turnsFailed: turns.failed ?? 0,
+      turnsCancelled: turns.cancelled ?? 0,
+      stalledTurns: Number(stalled?.c ?? 0),
+      notificationsPending: notifications.pending ?? 0,
+      notificationsSending: notifications.sending ?? 0,
+      notificationsDelivered: notifications.delivered ?? 0,
+      notificationsPartial: notifications.partial ?? 0,
+      notificationsFailed: notifications.failed ?? 0,
+      notificationAttempts: Number(notificationAttempts?.c ?? 0),
+      notificationsRetrying: Number(notificationsRetrying?.c ?? 0),
     };
   }
 
@@ -6192,6 +6466,28 @@ this.ensureColumn("messages", "ui_json", "TEXT");
          ON CONFLICT(user_id) DO UPDATE SET http_skill_enabled = excluded.http_skill_enabled, updated_at = excluded.updated_at`,
       )
       .run(userId, enabled ? 1 : 0, this.nowIso);
+  }
+
+  listSpaceSkillSettings(spaceId: string): Record<string, boolean> {
+    const rows = this.db
+      .prepare(`SELECT skill_name, enabled FROM space_skill_settings WHERE space_id = ?`)
+      .all(spaceId) as Array<{ skill_name: string; enabled: number }>;
+    const out: Record<string, boolean> = {};
+    for (const row of rows) out[row.skill_name] = Number(row.enabled) !== 0;
+    return out;
+  }
+
+  setSpaceSkillEnabled(spaceId: string, skillName: string, enabled: boolean, updatedBy?: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO space_skill_settings (space_id, skill_name, enabled, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(space_id, skill_name) DO UPDATE SET
+           enabled = excluded.enabled,
+           updated_by = excluded.updated_by,
+           updated_at = excluded.updated_at`,
+      )
+      .run(spaceId, skillName, enabled ? 1 : 0, updatedBy ?? null, this.nowIso);
   }
 
   listSkillSettings(userId: string): Record<string, boolean> {
@@ -6579,6 +6875,8 @@ this.ensureColumn("messages", "ui_json", "TEXT");
           tenantId?: string;
           userId?: string;
           action?: string;
+          from?: string;
+          to?: string;
           beforeId?: number;
           limit?: number;
         } = 100,
@@ -6598,6 +6896,14 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     if (opts.action) {
       where.push("action = ?");
       params.push(opts.action);
+    }
+    if (opts.from) {
+      where.push("created_at >= ?");
+      params.push(opts.from);
+    }
+    if (opts.to) {
+      where.push("created_at <= ?");
+      params.push(opts.to);
     }
     if (opts.beforeId && Number.isFinite(opts.beforeId)) {
       where.push("id < ?");
@@ -6707,8 +7013,59 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return this.getTurnFeedback(input.tenantId, input.userId, input.turnId)!;
   }
 
+  listTurnFeedbackCandidates(input: {
+    tenantId?: string;
+    userId?: string;
+    rating?: -1 | 0 | 1;
+    limit?: number;
+  }): TurnFeedbackCandidateRecord[] {
+    const limit = Math.min(Math.max(input.limit ?? 100, 1), 500);
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (input.tenantId) {
+      where.push("f.tenant_id = ?");
+      params.push(input.tenantId);
+    }
+    if (input.userId) {
+      where.push("f.user_id = ?");
+      params.push(input.userId);
+    }
+    if (input.rating !== undefined) {
+      where.push("f.rating = ?");
+      params.push(input.rating);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT f.*,
+                t.conversation_id,
                 t.channel AS turn_channel,
+                t.status AS turn_status,
+                t.mode AS turn_mode,
+                (SELECT m.content FROM messages m WHERE m.turn_id = f.turn_id AND m.role = 'user' ORDER BY m.created_at ASC LIMIT 1) AS user_message,
+                (SELECT m.content FROM messages m WHERE m.turn_id = f.turn_id AND m.role = 'assistant' ORDER BY m.created_at DESC LIMIT 1) AS assistant_message
+         FROM turn_feedback f
+         LEFT JOIN turns t ON t.id = f.turn_id
+         ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+         ORDER BY f.created_at DESC LIMIT ?`,
+      )
+      .all(...params, limit) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: Number(row.id),
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      turnId: String(row.turn_id),
+      rating: Number(row.rating) as -1 | 0 | 1,
+      ...(row.note ? { note: String(row.note) } : {}),
+      createdAt: String(row.created_at),
+      ...(row.conversation_id ? { conversationId: String(row.conversation_id) } : {}),
       ...(row.turn_channel === "pwa" ? { traceId: `pwa:${String(row.turn_id)}` } : {}),
+      ...(row.turn_status ? { turnStatus: String(row.turn_status) } : {}),
+      ...(row.turn_mode ? { turnMode: String(row.turn_mode) } : {}),
+      ...(row.user_message ? { userMessage: String(row.user_message) } : {}),
+      ...(row.assistant_message ? { assistantMessage: String(row.assistant_message) } : {}),
+    }));
+  }
+
   listTurnFeedbackForTurns(input: { tenantId: string; userId: string; turnIds: string[] }): TurnFeedbackRecord[] {
     const ids = [...new Set(input.turnIds.map((id) => id.trim()).filter(Boolean))].slice(0, 100);
     if (ids.length === 0) return [];

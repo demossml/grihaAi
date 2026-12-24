@@ -70,6 +70,8 @@ interface SpaceMemberItem { spaceId: string; userId: string; role: string; displ
 interface RoomItem { id: string; spaceId: string; type: "group" | "direct"; visibility: "members" | "space"; title: string; icon?: string; description?: string; postingMode: "all_members" | "owners_only"; aiMode: "off" | "mention_only" | "always"; createdBy: string; createdAt: string; updatedAt: string; archivedAt?: string; role?: string | null; unreadCount?: number; lastReadSeq?: number; lastMessage?: { id: string; authorId?: string; authorType: string; preview: string; createdAt: string } }
 interface RoomMemberItem { roomId: string; userId: string; role: string; displayName?: string; telegramId?: string; createdAt: string }
 interface RoomInviteItem { id: string; role: string; expiresAt: string; maxUses: number; usedCount: number; revokedAt?: string; createdAt: string; url?: string; token?: string }
+interface RoomTelegramBindingItem { chatId: string; mode: "inbound" | "outbound" | "both"; updatedAt?: string }
+interface RoomTelegramState { enabled: boolean; binding: RoomTelegramBindingItem | null }
 interface AssignmentSummary { id: string; title: string; instructions: string; status: string; allowedTools: string[]; assigneeUserId: string; assigneeName?: string; eventsCount?: number; createdAt: string; updatedAt: string; }
 interface AssignmentEvent { id: number; type: string; actorUserId: string; payload: Record<string, unknown>; createdAt: string; }
 interface AttachmentMeta { id: string; name: string; mime?: string; kind?: string; sizeBytes?: number; url?: string; }
@@ -97,6 +99,7 @@ interface SkillSummary {
   commands?: string[];
   autoCreated?: boolean;
   enabled?: boolean;
+  spaceEnabled?: boolean;
   trustTier?: string;
   license?: string;
   compatibility?: string;
@@ -303,6 +306,7 @@ interface AppState {
   devices: Array<{ id: string; name: string; platform?: string; scopes: string[]; createdAt: string; revokedAt?: string }>;
   devicesPairCode: string | null;
   skills: SkillSummary[];
+  skillSpaceId: string | null;
   skillImportPreview: SkillImportPreview | null;
   skillImportApprovalId: string | null;
   financeSummary: FinanceCurrencySummary[];
@@ -337,7 +341,7 @@ interface AppState {
   spaces: SpaceItem[];
   activeSpaceId: string | null;
   rooms: RoomItem[];
-  roomPanel: "members" | "invite" | null;
+  roomPanel: "members" | "invite" | "telegram" | null;
   activeRoomId: string | null;
   activeRoom: RoomItem | null;
   roomAccess: { role: string | null; spaceRole?: string; canPostRoot: boolean; canReply: boolean; canManageMembers: boolean; canManageRoom: boolean } | null;
@@ -345,6 +349,7 @@ interface AppState {
   roomMembers: RoomMemberItem[];
   spaceMembers: SpaceMemberItem[];
   roomInvites: RoomInviteItem[];
+  roomTelegram: RoomTelegramState | null;
   roomHasMore: boolean;
   roomBefore: string | null;
   spacesLoading: boolean;
@@ -406,6 +411,7 @@ const state: AppState = {
   devices: [],
   devicesPairCode: null,
   skills: [],
+  skillSpaceId: null,
   skillImportPreview: null,
   skillImportApprovalId: null,
   financeSummary: [],
@@ -446,6 +452,7 @@ const state: AppState = {
   roomMembers: [],
   spaceMembers: [],
   roomInvites: [],
+  roomTelegram: null,
   roomHasMore: false,
   roomBefore: null,
   spacesLoading: false,
@@ -908,6 +915,7 @@ async function openRoom(roomId: string): Promise<void> {
   state.roomHasMore = false;
   state.roomBefore = null;
   state.conversationId = roomId;
+  state.roomTelegram = null;
   state.screen = "chat";
   render();
   await loadActiveRoom();
@@ -2758,7 +2766,7 @@ function threadAppBarHtml(): string {
     <button class="icon-btn" type="button" data-action="chat-back" aria-label="Назад">${icon("back")}</button>
     ${titleBlock}
     <button class="icon-btn" type="button" data-action="nav" data-screen="rooms" aria-label="Комнаты" title="Комнаты">${icon("chat")}</button>
-    ${state.activeRoomId ? `<button class="icon-btn" type="button" data-action="room-members" aria-label="Участники" title="Участники">👥</button><button class="icon-btn" type="button" data-action="room-invite" aria-label="Приглашение" title="Приглашение">🔗</button>` : ""}
+    ${state.activeRoomId ? `<button class="icon-btn" type="button" data-action="room-members" aria-label="Участники" title="Участники">👥</button><button class="icon-btn" type="button" data-action="room-invite" aria-label="Приглашение" title="Приглашение">🔗</button><button class="icon-btn" type="button" data-action="room-telegram" aria-label="Telegram" title="Telegram">✈</button>` : ""}
     ${group ? `<button class="icon-btn" type="button" data-action="cycle-chat-ai-mode" aria-label="Режим Гриши" title="${esc(modeLabel)}">${icon("more")}</button>` : ""}
     ${state.conversationId ? `<button class="icon-btn thread-share-btn" type="button" data-action="share-chat" aria-label="Поделиться" title="Поделиться чатом">${icon("copy")}</button>` : ""}
     <button class="icon-btn" type="button" data-action="chat-menu" aria-label="Меню чата">${icon("more")}</button>
@@ -2915,6 +2923,31 @@ function roomPanelHtml(): string {
       <div class="row between"><b>Участники комнаты</b><button class="icon-btn" type="button" data-action="room-panel-close">×</button></div>
       ${state.roomMembers.map((member) => `<div class="kv-line"><span>${esc(member.displayName || member.userId)}</span><span>${esc(member.role)}${canManage && member.role !== "owner" ? ` <button class="btn small sec" data-action="room-member-remove" data-id="${esc(member.userId)}">Удалить</button>` : ""}</span></div>`).join("")}
       ${canManage && options ? `<div class="room-create-row" style="margin-top:8px"><select id="room-member-select">${options}</select><select id="room-member-role"><option value="editor">editor</option><option value="viewer">viewer</option></select><button class="btn small" type="button" data-action="room-member-add">Добавить</button></div>` : ""}
+    </section>`;
+  }
+  if (state.roomPanel === "telegram") {
+    const canManage = state.roomAccess?.canManageRoom === true;
+    const telegram = state.roomTelegram;
+    if (!telegram?.enabled) {
+      return `<section class="card" style="margin:8px 12px">
+        <div class="row between"><b>Telegram</b><button class="icon-btn" type="button" data-action="room-panel-close">×</button></div>
+        <div class="muted" style="margin-top:8px">Интеграция с Telegram выключена на сервере (нужен GRIHA_ROOM_TELEGRAM_SYNC=1).</div>
+      </section>`;
+    }
+    const binding = telegram.binding;
+    return `<section class="card" style="margin:8px 12px">
+      <div class="row between"><b>Telegram</b><button class="icon-btn" type="button" data-action="room-panel-close">×</button></div>
+      ${binding ? `<div class="tiny" style="margin-top:6px">Привязан чат: ${esc(binding.chatId)} · режим: ${esc(binding.mode)}</div>` : `<div class="tiny" style="margin-top:6px">Комната пока не привязана к Telegram-чату.</div>`}
+      ${canManage ? `<div class="room-create-row" style="margin-top:8px">
+        <input id="room-telegram-chat" type="text" placeholder="-100123 или @group" value="${binding ? esc(binding.chatId) : ""}" aria-label="Telegram chat" />
+        <select id="room-telegram-mode" aria-label="Режим синхронизации">
+          <option value="inbound"${binding?.mode === "inbound" ? " selected" : ""}>Только из Telegram</option>
+          <option value="outbound"${binding?.mode === "outbound" ? " selected" : ""}>Только в Telegram</option>
+          <option value="both"${binding?.mode === "both" ? " selected" : ""}>В обе стороны</option>
+        </select>
+        <button class="btn small" type="button" data-action="room-telegram-save">Сохранить</button>
+        ${binding ? `<button class="btn small sec" type="button" data-action="room-telegram-unbind">Отвязать</button>` : ""}
+      </div>` : `<div class="tiny" style="margin-top:8px">Управлять привязкой может только владелец комнаты.</div>`}
     </section>`;
   }
   const canInvite = state.roomAccess?.canManageMembers === true;
@@ -3584,7 +3617,12 @@ async function uploadAttachmentFiles(files: FileList | null): Promise<void> {
 }
 
 async function loadSkills(): Promise<void> {
-  const res = await apiFetch<{ skills: SkillSummary[] }>("/skills");
+  if (state.spaces.length === 0) {
+    const spacesRes = await apiFetch<{ spaces: SpaceItem[] }>("/spaces").catch(() => ({ spaces: [] }));
+    state.spaces = spacesRes.spaces;
+  }
+  const query = state.skillSpaceId ? `?spaceId=${encodeURIComponent(state.skillSpaceId)}` : "";
+  const res = await apiFetch<{ skills: SkillSummary[] }>(`/skills${query}`);
   state.skills = res.skills;
 }
 
@@ -3632,8 +3670,16 @@ function financeHtml(): string {
 
 function skillsHtml(): string {
   const owner = state.me?.user.role === "owner";
+  const spaceOptions = state.spaces.map((space) => `<option value="${esc(space.id)}"${state.skillSpaceId === space.id ? " selected" : ""}>${esc(space.icon || "🏠")} ${esc(space.name)}</option>`).join("");
+  const spacePolicy = `<div class="card" style="margin-bottom:8px">
+    <div class="card-title">Политика skill для пространства</div>
+    <div class="tiny">Если выбрать пространство, можно включить или выключить skill для всех его комнат. Явное действие пользователя имеет приоритет.</div>
+    <select id="skill-space-select" data-change="skill-space" style="margin-top:8px" aria-label="Пространство skill-политики">
+      <option value="">Не ограничено</option>${spaceOptions}
+    </select>
+  </div>`;
   const cards = state.skills.map((skill) => `<div class="card flat" style="margin-bottom:8px">
-    <div class="row between"><b>${esc(skill.name)}</b><span class="row" style="gap:6px;align-items:center">${skill.trustTier ? `<span class="chip ${skill.trustTier === "unreviewed" ? "warn" : ""}">${esc(skill.trustTier)}</span>` : ""}<span class="chip ${skill.enabled === false ? "warn" : "ok"}">${skill.enabled === false ? "выключен" : "включён"}</span><button class="btn small ${skill.enabled === false ? "" : "sec"}" type="button" data-action="toggle-skill" data-name="${esc(skill.name)}">${skill.enabled === false ? "Включить" : "Выключить"}</button>${skill.version ? `<span class="chip">v${esc(skill.version)}</span>` : ""}${owner && skill.trustTier && skill.trustTier !== "bundled" ? `<button class="btn small sec" type="button" data-action="skill-delete" data-name="${esc(skill.name)}">Удалить</button>` : ""}</span></div>
+    <div class="row between"><b>${esc(skill.name)}</b><span class="row" style="gap:6px;align-items:center">${skill.trustTier ? `<span class="chip ${skill.trustTier === "unreviewed" ? "warn" : ""}">${esc(skill.trustTier)}</span>` : ""}<span class="chip ${skill.enabled === false ? "warn" : "ok"}">${skill.enabled === false ? "выключен" : "включён"}</span>${state.skillSpaceId ? `<span class="chip ${skill.spaceEnabled === false ? "warn" : skill.spaceEnabled === true ? "ok" : ""}">пространство: ${skill.spaceEnabled === false ? "выкл" : skill.spaceEnabled === true ? "вкл" : "по умолчанию"}</span><button class="btn small sec" type="button" data-action="toggle-space-skill" data-name="${esc(skill.name)}">${skill.spaceEnabled === false ? "Включить в пространстве" : "Выключить в пространстве"}</button>` : ""}<button class="btn small ${skill.enabled === false ? "" : "sec"}" type="button" data-action="toggle-skill" data-name="${esc(skill.name)}">${skill.enabled === false ? "Включить" : "Выключить"}</button>${skill.version ? `<span class="chip">v${esc(skill.version)}</span>` : ""}${owner && skill.trustTier && skill.trustTier !== "bundled" ? `<button class="btn small sec" type="button" data-action="skill-delete" data-name="${esc(skill.name)}">Удалить</button>` : ""}</span></div>
     <div class="tiny">${esc(skill.description)}</div>
     ${skill.provenance?.repo ? `<div class="tiny" style="margin-top:4px">${esc(skill.provenance.repo)}${skill.provenance.commit ? ` @ ${esc(skill.provenance.commit.slice(0, 8))}` : ""}${skill.provenance.importedAt ? ` · ${esc(fmtDate(skill.provenance.importedAt))}` : ""}</div>` : ""}
     ${skill.requiredCapabilities?.length ? `<div class="tiny" style="margin-top:4px">Нужны capabilities: ${esc(skill.requiredCapabilities.join(", "))}</div>` : ""}
@@ -3667,7 +3713,7 @@ function skillsHtml(): string {
       ${state.skillImportApprovalId ? `<div class="tiny">Approval создан. Подтвердите его в «Подтверждения», затем нажмите «Применить».</div>` : ""}
     </div>` : ""}
   </div>` : "";
-  return `${importForm}<div class="card">
+  return `${spacePolicy}${importForm}<div class="card">
     <div class="card-title">Доступные скиллы</div>
     <div class="tiny">Bundled-скиллы включены; unreviewed включаются только явно и требуют нужных capabilities.</div>
     <div style="margin-top:10px">${cards || `<div class="tiny">Скиллы не найдены</div>`}</div>
@@ -4203,6 +4249,21 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         toast("Скилл импортирован");
         return;
       }
+      case "toggle-space-skill": {
+        if (!state.skillSpaceId) return;
+        const name = el.dataset.name ?? "";
+        const current = state.skills.find((skill) => skill.name === name);
+        if (!current) return;
+        const nextEnabled = current.spaceEnabled !== false;
+        await apiFetch(`/skills/${encodeURIComponent(name)}/space`, {
+          method: "PATCH",
+          body: JSON.stringify({ spaceId: state.skillSpaceId, enabled: !nextEnabled }),
+        });
+        await loadSkills();
+        render();
+        toast(!nextEnabled ? "Skill включён для пространства" : "Skill выключен для пространства");
+        return;
+      }
       case "toggle-skill": {
         const name = el.dataset.name ?? "";
         const current = state.skills.find((skill) => skill.name === name);
@@ -4546,6 +4607,39 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         state.roomInvites = invitesRes.invites;
         state.roomPanel = "invite";
         render();
+        return;
+      }
+      case "room-telegram": {
+        if (!state.activeRoomId) return;
+        const telegramRes = await apiFetch<RoomTelegramState>(`/rooms/${encodeURIComponent(state.activeRoomId)}/telegram`);
+        state.roomTelegram = telegramRes;
+        state.roomPanel = "telegram";
+        render();
+        return;
+      }
+      case "room-telegram-save": {
+        if (!state.activeRoomId) return;
+        const chatId = readValue("room-telegram-chat").trim();
+        const mode = (document.getElementById("room-telegram-mode") as HTMLSelectElement | null)?.value ?? "inbound";
+        if (!chatId) {
+          toast("Укажите Telegram chat", "error");
+          return;
+        }
+        const res = await apiFetch<{ binding: RoomTelegramBindingItem }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/telegram`, {
+          method: "PATCH",
+          body: JSON.stringify({ chatId, mode }),
+        });
+        state.roomTelegram = { enabled: true, binding: res.binding };
+        render();
+        toast("Telegram-чат привязан");
+        return;
+      }
+      case "room-telegram-unbind": {
+        if (!state.activeRoomId) return;
+        await apiFetch(`/rooms/${encodeURIComponent(state.activeRoomId)}/telegram`, { method: "DELETE" });
+        state.roomTelegram = { enabled: true, binding: null };
+        render();
+        toast("Telegram-чат отвязан");
         return;
       }
       case "room-panel-close": {
@@ -4964,6 +5058,13 @@ function handleChange(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaEle
   const kind = el.dataset.change;
   if (kind === "select-space" && el instanceof HTMLSelectElement) {
     if (el.value) void selectSpace(el.value).catch(handleError);
+    return;
+  }
+  if (kind === "skill-space" && el instanceof HTMLSelectElement) {
+    state.skillSpaceId = el.value || null;
+    void loadSkills()
+      .then(() => render())
+      .catch(handleError);
     return;
   }
   if (kind === "select-conversation" && el instanceof HTMLSelectElement) {

@@ -33,7 +33,8 @@ function metaResolverFor(name: string): ((args: Record<string, unknown>) => Tool
   if (name === "invoice_set_status") {
     return (args) => {
       const status = typeof args.status === "string" ? args.status : "";
-      return { risk: status === "paid" || status === "cancelled" ? "high" : "medium", write: true };
+      const requiresApproval = status === "paid" || status === "cancelled";
+      return { risk: requiresApproval ? "high" : "medium", write: true, ...(requiresApproval ? { requiresApproval: true } : {}) };
     };
   }
   return undefined;

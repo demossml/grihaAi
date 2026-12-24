@@ -5,4 +5,15 @@
 - `npm run eval:security` — security API smoke suite.
 - `npm run eval:skills` — skills trust/import access suite.
 
-All suites use an in-process mock provider and temporary HOME; no network or real secrets are required. Reports are written to `evals/eval-report.json` by default (`--out` overrides).
+ All suites use an in-process mock provider and temporary HOME; no network or real secrets are required. Reports are written to `evals/eval-report.json` by default (`--out` overrides).
+
+CI runs `eval` (golden), `eval:security`, and `eval:skills` as release gates.
+
+Feedback-to-dataset export: `GET /api/app/observability/feedback/export?rating=-1&limit=100` returns feedback rows with `turnId`, `rating`, `note`, `userMessage`, `assistantMessage`, `conversationId`, `traceId` (for PWA turns: `pwa:<turnId>`) and turn metadata. Owner/admin can export another tenant user via `userId`; regular users can only export their own feedback.
+
+Local promotion helper: `npm run eval:feedback:prepare -- --rating -1 --limit 50 --out evals/feedback-candidates.json` writes a reviewable candidate file with `scenario` skeletons for golden-dialogue review. It never edits `golden-dialogues.json` automatically.
+
+Review flow:
+1. Edit selected candidates in the candidate file: fill a deterministic `scenario.expect.*` (for example `replyIncludes`, `tools`, `taskTitle`, `promptExcludes`), optionally set `role`/`mode`, and set `approved: true`.
+2. Run `npm run eval:feedback:prepare -- --apply --from evals/feedback-candidates.json --target evals/golden-dialogues.json` to merge approved scenarios. Use `--ids feedback-123` to select explicitly, `--dry-run` to preview, and empty `expect` is rejected. Existing ids are skipped; the target file is written atomically.
+3. Run `npm run eval:all` (or the relevant suite) against the updated golden file.

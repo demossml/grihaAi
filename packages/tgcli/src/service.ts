@@ -1,5 +1,5 @@
-import { Api, TelegramClient } from "telegram";
-import { StringSession } from "telegram/sessions/index.js";
+import { Api, TelegramClient } from "teleproto";
+import { StringSession } from "teleproto/sessions/index.js";
 import { TGCLI_SETUP_GUIDE_RU } from "./guide.js";
 import {
   TGCLI_SECRET_API_HASH,

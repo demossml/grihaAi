@@ -124,6 +124,48 @@ export function createObservabilityRoutes(
     }
   };
   app.get("/summary", summary);
+  app.get("/feedback/export", (c) => {
+    try {
+      const actor = appUser(c);
+      const requestedUser = c.req.query("userId")?.trim();
+      let targetId = actor.id;
+      if (requestedUser) {
+        const target = store.getUser(requestedUser);
+        if (!target) throw new AppError(404, "user_not_found");
+        if (target.id !== actor.id) {
+          if (actor.role !== "owner" && actor.role !== "admin") throw new AppError(403, "forbidden");
+          if (target.tenantId !== actor.tenantId) throw new AppError(403, "forbidden");
+        }
+        targetId = target.id;
+      }
+      const ratingRaw = c.req.query("rating");
+      let rating: -1 | 0 | 1 | undefined;
+      if (ratingRaw !== undefined) {
+        const parsed = Number(ratingRaw);
+        if (parsed !== -1 && parsed !== 0 && parsed !== 1) throw new AppError(400, "validation_error");
+        rating = parsed;
+      }
+      const limit = parseLimit(c.req.query("limit"), 100) ?? 100;
+      const items = store.listTurnFeedbackCandidates({
+        tenantId: actor.tenantId,
+        userId: targetId,
+        ...(rating !== undefined ? { rating } : {}),
+        limit,
+      });
+      return c.json({
+        ok: true,
+        dataset: {
+          version: 1,
+          generatedAt: new Date().toISOString(),
+          tenantId: actor.tenantId,
+          userId: targetId,
+          items,
+        },
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
   app.get("/traces", (c) => {
     try {
       const actor = appUser(c);

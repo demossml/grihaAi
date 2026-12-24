@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import Database from "better-sqlite3";
 import { openSecretaryStore } from "@griha/secretary-data";
 import { backupFullState } from "../apps/agent/scripts/backup.js";
 
@@ -35,6 +36,11 @@ function main(): void {
     fs.writeFileSync(path.join(sourceDir, "config.json"), JSON.stringify({ version: 1, provider: "deepseek", model: "deepseek-v4-pro" }));
     fs.writeFileSync(path.join(sourceDir, "attachments", "invoice.txt"), "invoice content");
     fs.writeFileSync(path.join(sourceDir, "exports", "report.xlsx"), "fake-xlsx");
+
+    const archive = new Database(path.join(sourceDir, "agent-archive.sqlite"));
+    archive.exec("CREATE TABLE archive_items (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
+    archive.prepare("INSERT INTO archive_items (id, body) VALUES (?, ?)").run("a1", "legacy archive");
+    archive.close();
 
     const store = openSecretaryStore(path.join(sourceDir, "secretary.sqlite"));
     const owner = store.ensureOwner("777000111", "Owner");
@@ -66,6 +72,16 @@ function main(): void {
         continue;
       }
       if (sha256(restored) !== expected) failures.push(`checksum mismatch after restore: ${rel}`);
+    }
+
+    const restoredArchive = new Database(path.join(restoreDir, "agent-archive.sqlite"), { readonly: true });
+    try {
+      const row = restoredArchive.prepare("SELECT body FROM archive_items WHERE id = ?").get("a1") as { body?: string } | undefined;
+      if (row?.body !== "legacy archive") failures.push(`archive row missing after restore: ${JSON.stringify(row)}`);
+    } catch (error) {
+      failures.push(`archive database failed to restore: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      restoredArchive.close();
     }
 
     const restoredStore = openSecretaryStore(path.join(restoreDir, "secretary.sqlite"));

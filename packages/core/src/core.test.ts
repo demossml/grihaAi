@@ -110,11 +110,15 @@ describe("ToolRegistry and PWA registry", () => {
     assert.deepEqual(registry.metaFor("http_request", { method: "get" }), { risk: "low", write: false });
     assert.deepEqual(registry.metaFor("http_request", { method: "POST" }), { risk: "high", write: true });
     assert.deepEqual(registry.metaFor("http_request", {}), { risk: "low", write: false });
-    assert.deepEqual(registry.metaFor("invoice_set_status", { status: "paid" }), { risk: "high", write: true });
-    assert.deepEqual(registry.metaFor("invoice_set_status", { status: "cancelled" }), { risk: "high", write: true });
+    assert.deepEqual(registry.metaFor("invoice_set_status", { status: "paid" }), { risk: "high", write: true, requiresApproval: true });
+    assert.deepEqual(registry.metaFor("invoice_set_status", { status: "cancelled" }), { risk: "high", write: true, requiresApproval: true });
     assert.deepEqual(registry.metaFor("invoice_set_status", { status: "draft" }), { risk: "medium", write: true });
     assert.deepEqual(registry.metaFor("unknown_tool"), { risk: "low", write: false });
     assert.deepEqual(registry.metaFor("task_create"), { risk: "medium", write: true });
+    const catalogRegistry = createPwaToolRegistry();
+    assert.deepEqual(catalogRegistry.metaFor("host_exec"), { risk: "high", write: true, requiresApproval: true });
+    assert.deepEqual(catalogRegistry.metaFor("cli_tool_call"), { risk: "high", write: true, requiresApproval: true });
+    assert.deepEqual(catalogRegistry.metaFor("http_request", { method: "POST" }), { risk: "high", write: true });
   });
 });
 

@@ -173,6 +173,39 @@ export interface RoomInviteCreated {
   url: string;
 }
 
+export type RoomTelegramSyncMode = "inbound" | "outbound" | "both";
+
+export interface RoomTelegramBinding {
+  roomId: string;
+  tenantId: string;
+  chatId: string;
+  mode: RoomTelegramSyncMode;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RoomTelegramDelivery {
+  id: string;
+  tenantId: string;
+  roomId: string;
+  direction: "inbound" | "outbound";
+  chatId: string;
+  messageId?: string;
+  telegramMessageId?: string;
+  status: "pending" | "sending" | "delivered" | "failed";
+  attempts: number;
+  error?: string;
+  nextAttemptAt?: string;
+  createdAt: string;
+  updatedAt: string;
+  deliveredAt?: string;
+}
+
+export interface RoomTelegramOutboundDelivery extends RoomTelegramDelivery {
+  messageContent?: string;
+}
+
 export interface RoomMessage extends Message {
   authorType: MessageAuthorType;
   threadRootId?: string;

@@ -186,6 +186,31 @@ describe("OpenJarvis adoption features", () => {
     assert.equal(body.summary.feedback.positive, 1);
   });
 
+  it("scopes skill enablement to a space", async () => {
+    const owner = store.getUserByTelegramId(OWNER)!;
+    const space = store.ensureDefaultSpaceForTenant(owner.tenantId)!;
+    const before = await authed(`/api/app/skills?spaceId=${encodeURIComponent(space.id)}`);
+    assert.equal(before.status, 200);
+    const beforeBody = (await before.json()) as { skills: Array<{ name: string; spaceEnabled?: boolean }> };
+    const httpSkill = beforeBody.skills.find((skill) => skill.name === "http-client");
+    assert.ok(httpSkill);
+    assert.equal(httpSkill.spaceEnabled, undefined);
+
+    const toggle = await authed("/api/app/skills/http-client/space", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ spaceId: space.id, enabled: false }),
+    });
+    assert.equal(toggle.status, 200);
+    assert.equal(store.listSpaceSkillSettings(space.id)["http-client"], false);
+
+    const after = await authed(`/api/app/skills?spaceId=${encodeURIComponent(space.id)}`);
+    const afterBody = (await after.json()) as { skills: Array<{ name: string; spaceEnabled?: boolean }> };
+    assert.equal(afterBody.skills.find((skill) => skill.name === "http-client")?.spaceEnabled, false);
+    const audit = store.listAudit({ tenantId: owner.tenantId, action: "skill.space.toggle", limit: 10 });
+    assert.ok(audit.some((entry) => entry.targetId === "http-client" && entry.meta?.spaceId === space.id));
+  });
+
   it("verifies audit chain and produces data-boundary report", async () => {
     const verify = await authed("/api/app/security/audit/verify");
     assert.equal(verify.status, 200);

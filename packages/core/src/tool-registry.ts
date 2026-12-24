@@ -3,6 +3,8 @@ export type ToolRisk = "low" | "medium" | "high";
 export interface ToolMeta {
   risk: ToolRisk;
   write: boolean;
+  /** Explicit approval flag from the tool catalog; independent of risk severity. */
+  requiresApproval?: boolean;
 }
 
 export interface ToolDefinitionLike {
@@ -133,6 +135,10 @@ export class ToolRegistry {
     const spec = this.specs.get(name);
     if (!spec) return undefined;
     if (spec.resolveMeta) return spec.resolveMeta(args);
-    return { risk: spec.risk, write: spec.write };
+    return {
+      risk: spec.risk,
+      write: spec.write,
+      ...(spec.requiresApproval ? { requiresApproval: true } : {}),
+    };
   }
 }

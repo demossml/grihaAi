@@ -31,16 +31,16 @@ const EvolutionSchema = z.object({
           daily: z.number().default(150000),
           monthly: z.number().default(2000000),
         })
-        .default({}),
+        .prefault({}),
     })
-    .default({}),
+    .prefault({}),
   triggers: z
     .object({
       auto_investigate: z.boolean().default(true),
       cooldown_minutes: z.number().default(60),
       max_concurrent: z.number().default(1),
     })
-    .default({}),
+    .prefault({}),
   observer: z
     .object({
       enabled: z.boolean().default(true),
@@ -48,7 +48,7 @@ const EvolutionSchema = z.object({
       deduplication: z.boolean().default(true),
       cooldown_minutes: z.number().default(60),
     })
-    .default({}),
+    .prefault({}),
   capability_monitor: z
     .object({
       enabled: z.boolean().default(true),
@@ -56,13 +56,13 @@ const EvolutionSchema = z.object({
       analyze_partial_tasks: z.boolean().default(true),
       analyze_blocked_tasks: z.boolean().default(true),
     })
-    .default({}),
+    .prefault({}),
   performance_monitor: z
     .object({
       enabled: z.boolean().default(true),
       anomaly_threshold_factor: z.number().default(2.5),
     })
-    .default({}),
+    .prefault({}),
   storage: z
     .object({
       backend: z.string().default("sqlite"),
@@ -79,7 +79,7 @@ const EvolutionSchema = z.object({
       reports_retention: z.string().default("permanent"),
       fts_enabled: z.boolean().default(true),
     })
-    .default({}),
+    .prefault({}),
   github: z
     .object({
       enabled: z.boolean().default(false),
@@ -90,7 +90,7 @@ const EvolutionSchema = z.object({
       create_pull_requests: z.boolean().default(true),
       repository: z.string().default(""),
     })
-    .default({}),
+    .prefault({}),
   development: z
     .object({
       code_generation: z.boolean().default(false),
@@ -98,26 +98,26 @@ const EvolutionSchema = z.object({
       automatic_merge: z.boolean().default(false),
       automatic_deployment: z.boolean().default(false),
     })
-    .default({}),
+    .prefault({}),
   security: z
     .object({
       redact_secrets: z.boolean().default(true),
       sanitize_external_data: z.boolean().default(true),
       audit_actions: z.boolean().default(true),
     })
-    .default({}),
+    .prefault({}),
   queue: z
     .object({
       max_size: z.number().default(10000),
       batch_size: z.number().default(50),
     })
-    .default({}),
+    .prefault({}),
   logging: z
     .object({
       level: z.string().default("info"),
       format: z.string().default("json"),
     })
-    .default({}),
+    .prefault({}),
 });
 
 export type EvolutionSettings = z.infer<typeof EvolutionSchema>;

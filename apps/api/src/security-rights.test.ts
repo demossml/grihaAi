@@ -189,4 +189,45 @@ describe("role rights: /me self-escalation, viewer read-only, invite grants", ()
     assert.ok(joined);
     assert.equal(store.getConversationRole(conv.id, joined.id), "editor");
   });
+
+  it("filters and paginates audit server-side", async () => {
+    const owner = store.getUser(ownerId)!;
+    for (let i = 0; i < 3; i += 1) {
+      store.appendAudit({
+        tenantId: owner.tenantId,
+        userId: owner.id,
+        action: "wave1.audit",
+        targetType: "test",
+        targetId: String(i),
+        meta: { index: i },
+      });
+    }
+    const first = await request("/api/app/audit?action=wave1.audit&limit=2", ownerCookie);
+    assert.equal(first.status, 200);
+    const firstBody = (await first.json()) as { entries: Array<{ id: number; action: string }>; hasMore: boolean; nextBeforeId?: number };
+    assert.equal(firstBody.entries.length, 2);
+    assert.equal(firstBody.hasMore, true);
+    assert.ok(firstBody.nextBeforeId);
+
+    const second = await request(`/api/app/audit?action=wave1.audit&limit=2&before=${firstBody.nextBeforeId}`, ownerCookie);
+    assert.equal(second.status, 200);
+    const secondBody = (await second.json()) as { entries: Array<{ id: number; action: string }>; hasMore: boolean };
+    assert.equal(secondBody.entries.length, 1);
+    assert.equal(secondBody.hasMore, false);
+    assert.ok(secondBody.entries[0]!.id < firstBody.entries[1]!.id);
+
+    const filtered = await request(
+      `/api/app/audit?action=wave1.audit&userId=${owner.id}&from=2000-01-01T00:00:00.000Z&to=2999-01-01T00:00:00.000Z`,
+      ownerCookie,
+    );
+    assert.equal(filtered.status, 200);
+    const filteredBody = (await filtered.json()) as { entries: Array<{ action: string }> };
+    assert.equal(filteredBody.entries.length, 3);
+    assert.ok(filteredBody.entries.every((entry) => entry.action === "wave1.audit"));
+
+    const invalid = await request("/api/app/audit?from=not-a-date", ownerCookie);
+    assert.equal(invalid.status, 400);
+    const invalidBody = (await invalid.json()) as { error: string };
+    assert.equal(invalidBody.error, "validation_error");
+  });
 });

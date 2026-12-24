@@ -230,7 +230,22 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
           targetId: config.id,
           meta: { attempt, delayMs, error: providerError?.message ?? "provider_error" },
         });
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        const signal = options.signal;
+        if (signal?.aborted) throw new Error("provider_call_aborted");
+        const wait = Promise.withResolvers<void>();
+        let timer: NodeJS.Timeout | undefined;
+        const onAbort = (): void => {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
+          wait.reject(new Error("provider_call_aborted"));
+        };
+        timer = setTimeout(() => {
+          signal?.removeEventListener("abort", onAbort);
+          wait.resolve();
+        }, delayMs);
+        signal?.addEventListener("abort", onAbort, { once: true });
+        await wait.promise;
+        if (signal?.aborted) throw new Error("provider_call_aborted");
       }
     }
   } finally {

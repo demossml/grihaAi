@@ -50,6 +50,7 @@ import { createHttpLearningLlm } from "../../../src/utils/learning/http-learning
 import { telegramRulesHandler } from "../user-rules/index.js";
 import { applyApprovalDecision, listPendingApprovalRequests } from "../approval-gate/index.js";
 import { getUsersService, resolveOwnerId } from "../../../src/services/UsersService.js";
+import { mirrorTelegramMessageToRoom } from "../../../src/services/telegram/RoomMirrorClient.js";
 import { SystemUpdateService } from "../../../src/services/update/SystemUpdateService.js";
 import { defaultUpdateSnapshot } from "../../../src/services/update/snapshot.js";
 import { isOwnerUserId } from "../../../src/services/update/owner.js";
@@ -732,27 +733,33 @@ function getController(): TelegramBotController {
             // не роняем ход
           }
         },
-        onGroupMessage: isGroupMemoryV2Enabled()
-          ? async (input) => {
-              if (!input.isGroup) return;
-              try {
-                if (!setup.isConfiguredSync(input.chatId)) return;
-                getGroupMemoryService().observeMessage({
-                  chatId: input.chatId,
-                  threadId: input.threadId,
-                  messageId: input.messageId,
-                  text: input.text,
-                  userId: input.userId,
-                  displayName: input.displayName,
-                });
-              } catch (err: unknown) {
-                console.warn(
-                  "[telegram-bot] group memory observe failed:",
-                  err instanceof Error ? err.message : err,
-                );
-              }
-            }
-          : undefined,
+        onGroupMessage: async (input) => {
+          if (!input.isGroup) return;
+          void mirrorTelegramMessageToRoom({
+            chatId: input.chatId,
+            messageId: input.messageId,
+            userId: input.userId,
+            text: input.text,
+            ...(input.displayName ? { displayName: input.displayName } : {}),
+          });
+          if (!isGroupMemoryV2Enabled()) return;
+          try {
+            if (!setup.isConfiguredSync(input.chatId)) return;
+            getGroupMemoryService().observeMessage({
+              chatId: input.chatId,
+              threadId: input.threadId,
+              messageId: input.messageId,
+              text: input.text,
+              userId: input.userId,
+              displayName: input.displayName,
+            });
+          } catch (err: unknown) {
+            console.warn(
+              "[telegram-bot] group memory observe failed:",
+              err instanceof Error ? err.message : err,
+            );
+          }
+        },
         rulesHandler: makeGuardedRulesHandler({
           run: (args, ctx) => telegramRulesHandler(args, ctx),
           users,
