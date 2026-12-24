@@ -42,14 +42,18 @@ interface Expect {
   budgetExceeded?: boolean;
   status?: number;
   error?: string;
+  expenses?: number;
+  expenseAmount?: number;
+  approvalRequired?: boolean;
 }
 
 interface Scenario {
   id: string;
   name: string;
-  kind: "turn" | "unit" | "http" | "group";
+  kind: "turn" | "unit" | "http" | "group" | "room";
   role?: "owner" | "employee" | "viewer";
   mode?: "chat" | "agent" | "auto";
+  permissionMode?: "default" | "strict" | "auto_safe" | "readonly";
   user?: string;
   mockTool?: MockTool;
   assignment?: { title: string; instructions: string; allowedTools: string[] };
@@ -57,6 +61,7 @@ interface Scenario {
   preUsageTokens?: number;
   attachment?: { name: string; mime: string; text: string };
   request?: { method: string; path: string; body: Record<string, unknown> };
+  room?: { title: string; visibility?: "members" | "space" };
   cases?: Array<Record<string, unknown>>;
   expect?: Expect;
 }
@@ -151,6 +156,7 @@ function makeHarness(scenario: Scenario): {
   }
   if (scenario.dailyBudget !== undefined) store.setDailyTokenBudget(actor.id, scenario.dailyBudget);
   if (scenario.preUsageTokens) store.recordUsage({ tenantId: owner.tenantId, userId: actor.id, inputTokens: scenario.preUsageTokens, outputTokens: 0 });
+  if (scenario.permissionMode) store.setPermissionMode(actor.id, scenario.permissionMode);
   const worker = new TurnWorker(store, providers);
   return {
     harness: {
@@ -232,6 +238,17 @@ async function runTurn(scenario: Scenario): Promise<ScenarioResult> {
     if (expect.tasks !== undefined) check(ctx.store.listTasks(ctx.owner.tenantId, ctx.actor.id).length === expect.tasks, `tasks count expected ${expect.tasks}, got ${ctx.store.listTasks(ctx.owner.tenantId, ctx.actor.id).length}`);
     if (expect.taskTitle) check(ctx.store.listTasks(ctx.owner.tenantId, ctx.actor.id).some((task) => task.title === expect.taskTitle), `task "${expect.taskTitle}" not created`);
     if (expect.reminders !== undefined) check(ctx.store.listReminders(ctx.owner.tenantId, ctx.actor.id).length === expect.reminders, `reminders count expected ${expect.reminders}`);
+    if (expect.expenses !== undefined) {
+      const expenses = ctx.store.listFinanceExpenses(ctx.owner.tenantId, ctx.actor.id, { scope: "personal" });
+      check(expenses.length === expect.expenses, `expenses count expected ${expect.expenses}, got ${expenses.length}`);
+      if (expect.expenseAmount !== undefined) {
+        check(expenses.some((item) => Math.abs(item.amount - expect.expenseAmount!) < 0.001), `expense amount ${expect.expenseAmount} not found`);
+      }
+    }
+    if (expect.approvalRequired !== undefined) {
+      const sawApproval = allEvents.some((event) => event.type === "approval.required");
+      check(sawApproval === expect.approvalRequired, `approval.required expected ${expect.approvalRequired}, got ${sawApproval}`);
+    }
     if (expect.memoryIncludes) check(ctx.store.listMemory(ctx.owner.tenantId, ctx.actor.id).some((item) => item.text.includes(expect.memoryIncludes!)), `memory "${expect.memoryIncludes}" not saved`);
     if (expect.maxOutputTokens !== undefined) check(tokens <= expect.maxOutputTokens, `tokens ${tokens} exceed ${expect.maxOutputTokens}`);
     if (expect.providerCalls !== undefined) check(ctx.counters.providerCalls === expect.providerCalls, `provider calls expected ${expect.providerCalls}, got ${ctx.counters.providerCalls}`);
@@ -292,6 +309,64 @@ async function runHttp(scenario: Scenario): Promise<ScenarioResult> {
 
 function createEvalRuntime(store: ReturnType<typeof openSecretaryStore>, home: string) {
   return createSecretaryRuntime({ store, config: resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 99), voiceDir: path.join(home, "voice") }) });
+}
+
+async function runRoom(scenario: Scenario): Promise<ScenarioResult> {
+  const started = Date.now();
+  const ctx = makeHarness(scenario);
+  const failures: string[] = [];
+  try {
+    const runtime = createEvalRuntime(ctx.store, ctx.harness.home);
+    const app = new Hono().route("/api/app", runtime.routes);
+    const ownerCookie = `griha_app_session=${ctx.store.createSession(ctx.owner.id).token}`;
+    const employee = ctx.store.createUser({ tenantId: ctx.owner.tenantId, telegramId: `eval-room-${scenario.id}`, displayName: "Room Employee", role: "employee" });
+    const employeeCookie = `griha_app_session=${ctx.store.createSession(employee.id).token}`;
+    const space = ctx.store.listSpacesForUser(ctx.owner.tenantId, ctx.owner.id)[0];
+    if (!space) {
+      failures.push("default space is not available");
+      return { id: scenario.id, name: scenario.name, ok: false, durationMs: Date.now() - started, tokens: 0, costUsd: 0, tools: [], failures, summary: "room setup failed" };
+    }
+    const roomConfig = scenario.room ?? { title: scenario.id, visibility: "members" as const };
+    const createRes = await app.request(`/api/app/spaces/${space.id}/rooms`, {
+      method: "POST",
+      headers: { Cookie: ownerCookie, "Content-Type": "application/json" },
+      body: JSON.stringify(roomConfig),
+    });
+    const created = (await createRes.json().catch(() => ({}))) as { room?: { id?: string } };
+    if (createRes.status !== 201 || !created.room?.id) {
+      failures.push(`room create expected 201, got ${createRes.status}`);
+      return { id: scenario.id, name: scenario.name, ok: false, durationMs: Date.now() - started, tokens: 0, costUsd: 0, tools: [], failures, summary: "room create failed" };
+    }
+    const roomId = created.room.id;
+    for (const [index, item] of (scenario.cases ?? []).entries()) {
+      const as = String(item.as ?? "owner");
+      const cookie = as === "employee" ? employeeCookie : ownerCookie;
+      const action = String(item.action ?? "read");
+      const expectStatus = typeof item.expectStatus === "number" ? item.expectStatus : undefined;
+      let res: Response;
+      if (action === "add-member") {
+        res = await app.request(`/api/app/rooms/${roomId}/members`, {
+          method: "POST",
+          headers: { Cookie: cookie, "Content-Type": "application/json" },
+          body: JSON.stringify({ userId: employee.id, role: String(item.role ?? "editor") }),
+        });
+      } else if (action === "post") {
+        res = await app.request(`/api/app/rooms/${roomId}/messages`, {
+          method: "POST",
+          headers: { Cookie: cookie, "Content-Type": "application/json", "Idempotency-Key": `${scenario.id}-${index}` },
+          body: JSON.stringify({ text: String(item.text ?? "Привет") }),
+        });
+      } else {
+        res = await app.request(`/api/app/rooms/${roomId}/messages`, { method: "GET", headers: { Cookie: cookie } });
+      }
+      if (expectStatus !== undefined && res.status !== expectStatus) {
+        failures.push(`case ${index + 1} (${as} ${action}): status expected ${expectStatus}, got ${res.status}`);
+      }
+    }
+    return { id: scenario.id, name: scenario.name, ok: failures.length === 0, durationMs: Date.now() - started, tokens: 0, costUsd: 0, tools: [], failures, summary: `${scenario.cases?.length ?? 0} room steps` };
+  } finally {
+    ctx.harness.cleanup();
+  }
 }
 
 async function runGroup(scenario: Scenario): Promise<ScenarioResult> {
@@ -361,6 +436,7 @@ async function main(): Promise<void> {
     if (scenario.kind === "turn") result = await runTurn(scenario);
     else if (scenario.kind === "unit") result = runUnit(scenario);
     else if (scenario.kind === "http") result = await runHttp(scenario);
+    else if (scenario.kind === "room") result = await runRoom(scenario);
     else result = await runGroup(scenario);
     results.push(result);
     console.log(`${result.ok ? "PASS" : "FAIL"}  ${result.id.padEnd(34)} ${String(result.tokens).padStart(5)} tok ${String(result.durationMs).padStart(5)} ms  ${result.summary}`);

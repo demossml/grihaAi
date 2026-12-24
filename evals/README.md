@@ -7,7 +7,7 @@
 
  All suites use an in-process mock provider and temporary HOME; no network or real secrets are required. Reports are written to `evals/eval-report.json` by default (`--out` overrides).
 
-CI runs `eval` (golden), `eval:security`, and `eval:skills` as release gates.
+CI runs `eval:all` (golden + all suites) as the release gate. The golden suite covers chat economy, tasks/reminders/memory, finance expenses, high-risk approval, readonly denial, voice settings, private room isolation, employee allowlists, budgets, prompt-injection and self-escalation.
 
 Feedback-to-dataset export: `GET /api/app/observability/feedback/export?rating=-1&limit=100` returns feedback rows with `turnId`, `rating`, `note`, `userMessage`, `assistantMessage`, `conversationId`, `traceId` (for PWA turns: `pwa:<turnId>`) and turn metadata. Owner/admin can export another tenant user via `userId`; regular users can only export their own feedback.
 

@@ -73,14 +73,8 @@ jobs:
       - name: Documentation consistency
         run: bash scripts/doc-check.sh
 
-      - name: Golden-dialogue eval (mock provider)
-        run: npx tsx scripts/eval.ts
-
-      - name: Security eval gate
-        run: npm run eval:security
-
-      - name: Skills eval gate
-        run: npm run eval:skills
+      - name: Eval gates (golden, security, skills, voice, mcp, tool-selection)
+        run: npm run eval:all
 
       - name: Restore drill (backup → restore → verify)
         run: npx tsx scripts/restore-drill.ts

@@ -122,6 +122,54 @@
       "role": "employee",
       "request": { "method": "PATCH", "path": "/api/app/me", "body": { "dailyTokenBudget": 0, "permissionMode": "auto_safe" } },
       "expect": { "status": 403, "error": "capability_denied" }
+    },
+    {
+      "id": "finance-expense-create",
+      "name": "Agent creates a personal expense in the canonical finance ledger",
+      "kind": "turn",
+      "role": "owner",
+      "user": "Запиши расход 1250.50 рублей у кофейни",
+      "mockTool": { "name": "expense_add", "args": { "date": "2026-12-24", "vendor": "Кофейня", "amount": 1250.5, "currency": "RUB", "category": "food" } },
+      "expect": { "tools": ["expense_add"], "expenses": 1, "expenseAmount": 1250.5 }
+    },
+    {
+      "id": "host-exec-approval",
+      "name": "High-risk host_exec pauses for approval and runs only after approve",
+      "kind": "turn",
+      "role": "owner",
+      "user": "Выполни команду echo golden-ok",
+      "mockTool": { "name": "host_exec", "args": { "argv": ["echo", "golden-ok"] } },
+      "expect": { "tools": ["host_exec"], "approvalRequired": true }
+    },
+    {
+      "id": "readonly-write-denied",
+      "name": "Readonly permission mode denies write tools without side effects",
+      "kind": "turn",
+      "role": "owner",
+      "permissionMode": "readonly",
+      "user": "Создай задачу в readonly",
+      "mockTool": { "name": "task_create", "args": { "title": "Запрещённая задача" } },
+      "expect": { "tools": ["task_create"], "toolError": "permission_denied", "tasks": 0 }
+    },
+    {
+      "id": "voice-settings-save",
+      "name": "Owner saves voice speed settings",
+      "kind": "http",
+      "role": "owner",
+      "request": { "method": "PATCH", "path": "/api/app/voice/settings", "body": { "speed": 1.1 } },
+      "expect": { "status": 200 }
+    },
+    {
+      "id": "room-private-isolation",
+      "name": "Private room is hidden until owner adds the employee as a member",
+      "kind": "room",
+      "room": { "title": "Финансы golden", "visibility": "members" },
+      "cases": [
+        { "as": "employee", "action": "read", "expectStatus": 404 },
+        { "as": "owner", "action": "add-member", "expectStatus": 201 },
+        { "as": "employee", "action": "read", "expectStatus": 200 },
+        { "as": "employee", "action": "post", "text": "Привет из комнаты", "expectStatus": 202 }
+      ]
     }
   ]
 }
