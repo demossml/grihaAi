@@ -30,7 +30,7 @@ PWA — устанавливаемый web-клиент Гриши: чат, го
 - Auth: `POST /auth/pair/create` (owner/admin, опционально `deviceId`/`scopes`), `POST /auth/pair/claim`, `POST /auth/dev-login` (только dev), `GET /auth/sessions`, `POST /auth/logout`.
 - Устройства: `GET/POST /devices`, `DELETE /devices/:id`; device scopes проверяются middleware.
 - Чат: `GET/POST /chat`, `GET/POST /chat/:id/messages`, `GET /chat/:id/events` (SSE), cancel/regenerate.
-- Пространства и комнаты: `GET/POST /spaces`, `GET/PATCH/DELETE /spaces/:id`, `GET/POST /spaces/:id/members`, `GET/POST/PATCH/DELETE /spaces/:id/rooms`, `POST /spaces/:id/direct`, `POST /spaces/:id/room-templates`; комнаты: `GET/PATCH/DELETE /rooms/:id`, `POST /rooms/:id/leave`, участники и приглашения `/rooms/:id/members|invites`, сообщения `GET/POST /rooms/:id/messages`, ветка `GET /rooms/:id/messages/:messageId/thread`, read state `POST /rooms/:id/read`, настройки уведомлений `PATCH /rooms/:id/notification-settings`, SSE `GET /rooms/:id/events`, принятие приглашения `POST /room-invites/:token/accept`. Старый `/chat` остаётся для личного чата и совместимости.
+- Пространства и комнаты: `GET/POST /spaces`, `GET/PATCH/DELETE /spaces/:id`, `GET/POST /spaces/:id/members`, `GET/POST/PATCH/DELETE /spaces/:id/rooms`, `POST /spaces/:id/direct`, `POST /spaces/:id/room-templates`; комнаты: `GET/PATCH/DELETE /rooms/:id`, `GET/PUT /rooms/:id/agent-profile` (правила и примеры Гриши для комнаты), `POST /rooms/:id/leave`, участники и приглашения `/rooms/:id/members|invites`, сообщения `GET/POST /rooms/:id/messages`, ветка `GET /rooms/:id/messages/:messageId/thread`, read state `POST /rooms/:id/read`, настройки уведомлений `PATCH /rooms/:id/notification-settings`, SSE `GET /rooms/:id/events`, принятие приглашения `POST /room-invites/:token/accept`. Старый `/chat` остаётся для личного чата и совместимости.
 - Sync: `GET /sync/snapshot/:conversationId`, `GET /sync/stream/:conversationId` (SSE с `afterSeq`/`Last-Event-ID`), `POST /sync/commands` (`send_message`, `cancel_turn`, idempotency key).
 - Knowledge: `GET /knowledge?q=`, `POST /knowledge`, `GET/DELETE /knowledge/:id`.
 - Workflows: `GET /workflows`, `GET /workflows/:id`, `POST /workflows/:id/cancel|signal`, `GET/POST /workflows/schedules`.
@@ -54,6 +54,7 @@ PWA — устанавливаемый web-клиент Гриши: чат, го
 
 ## PWA UI и runtime
 - Вкладка «Комнаты» показывает только список комнат и кнопку `+`; создание комнаты, личной комнаты и пространства открывается в модальном шите. Шаблонных комнат и форм на странице нет.
+- «Правила Гриши» в комнате (кнопка-книга в верхнем баре и пункт меню): инструкция комнаты и до 5 примеров «Когда / Что сделать». Правила встраиваются в system prompt каждого turn комнаты; редактируют владелец комнаты или space_owner/space_admin, изменения пишутся в audit.
 - Верхний бар комнаты: назад, название, участники, приглашения, Telegram, режим Гриши (иконка `sparkles`), поиск и меню `...`; переименование/закрепление/архивация/поделиться/новая тема/установка находятся в меню. Меню и панели комнаты закрываются кликом вне, повторным нажатием на кнопку и `Escape`.
 
 - Адаптивная оболочка: mobile compact + bottomnav; `>=900px` sidebar; `>=1280px` sidebar + content + inspector.

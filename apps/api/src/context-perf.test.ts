@@ -69,6 +69,44 @@ describe("context-builder performance (R-25)", () => {
     }
   });
 
+  it("injects room agent instructions and examples into the system prompt", () => {
+    const store = openSecretaryStore(":memory:");
+    try {
+      const owner = store.ensureOwner(OWNER_TG, "Owner");
+      const space = store.ensureDefaultSpaceForTenant(owner.tenantId)!;
+      const room = store.createRoom({
+        tenantId: owner.tenantId,
+        spaceId: space.id,
+        creatorId: owner.id,
+        title: "Фото чеков",
+        visibility: "members",
+        aiMode: "always",
+      });
+      store.upsertRoomAgentProfile({
+        roomId: room.id,
+        tenantId: owner.tenantId,
+        instructions: "Проверяй все полученные фотографии чеков и пиши краткий отчёт.",
+        examples: [{ when: "Пришло фото чека", answer: "Проверь дату, сумму и магазин, затем напиши отчёт." }],
+        updatedBy: owner.id,
+      });
+      const turn = store.createTurn({
+        conversationId: room.id,
+        userId: owner.id,
+        tenantId: owner.tenantId,
+        channel: "pwa",
+        idempotencyKey: "ctx-room-agent",
+      }).turn;
+      const ctx = buildDialogueContext({ store, turn, user: owner, userMessage: "Вот фото" });
+      const system = ctx.messages.find((m) => m.role === "system")?.content ?? "";
+      assert.match(system, /Правила этой комнаты/);
+      assert.match(system, /Проверяй все полученные фотографии чеков/);
+      assert.match(system, /Пришло фото чека/);
+      assert.match(system, /Проверь дату, сумму и магазин/);
+    } finally {
+      store.close();
+    }
+  });
+
   it("surfaces available skills in the PWA context (mirrors Telegram core-agent)", () => {
     const store = openSecretaryStore(":memory:");
     try {

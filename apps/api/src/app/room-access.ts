@@ -61,6 +61,11 @@ export function getRoomAccess(store: SecretaryStore, user: User, roomId: string)
   };
 }
 
+export function canManageRoomAgent(access: RoomAccess): boolean {
+  if (access.room.archivedAt) return false;
+  return access.canManageRoom || access.spaceRole === "space_owner" || access.spaceRole === "space_admin";
+}
+
 export function assertRoomAccess(store: SecretaryStore, user: User, roomId: string, action: RoomAction): RoomAccess {
   const access = getRoomAccess(store, user, roomId);
   if (!access) throw new AppError(404, "room_not_found");

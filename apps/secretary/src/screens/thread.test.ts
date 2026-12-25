@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { roomThreadScreenHtml, threadComposerScreenHtml, type ThreadAttachment } from "./thread.js";
+import { roomAgentModalHtml, roomThreadScreenHtml, threadComposerScreenHtml, type ThreadAttachment } from "./thread.js";
 
 function renderAttachments(attachments: ThreadAttachment[]): string {
   return roomThreadScreenHtml({
@@ -28,6 +28,30 @@ describe("thread image rendering", () => {
     assert.match(html, /attachment-chip[^>]*>icon\.svg/);
     assert.match(html, /attachment-chip[^>]*>photo\.heic/);
     assert.equal(html.includes("/api/app/attachments/2?variant=thumb"), false);
+  });
+
+  it("renders room agent rules modal in edit and read-only modes", () => {
+    const editable = roomAgentModalHtml({
+      open: true,
+      loading: false,
+      canEdit: true,
+      instructions: "Проверяй фото чеков",
+      examples: [{ when: "Пришло фото чека", answer: "Напиши краткий отчёт" }],
+    });
+    assert.match(editable, /Сохранить правила/);
+    assert.match(editable, /data-action="room-agent-add-example"/);
+    assert.equal(editable.includes("readonly"), false);
+    assert.match(editable, /Пришло фото чека/);
+    const readonly = roomAgentModalHtml({
+      open: true,
+      loading: false,
+      canEdit: false,
+      instructions: "Правило",
+      examples: [],
+    });
+    assert.equal(readonly.includes("save-room-agent"), false);
+    assert.match(readonly, /readonly/);
+    assert.equal(roomAgentModalHtml({ open: false, loading: false, canEdit: false, instructions: "", examples: [] }), "");
   });
 
   it("shows delete only for the selected message", () => {

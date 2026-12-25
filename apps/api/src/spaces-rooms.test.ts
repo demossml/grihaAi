@@ -487,6 +487,69 @@ describe("spaces and rooms business logic", () => {
     assert.equal(store.getRoomMember(room.id, viewer.id)?.role, "viewer");
   });
 
+  it("stores room agent rules with manage permissions and validation", async () => {
+    const roomOwner = await claim("employee", "Agent room owner");
+    const member = await claim("employee", "Agent room member");
+    const room = await createRoom(roomOwner.cookie, { title: "Правила Гриши", memberIds: [member.id] });
+
+    const empty = await request(`/api/app/rooms/${room.id}/agent-profile`, member.cookie);
+    assert.equal(empty.status, 200);
+    const emptyBody = (await empty.json()) as { canEdit: boolean; profile: { instructions: string; examples: unknown[] } };
+    assert.equal(emptyBody.canEdit, false);
+    assert.equal(emptyBody.profile.instructions, "");
+    assert.deepEqual(emptyBody.profile.examples, []);
+
+    const forbidden = await request(`/api/app/rooms/${room.id}/agent-profile`, member.cookie, {
+      method: "PUT",
+      body: JSON.stringify({ instructions: "Нельзя", examples: [] }),
+    });
+    assert.equal(forbidden.status, 403);
+    assert.equal(((await forbidden.json()) as { error: string }).error, "room_manage_forbidden");
+
+    const badExample = await request(`/api/app/rooms/${room.id}/agent-profile`, roomOwner.cookie, {
+      method: "PUT",
+      body: JSON.stringify({ instructions: "Проверяй фото", examples: [{ when: "Фото чека" }] }),
+    });
+    assert.equal(badExample.status, 400);
+    const tooMany = await request(`/api/app/rooms/${room.id}/agent-profile`, roomOwner.cookie, {
+      method: "PUT",
+      body: JSON.stringify({
+        instructions: "Проверяй фото",
+        examples: Array.from({ length: 6 }, (_, i) => ({ when: `Фото ${i}`, answer: `Отчёт ${i}` })),
+      }),
+    });
+    assert.equal(tooMany.status, 400);
+
+    const saved = await request(`/api/app/rooms/${room.id}/agent-profile`, roomOwner.cookie, {
+      method: "PUT",
+      body: JSON.stringify({
+        instructions: "Проверяй все фото чеков и отвечай кратким отчётом.",
+        examples: [{ when: "Пришло фото чека", answer: "Напиши дату, сумму и магазин." }],
+      }),
+    });
+    assert.equal(saved.status, 200);
+    const savedBody = (await saved.json()) as { canEdit: boolean; profile: { instructions: string; examples: Array<{ when: string; answer: string }> } };
+    assert.equal(savedBody.canEdit, true);
+    assert.equal(savedBody.profile.instructions, "Проверяй все фото чеков и отвечай кратким отчётом.");
+    assert.deepEqual(savedBody.profile.examples, [{ when: "Пришло фото чека", answer: "Напиши дату, сумму и магазин." }]);
+
+    const readByMember = await request(`/api/app/rooms/${room.id}/agent-profile`, member.cookie);
+    const readBody = (await readByMember.json()) as { canEdit: boolean; profile: { instructions: string } };
+    assert.equal(readBody.canEdit, false);
+    assert.equal(readBody.profile.instructions, "Проверяй все фото чеков и отвечай кратким отчётом.");
+
+    const roomInfo = await request(`/api/app/rooms/${room.id}`, roomOwner.cookie);
+    const roomInfoBody = (await roomInfo.json()) as { access: { canManageAgent: boolean } };
+    assert.equal(roomInfoBody.access.canManageAgent, true);
+
+    const spaceRoom = await createRoom(roomOwner.cookie, { title: "Правила пространства", visibility: "space" });
+    const spaceAdminSave = await request(`/api/app/rooms/${spaceRoom.id}/agent-profile`, ownerCookie, {
+      method: "PUT",
+      body: JSON.stringify({ instructions: "Правило от супер-админа", examples: [] }),
+    });
+    assert.equal(spaceAdminSave.status, 200);
+  });
+
   it("does not emit conversation events for a rolled-back room message transaction", async () => {
     const a = await claim("employee", "Rollback listener");
     const room = await createRoom(a.cookie, { title: "Откат событий", aiMode: "always" });

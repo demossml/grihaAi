@@ -1,6 +1,6 @@
 /** Thread mode: app bar, composer, timeline, room panels and thread panel (pure renderers). */
 import { esc, fmtDate, icon } from "../lib/html.js";
-import type { LiveVoiceStatus } from "../types.js";
+import type { LiveVoiceStatus, RoomAgentExample } from "../types.js";
 
 export interface ThreadConversation {
   id: string;
@@ -62,6 +62,7 @@ export interface ThreadAppBarModel {
   activeRoomId: string | null;
   chatMenuOpen: boolean;
   roomPanel: "members" | "invite" | "telegram" | null;
+  roomAgentOpen: boolean;
   theme: "light" | "dark";
   installAvailable: boolean;
   modelLabel: string;
@@ -92,7 +93,7 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
   const menuItem = (action: string, label: string, iconName: string): string =>
     `<button class="chat-menu-item" type="button" role="menuitem" data-action="${action}">${icon(iconName)}<span>${label}</span></button>`;
   const roomPanels = input.activeRoomId
-    ? `${panelButton("members", "room-members", "Участники", "users")}${panelButton("invite", "room-invite", "Приглашения", "userPlus")}${panelButton("telegram", "room-telegram", "Telegram", "send")}`
+    ? `${panelButton("members", "room-members", "Участники", "users")}${panelButton("invite", "room-invite", "Приглашения", "userPlus")}${panelButton("telegram", "room-telegram", "Telegram", "send")}<button class="icon-btn appbar-panel-btn${input.roomAgentOpen ? " active" : ""}" type="button" data-action="room-agent" aria-label="Правила Гриши" title="Правила и обучение Гриши" aria-expanded="${input.roomAgentOpen}">${icon("book")}</button>`
     : "";
   return `<header class="thread-appbar${isRoom ? " room-appbar" : ""}">
     <button class="icon-btn" type="button" data-action="chat-back" aria-label="Назад" title="Назад">${icon("back")}</button>
@@ -104,8 +105,9 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
       <button class="icon-btn" type="button" data-action="chat-menu" aria-label="Меню чата" title="Меню" aria-haspopup="menu" aria-expanded="${input.chatMenuOpen}">${icon("more")}</button>
     </div>
     ${input.chatMenuOpen ? `<div class="chat-menu" data-popover="chat-menu" role="menu">
-      ${input.conversationId ? `${menuItem("rename-chat", "Переименовать", "edit")}${menuItem("toggle-pin-chat", conv?.pinned ? "Открепить" : "Закрепить", "pin")}${menuItem("archive-chat", "Архивировать", "archive")}${menuItem("share-chat", "Поделиться", "link")}` : ""}
-      ${menuItem("new-chat", "Новый чат", "plus")}
+        ${input.conversationId ? `${menuItem("rename-chat", "Переименовать", "edit")}${menuItem("toggle-pin-chat", conv?.pinned ? "Открепить" : "Закрепить", "pin")}${menuItem("archive-chat", "Архивировать", "archive")}${menuItem("share-chat", "Поделиться", "link")}` : ""}
+        ${input.activeRoomId ? menuItem("room-agent", "Правила Гриши", "book") : ""}
+        ${menuItem("new-chat", "Новый чат", "plus")}
       ${input.installAvailable ? menuItem("install-pwa", "Установить приложение", "download") : ""}
       ${menuItem("toggle-theme", input.theme === "dark" ? "Светлая тема" : "Тёмная тема", input.theme === "dark" ? "sun" : "moon")}
     </div>` : ""}
@@ -420,6 +422,50 @@ export interface RoomPanelModel {
   roomMembers: RoomMemberRow[];
   telegram: { enabled: boolean; binding: RoomTelegramBindingRow | null } | null;
   invites: RoomInviteRow[];
+}
+
+export interface RoomAgentModalModel {
+  open: boolean;
+  loading: boolean;
+  canEdit: boolean;
+  roomTitle?: string;
+  instructions: string;
+  examples: RoomAgentExample[];
+  updatedAt?: string | null;
+}
+
+export function roomAgentModalHtml(input: RoomAgentModalModel): string {
+  if (!input.open) return "";
+  const examples = input.examples
+    .map((example, index) => `<div class="room-agent-example">
+      <label class="field-label">Когда это бывает</label>
+      <input type="text" data-input="room-agent-example-when" data-index="${index}" value="${esc(example.when)}" maxlength="500" placeholder="Например: пришло фото чека" ${input.canEdit ? "" : "readonly"} />
+      <label class="field-label" style="margin-top:6px">Что Гриша должен сделать или ответить</label>
+      <textarea rows="2" data-input="room-agent-example-answer" data-index="${index}" maxlength="1000" placeholder="Например: проверь дату, сумму и магазин и напиши краткий отчёт" ${input.canEdit ? "" : "readonly"}>${esc(example.answer)}</textarea>
+      ${input.canEdit ? `<button class="btn small sec" type="button" data-action="room-agent-remove-example" data-index="${index}">${icon("close")} Удалить пример</button>` : ""}
+    </div>`)
+    .join("");
+  return `<div class="modal-backdrop" data-backdrop="room-agent">
+    <div class="modal-card room-agent-card" data-modal="room-agent" role="dialog" aria-modal="true" aria-labelledby="room-agent-title">
+      <div class="row between"><b id="room-agent-title">Правила Гриши${input.roomTitle ? ` · ${esc(input.roomTitle)}` : ""}</b><button class="icon-btn" type="button" data-action="close-room-agent" aria-label="Закрыть">${icon("close")}</button></div>
+      <div class="tiny">Напиши простыми словами, что Гриша должен делать в этой комнате. Правила действуют на все сообщения и фотографии.</div>
+      ${input.loading ? `<div class="skeleton"></div><div class="skeleton short"></div>` : `
+        ${input.canEdit ? "" : `<div class="card flat" style="margin-top:8px"><div class="tiny">Правила может менять владелец комнаты или администратор пространства. Сейчас режим просмотра.</div></div>`}
+        <label class="field-label" for="room-agent-instructions">Главное правило</label>
+        <textarea id="room-agent-instructions" rows="5" maxlength="3000" data-input="room-agent-instructions" placeholder="Например: проверяй все фото чеков: дату, сумму, магазин. В ответе давай краткий отчёт." ${input.canEdit ? "" : "readonly"}>${esc(input.instructions)}</textarea>
+        <div class="row between" style="margin-top:12px;align-items:flex-start;gap:8px">
+          <div><b>Примеры</b><div class="tiny">Покажи на примере: когда так бывает и что Гриша должен сделать.</div></div>
+          ${input.canEdit && input.examples.length < 5 ? `<button class="btn small sec" type="button" data-action="room-agent-add-example">${icon("plus")} Добавить пример</button>` : ""}
+        </div>
+        <div class="room-agent-examples">${examples || `<div class="tiny">Примеров пока нет. Можно добавить до 5.</div>`}</div>
+        ${input.updatedAt ? `<div class="tiny" style="margin-top:8px">Обновлено: ${esc(fmtDate(input.updatedAt))}</div>` : ""}
+        <div class="btn-row" style="margin-top:12px">
+          ${input.canEdit ? `<button class="btn" type="button" data-action="save-room-agent">Сохранить правила</button>` : ""}
+          <button class="btn small sec" type="button" data-action="close-room-agent">Закрыть</button>
+        </div>
+      `}
+    </div>
+  </div>`;
 }
 
 export function roomPanelScreenHtml(input: RoomPanelModel): string {

@@ -1,4 +1,4 @@
-const CACHE = "griha-secretary-v30";
+const CACHE = "griha-secretary-v31";
 const SHELL = ["./", "./index.html", "./app.js", "./live-pcm-worklet.js", "./lib/html.js", "./lib/helpers.js", "./voice/frames.js", "./voice/playback.js", "./pwa/lifecycle.js", "./pwa/outbox.js", "./pwa/drafts.js", "./state.js", "./types.js", "./events/admin.js", "./events/input.js", "./events/rooms.js", "./events/workspace.js", "./screens/traces.js", "./screens/skills.js", "./screens/tasks.js", "./screens/finance.js", "./screens/host.js", "./screens/more.js", "./screens/memory.js", "./screens/ops.js", "./screens/search.js", "./screens/providers.js", "./screens/connectors.js", "./screens/members.js", "./screens/settings.js", "./screens/thread.js", "./screens/rooms.js", "./styles.css", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png"];
 
 self.addEventListener("install", (event) => {

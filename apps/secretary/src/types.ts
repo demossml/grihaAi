@@ -14,6 +14,10 @@ export type { OutboxItem, TraceStepRecord, WorkingChatSummary, WorkingTrace, Ski
 
 export type Screen = "chat" | "rooms" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "host" | "devices" | "workflows" | "traces" | "more" | "settings";
 export type LiveVoiceStatus = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "reconnecting" | "error";
+export interface RoomAgentExample {
+  when: string;
+  answer: string;
+}
 
 export interface AppUser {
   id: string;
@@ -237,6 +241,12 @@ export interface AppState {
   workingChats: WorkingChatSummary[];
   selectedTrace: WorkingTrace | null;
   roomThread: { rootId: string; root: ChatMessage | null; replies: ChatMessage[] } | null;
+  roomAgentOpen: boolean;
+  roomAgentLoading: boolean;
+  roomAgentCanEdit: boolean;
+  roomAgentInstructions: string;
+  roomAgentExamples: RoomAgentExample[];
+  roomAgentUpdatedAt: string | null;
   chatMenuOpen: boolean;
   createRoomOpen: boolean;
   createRoomMode: "group" | "direct" | "space";
@@ -247,7 +257,7 @@ export interface AppState {
   roomPanel: "members" | "invite" | "telegram" | null;
   activeRoomId: string | null;
   activeRoom: RoomItem | null;
-  roomAccess: { role: string | null; spaceRole?: string; canPostRoot: boolean; canReply: boolean; canManageMembers: boolean; canManageRoom: boolean } | null;
+  roomAccess: { role: string | null; spaceRole?: string; canPostRoot: boolean; canReply: boolean; canManageMembers: boolean; canManageRoom: boolean; canManageAgent?: boolean } | null;
   roomMessages: ChatMessage[];
   roomMembers: RoomMemberItem[];
   spaceMembers: SpaceMemberItem[];

@@ -74,6 +74,7 @@ export function roomsScreenHtml(input: RoomsScreenModel): string {
         <select id="room-posting" aria-label="Публикация"><option value="all_members">Все участники</option><option value="owners_only">Только владельцы</option></select>
         <select id="room-ai" aria-label="Гриша"><option value="mention_only">По упоминанию</option><option value="always">Всегда</option><option value="off">Выкл</option></select>
       </div>
+      <div class="tiny" style="margin-top:8px">После создания откройте комнату и нажмите «Правила Гриши» — там можно научить Гришу, что делать с фото и отчётами.</div>
       <div class="btn-row" style="margin-top:10px"><button class="btn small" type="button" data-action="create-room">Создать комнату</button></div>
     </div>`
     : `<div class="tiny">Создавать комнаты могут владелец, администратор или участник пространства.</div>`;

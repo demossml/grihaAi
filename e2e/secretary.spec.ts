@@ -763,6 +763,38 @@ test("room AI mode cycles with updated state and toast", async ({ page }) => {
 });
 
 
+test("room creator can teach Grisha room rules and examples", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await openRooms(page);
+  const title = `E2E Rules ${Date.now()}`;
+  await page.locator('[data-action="open-create-room"]').click();
+  await page.locator("#room-title").fill(title);
+  await page.locator('[data-action="create-room"]').click();
+  await expect(page.locator(".thread-mode")).toBeVisible({ timeout: 5_000 });
+
+  await page.locator('[data-action="room-agent"]').click();
+  await expect(page.locator(".room-agent-card")).toBeVisible();
+  await page.locator("#room-agent-instructions").fill("Проверяй все фото чеков: дату, сумму и магазин. Отвечай кратким отчётом.");
+  await page.locator('[data-action="room-agent-add-example"]').click();
+  await page.locator('[data-input="room-agent-example-when"]').fill("Пришло фото чека");
+  await page.locator('[data-input="room-agent-example-answer"]').fill("Напиши дату, сумму, магазин и краткий вывод.");
+  await page.locator('[data-action="save-room-agent"]').click();
+  await expect(page.locator(".toast")).toContainText("Правила Гриши сохранены");
+  await expect(page.locator(".room-agent-card")).toHaveCount(0);
+
+  await page.locator('[data-action="room-agent"]').click();
+  await expect(page.locator(".room-agent-card")).toBeVisible();
+  await expect(page.locator("#room-agent-instructions")).toHaveValue("Проверяй все фото чеков: дату, сумму и магазин. Отвечай кратким отчётом.");
+  await expect(page.locator('[data-input="room-agent-example-when"]')).toHaveValue("Пришло фото чека");
+  await expect(page.locator('[data-input="room-agent-example-answer"]')).toHaveValue("Напиши дату, сумму, магазин и краткий вывод.");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".room-agent-card")).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+});
+
+
 test("rooms tab shows only the list and plus, with create sheet and outside-click popovers", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));

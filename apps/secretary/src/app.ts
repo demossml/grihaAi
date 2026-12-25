@@ -77,11 +77,13 @@ import { assignmentsScreenHtml, membersScreenHtml } from "./screens/members.js";
 import { settingsScreenHtml } from "./screens/settings.js";
 import { roomsScreenHtml } from "./screens/rooms.js";
 import {
+  roomAgentModalHtml,
   roomPanelScreenHtml,
   roomThreadScreenHtml,
   threadAppBarScreenHtml,
   threadComposerScreenHtml,
   threadTimelineScreenHtml,
+  type RoomAgentModalModel,
   type RoomPanelModel,
   type RoomThreadModel,
   type ThreadComposerModel,
@@ -401,10 +403,20 @@ async function boot(): Promise<void> {
   }
 }
 
+function resetRoomAgentState(): void {
+  state.roomAgentOpen = false;
+  state.roomAgentLoading = false;
+  state.roomAgentCanEdit = false;
+  state.roomAgentInstructions = "";
+  state.roomAgentExamples = [];
+  state.roomAgentUpdatedAt = null;
+}
+
 async function openScreen(screen: Screen): Promise<void> {
   state.chatMenuOpen = false;
   state.roomPanel = null;
   state.createRoomOpen = false;
+  resetRoomAgentState();
   if (screen === "chat" && state.screen !== "chat") state.chatReturnScreen = state.screen;
   if (state.screen === "chat" && screen !== "chat") cleanupVoice();
   if (screen !== "chat" && state.activeRoomId) {
@@ -571,6 +583,7 @@ async function openRoom(roomId: string): Promise<void> {
   state.chatMenuOpen = false;
   state.roomPanel = null;
   state.createRoomOpen = false;
+  resetRoomAgentState();
   state.activeRoomId = roomId;
   state.roomThread = null;
   state.replyTo = null;
@@ -1290,6 +1303,7 @@ function newChat(): void {
   state.chatMenuOpen = false;
   state.roomPanel = null;
   state.createRoomOpen = false;
+  resetRoomAgentState();
   resetComposerForContext();
   render();
   focusComposer();
@@ -2521,6 +2535,18 @@ function roomPanelModel(): RoomPanelModel {
   };
 }
 
+function roomAgentModalModel(): RoomAgentModalModel {
+  return {
+    open: state.roomAgentOpen,
+    loading: state.roomAgentLoading,
+    canEdit: state.roomAgentCanEdit,
+    ...(state.activeRoom?.title ? { roomTitle: state.activeRoom.title } : {}),
+    instructions: state.roomAgentInstructions,
+    examples: state.roomAgentExamples,
+    updatedAt: state.roomAgentUpdatedAt,
+  };
+}
+
 function roomThreadModel(): RoomThreadModel {
   return {
     thread: state.roomThread,
@@ -2685,6 +2711,7 @@ function renderThread(app: HTMLElement): void {
         </div>
       </div>`
     : "";
+  const roomAgentModal = roomAgentModalHtml(roomAgentModalModel());
   app.innerHTML = `<div class="mini-shell app-shell thread-mode" id="app-shell">
     ${sidebarHtml()}
     <div class="app-main thread-main">
@@ -2695,6 +2722,7 @@ function renderThread(app: HTMLElement): void {
         activeRoomId: state.activeRoomId,
         chatMenuOpen: state.chatMenuOpen,
         roomPanel: state.roomPanel,
+        roomAgentOpen: state.roomAgentOpen,
         theme: state.theme,
         installAvailable: installPrompt?.isAvailable() ?? false,
         modelLabel: activeModelLabel(),
@@ -2710,7 +2738,8 @@ function renderThread(app: HTMLElement): void {
     ${inspectorHtml()}
   </div>
   ${lightbox}
-  ${pdfModal}`;
+  ${pdfModal}
+  ${roomAgentModal}`;
   afterThreadRender();
 }
 
@@ -3237,10 +3266,10 @@ document.addEventListener("click", (event) => {
   const clicked = event.target as HTMLElement | null;
   if (!clicked) return;
   const backdrop = clicked.closest<HTMLElement>("[data-backdrop]");
-  if (backdrop && clicked === backdrop) {
-    void handleAction("close-create-room", backdrop);
-    return;
-  }
+if (backdrop && clicked === backdrop) {
+  void handleAction(backdrop.dataset.backdrop === "room-agent" ? "close-room-agent" : "close-create-room", backdrop);
+  return;
+}
   const target = clicked.closest<HTMLElement>("[data-action]");
   const action = target?.dataset.action;
   const triggerRoomPanel = action === "room-members" || action === "room-invite" || action === "room-telegram";

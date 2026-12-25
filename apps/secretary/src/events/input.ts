@@ -91,6 +91,17 @@ export function handleInputElement(
     state.memoryQuery = el.value;
   } else if (kind === "search-query") {
     state.searchQuery = el.value;
+  } else if (kind === "room-agent-instructions") {
+    state.roomAgentInstructions = el.value;
+  } else if (kind === "room-agent-example-when" || kind === "room-agent-example-answer") {
+    const index = Number(el.dataset.index ?? "-1");
+    const example = Number.isInteger(index) ? state.roomAgentExamples[index] : undefined;
+    if (example) {
+      state.roomAgentExamples[index] = {
+        ...example,
+        ...(kind === "room-agent-example-when" ? { when: el.value } : { answer: el.value }),
+      };
+    }
   }
 }
 
@@ -98,6 +109,11 @@ export function handleKeydownEvent(event: KeyboardEvent, ctx: InputEventContext)
   if (event.key === "Escape" && (state.imagePreview || state.pdfPreview)) {
     state.imagePreview = null;
     state.pdfPreview = null;
+    ctx.render();
+    return;
+  }
+  if (event.key === "Escape" && state.roomAgentOpen) {
+    state.roomAgentOpen = false;
     ctx.render();
     return;
   }

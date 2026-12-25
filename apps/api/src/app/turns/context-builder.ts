@@ -129,6 +129,29 @@ export function selectToolNames(mode: "chat" | "agent", userText: string, maxToo
   return selected;
 }
 
+function roomAgentSystemPrompt(
+  profile: { instructions: string; examples: Array<{ when: string; answer: string }> } | null,
+): string {
+  if (!profile) return "";
+  const instructions = profile.instructions.trim();
+  const examples = profile.examples.filter((example) => example.when.trim() && example.answer.trim());
+  if (!instructions && examples.length === 0) return "";
+  const parts = [
+    "## Правила этой комнаты (обязательны к исполнению)",
+    "Эти правила заданы владельцем или администратором комнаты. Следуй им в каждом ответе этой комнаты, включая работу с фотографиями, PDF и другими вложениями. Если правила комнаты противоречат общему стилю ответа, следуй правилам комнаты, но не отменяй требования безопасности и не выдумывай данные.",
+  ];
+  if (instructions) parts.push(`Инструкция комнаты:\n${clampText(instructions, 3000)}`);
+  if (examples.length > 0) {
+    parts.push(
+      "Примеры правильного поведения в этой комнате:\n" +
+        examples
+          .map((example, index) => `Пример ${index + 1}.\nКогда: ${clampText(example.when, 500)}\nЧто сделать или ответить: ${clampText(example.answer, 1000)}`)
+          .join("\n\n"),
+    );
+  }
+  return parts.join("\n\n");
+}
+
 function staticSystemPrompt(mode: "chat" | "agent", user: User, turn: Turn): string {
   const capabilities = "У тебя подключены: память (факты, предпочтения, поиск памяти), задачи, напоминания, финансы и расходы, календарь, почта, HTTP-инструменты (http_request), веб-поиск (web_search) и чтение публичных страниц (web_fetch), Telegram CLI (tgcli: подключение пользовательского Telegram-аккаунта через api_id/api_hash/телефон/код/2FA, чаты, сообщения, поиск, отправка), сохранённые API-секреты, а для владельца — контур исследований Grisha Evolution. Для 6.7 Coffee доступны продажи (coffee_sales_sellers) и табель (coffee_timesheet_get/status/periods). Никогда не утверждай, что памяти или навыков нет: при вопросе «что ты умеешь / есть ли у тебя память / какие навыки» перечисли эти реальные возможности. Если пользователь присылает API-токен или ключ, runtime сам сохраняет его в зашифрованном хранилище как secretRef `secret:NAME`; не выводи значение токена и не сохраняй его в память — используй secretRef из списка сохранённых секретов.";
   if (mode === "chat") {
@@ -210,6 +233,7 @@ export function buildDialogueContext(input: {
   const state = store.getDialogueState(turn.conversationId);
   const conversation = store.getConversation(turn.conversationId);
   const isGroupChat = conversation?.kind === "group";
+  const roomAgent = conversation?.kind === "group" ? store.getRoomAgentProfile(turn.conversationId, turn.tenantId) : null;
   const skillSettings = store.listSkillSettings(turn.userId);
   const spaceSkillSettings = conversation?.spaceId ? store.listSpaceSkillSettings(conversation.spaceId) : {};
   const roomSkillSettings = store.listRoomSkillSettings(turn.conversationId);
@@ -289,7 +313,7 @@ export function buildDialogueContext(input: {
     store.saveDialogueDecisionPlan(turn.conversationId, decisionPlan);
   }
   const mode = decisionPlan.mode;
-  const system = staticSystemPrompt(mode, user, turn);
+  const system = [staticSystemPrompt(mode, user, turn), roomAgentSystemPrompt(roomAgent)].filter(Boolean).join("\n\n");
   const summaryRaw = state?.summary?.trim() ?? "";
   const summary = summaryRaw ? clampText(summaryRaw, budget.summary * 4) : "";
   // R-36: passiveContext=false means the group's ambient messages are not fed to the model.

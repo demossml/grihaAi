@@ -388,6 +388,15 @@ CREATE TABLE IF NOT EXISTS room_user_state (
   PRIMARY KEY (room_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_room_user_state_user ON room_user_state(tenant_id, user_id);
+CREATE TABLE IF NOT EXISTS room_agent_profiles (
+  room_id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  instructions TEXT NOT NULL DEFAULT '',
+  examples_json TEXT NOT NULL DEFAULT '[]',
+  updated_by TEXT,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_room_agent_profiles_tenant ON room_agent_profiles(tenant_id);
 CREATE TABLE IF NOT EXISTS room_invites (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -1012,6 +1021,35 @@ export interface TurnFeedbackCandidateRecord extends TurnFeedbackRecord {
   turnMode?: string;
   userMessage?: string;
   assistantMessage?: string;
+}
+
+export interface RoomAgentExample {
+  when: string;
+  answer: string;
+}
+
+export interface RoomAgentProfile {
+  roomId: string;
+  tenantId: string;
+  instructions: string;
+  examples: RoomAgentExample[];
+  updatedBy?: string;
+  updatedAt: string;
+}
+
+function parseRoomAgentExamples(raw: unknown): RoomAgentExample[] {
+  const parsed = typeof raw === "string" ? parseJson<unknown>(raw, []) : raw;
+  if (!Array.isArray(parsed)) return [];
+  const examples: RoomAgentExample[] = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    const when = typeof record.when === "string" ? record.when.trim().slice(0, 500) : "";
+    const answer = typeof record.answer === "string" ? record.answer.trim().slice(0, 1000) : "";
+    if (when && answer) examples.push({ when, answer });
+    if (examples.length >= 5) break;
+  }
+  return examples;
 }
 
 export interface VoiceSettingsRecord {
@@ -4757,6 +4795,43 @@ this.ensureColumn("messages", "ui_json", "TEXT");
 
   deleteMessage(id: string): boolean {
     return this.db.prepare(`DELETE FROM messages WHERE id = ?`).run(id).changes > 0;
+  }
+
+  getRoomAgentProfile(roomId: string, tenantId: string): RoomAgentProfile | null {
+    const row = this.db
+      .prepare(`SELECT * FROM room_agent_profiles WHERE room_id = ? AND tenant_id = ?`)
+      .get(roomId, tenantId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      roomId: String(row.room_id),
+      tenantId: String(row.tenant_id),
+      instructions: String(row.instructions ?? ""),
+      examples: parseRoomAgentExamples(row.examples_json),
+      ...(row.updated_by ? { updatedBy: String(row.updated_by) } : {}),
+      updatedAt: String(row.updated_at ?? ""),
+    };
+  }
+
+  upsertRoomAgentProfile(input: {
+    roomId: string;
+    tenantId: string;
+    instructions: string;
+    examples: RoomAgentExample[];
+    updatedBy: string;
+  }): RoomAgentProfile {
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO room_agent_profiles (room_id, tenant_id, instructions, examples_json, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(room_id) DO UPDATE SET
+           instructions = excluded.instructions,
+           examples_json = excluded.examples_json,
+           updated_by = excluded.updated_by,
+           updated_at = excluded.updated_at`,
+      )
+      .run(input.roomId, input.tenantId, input.instructions, JSON.stringify(input.examples), input.updatedBy, ts);
+    return this.getRoomAgentProfile(input.roomId, input.tenantId)!;
   }
 
   /** Keep only the part of an assistant message that was actually spoken before a barge-in. */

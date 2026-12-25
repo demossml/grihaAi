@@ -65,6 +65,12 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
         state.roomBefore = null;
         state.roomTelegram = null;
         state.roomInvites = [];
+        state.roomAgentOpen = false;
+        state.roomAgentLoading = false;
+        state.roomAgentCanEdit = false;
+        state.roomAgentInstructions = "";
+        state.roomAgentExamples = [];
+        state.roomAgentUpdatedAt = null;
         state.messages = [];
         state.turnId = null;
         state.sending = false;
@@ -238,6 +244,101 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
     case "room-panel-close": {
       state.roomPanel = null;
       render();
+      return true;
+    }
+    case "room-agent": {
+      if (!state.activeRoomId) return true;
+      if (state.roomAgentOpen) {
+        state.roomAgentOpen = false;
+        render();
+        return true;
+      }
+      const roomId = state.activeRoomId;
+      state.roomPanel = null;
+      state.chatMenuOpen = false;
+      state.roomAgentOpen = true;
+      state.roomAgentLoading = true;
+      state.roomAgentCanEdit = false;
+      state.roomAgentInstructions = "";
+      state.roomAgentExamples = [];
+      state.roomAgentUpdatedAt = null;
+      render();
+      try {
+        const res = await apiFetch<{
+          profile: { instructions: string; examples: Array<{ when: string; answer: string }>; updatedAt?: string };
+          canEdit: boolean;
+        }>(`/rooms/${encodeURIComponent(roomId)}/agent-profile`);
+        if (state.activeRoomId !== roomId) return true;
+        state.roomAgentLoading = false;
+        state.roomAgentCanEdit = res.canEdit === true;
+        state.roomAgentInstructions = res.profile.instructions ?? "";
+        state.roomAgentExamples = (res.profile.examples ?? []).map((example) => ({ when: example.when, answer: example.answer }));
+        state.roomAgentUpdatedAt = res.profile.updatedAt || null;
+        render();
+      } catch (error) {
+        state.roomAgentLoading = false;
+        handleError(error);
+        render();
+      }
+      return true;
+    }
+    case "close-room-agent": {
+      state.roomAgentOpen = false;
+      render();
+      return true;
+    }
+    case "room-agent-add-example": {
+      if (state.roomAgentExamples.length >= 5) {
+        toast("Можно добавить не больше 5 примеров", "error");
+        return true;
+      }
+      state.roomAgentExamples = [...state.roomAgentExamples, { when: "", answer: "" }];
+      render();
+      return true;
+    }
+    case "room-agent-remove-example": {
+      const index = Number(el.dataset.index ?? "-1");
+      if (!Number.isInteger(index) || index < 0) return true;
+      state.roomAgentExamples = state.roomAgentExamples.filter((_, i) => i !== index);
+      render();
+      return true;
+    }
+    case "save-room-agent": {
+      const roomId = state.activeRoomId;
+      if (!roomId) return true;
+      if (!state.roomAgentCanEdit) {
+        toast("Менять правила могут владелец комнаты или администратор пространства", "error");
+        return true;
+      }
+      const instructions = state.roomAgentInstructions.trim();
+      const rawExamples = state.roomAgentExamples.map((example) => ({
+        when: example.when.trim(),
+        answer: example.answer.trim(),
+      }));
+      const examples = rawExamples.filter((example) => example.when.length > 0 || example.answer.length > 0);
+      if (examples.some((example) => !example.when || !example.answer)) {
+        toast("В каждом примере заполните и «Когда», и «Что сделать»", "error");
+        return true;
+      }
+      try {
+        const res = await apiFetch<{
+          profile: { instructions: string; examples: Array<{ when: string; answer: string }>; updatedAt?: string };
+          canEdit: boolean;
+        }>(`/rooms/${encodeURIComponent(roomId)}/agent-profile`, {
+          method: "PUT",
+          body: JSON.stringify({ instructions, examples }),
+        });
+        if (state.activeRoomId !== roomId) return true;
+        state.roomAgentCanEdit = res.canEdit === true;
+        state.roomAgentInstructions = res.profile.instructions ?? "";
+        state.roomAgentExamples = (res.profile.examples ?? []).map((example) => ({ when: example.when, answer: example.answer }));
+        state.roomAgentUpdatedAt = res.profile.updatedAt || null;
+        state.roomAgentOpen = false;
+        toast("Правила Гриши сохранены");
+        render();
+      } catch (error) {
+        handleError(error);
+      }
       return true;
     }
     case "room-member-add": {

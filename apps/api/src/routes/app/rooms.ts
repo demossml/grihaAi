@@ -6,7 +6,7 @@ import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 import { keysEqual } from "../../auth.js";
 import { enqueueRoomTelegramMirror, isRoomTelegramSyncEnabled, roomTelegramBridgeToken } from "../../app/rooms/telegram-bridge.js";
-import { assertRoomAccess, assertRoomAction, assertSpaceAccess, getRoomAccess } from "../../app/room-access.js";
+import { assertRoomAccess, assertRoomAction, assertSpaceAccess, canManageRoomAgent, getRoomAccess } from "../../app/room-access.js";
 import { notifyRoomMessage } from "../../app/rooms/notifications.js";
 import { resolveInitialEventSeq } from "./chat.js";
 
@@ -18,6 +18,14 @@ const CreateRoomSchema = z.object({
   postingMode: z.enum(["all_members", "owners_only"]).optional(),
   aiMode: z.enum(["off", "mention_only", "always"]).optional(),
   memberIds: z.array(z.string().min(1)).max(200).optional(),
+});
+const RoomAgentExampleSchema = z.object({
+  when: z.string().trim().min(1).max(500),
+  answer: z.string().trim().min(1).max(1000),
+});
+const RoomAgentProfileSchema = z.object({
+  instructions: z.string().trim().max(3000).default(""),
+  examples: z.array(RoomAgentExampleSchema).max(5).default([]),
 });
 const UpdateRoomSchema = z.object({
   title: z.string().trim().min(1).max(80).optional(),
@@ -299,8 +307,64 @@ export function createRoomRoutes(
           canReply: access.canReply,
           canManageMembers: access.canManageMembers,
           canManageRoom: access.canManageRoom,
+          canManageAgent: canManageRoomAgent(access),
         },
       });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/:id/agent-profile", (c) => {
+    try {
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "read");
+      const profile = store.getRoomAgentProfile(access.room.id, user.tenantId) ?? {
+        roomId: access.room.id,
+        tenantId: user.tenantId,
+        instructions: "",
+        examples: [],
+        updatedAt: "",
+      };
+      return c.json({ ok: true, profile, canEdit: canManageRoomAgent(access) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.put("/:id/agent-profile", async (c) => {
+    try {
+      const user = appUser(c);
+      const access = assertRoomAccess(store, user, c.req.param("id"), "read");
+      if (!canManageRoomAgent(access)) throw new AppError(403, "room_manage_forbidden");
+      const parsed = RoomAgentProfileSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const instructions = redactSecretTokens(parsed.data.instructions).text;
+      const examples = parsed.data.examples.map((example) => ({
+        when: redactSecretTokens(example.when).text,
+        answer: redactSecretTokens(example.answer).text,
+      }));
+      const profile = store.upsertRoomAgentProfile({
+        roomId: access.room.id,
+        tenantId: user.tenantId,
+        instructions,
+        examples,
+        updatedBy: user.id,
+      });
+      store.appendConversationEvent(access.room.id, "room.agent.updated", {
+        roomId: access.room.id,
+        instructionsChars: instructions.length,
+        examplesCount: examples.length,
+      });
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "room.agent_profile.updated",
+        targetType: "room",
+        targetId: access.room.id,
+        meta: { instructionsChars: instructions.length, examplesCount: examples.length },
+      });
+      return c.json({ ok: true, profile, canEdit: true });
     } catch (error) {
       return appErrorResponse(error);
     }
