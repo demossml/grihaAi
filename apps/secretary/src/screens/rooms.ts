@@ -1,5 +1,5 @@
-/** Spaces and rooms listing screen (pure renderer). */
-import { esc, fmtDate } from "../lib/html.js";
+/** Spaces and rooms listing screen with create sheet (pure renderer). */
+import { esc, fmtDate, icon } from "../lib/html.js";
 
 export interface RoomsSpaceRow {
   id: string;
@@ -34,6 +34,8 @@ export interface RoomsScreenModel {
   rooms: RoomsRoomRow[];
   spaceMembers: RoomsMemberRow[];
   currentUserId: string | undefined;
+  createRoomOpen: boolean;
+  createRoomMode: "group" | "direct" | "space";
 }
 
 export function roomsScreenHtml(input: RoomsScreenModel): string {
@@ -41,7 +43,6 @@ export function roomsScreenHtml(input: RoomsScreenModel): string {
   const rooms = [...input.rooms].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   const activeSpace = spaces.find((space) => space.id === input.activeSpaceId);
   const canCreate = activeSpace?.role === "space_owner" || activeSpace?.role === "space_admin" || activeSpace?.role === "member";
-  const canManageSpace = activeSpace?.role === "space_owner" || activeSpace?.role === "space_admin";
   const spaceOptions = spaces
     .map((space) => `<option value="${esc(space.id)}" ${space.id === input.activeSpaceId ? "selected" : ""}>${esc(space.icon || "🏠")} ${esc(space.name)}${space.role === "guest" ? " (гость)" : ""}</option>`)
     .join("");
@@ -61,18 +62,8 @@ export function roomsScreenHtml(input: RoomsScreenModel): string {
     .filter((member) => member.userId !== input.currentUserId && member.role !== "guest")
     .map((member) => `<option value="${esc(member.userId)}">${esc(member.displayName || member.userId)}</option>`)
     .join("");
-  return `<div class="rooms-page">
-    <div class="rooms-intro">
-      <div class="card-title">Пространства и комнаты</div>
-      <div class="tiny">Пространство объединяет комнаты. Внутри комнаты можно отвечать в ветке, прикреплять файлы и звать Гришу через «Гриша, ...».</div>
-      <div class="btn-row" style="margin-top:8px">
-        <select id="space-select" data-change="select-space" aria-label="Пространство" ${spaces.length ? "" : "disabled"}>${spaceOptions || `<option value="">Нет пространств</option>`}</select>
-      </div>
-    </div>
-    ${input.spacesLoading ? `<div class="skeleton short"></div>` : ""}
-    <div class="rooms-grid">${cards}</div>
-    ${canCreate ? `<div class="card">
-      <div class="card-title">Новая комната</div>
+  const groupForm = canCreate
+    ? `<div class="modal-form">
       <div class="room-create-row">
         <input id="room-icon" type="text" maxlength="8" placeholder="💬" aria-label="Иконка" style="max-width:72px" />
         <input id="room-title" type="text" maxlength="80" placeholder="Название комнаты" aria-label="Название" />
@@ -83,24 +74,49 @@ export function roomsScreenHtml(input: RoomsScreenModel): string {
         <select id="room-posting" aria-label="Публикация"><option value="all_members">Все участники</option><option value="owners_only">Только владельцы</option></select>
         <select id="room-ai" aria-label="Гриша"><option value="mention_only">По упоминанию</option><option value="always">Всегда</option><option value="off">Выкл</option></select>
       </div>
-      <div class="btn-row" style="margin-top:8px"><button class="btn small" type="button" data-action="create-room">Создать комнату</button></div>
-    </div>` : ""}
-    ${canCreate && memberOptions ? `<div class="card">
-      <div class="card-title">Личная комната</div>
-      <div class="room-create-row"><select id="direct-user" aria-label="Сотрудник">${memberOptions}</select><button class="btn small sec" type="button" data-action="create-direct">Написать</button></div>
-    </div>` : ""}
-    <div class="card">
-      <div class="card-title">Новое пространство</div>
-      <div class="room-create-row">
-        <input id="space-icon" type="text" maxlength="8" placeholder="🏠" aria-label="Иконка" style="max-width:72px" />
-        <input id="space-name" type="text" maxlength="80" placeholder="Название пространства" aria-label="Название" />
-      </div>
-      <div class="room-create-row" style="margin-top:8px">
-        <select id="space-kind" aria-label="Тип"><option value="business">Бизнес</option><option value="family">Семья</option><option value="personal">Личное</option><option value="other">Другое</option></select>
-        <label class="tiny" style="display:flex;align-items:center;gap:6px"><input id="space-default-rooms" type="checkbox" checked /> Создать базовые комнаты</label>
-        <button class="btn small" type="button" data-action="create-space">Создать пространство</button>
-      </div>
-      ${canManageSpace && input.activeSpaceId ? `<div class="btn-row" style="margin-top:8px"><button class="btn small sec" type="button" data-action="create-room-templates">Добавить шаблонные комнаты</button></div>` : ""}
+      <div class="btn-row" style="margin-top:10px"><button class="btn small" type="button" data-action="create-room">Создать комнату</button></div>
+    </div>`
+    : `<div class="tiny">Создавать комнаты могут владелец, администратор или участник пространства.</div>`;
+  const directForm = memberOptions
+    ? `<div class="modal-form">
+      <select id="direct-user" aria-label="Сотрудник">${memberOptions}</select>
+      <div class="btn-row" style="margin-top:10px"><button class="btn small" type="button" data-action="create-direct">Открыть личную комнату</button></div>
+    </div>`
+    : `<div class="tiny">В пространстве пока нет других участников для личной комнаты.</div>`;
+  const spaceForm = `<div class="modal-form">
+    <div class="room-create-row">
+      <input id="space-icon" type="text" maxlength="8" placeholder="🏠" aria-label="Иконка" style="max-width:72px" />
+      <input id="space-name" type="text" maxlength="80" placeholder="Название пространства" aria-label="Название" />
     </div>
+    <div class="room-create-row" style="margin-top:8px">
+      <select id="space-kind" aria-label="Тип"><option value="business">Бизнес</option><option value="family">Семья</option><option value="personal">Личное</option><option value="other">Другое</option></select>
+      <button class="btn small" type="button" data-action="create-space">Создать пространство</button>
+    </div>
+  </div>`;
+  const modalMode = activeSpace ? input.createRoomMode : "space";
+  const createSheet = input.createRoomOpen
+    ? `<div class="modal-backdrop" data-backdrop="create-room">
+        <div class="modal-card" data-modal="create-room" role="dialog" aria-modal="true" aria-label="Создать">
+          <div class="row between"><b>Создать</b><button class="icon-btn" type="button" data-action="close-create-room" aria-label="Закрыть">${icon("close")}</button></div>
+          ${activeSpace ? `<div class="screen-tabs modal-tabs">
+            <button class="${modalMode === "group" ? "active" : ""}" type="button" data-action="set-create-room-mode" data-mode="group">Комната</button>
+            <button class="${modalMode === "direct" ? "active" : ""}" type="button" data-action="set-create-room-mode" data-mode="direct">Личная</button>
+            <button class="${modalMode === "space" ? "active" : ""}" type="button" data-action="set-create-room-mode" data-mode="space">Пространство</button>
+          </div>` : `<div class="tiny" style="margin-top:8px">Сначала создайте пространство - комнаты живут внутри него.</div>`}
+          ${modalMode === "group" ? groupForm : modalMode === "direct" ? directForm : spaceForm}
+        </div>
+      </div>`
+    : "";
+  return `<div class="rooms-page">
+    <div class="rooms-header">
+      <div class="rooms-header-title">Комнаты</div>
+      <div class="rooms-header-actions">
+        ${spaces.length > 1 ? `<select id="space-select" data-change="select-space" aria-label="Пространство" ${spaces.length ? "" : "disabled"}>${spaceOptions || `<option value="">Нет пространств</option>`}</select>` : ""}
+        <button class="icon-btn" type="button" data-action="open-create-room" aria-label="Создать комнату" title="Создать">${icon("plus")}</button>
+      </div>
+    </div>
+    ${input.spacesLoading ? `<div class="skeleton short"></div>` : ""}
+    <div class="rooms-grid">${cards}</div>
+    ${createSheet}
   </div>`;
 }

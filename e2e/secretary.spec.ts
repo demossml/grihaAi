@@ -40,6 +40,15 @@ async function loginDev(page: Page): Promise<void> {
   await expect(page.locator(".thread-mode")).toBeVisible();
 }
 
+async function openRooms(page: Page): Promise<void> {
+  const back = page.locator('.thread-appbar [data-action="chat-back"]');
+  if (await back.count()) await back.click();
+  if (await page.locator(".rooms-page").count()) return;
+  const roomsNav = page.locator('.bottomnav [data-action="nav"][data-screen="rooms"]');
+  if (await roomsNav.count()) await roomsNav.click();
+  await expect(page.locator(".rooms-page")).toBeVisible();
+}
+
 async function readUsage(page: Page): Promise<UsageSnapshot> {
   return page.evaluate(async () => {
     const response = await fetch("/api/app/usage", { credentials: "include" });
@@ -277,7 +286,7 @@ test("does not carry pending attachments across chats", async ({ page }) => {
     buffer: Buffer.from("private file"),
   });
   await expect(page.locator(".composer-card .attachment-chip")).toContainText("private.txt");
-  await page.locator('.thread-appbar [data-action="nav"][data-screen="rooms"]').click();
+  await openRooms(page);
   await page.locator(".room-card").filter({ hasText: "E2E Attach Isolation" }).click();
   await expect(page.locator(".thread-mode")).toBeVisible();
   await expect(page.locator(".composer-card .attachment-chip")).toHaveCount(0);
@@ -663,14 +672,16 @@ test("thematic rooms support root posts and thread replies in the PWA", async ({
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await loginDev(page);
-  await page.locator('.thread-appbar [data-action="nav"][data-screen="rooms"]').click();
+  await openRooms(page);
   await expect(page.locator(".rooms-page")).toBeVisible();
-  if ((await page.locator(".room-card").count()) === 0) {
-    await page.locator('[data-action="create-room-templates"]').click();
+  if ((await page.locator(".room-card", { hasText: "Бариста" }).count()) === 0) {
+    await page.locator('[data-action="open-create-room"]').click();
+    await page.locator("#room-title").fill("Бариста");
+    await page.locator('[data-action="create-room"]').click();
+    await expect(page.locator(".thread-mode")).toBeVisible({ timeout: 5_000 });
+  } else {
+    await page.locator(".room-card", { hasText: "Бариста" }).click();
   }
-  await expect(page.locator(".room-card", { hasText: "Бариста" })).toHaveCount(1);
-  await page.locator(".room-card", { hasText: "Бариста" }).click();
-  await expect(page.locator(".thread-mode")).toBeVisible();
   await expect(page.locator(".room-title-line")).toContainText("Бариста");
 
   await page.locator("#composer-input").fill("Кто пробовал новый эспрессо-профиль?");
@@ -688,12 +699,78 @@ test("thematic rooms support root posts and thread replies in the PWA", async ({
 
   await page.reload();
   await expect(page.locator(".thread-mode")).toBeVisible({ timeout: 5_000 });
-  await page.locator('.thread-appbar [data-action="nav"][data-screen="rooms"]').click();
+  await openRooms(page);
   await page.locator(".room-card", { hasText: "Бариста" }).click();
   const persistedRoot = page.locator(".msg.user", { hasText: "Кто пробовал новый эспрессо-профиль?" });
   await expect(persistedRoot).toBeVisible({ timeout: 5_000 });
   await persistedRoot.locator('[data-action="open-thread"]').click();
   await expect(page.locator(".room-thread-panel")).toContainText("Я пробовал, получилось вкусно", { timeout: 5_000 });
+  expect(pageErrors).toEqual([]);
+});
+
+test("rooms tab shows only the list and plus, with create sheet and outside-click popovers", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await openRooms(page);
+
+  await expect(page.locator('[data-action="create-room-templates"]')).toHaveCount(0);
+  await expect(page.locator("#room-title")).toHaveCount(0);
+  await expect(page.locator("#space-name")).toHaveCount(0);
+  const plus = page.locator('[data-action="open-create-room"]');
+  await expect(plus).toBeVisible();
+
+  await plus.click();
+  await expect(page.locator(".modal-card")).toBeVisible();
+  await expect(page.locator(".modal-tabs")).toBeVisible();
+  await page.locator("[data-backdrop]").click({ position: { x: 5, y: 5 } });
+  await expect(page.locator(".modal-card")).toHaveCount(0);
+
+  await plus.click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".modal-card")).toHaveCount(0);
+
+  const title = `E2E UI ${Date.now()}`;
+  await plus.click();
+  await page.locator("#room-title").fill(title);
+  await page.locator('[data-action="create-room"]').click();
+  await expect(page.locator(".thread-mode")).toBeVisible({ timeout: 5_000 });
+  await expect(page.locator(".room-title-line")).toContainText(title);
+
+  const appbar = page.locator(".thread-appbar");
+  await expect(appbar.locator('[data-action="nav"][data-screen="rooms"]')).toHaveCount(0);
+  await expect(appbar.locator('[data-action="new-chat"]')).toHaveCount(0);
+  await expect(appbar.locator('[data-action="room-members"]')).toBeVisible();
+  await expect(appbar.locator('[data-action="room-invite"]')).toBeVisible();
+  await expect(appbar.locator('[data-action="room-telegram"]')).toBeVisible();
+  await expect(appbar.locator('[data-action="cycle-chat-ai-mode"]')).toBeVisible();
+  await expect(appbar.locator('[data-action="cycle-chat-ai-mode"] svg')).toBeVisible();
+
+  await appbar.locator('[data-action="room-members"]').click();
+  await expect(page.locator('[data-popover="room-panel"] .card')).toBeVisible();
+  await expect(appbar.locator('[data-action="room-members"]')).toHaveAttribute("aria-expanded", "true");
+  await page.locator(".thread-scroll").click({ position: { x: 20, y: 20 } });
+  await expect(page.locator('[data-popover="room-panel"] .card')).toHaveCount(0);
+  await expect(appbar.locator('[data-action="room-members"]')).toHaveAttribute("aria-expanded", "false");
+
+  await appbar.locator('[data-action="room-invite"]').click();
+  await expect(page.locator('[data-popover="room-panel"] .card')).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator('[data-popover="room-panel"] .card')).toHaveCount(0);
+
+  await appbar.locator('[data-action="chat-menu"]').click();
+  await expect(page.locator('[data-popover="chat-menu"]')).toBeVisible();
+  await expect(page.locator('.chat-menu [data-action="new-chat"]')).toBeVisible();
+  await appbar.locator('[data-action="chat-menu"]').click();
+  await expect(page.locator('[data-popover="chat-menu"]')).toHaveCount(0);
+
+  await appbar.locator('[data-action="chat-menu"]').click();
+  await page.locator(".thread-title-wrap").click();
+  await expect(page.locator('[data-popover="chat-menu"]')).toHaveCount(0);
+
+  await appbar.locator('[data-action="chat-menu"]').click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator('[data-popover="chat-menu"]')).toHaveCount(0);
   expect(pageErrors).toEqual([]);
 });
 
@@ -716,7 +793,7 @@ test("room archive event disables the PWA composer without reload", async ({ pag
   });
   await page.reload();
   await expect(page.locator(".thread-mode")).toBeVisible();
-  await page.locator('.thread-appbar [data-action="nav"][data-screen="rooms"]').click();
+  await openRooms(page);
   await page.locator(".room-card", { hasText: "E2E Архив" }).click();
   await expect(page.locator(".room-title-line")).toContainText("E2E Архив");
   await expect(page.locator("#composer-input")).toBeVisible();
@@ -779,7 +856,7 @@ test("room SSE keeps loaded history while adding new messages", async ({ page })
   });
   await page.reload();
   await expect(page.locator(".thread-mode")).toBeVisible();
-  await page.locator('.thread-appbar [data-action="nav"][data-screen="rooms"]').click();
+  await openRooms(page);
   await page.locator(".room-card", { hasText: "E2E История" }).click();
   await expect(page.locator(".msg.user", { hasText: "Хрон101" })).toBeVisible({ timeout: 5_000 });
   await page.locator('[data-action="load-older-room"]').click();

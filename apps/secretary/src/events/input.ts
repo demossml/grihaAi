@@ -101,6 +101,16 @@ export function handleKeydownEvent(event: KeyboardEvent, ctx: InputEventContext)
     ctx.render();
     return;
   }
+  if (event.key === "Escape" && state.createRoomOpen) {
+    state.createRoomOpen = false;
+    ctx.render();
+    return;
+  }
+  if (event.key === "Escape" && state.roomPanel) {
+    state.roomPanel = null;
+    ctx.render();
+    return;
+  }
   if (event.key === "Escape" && state.selectedMessageId) {
     state.selectedMessageId = null;
     ctx.render();

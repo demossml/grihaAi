@@ -400,6 +400,9 @@ async function boot(): Promise<void> {
 }
 
 async function openScreen(screen: Screen): Promise<void> {
+  state.chatMenuOpen = false;
+  state.roomPanel = null;
+  state.createRoomOpen = false;
   if (screen === "chat" && state.screen !== "chat") state.chatReturnScreen = state.screen;
   if (state.screen === "chat" && screen !== "chat") cleanupVoice();
   if (screen !== "chat" && state.activeRoomId) {
@@ -551,6 +554,9 @@ async function loadTurnFeedbackForMessages(messages: ChatMessage[]): Promise<voi
 }
 
 async function openRoom(roomId: string): Promise<void> {
+  state.chatMenuOpen = false;
+  state.roomPanel = null;
+  state.createRoomOpen = false;
   state.activeRoomId = roomId;
   state.roomThread = null;
   state.replyTo = null;
@@ -1263,6 +1269,8 @@ function newChat(): void {
   state.sending = false;
   state.chatPinnedToBottom = true;
   state.chatMenuOpen = false;
+  state.roomPanel = null;
+  state.createRoomOpen = false;
   resetComposerForContext();
   render();
   focusComposer();
@@ -2567,12 +2575,13 @@ function renderThread(app: HTMLElement): void {
         conversationId: state.conversationId,
         activeRoomId: state.activeRoomId,
         chatMenuOpen: state.chatMenuOpen,
+        roomPanel: state.roomPanel,
         theme: state.theme,
         installAvailable: installPrompt?.isAvailable() ?? false,
         modelLabel: activeModelLabel(),
       })}
       ${offlineBannerHtml()}
-      ${roomPanelScreenHtml(roomPanelModel())}
+      <div data-popover="room-panel">${roomPanelScreenHtml(roomPanelModel())}</div>
       <main id="thread-scroll" class="thread-scroll">${body}</main>
       ${roomThreadScreenHtml(roomThreadModel())}
       <button class="scroll-bottom-btn" id="scroll-bottom" type="button" data-action="scroll-bottom" hidden aria-label="Вниз">↓</button>
@@ -2819,10 +2828,12 @@ function screenBodyHtml(): string {
         spaces: state.spaces,
         activeSpaceId: state.activeSpaceId,
         spacesLoading: state.spacesLoading,
-        rooms: state.rooms,
-        spaceMembers: state.spaceMembers,
-        currentUserId: state.me?.user.id,
-      });
+    rooms: state.rooms,
+    spaceMembers: state.spaceMembers,
+    currentUserId: state.me?.user.id,
+    createRoomOpen: state.createRoomOpen,
+    createRoomMode: state.createRoomMode,
+  });
     case "tasks":
       return tasksScreenHtml({ tasks: state.tasks, reminders: state.reminders });
     case "memory":
@@ -3094,13 +3105,36 @@ function inputEventContext() {
 
 document.addEventListener("click", (event) => {
   const clicked = event.target as HTMLElement | null;
-  const interactive = clicked?.closest<HTMLElement>("a, button, input, select, textarea, label");
-  if (interactive && !interactive.hasAttribute("data-action")) return;
-  const target = clicked?.closest<HTMLElement>("[data-action]");
-  if (!target) return;
-  const action = target.dataset.action;
-  if (!action) return;
+  if (!clicked) return;
+  const backdrop = clicked.closest<HTMLElement>("[data-backdrop]");
+  if (backdrop && clicked === backdrop) {
+    void handleAction("close-create-room", backdrop);
+    return;
+  }
+  const target = clicked.closest<HTMLElement>("[data-action]");
+  const action = target?.dataset.action;
+  const triggerRoomPanel = action === "room-members" || action === "room-invite" || action === "room-telegram";
+  const inChatMenu = Boolean(clicked.closest('[data-popover="chat-menu"]') || action === "chat-menu");
+  const inRoomPanel = Boolean(clicked.closest('[data-popover="room-panel"]') || triggerRoomPanel);
+  let overlaysChanged = false;
+  if (!inChatMenu && state.chatMenuOpen) {
+    state.chatMenuOpen = false;
+    overlaysChanged = true;
+  }
+  if (clicked.closest('[data-popover="chat-menu"]') && action && action !== "chat-menu") {
+    state.chatMenuOpen = false;
+    overlaysChanged = true;
+  }
+  if (!inRoomPanel && state.roomPanel) {
+    state.roomPanel = null;
+    overlaysChanged = true;
+  }
+  if (!target || !action) {
+    if (overlaysChanged) render();
+    return;
+  }
   event.preventDefault();
+  if (overlaysChanged && action !== "open-create-room") render();
   void handleAction(action, target);
 });
 document.addEventListener("change", (event) => {

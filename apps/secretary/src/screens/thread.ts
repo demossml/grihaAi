@@ -60,6 +60,7 @@ export interface ThreadAppBarModel {
   conversationId: string | null;
   activeRoomId: string | null;
   chatMenuOpen: boolean;
+  roomPanel: "members" | "invite" | "telegram" | null;
   theme: "light" | "dark";
   installAvailable: boolean;
   modelLabel: string;
@@ -84,25 +85,27 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
         </select>
         <div class="thread-subtitle">${esc(input.modelLabel)}${group ? ` · ${esc(modeLabel)}` : ""}</div>
       </div>`;
-  return `<header class="thread-appbar">
-    <button class="icon-btn" type="button" data-action="chat-back" aria-label="Назад">${icon("back")}</button>
+  const panelButton = (panel: "members" | "invite" | "telegram", action: string, label: string, iconName: string): string =>
+    `<button class="icon-btn appbar-panel-btn${input.roomPanel === panel ? " active" : ""}" type="button" data-action="${action}" aria-label="${label}" title="${label}" aria-expanded="${input.roomPanel === panel}">${icon(iconName)}</button>`;
+  const menuItem = (action: string, label: string, iconName: string): string =>
+    `<button class="chat-menu-item" type="button" role="menuitem" data-action="${action}">${icon(iconName)}<span>${label}</span></button>`;
+  const roomPanels = input.activeRoomId
+    ? `${panelButton("members", "room-members", "Участники", "users")}${panelButton("invite", "room-invite", "Приглашения", "userPlus")}${panelButton("telegram", "room-telegram", "Telegram", "send")}`
+    : "";
+  return `<header class="thread-appbar${isRoom ? " room-appbar" : ""}">
+    <button class="icon-btn" type="button" data-action="chat-back" aria-label="Назад" title="Назад">${icon("back")}</button>
     ${titleBlock}
-    <button class="icon-btn" type="button" data-action="nav" data-screen="rooms" aria-label="Комнаты" title="Комнаты">${icon("chat")}</button>
-    ${input.activeRoomId ? `<button class="icon-btn" type="button" data-action="room-members" aria-label="Участники" title="Участники">${icon("users")}</button><button class="icon-btn" type="button" data-action="room-invite" aria-label="Приглашение" title="Приглашение">${icon("link")}</button><button class="icon-btn" type="button" data-action="room-telegram" aria-label="Telegram" title="Telegram">${icon("send")}</button>` : ""}
-    ${group ? `<button class="icon-btn" type="button" data-action="cycle-chat-ai-mode" aria-label="Режим Гриши" title="${esc(modeLabel)}">${icon("more")}</button>` : ""}
-    ${input.conversationId ? `<button class="icon-btn thread-share-btn" type="button" data-action="share-chat" aria-label="Поделиться" title="Поделиться чатом">${icon("copy")}</button>` : ""}
-    <button class="icon-btn" type="button" data-action="chat-menu" aria-label="Меню чата">${icon("more")}</button>
-    <button class="icon-btn thread-search-btn" type="button" data-action="open-search" aria-label="Поиск">${icon("search")}</button>
-    <button class="icon-btn thread-new-chat-btn" type="button" data-action="new-chat" aria-label="Новый чат">${icon("plus")}</button>
-    ${input.installAvailable ? `<button class="icon-btn" type="button" data-action="install-pwa" aria-label="Установить приложение" title="Установить приложение">⤓</button>` : ""}
-    <button class="icon-btn thread-theme-btn" type="button" data-action="toggle-theme" aria-label="Тема">${input.theme === "dark" ? icon("sun") : icon("moon")}</button>
-    ${input.chatMenuOpen ? `<div class="chat-menu" style="position:absolute;right:12px;top:54px;z-index:40;min-width:190px;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:8px;box-shadow:0 8px 24px rgba(0,0,0,.15)">
-      ${input.conversationId ? `<button class="btn sec" style="width:100%;margin-bottom:6px" type="button" data-action="rename-chat">Переименовать</button>
-      <button class="btn sec" style="width:100%;margin-bottom:6px" type="button" data-action="toggle-pin-chat">${conv?.pinned ? "Открепить" : "Закрепить"}</button>
-      <button class="btn sec" style="width:100%;margin-bottom:6px" type="button" data-action="archive-chat">Архивировать</button>` : ""}
-      <button class="btn sec" style="width:100%;margin-bottom:6px" type="button" data-action="open-search">Поиск</button>
-      <button class="btn sec" style="width:100%;margin-bottom:6px" type="button" data-action="new-chat">Новый чат</button>
-      <button class="btn sec" style="width:100%" type="button" data-action="toggle-theme">Сменить тему</button>
+    <div class="thread-appbar-actions">
+      ${roomPanels}
+      ${group ? `<button class="icon-btn appbar-mode-btn" type="button" data-action="cycle-chat-ai-mode" aria-label="Режим Гриши" title="${esc(modeLabel)}">${icon("sparkles")}</button>` : ""}
+      <button class="icon-btn appbar-search-btn" type="button" data-action="open-search" aria-label="Поиск" title="Поиск">${icon("search")}</button>
+      <button class="icon-btn" type="button" data-action="chat-menu" aria-label="Меню чата" title="Меню" aria-haspopup="menu" aria-expanded="${input.chatMenuOpen}">${icon("more")}</button>
+    </div>
+    ${input.chatMenuOpen ? `<div class="chat-menu" data-popover="chat-menu" role="menu">
+      ${input.conversationId ? `${menuItem("rename-chat", "Переименовать", "edit")}${menuItem("toggle-pin-chat", conv?.pinned ? "Открепить" : "Закрепить", "pin")}${menuItem("archive-chat", "Архивировать", "archive")}${menuItem("share-chat", "Поделиться", "link")}` : ""}
+      ${menuItem("new-chat", "Новый чат", "plus")}
+      ${input.installAvailable ? menuItem("install-pwa", "Установить приложение", "download") : ""}
+      ${menuItem("toggle-theme", input.theme === "dark" ? "Светлая тема" : "Тёмная тема", input.theme === "dark" ? "sun" : "moon")}
     </div>` : ""}
   </header>`;
 }

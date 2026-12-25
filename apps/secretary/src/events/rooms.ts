@@ -91,6 +91,25 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       await loadOlderRoomMessages();
       return true;
     }
+    case "open-create-room": {
+      state.createRoomOpen = true;
+      if (!state.activeSpaceId) state.createRoomMode = "space";
+      state.chatMenuOpen = false;
+      state.roomPanel = null;
+      render();
+      return true;
+    }
+    case "close-create-room": {
+      state.createRoomOpen = false;
+      render();
+      return true;
+    }
+    case "set-create-room-mode": {
+      const mode = el.dataset.mode === "direct" ? "direct" : el.dataset.mode === "space" ? "space" : "group";
+      state.createRoomMode = mode;
+      render();
+      return true;
+    }
     case "create-room": {
       const title = readValue("room-title").trim();
       if (!title) {
@@ -107,6 +126,7 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       const postingMode = (document.getElementById("room-posting") as HTMLSelectElement | null)?.value || "all_members";
       const aiMode = (document.getElementById("room-ai") as HTMLSelectElement | null)?.value || "mention_only";
       await createRoom({ title, icon, ...(description ? { description } : {}), visibility, postingMode, aiMode });
+      state.createRoomOpen = false;
       toast("Комната создана");
       return true;
     }
@@ -114,6 +134,7 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       const userId = (document.getElementById("direct-user") as HTMLSelectElement | null)?.value ?? "";
       if (!userId) return true;
       await openDirectRoom(userId);
+      state.createRoomOpen = false;
       return true;
     }
     case "create-space": {
@@ -124,21 +145,20 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       }
       const icon = readValue("space-icon").trim() || "🏠";
       const kind = (document.getElementById("space-kind") as HTMLSelectElement | null)?.value || "other";
-      const withDefaultRooms = Boolean((document.getElementById("space-default-rooms") as HTMLInputElement | null)?.checked);
-      await createSpace({ name, kind, icon, withDefaultRooms });
-      toast("Пространство создано");
-      return true;
-    }
-    case "create-room-templates": {
-      if (!state.activeSpaceId) return true;
-      await apiFetch(`/spaces/${encodeURIComponent(state.activeSpaceId)}/room-templates`, { method: "POST", body: JSON.stringify({ template: "business" }) });
-      await loadRooms();
+      await createSpace({ name, kind, icon, withDefaultRooms: false });
+      state.createRoomOpen = false;
+      state.createRoomMode = "group";
       render();
-      toast("Базовые комнаты добавлены");
+      toast("Пространство создано");
       return true;
     }
     case "room-members": {
       if (!state.activeRoomId) return true;
+      if (state.roomPanel === "members") {
+        state.roomPanel = null;
+        render();
+        return true;
+      }
       const activeSpaceId = state.activeRoom?.spaceId;
       const [membersRes, spaceRes] = await Promise.all([
         apiFetch<{ members: RoomMemberItem[] }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/members`),
@@ -154,6 +174,11 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
     }
     case "room-invite": {
       if (!state.activeRoomId) return true;
+      if (state.roomPanel === "invite") {
+        state.roomPanel = null;
+        render();
+        return true;
+      }
       const invitesRes = await apiFetch<{ invites: RoomInviteItem[] }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/invites`);
       state.roomInvites = invitesRes.invites;
       state.roomPanel = "invite";
@@ -162,6 +187,11 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
     }
     case "room-telegram": {
       if (!state.activeRoomId) return true;
+      if (state.roomPanel === "telegram") {
+        state.roomPanel = null;
+        render();
+        return true;
+      }
       const telegramRes = await apiFetch<RoomTelegramState>(`/rooms/${encodeURIComponent(state.activeRoomId)}/telegram`);
       state.roomTelegram = telegramRes;
       state.roomPanel = "telegram";

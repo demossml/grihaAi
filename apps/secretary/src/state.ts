@@ -94,6 +94,8 @@ export const state: AppState = {
   selectedTrace: null,
   roomThread: null,
   chatMenuOpen: false,
+  createRoomOpen: false,
+  createRoomMode: "group",
   slashHelp: false,
   spaces: [],
   activeSpaceId: null,

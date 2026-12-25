@@ -233,6 +233,8 @@ export interface AppState {
   selectedTrace: WorkingTrace | null;
   roomThread: { rootId: string; root: ChatMessage | null; replies: ChatMessage[] } | null;
   chatMenuOpen: boolean;
+  createRoomOpen: boolean;
+  createRoomMode: "group" | "direct" | "space";
   slashHelp: boolean;
   spaces: SpaceItem[];
   activeSpaceId: string | null;
