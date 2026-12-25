@@ -31,7 +31,10 @@ describe("audit chain, voice, feedback, skills registry", () => {
       const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", kind: "personal" });
       const turn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "fb-1" }).turn;
       store.appendMessage({ conversationId: conv.id, turnId: turn.id, role: "user", authorId: owner.id, content: "вопрос" });
-      store.appendMessage({ conversationId: conv.id, turnId: turn.id, role: "assistant", content: "ответ" });
+      const assistantMessage = store.appendMessage({ conversationId: conv.id, turnId: turn.id, role: "assistant", content: "ответ полностью" });
+      assert.equal(store.updateAssistantMessageContent({ id: assistantMessage.id, tenantId: owner.tenantId, content: "ответ" }), true);
+      assert.equal(store.getMessage(assistantMessage.id)?.content, "ответ");
+      assert.equal(store.updateAssistantMessageContent({ id: assistantMessage.id, tenantId: "other-tenant", content: "чужой" }), false);
       store.recordUsage({ tenantId: owner.tenantId, userId: owner.id, turnId: turn.id, model: "mock", inputTokens: 10, outputTokens: 5, costUsd: 0.01, latencyMs: 100, ttftMs: 20 });
       const fb = store.recordTurnFeedback({ tenantId: owner.tenantId, userId: owner.id, turnId: turn.id, rating: 1, note: "good" });
       assert.equal(fb.rating, 1);

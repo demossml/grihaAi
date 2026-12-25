@@ -59,7 +59,7 @@ export class LivePlayback {
         } catch {
           /* ignore */
         }
-        onEnded?.();
+        if (epoch === this.epoch) onEnded?.();
       };
     }).catch(() => undefined);
   }

@@ -4759,6 +4759,18 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return this.db.prepare(`DELETE FROM messages WHERE id = ?`).run(id).changes > 0;
   }
 
+  /** Keep only the part of an assistant message that was actually spoken before a barge-in. */
+  updateAssistantMessageContent(input: { id: string; tenantId: string; content: string }): boolean {
+    const result = this.db
+      .prepare(
+        `UPDATE messages SET content = ?
+         WHERE id = ? AND role = 'assistant'
+           AND conversation_id IN (SELECT id FROM conversations WHERE tenant_id = ?)`,
+      )
+      .run(input.content, input.id, input.tenantId);
+    return Number(result.changes) > 0;
+  }
+
   searchMessages(tenantId: string, userId: string, query: string, limit = 20): Array<{ id: string; conversationId: string; conversationTitle?: string; role: Message["role"]; content: string; createdAt: string }> {
     const escaped = query.replace(/[\\%_]/g, "\\$&");
     const access = this.conversationAccessSql("c", userId);

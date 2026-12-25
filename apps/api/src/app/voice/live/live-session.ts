@@ -77,10 +77,16 @@ export class LiveVoiceSession {
   private firstTokenAt: number | null = null;
   private firstAudioAt: number | null = null;
   private interruptAt: number | null = null;
-  private readonly spokenSegments = new Set<string>();
+  private ttsSegmentCounter = 0;
+  private readonly ttsSegments = new Map<string, { turnId: string; text: string }>();
+  private readonly spokenSegmentIds = new Set<string>();
+  private readonly spokenByTurn = new Map<string, string[]>();
+  private readonly interruptedTurns = new Set<string>();
+  private readonly assistantMessages = new Map<string, { messageId: string; content: string }>();
+  private speakingTurnId: string | null = null;
 
   private readonly watchers = new Map<string, Promise<void>>();
-  private ttsQueue: Array<{ turnId: string; text: string; generation: number }> = [];
+  private ttsQueue: Array<{ turnId: string; text: string; generation: number; segmentId: string }> = [];
   private ttsDraining = false;
   private ttsGeneration = 0;
   private ttsSequence = 0;
@@ -134,6 +140,24 @@ export class LiveVoiceSession {
     this.firstTokenAt = null;
     this.firstAudioAt = null;
     this.interruptAt = null;
+  }
+
+  private markInterrupted(turnId: string | undefined): void {
+    if (!turnId) return;
+    this.interruptedTurns.add(turnId);
+    this.applySpokenTrim(turnId);
+  }
+
+  private applySpokenTrim(turnId: string): void {
+    const assistant = this.assistantMessages.get(turnId);
+    if (!assistant) return;
+    const spoken = (this.spokenByTurn.get(turnId) ?? []).join(" ").trim();
+    if (!spoken) return;
+    const full = assistant.content.trim();
+    if (spoken.length >= full.length || !full.startsWith(spoken)) return;
+    if (this.store.updateAssistantMessageContent({ id: assistant.messageId, tenantId: this.user.tenantId, content: spoken })) {
+      assistant.content = spoken;
+    }
   }
 
   async handleMessage(message: LiveClientMessage): Promise<void> {
@@ -194,13 +218,21 @@ export class LiveVoiceSession {
         const active = this.findActiveTurn();
         this.bargeInRequested = Boolean(active);
         this.interruptAt = this.now().getTime();
+        this.markInterrupted(active?.id ?? this.speakingTurnId ?? undefined);
         this.stopTts("barge_in");
         this.sendState("listening");
         this.emitMetrics();
         return;
       }
       case "tts.played": {
-        this.spokenSegments.add(message.segmentId);
+        if (!message.completed || this.spokenSegmentIds.has(message.segmentId)) return;
+        const segment = this.ttsSegments.get(message.segmentId);
+        if (!segment) return;
+        this.spokenSegmentIds.add(message.segmentId);
+        const list = this.spokenByTurn.get(segment.turnId) ?? [];
+        list.push(segment.text);
+        this.spokenByTurn.set(segment.turnId, list);
+        if (this.interruptedTurns.has(segment.turnId)) this.applySpokenTrim(segment.turnId);
         return;
       }
       case "session.stop":
@@ -275,6 +307,7 @@ export class LiveVoiceSession {
           this.bargeInRequested = Boolean(active);
           if (active || this.ttsDraining || this.ttsQueue.length > 0) {
             this.interruptAt = now;
+            this.markInterrupted(active?.id ?? this.speakingTurnId ?? undefined);
             this.stopTts("barge_in");
             this.sendState("listening");
           }
@@ -368,6 +401,7 @@ export class LiveVoiceSession {
 
     const active = this.findActiveTurn();
     if (active && STOP_PHRASE.test(text)) {
+      this.markInterrupted(active.id);
       this.store.cancelTurn(active.id);
       this.stopTts("turn_cancelled");
       this.send({ type: "turn.created", turnId: active.id, conversationId: this.conversationId, mode: "interrupt", queued: false });
@@ -482,6 +516,10 @@ export class LiveVoiceSession {
         }
         if (event.type === "message.completed") {
           if (typeof event.payload.content === "string" && !finalText) finalText = event.payload.content;
+          if (typeof event.payload.messageId === "string" && typeof event.payload.content === "string") {
+            this.assistantMessages.set(turnId, { messageId: event.payload.messageId, content: event.payload.content });
+            if (this.interruptedTurns.has(turnId)) this.applySpokenTrim(turnId);
+          }
           if (ttsBuffer.trim()) {
             this.enqueueTts(turnId, ttsBuffer.trim());
             ttsBuffer = "";
@@ -539,7 +577,10 @@ export class LiveVoiceSession {
     if (!this.tts || this.closed || process.env.GRIHA_LIVE_TTS === "0") return;
     const trimmed = text.trim();
     if (!trimmed) return;
-    this.ttsQueue.push({ turnId, text: trimmed.slice(0, 1000), generation: this.ttsGeneration });
+    const segmentId = `tts_${this.sessionId}_${++this.ttsSegmentCounter}`;
+    const segmentText = trimmed.slice(0, 1000);
+    this.ttsSegments.set(segmentId, { turnId, text: segmentText });
+    this.ttsQueue.push({ turnId, text: segmentText, generation: this.ttsGeneration, segmentId });
     void this.drainTts();
   }
 
@@ -570,11 +611,12 @@ export class LiveVoiceSession {
             sentAny = true;
             if (this.firstAudioAt === null) this.firstAudioAt = this.now().getTime();
             this.sendState("speaking", item.turnId);
+            this.speakingTurnId = item.turnId;
             this.ttsSequence++;
             this.send({
               type: "tts.chunk",
               turnId: item.turnId,
-              segmentId: `tts_${this.sessionId}_${this.ttsSequence}`,
+              segmentId: item.segmentId,
               seq: this.ttsSequence,
               generation: item.generation,
               mime,
@@ -610,6 +652,7 @@ export class LiveVoiceSession {
         return;
       }
       if (sentAny && !this.closed) {
+        this.speakingTurnId = null;
         this.send({ type: "tts.done", ...(lastTurnId ? { turnId: lastTurnId } : {}), generation: this.ttsGeneration });
         this.sendState("listening");
         this.emitMetrics();
