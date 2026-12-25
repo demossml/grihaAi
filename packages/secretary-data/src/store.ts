@@ -6044,8 +6044,40 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return this.getMemory(id);
   }
 
+  /** Drop replayable volatile prompt contexts after user-scoped data changes. */
+  invalidatePromptContextsForUser(userId: string, tenantId?: string): number {
+    if (tenantId) {
+      return this.db
+        .prepare(
+          `DELETE FROM turn_prompt_contexts
+           WHERE tenant_id = ? AND turn_id IN (SELECT id FROM turns WHERE user_id = ?)`,
+        )
+        .run(tenantId, userId).changes;
+    }
+    return this.db.prepare(`DELETE FROM turn_prompt_contexts WHERE turn_id IN (SELECT id FROM turns WHERE user_id = ?)`).run(userId).changes;
+  }
+
+  invalidatePromptContextsForSpace(spaceId: string): number {
+    return this.db
+      .prepare(
+        `DELETE FROM turn_prompt_contexts
+         WHERE conversation_id IN (SELECT id FROM conversations WHERE space_id = ?)`,
+      )
+      .run(spaceId).changes;
+  }
+
+  invalidatePromptContextsForRoom(roomId: string): number {
+    return this.db
+      .prepare(
+        `DELETE FROM turn_prompt_contexts
+         WHERE conversation_id = ? OR conversation_id IN (SELECT id FROM conversations WHERE room_key = ?)`,
+      )
+      .run(roomId, roomId).changes;
+  }
+
   deleteMemory(id: string, tenantId: string, userId: string): boolean {
     const deleted = this.db.prepare(`DELETE FROM memory_items WHERE id = ? AND tenant_id = ? AND user_id = ?`).run(id, tenantId, userId).changes > 0;
+    if (deleted) this.invalidatePromptContextsForUser(userId, tenantId);
     if (deleted && this.ftsEnabled) {
       try {
         this.db.prepare(`DELETE FROM memory_fts WHERE memory_id = ?`).run(id);
@@ -6643,6 +6675,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
            updated_at = excluded.updated_at`,
       )
       .run(spaceId, skillName, enabled ? 1 : 0, updatedBy ?? null, this.nowIso);
+    this.invalidatePromptContextsForSpace(spaceId);
   }
 
   listRoomSkillSettings(roomId: string): Record<string, boolean> {
@@ -6671,6 +6704,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
            updated_at = excluded.updated_at`,
       )
       .run(roomId, skillName, enabled ? 1 : 0, updatedBy ?? null, this.nowIso);
+    this.invalidatePromptContextsForRoom(roomId);
   }
 
   listSkillSettings(userId: string): Record<string, boolean> {
@@ -6688,6 +6722,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
          ON CONFLICT(user_id, skill_name) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at`,
       )
       .run(userId, skillName, enabled ? 1 : 0, this.nowIso);
+    this.invalidatePromptContextsForUser(userId);
     if (skillName === "http-client") this.setHttpSkillEnabled(userId, enabled);
   }
 
@@ -6760,6 +6795,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
           ts,
         );
     }
+    this.invalidatePromptContextsForUser(input.userId, input.tenantId);
     return this.getAppSecretRecord(input.tenantId, input.userId, input.name) as AppSecretMetadata;
   }
 
@@ -6800,19 +6836,21 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }
 
   markAppSecretRevoked(tenantId: string, userId: string, name: string): boolean {
-    return (
+    const revoked =
       this.db
         .prepare(`UPDATE app_secrets SET revoked_at = ?, updated_at = ? WHERE tenant_id = ? AND user_id = ? AND name = ?`)
-        .run(this.nowIso, this.nowIso, tenantId, userId, name).changes > 0
-    );
+        .run(this.nowIso, this.nowIso, tenantId, userId, name).changes > 0;
+    if (revoked) this.invalidatePromptContextsForUser(userId, tenantId);
+    return revoked;
   }
 
   deleteAppSecret(tenantId: string, userId: string, name: string): boolean {
-    return (
+    const deleted =
       this.db
         .prepare(`DELETE FROM app_secrets WHERE tenant_id = ? AND user_id = ? AND name = ?`)
-        .run(tenantId, userId, name).changes > 0
-    );
+        .run(tenantId, userId, name).changes > 0;
+    if (deleted) this.invalidatePromptContextsForUser(userId, tenantId);
+    return deleted;
   }
 
   createApproval(input: {
@@ -7139,7 +7177,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }): void {
     const inputTokens = input.inputTokens ?? 0;
     const cacheHitTokens = Math.max(0, Math.min(inputTokens, input.cacheHitTokens ?? 0));
-    const cacheMissTokens = input.cacheMissTokens ?? Math.max(0, inputTokens - cacheHitTokens);
+    const cacheMissTokens = Math.max(0, Math.min(inputTokens, input.cacheMissTokens ?? Math.max(0, inputTokens - cacheHitTokens)));
     this.db
       .prepare(
         `INSERT INTO provider_usage (tenant_id, user_id, provider_config_id, model, turn_id, input_tokens, output_tokens, cost_usd, mode, cache_hit_tokens, context_tokens, summary_tokens, memory_tokens, tool_schema_tokens, conversation_id, billing_user_id, job_id, estimated, estimate_method, latency_ms, ttft_ms, created_at, cache_miss_tokens, system_hash, tools_hash, history_hash, volatile_hash, tool_calls, tool_result_bytes, retry_count)
@@ -7807,6 +7845,8 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     conversationEvents: number;
     turns: number;
     attachments: number;
+    promptContexts: number;
+    toolPacks: number;
   } {
     const now = options.now ?? this.now();
     const nowIso = now.toISOString();
@@ -7869,6 +7909,14 @@ this.ensureColumn("messages", "ui_json", "TEXT");
             .prepare(`DELETE FROM turns WHERE created_at < ? AND status IN ('completed','failed','cancelled','interrupted')`)
             .run(cutoff(turnsDays)).changes
         : 0;
+      const promptContexts =
+        (messagesDays > 0
+          ? this.db.prepare(`DELETE FROM turn_prompt_contexts WHERE created_at < ?`).run(cutoff(messagesDays)).changes
+          : 0) +
+        this.db.prepare(`DELETE FROM turn_prompt_contexts WHERE turn_id NOT IN (SELECT id FROM turns)`).run().changes;
+      const toolPacks = this.db
+        .prepare(`DELETE FROM conversation_tool_packs WHERE conversation_id NOT IN (SELECT id FROM conversations)`)
+        .run().changes;
       const attachmentsCutoff = cutoff(attachmentsDays > 0 ? attachmentsDays : 1);
       expiredAttachments = this.db
         .prepare(
@@ -7888,7 +7936,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
             )
             .run(attachmentsDays, attachmentsCutoff, nowIso).changes
         : 0;
-      return { turnEvents, auditEvents, providerUsage, backgroundJobs, notifications, oauthStates, voiceAssets, messages, conversationEvents, turns, attachments };
+      return { turnEvents, auditEvents, providerUsage, backgroundJobs, notifications, oauthStates, voiceAssets, messages, conversationEvents, turns, attachments, promptContexts, toolPacks };
     });
     const result = tx();
     for (const asset of expiredVoice) {

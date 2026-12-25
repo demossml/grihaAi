@@ -131,6 +131,49 @@ describe("token efficiency metrics (stage 0)", () => {
     }
   });
 
+
+  it("keeps history prefix stable when more turns arrive within the cache budget", () => {
+    const store = openSecretaryStore(":memory:");
+    try {
+      const owner = store.ensureOwner("777900006", "Owner");
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "StableHistory" });
+      for (let i = 0; i < 16; i++) {
+        store.appendMessage({ conversationId: conv.id, role: i % 2 === 0 ? "user" : "assistant", content: `История ${i}` });
+      }
+      assert.equal(maybeSummarizeDialogue(store, conv.id).summarized, true);
+      const turn1 = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "stable-history-1" }).turn;
+      const ctx1 = buildDialogueContext({ store, turn: turn1, user: owner, userMessage: "Вопрос 1" });
+      store.appendMessage({ conversationId: conv.id, turnId: turn1.id, role: "user", authorId: owner.id, content: "Вопрос 1" });
+      store.appendMessage({ conversationId: conv.id, turnId: turn1.id, role: "assistant", content: "Ответ 1" });
+      const turn2 = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "stable-history-2" }).turn;
+      const ctx2 = buildDialogueContext({ store, turn: turn2, user: owner, userMessage: "Вопрос 2" });
+      const stablePrefix = ctx1.messages;
+      const ctx2Text = ctx2.messages.map((m) => `${m.role}:${m.content}`);
+      for (const message of stablePrefix) {
+        assert.ok(ctx2Text.includes(`${message.role}:${message.content}`), `history prefix must remain: ${message.content.slice(0, 40)}`);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+
+  it("invalidates replayable prompt contexts when memory or secrets change", () => {
+    const store = openSecretaryStore(":memory:");
+    try {
+      const owner = store.ensureOwner("777900007", "Owner");
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "Invalidate" });
+      const turn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "invalidate-1" }).turn;
+      store.setTurnPromptContext({ turnId: turn.id, tenantId: owner.tenantId, conversationId: conv.id, content: "old memory" });
+      const memory = store.addMemory({ tenantId: owner.tenantId, userId: owner.id, kind: "fact", text: "Пользователь любит кофе" });
+      assert.equal(store.getTurnPromptContext(turn.id, owner.tenantId), "old memory");
+      store.deleteMemory(memory.id, owner.tenantId, owner.id);
+      assert.equal(store.getTurnPromptContext(turn.id, owner.tenantId), null, "deleting memory must drop cached volatile prompt contexts");
+    } finally {
+      store.close();
+    }
+  });
+
   it("persists cache hits/misses and reports cache efficiency", () => {
     const store = openSecretaryStore(":memory:");
     try {

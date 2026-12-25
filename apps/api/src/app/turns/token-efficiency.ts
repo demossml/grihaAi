@@ -25,6 +25,10 @@ export function resolveProviderRoleForTurn(input: {
   kind?: string;
   auxiliaryRouting?: boolean;
 }): "main" | "fast" | "vision" {
+  if (input.auxiliaryRouting === false) {
+    if (input.hasImages) return "vision";
+    return input.mode === "chat" ? "fast" : "main";
+  }
   if (input.hasImages && input.visionModel) return "vision";
   if (input.hasImages && input.kind === "deepseek") return "vision";
   if (input.mode === "chat") return "fast";

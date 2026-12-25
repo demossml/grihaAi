@@ -18,7 +18,7 @@
    - История — append-only; волатильный контекст (память, skills, summary, секреты, справки)
      добавляется в хвост каждому turn и сохраняется в `turn_prompt_contexts`, чтобы на следующем
      запросе воспроизвести тот же префикс байт-в-байт.
-   - Изменение памяти/summary больше не инвалидирует историю.
+   - Изменение памяти/summary не переписывает уже отправленный префикс; при удалении памяти/секрета или смене политики skills сохранённые `turn_prompt_contexts` пользователя инвалидируются, чтобы старые данные не переигрывались моделью.
 
 3. **Stable tool packs (stage 2).**
    - `context-builder` выбирает стабильный набор tools для беседы (`resolveStableToolPack`):
@@ -39,6 +39,8 @@
      tool-результата, старые заменяются компактным preview с сохранением `tool_call_id`.
    - История начинается после `lastSummarizedMessageId` (граница компакции): окно не
      сдвигается каждый turn, инвалидация кэша происходит только на границе суммаризации.
+     Токенный лимит истории в v2 — `GRIHA_CONTEXT_HISTORY_MAX_TOKENS` (12 000), порог
+     суммаризации — `GRIHA_CONTEXT_COMPACT_AFTER_MESSAGES` (12).
 
 5. **Model routing (stage 4).**
    - Chat и вспомогательные вызовы идут через `fast` (deepseek-flash); agent — через `main`
@@ -73,6 +75,8 @@ GRIHA_CONTEXT_COMPACTION_V2=1
 GRIHA_AUX_MODEL_ROUTING=1
 GRIHA_STABLE_TOOL_PACK_MAX=24
 GRIHA_CONTEXT_MAX_HISTORY_MESSAGES=120
+GRIHA_CONTEXT_HISTORY_MAX_TOKENS=12000
+GRIHA_CONTEXT_COMPACT_AFTER_MESSAGES=12
 GRIHA_TOOL_RESULT_MAX_BYTES=24000
 GRIHA_TOOL_RESULT_MAX_LINES=200
 GRIHA_TOOL_RESULTS_KEEP_RECENT=2

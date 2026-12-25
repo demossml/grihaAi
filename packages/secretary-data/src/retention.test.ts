@@ -52,6 +52,25 @@ describe("SecretaryStore retention cleanup", () => {
       store.close();
     }
   });
+
+  it("removes prompt contexts of expired turns and stale tool packs", () => {
+    let now = new Date("2026-01-01T00:00:00.000Z");
+    const store = openSecretaryStore(":memory:", () => now);
+    try {
+      const owner = store.ensureOwner("777000222", "Owner");
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa" });
+      const turn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "old-context" });
+      store.setTurnPromptContext({ turnId: turn.turn.id, tenantId: owner.tenantId, conversationId: conv.id, content: "volatile prompt" });
+      store.setConversationToolPack({ conversationId: conv.id, tenantId: owner.tenantId, packs: ["core"], tools: ["task_list"] });
+      store.finishTurn(turn.turn.id, "completed");
+      now = new Date("2026-06-01T00:00:00.000Z");
+      const result = store.cleanupRetention({ now, turnsDays: 30, messagesDays: 30 });
+      assert.ok(result.promptContexts >= 1);
+      assert.equal(store.getTurnPromptContext(turn.turn.id, owner.tenantId), null);
+    } finally {
+      store.close();
+    }
+  });
 });
 
 describe("SecretaryStore retention safety", () => {

@@ -2115,7 +2115,8 @@ export class TurnWorker {
     const turnTools = this.toolRegistryForTurn(turn);
     const toolOutputPolicy = resolveToolOutputPolicy();
     const pushToolResult = (toolCallId: string, name: string, result: unknown): void => {
-      const capped = capToolResultContent(JSON.stringify(result), toolOutputPolicy);
+      const raw = JSON.stringify(result) ?? "null";
+      const capped = capToolResultContent(raw, toolOutputPolicy);
       messages.push({ role: "tool", tool_call_id: toolCallId, name, content: capped.content });
     };
     const dynamicManifests = dynamicManifestEntries(loadCliToolDescriptors(this.store, turn.tenantId, turn.userId));
@@ -2633,6 +2634,19 @@ export class TurnWorker {
         message_text: turnUserMessage.content,
       });
     }
+    const hasImages = context.messages.some((message) => Boolean(message.images?.length));
+    const providerRole: "fast" | "main" | "vision" = resolveProviderRoleForTurn({
+      mode: context.mode,
+      hasImages,
+      ...(runtime.config.models.vision ? { visionModel: runtime.config.models.vision } : {}),
+      kind: runtime.config.kind,
+      auxiliaryRouting: tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.auxModelRouting),
+    });
+    const providerModelName = hasImages
+      ? runtime.config.models.vision ?? (runtime.config.kind === "deepseek" ? "deepseek-flash" : runtime.config.models.main)
+      : providerRole === "fast"
+        ? runtime.config.models.fast ?? runtime.config.models.main
+        : runtime.config.models.main;
     let messages: ChatMessage[];
     let selectedToolNames = [...context.selectedToolNames];
     let advertisedToolNames = [...context.advertisedToolNames];
@@ -2642,7 +2656,7 @@ export class TurnWorker {
       selectedToolNames = [...new Set([...selectedToolNames, ...pendingNames])];
       advertisedToolNames = [...new Set([...advertisedToolNames, ...pendingNames])];
       this.store.appendEvent(turn.id, "turn.resumed", { approvalId: pending.approvalId });
-      const outcome = await this.processToolBatch(turn, messages, pending.remaining, pending.approvalId, new Set(advertisedToolNames), controller.signal);
+      const outcome = await this.processToolBatch(turn, messages, pending.remaining, pending.approvalId, new Set(selectedToolNames), controller.signal);
       if (outcome === "waiting") {
         clearInterval(cancelWatch);
         clearInterval(leaseWatch);
@@ -2650,7 +2664,7 @@ export class TurnWorker {
       }
     } else {
       messages = context.messages;
-      const modelName = context.messages.some((message) => Boolean(message.images?.length)) ? runtime.config.models.vision ?? (runtime.config.kind === "deepseek" ? "deepseek-flash" : runtime.config.models.main) : runtime.config.models.main;
+      const modelName = providerModelName;
       this.store.appendEvent(turn.id, "turn.started", {
         model: modelName,
         provider: runtime.config.kind,
@@ -2679,14 +2693,6 @@ export class TurnWorker {
     }
     const selectedTools = this.toolRegistryForTurn(turn, context.cliToolDescriptors).definitionsFor(advertisedToolNames);
     const toolSchemaTokens = selectedTools.length ? Math.max(context.breakdown.toolSchemaTokens, Math.ceil(JSON.stringify(selectedTools).length / 4)) : 0;
-    const hasImages = context.messages.some((message) => Boolean(message.images?.length));
-    const providerRole: "fast" | "main" | "vision" = resolveProviderRoleForTurn({
-      mode: context.mode,
-      hasImages,
-      ...(runtime.config.models.vision ? { visionModel: runtime.config.models.vision } : {}),
-      kind: runtime.config.kind,
-      auxiliaryRouting: tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.auxModelRouting),
-    });
     const visionModelOverride = hasImages && runtime.config.kind === "deepseek" && !runtime.config.models.vision ? "deepseek-flash" : undefined;
     let finalText = "";
     let iterationsRun = 0;
@@ -2698,7 +2704,7 @@ export class TurnWorker {
     const budgetSpec = this.turnBudget(turn, user, conversation);
     let budgetStopped = false;
     let memoryToolCalled = false;
-    const selectedToolSet = new Set(advertisedToolNames);
+    const selectedToolSet = new Set(selectedToolNames);
     const toolOutputPolicy = resolveToolOutputPolicy();
     let pendingDelta = "";
     let lastFlushAt = Date.now();
@@ -2798,14 +2804,14 @@ export class TurnWorker {
           this.processToolBatch(turn, currentMessages, toolCalls, undefined, selectedToolSet, controller.signal),
         shouldRetryWithoutToolCall: (assistantText) =>
           context.mode === "agent" &&
-          advertisedToolNames.length > 0 &&
+          selectedToolNames.length > 0 &&
           PROMISE_ACTION_RE.test(assistantText) &&
           !NEGATION_RE.test(assistantText),
         tryMemoryAutoSave: async (assistantText) => {
           if (
             !memoryToolCalled &&
             context.decisionPlan?.intent.action === "memory.write" &&
-            advertisedToolNames.includes("memory_save") &&
+            selectedToolNames.includes("memory_save") &&
             turnUserMessage?.content
           ) {
             const candidate = extractMemoryCandidates({

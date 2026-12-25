@@ -73,11 +73,13 @@ export interface StableToolPackResult {
  */
 export function resolveStableToolPack(input: StableToolPackInput): StableToolPackResult {
   if (input.mode === "chat") {
-    return { packs: [], tools: [], changed: input.previous !== null };
+    const changed = Boolean(input.previous && (input.previous.packs.length > 0 || input.previous.tools.length > 0));
+    return { packs: [], tools: [], changed };
   }
   const selected = input.selectedToolNames;
   if (selected.length === 0) {
-    return { packs: [], tools: [], changed: input.previous !== null };
+    const changed = Boolean(input.previous && (input.previous.packs.length > 0 || input.previous.tools.length > 0));
+    return { packs: [], tools: [], changed };
   }
   const neededPacks = new Set<string>(["core"]);
   for (const pack of packsForTools(selected)) neededPacks.add(pack);

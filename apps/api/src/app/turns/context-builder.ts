@@ -199,17 +199,22 @@ function historyMessages(store: SecretaryStore, turn: Turn, userMessage: string,
     return true;
   });
   let chronological = withoutCurrent.filter((m) => m.role === "user" || m.role === "assistant");
+  let boundaryApplied = false;
   if (compactionV2) {
     const boundaryId = dialogueState?.lastSummarizedMessageId;
     if (boundaryId) {
       const boundaryIndex = chronological.findIndex((message) => message.id === boundaryId);
-      if (boundaryIndex >= 0) chronological = chronological.slice(boundaryIndex + 1);
+      if (boundaryIndex >= 0) {
+        chronological = chronological.slice(boundaryIndex + 1);
+        boundaryApplied = true;
+      }
     }
     const maxHistoryMessages = numberEnv("GRIHA_CONTEXT_MAX_HISTORY_MESSAGES", 120);
     if (chronological.length > maxHistoryMessages) chronological = chronological.slice(-maxHistoryMessages);
-  } else {
-    chronological = chronological.slice(-budget.maxRecentMessages);
   }
+  // Before the first compaction boundary keep the legacy bounded window (group/personal
+  // budget guarantees). After a boundary the history is append-only for prompt caching.
+  if (!boundaryApplied) chronological = chronological.slice(-budget.maxRecentMessages);
   const candidates = chronological;
   const picked: Message[] = [];
   let tokens = 0;
@@ -219,7 +224,8 @@ function historyMessages(store: SecretaryStore, turn: Turn, userMessage: string,
     const content = [msg.content, attachmentNames.length ? `[Вложения: ${attachmentNames.join(", ")}]` : ""].filter(Boolean).join("\n");
     const text = clampText(content, 900);
     const msgTokens = estimateTokens(text);
-    if (picked.length > 0 && tokens + msgTokens > budget.recentMessages) break;
+    const historyTokenBudget = boundaryApplied ? numberEnv("GRIHA_CONTEXT_HISTORY_MAX_TOKENS", 12_000) : budget.recentMessages;
+    if (picked.length > 0 && tokens + msgTokens > historyTokenBudget) break;
     picked.unshift(msg);
     tokens += msgTokens;
   }
@@ -563,7 +569,7 @@ export function buildDialogueContext(input: {
     ...(assignmentText ? { assignmentTokens: estimateTokens(assignmentText) } : {}),
   };
   const hasGenerativeUi =
-    advertisedToolNames.includes("render_ui") &&
+    selectedToolNames.includes("render_ui") &&
     /(график|таблиц|дашборд|виджет|покажи|сравни|результат|отч[её]т|kpi|chart|table|dashboard|report)/i.test(userText);
   const requestedMaxOutput = mode === "chat"
     ? budget.maxOutputChat
@@ -590,8 +596,10 @@ export function buildDialogueContext(input: {
 export function maybeSummarizeDialogue(store: SecretaryStore, conversationId: string): { summarized: boolean; tokens: number } {
   // R-25: cheap gate first — do not read 200 messages when nothing new arrived.
   const state = store.getDialogueState(conversationId);
+  const compactionV2 = tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.contextCompactionV2);
+  const pendingThreshold = compactionV2 ? numberEnv("GRIHA_CONTEXT_COMPACT_AFTER_MESSAGES", 12) : 8;
   const pending = store.countMessagesAfter(conversationId, state?.lastSummarizedMessageId);
-  if (pending <= 8) return { summarized: false, tokens: state?.summaryTokens ?? 0 };
+  if (pending <= pendingThreshold) return { summarized: false, tokens: state?.summaryTokens ?? 0 };
   const all = store.listMessages(conversationId, { limit: 200 });
   if (all.length <= 12) return { summarized: false, tokens: state?.summaryTokens ?? 0 };
   const current = state;
