@@ -5,7 +5,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { hasCapability, type User } from "@griha/secretary-core";
 import type { SecretaryRuntime } from "../../index.js";
 import { APP_SESSION_COOKIE } from "../../auth/middleware.js";
-import { LiveProtocolError, parseLiveClientMessage, type LiveServerMessage } from "./protocol.js";
+import { LiveProtocolError, decodeLiveAudioFrame, parseLiveClientMessage, LIVE_SAMPLE_RATE, type LiveServerMessage } from "./protocol.js";
 import { LiveVoiceSession } from "./live-session.js";
 
 export interface LiveVoiceWebSocketOptions {
@@ -145,8 +145,24 @@ export function attachLiveVoiceWebSocket(
 
   wss.on("connection", (ws: WebSocket, _req: IncomingMessage, sessionId: string, user: User) => {
     let closing = false;
+    let lastPongAt = Date.now();
+    const maxBufferedBytes = (() => {
+      const raw = Number(process.env.GRIHA_LIVE_MAX_OUTBOUND_BUFFERED_BYTES ?? "");
+      return Number.isFinite(raw) && raw > 0 ? Math.max(64 * 1024, Math.floor(raw)) : 512 * 1024;
+    })();
     const send = (message: LiveServerMessage): void => {
       if (ws.readyState !== WebSocket.OPEN) return;
+      if (ws.bufferedAmount > maxBufferedBytes) {
+        if (!closing) {
+          closing = true;
+          try {
+            ws.close(1013, "client_too_slow");
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
       ws.send(JSON.stringify(message));
     };
     const session = new LiveVoiceSession({
@@ -167,35 +183,79 @@ export function attachLiveVoiceWebSocket(
     }, 10_000);
     startTimer.unref?.();
 
-    ws.on("message", (raw) => {
-      void (async () => {
+    const heartbeat = setInterval(() => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (Date.now() - lastPongAt > 30_000) {
+        void session.close("heartbeat_timeout");
         try {
-          const text = typeof raw === "string" ? raw : Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw);
-          if (text.length > 128 * 1024) {
+          ws.close(1001, "heartbeat_timeout");
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      send({ type: "ping" });
+    }, 15_000);
+    heartbeat.unref?.();
+
+    const maxSessionRaw = Number(process.env.GRIHA_LIVE_MAX_SESSION_MS ?? "");
+    const maxSessionMs = Number.isFinite(maxSessionRaw) && maxSessionRaw > 0 ? Math.floor(maxSessionRaw) : 30 * 60_000;
+    const maxSessionTimer = setTimeout(() => {
+      if (!session.isClosed()) void session.close("session_time_limit");
+    }, maxSessionMs);
+    maxSessionTimer.unref?.();
+
+    const handleRaw = async (raw: WebSocket.RawData, isBinary: boolean): Promise<void> => {
+      try {
+        if (isBinary) {
+          const buffer = Array.isArray(raw) ? Buffer.concat(raw) : Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
+          if (buffer.length > 128 * 1024) {
             send({ type: "error", code: "message_too_large", retryable: false });
             return;
           }
-          const message = parseLiveClientMessage(text);
-          if (message.type === "session.start") clearTimeout(startTimer);
-          await session.handleMessage(message);
-        } catch (error) {
-          send({
-            type: "error",
-            code: error instanceof LiveProtocolError ? error.code : "live_voice_error",
-            message: error instanceof Error ? error.message : "live_voice_error",
-            retryable: false,
+          const frame = decodeLiveAudioFrame(buffer);
+          await session.handleMessage({
+            type: "audio.chunk",
+            seq: frame.seq,
+            pcm: frame.pcm.toString("base64"),
+            sampleRate: LIVE_SAMPLE_RATE,
           });
+          return;
         }
-      })();
+        const text = typeof raw === "string" ? raw : Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw);
+        if (text.length > 128 * 1024) {
+          send({ type: "error", code: "message_too_large", retryable: false });
+          return;
+        }
+        const message = parseLiveClientMessage(text);
+        if (message.type === "session.start") clearTimeout(startTimer);
+        if (message.type === "pong") {
+          lastPongAt = Date.now();
+          return;
+        }
+        await session.handleMessage(message);
+      } catch (error) {
+        send({
+          type: "error",
+          code: error instanceof LiveProtocolError ? error.code : "live_voice_error",
+          message: error instanceof Error ? error.message : "live_voice_error",
+          retryable: false,
+        });
+      }
+    };
+
+    let chain = Promise.resolve();
+    ws.on("message", (raw, isBinary) => {
+      chain = chain.then(() => handleRaw(raw, isBinary));
     });
-    ws.on("close", () => {
+    const cleanup = (reason: string): void => {
       clearTimeout(startTimer);
-      void session.close("socket_closed");
-    });
-    ws.on("error", () => {
-      clearTimeout(startTimer);
-      void session.close("socket_error");
-    });
+      clearInterval(heartbeat);
+      clearTimeout(maxSessionTimer);
+      void session.close(reason);
+    };
+    ws.on("close", () => cleanup("socket_closed"));
+    ws.on("error", () => cleanup("socket_error"));
   });
 
   return wss;

@@ -817,3 +817,8 @@ body.lightbox-open { overflow: hidden; }
   .thread-appbar .icon-btn { width: 28px; height: 28px; }
   .rooms-header-actions select { max-width: 120px; }
 }
+.live-status { gap: 8px; flex-wrap: wrap; }
+.live-meter { display: inline-flex; align-items: center; width: 54px; height: 8px; border-radius: 999px; background: var(--muted); overflow: hidden; }
+.live-meter-fill { display: block; width: 100%; height: 100%; background: var(--primary); transform: scaleX(0.02); transform-origin: left center; transition: transform 60ms linear; }
+.live-partial { font-size: 12px; color: var(--muted-foreground); padding: 4px 2px 0; min-height: 0; }
+.live-partial:empty { display: none; }

@@ -54,6 +54,8 @@ import {
   preferredAudioMime,
 } from "./lib/helpers.js";
 import { readOutbox, writeOutbox } from "./pwa/outbox.js";
+import { encodeLiveAudioFrame } from "./voice/frames.js";
+import { LivePlayback } from "./voice/playback.js";
 import { state } from "./state.js";
 import { draftKey, readDraft, writeDraft } from "./pwa/drafts.js";
 import { handleAdminAction } from "./events/admin.js";
@@ -1354,24 +1356,60 @@ let liveMediaStream: MediaStream | null = null;
 let liveWorkletNode: AudioWorkletNode | null = null;
 let liveSourceNode: MediaStreamAudioSourceNode | null = null;
 let liveMuteNode: GainNode | null = null;
-let liveAudioSources: AudioBufferSourceNode[] = [];
-let liveNextAudioTime = 0;
 let liveSeq = 0;
 let liveSessionStarted = false;
+let liveBinaryAudio = false;
+let livePingTimer: number | null = null;
+const livePlayback = new LivePlayback();
+
+const LIVE_STATUS_LABELS = {
+  idle: "Живой диалог",
+  connecting: "Подключаюсь…",
+  listening: "Слушаю…",
+  thinking: "Думаю…",
+  speaking: "Отвечаю…",
+  reconnecting: "Переподключаюсь…",
+  error: "Ошибка голоса",
+} as const;
+
+function updateLiveDom(): void {
+  const label = document.getElementById("live-status-text");
+  if (label) label.textContent = LIVE_STATUS_LABELS[state.liveStatus];
+  const partial = document.getElementById("live-partial");
+  if (partial) partial.textContent = state.livePartial;
+  const meter = document.getElementById("live-meter-fill");
+  if (meter) meter.style.transform = `scaleX(${Math.max(0.02, Math.min(1, state.liveMicLevel))})`;
+}
+
+function sendLiveJson(payload: Record<string, unknown>): void {
+  if (liveSocket?.readyState === WebSocket.OPEN) liveSocket.send(JSON.stringify(payload));
+}
 
 function stopLivePlayback(): void {
-  for (const source of liveAudioSources) {
-    try { source.stop(); } catch { /* ignore */ }
-  }
-  liveAudioSources = [];
-  liveNextAudioTime = 0;
+  livePlayback.stop(60);
+}
+
+function triggerLiveBargeIn(reason: "speech" | "manual" = "speech"): void {
+  if (!state.liveVoice) return;
+  livePlayback.stop(60);
+  sendLiveJson({ type: "barge_in", reason });
+  state.liveStatus = "listening";
+  state.livePartial = "";
+  state.activity = "Живой диалог: слушаю…";
+  render();
 }
 
 function stopLiveVoice(): void {
   const wasActive = state.liveVoice;
   const hadTurnState = state.sending || state.turnId !== null;
   state.liveVoice = false;
+  state.liveStatus = "idle";
+  state.livePartial = "";
+  state.liveMicLevel = 0;
   liveSessionStarted = false;
+  liveBinaryAudio = false;
+  clearInterval(livePingTimer ?? undefined);
+  livePingTimer = null;
   state.sending = false;
   state.turnId = null;
   state.streamingText = "";
@@ -1395,10 +1433,11 @@ function stopLiveVoice(): void {
       ws.close();
     } catch { /* ignore */ }
   }
-  stopLivePlayback();
+  livePlayback.reset();
   if (liveAudioContext) {
     const ctx = liveAudioContext;
     liveAudioContext = null;
+    livePlayback.attach(null);
     try { void ctx.close(); } catch { /* ignore */ }
   }
   if (wasActive || hadTurnState) {
@@ -1407,25 +1446,6 @@ function stopLiveVoice(): void {
   }
 }
 
-async function playLiveTts(audioBase64: string): Promise<void> {
-  if (!liveAudioContext) return;
-  try {
-    const bytes = base64ToBytes(audioBase64);
-    const copy = new Uint8Array(bytes).buffer;
-    const buffer = await liveAudioContext.decodeAudioData(copy);
-    if (!liveAudioContext) return;
-    const source = liveAudioContext.createBufferSource();
-    source.buffer = buffer;
-    source.connect(liveAudioContext.destination);
-    liveAudioSources.push(source);
-    source.onended = () => { liveAudioSources = liveAudioSources.filter((item) => item !== source); };
-    const startAt = Math.max(liveAudioContext.currentTime + 0.01, liveNextAudioTime);
-    source.start(startAt);
-    liveNextAudioTime = startAt + buffer.duration;
-  } catch {
-    /* ignore malformed audio chunk */
-  }
-}
 
 function handleLiveMessage(raw: string): void {
   let parsed: unknown;
@@ -1433,22 +1453,49 @@ function handleLiveMessage(raw: string): void {
   if (!parsed || typeof parsed !== "object" || !("type" in parsed)) return;
   const record = parsed as Record<string, unknown>;
   const type = typeof record.type === "string" ? record.type : "";
+  if (type === "ping") {
+    sendLiveJson({ type: "pong" });
+    return;
+  }
+  if (type === "pong") return;
+  if (type === "state" && typeof record.status === "string") {
+    const status = record.status;
+    if (status === "idle" || status === "listening" || status === "thinking" || status === "speaking" || status === "reconnecting") {
+      const changed = state.liveStatus !== status;
+      state.liveStatus = status;
+      if (changed) {
+        updateLiveDom();
+        if (status === "speaking" || status === "listening") render();
+      }
+    }
+    return;
+  }
   if (type === "session.ready") {
     liveSessionStarted = true;
+    const features = record.features && typeof record.features === "object" ? record.features as Record<string, unknown> : {};
+    liveBinaryAudio = features.binaryAudio === true;
     state.liveVoice = true;
+    state.liveStatus = "listening";
+    state.livePartial = "";
     state.activity = "Живой диалог: слушаю…";
+    if (livePingTimer !== null) clearInterval(livePingTimer);
+    livePingTimer = window.setInterval(() => sendLiveJson({ type: "ping" }), 15_000);
     render();
     toast("Живой диалог включён");
     return;
   }
   if (type === "transcript.partial" && typeof record.text === "string") {
+    state.livePartial = record.text;
+    state.liveStatus = "listening";
     state.activity = `Распознаю: ${record.text}`;
-    updateStreamingDOM();
+    updateLiveDom();
     return;
   }
   if (type === "transcript.final" && typeof record.text === "string") {
+    state.livePartial = record.text;
+    state.liveStatus = "thinking";
     state.activity = `Вы: ${record.text}`;
-    updateStreamingDOM();
+    updateLiveDom();
     return;
   }
   if (type === "assistant.filler" && typeof record.text === "string") {
@@ -1460,10 +1507,13 @@ function handleLiveMessage(raw: string): void {
   if (type === "turn.created" && typeof record.turnId === "string") {
     state.turnId = record.turnId;
     state.sending = true;
+    state.liveStatus = "thinking";
+    updateLiveDom();
     return;
   }
   if (type === "assistant.delta" && typeof record.text === "string") {
     state.streamingText += record.text;
+    state.liveStatus = "thinking";
     updateStreamingDOM();
     return;
   }
@@ -1473,21 +1523,49 @@ function handleLiveMessage(raw: string): void {
     state.streamingText = "";
     state.sending = false;
     state.turnId = null;
-    state.activity = state.liveVoice ? "Живой диалог: слушаю…" : null;
+    if (state.liveVoice && state.liveStatus !== "speaking") {
+      state.liveStatus = "listening";
+      state.activity = "Живой диалог: слушаю…";
+    }
     void finishTurnRefresh();
     return;
   }
   if (type === "tts.chunk" && typeof record.audio === "string") {
-    void playLiveTts(record.audio);
+    const generation = typeof record.generation === "number" ? record.generation : undefined;
+    const turnId = typeof record.turnId === "string" ? record.turnId : "";
+    const segmentId = typeof record.segmentId === "string" ? record.segmentId : "";
+    const seq = typeof record.seq === "number" ? record.seq : 0;
+    if (state.liveStatus !== "speaking") {
+      state.liveStatus = "speaking";
+      render();
+    }
+    void livePlayback.play(record.audio, generation, () => {
+      sendLiveJson({ type: "tts.played", turnId, segmentId, seq, completed: true });
+    });
     return;
   }
   if (type === "tts.stop") {
-    stopLivePlayback();
+    livePlayback.stop(60);
+    if (typeof record.generation === "number") livePlayback.confirmStop(record.generation);
+    state.liveStatus = "listening";
+    state.livePartial = "";
+    updateLiveDom();
+    render();
     return;
   }
+  if (type === "tts.done") {
+    state.liveStatus = "listening";
+    state.activity = "Живой диалог: слушаю…";
+    updateLiveDom();
+    render();
+    return;
+  }
+  if (type === "metrics") return;
   if (type === "error") {
     const message = typeof record.message === "string" ? record.message : typeof record.code === "string" ? record.code : "Ошибка живого диалога";
     toast(message, "error");
+    state.liveStatus = "error";
+    updateLiveDom();
     return;
   }
   if (type === "session.closed") {
@@ -1514,6 +1592,7 @@ async function startLiveVoice(): Promise<void> {
     }
     const ctx = new AudioCtor();
     liveAudioContext = ctx;
+    livePlayback.attach(ctx);
     void ctx.resume().catch(() => {});
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
@@ -1530,6 +1609,8 @@ async function startLiveVoice(): Promise<void> {
       clearTimeout(timeout);
       ws.send(JSON.stringify({
         type: "session.start",
+        protocolVersion: 2,
+        clientFeatures: { localVad: true, bargeIn: true, binaryAudio: true },
         ...(state.conversationId ? { conversationId: state.conversationId } : {}),
         dialogueMode: state.dialogueMode,
         audio: { format: "pcm_s16le", sampleRate: 16000, channels: 1, frameMs: 20 },
@@ -1556,13 +1637,30 @@ async function startLiveVoice(): Promise<void> {
     liveWorkletNode = node;
     liveMuteNode = mute;
     node.port.onmessage = (event) => {
-      const buffer = event.data as ArrayBuffer;
+      const data = event.data as ArrayBuffer | { pcm?: ArrayBuffer; level?: number; speech?: boolean } | null;
+      const buffer = data instanceof ArrayBuffer ? data : data?.pcm;
       if (!(buffer instanceof ArrayBuffer)) return;
+      const level = data && !(data instanceof ArrayBuffer) && typeof data.level === "number" ? data.level : 0;
+      const speech = data && !(data instanceof ArrayBuffer) && data.speech === true;
+      state.liveMicLevel = Math.max(0, Math.min(1, level));
+      const meter = document.getElementById("live-meter-fill");
+      if (meter) meter.style.transform = `scaleX(${Math.max(0.02, state.liveMicLevel)})`;
+      if (state.liveVoice && state.liveStatus === "speaking" && !state.liveHalfDuplex && speech && level > 0.05) {
+        triggerLiveBargeIn("speech");
+        return;
+      }
       if (!liveSocket || liveSocket.readyState !== WebSocket.OPEN || !liveSessionStarted) return;
+      if (state.liveHalfDuplex && state.liveStatus === "speaking") return;
+      if (liveSocket.bufferedAmount > 64 * 1024) return;
       liveSeq++;
-      liveSocket.send(JSON.stringify({ type: "audio.chunk", seq: liveSeq, pcm: bytesToBase64(new Uint8Array(buffer)), sampleRate: 16000 }));
+      if (liveBinaryAudio) {
+        liveSocket.send(encodeLiveAudioFrame(liveSeq, buffer));
+      } else {
+        liveSocket.send(JSON.stringify({ type: "audio.chunk", seq: liveSeq, pcm: bytesToBase64(new Uint8Array(buffer)), sampleRate: 16000 }));
+      }
     };
     state.liveVoice = true;
+    state.liveStatus = "connecting";
     state.activity = "Живой диалог: подключаюсь…";
     render();
   } catch (error) {
@@ -2367,6 +2465,10 @@ function threadComposerModel(): ThreadComposerModel {
     recording: state.recording,
     voiceTranscribing: state.voiceTranscribing,
     liveVoice: state.liveVoice,
+    liveStatus: state.liveStatus,
+    livePartial: state.livePartial,
+    liveMicLevel: state.liveMicLevel,
+    liveHalfDuplex: state.liveHalfDuplex,
     voiceTimerLabel: state.voiceTimerLabel,
     continuousVoiceActive: state.continuousVoice,
     continuousVoiceAvailable: state.meta?.features.continuousVoice === true,
@@ -3070,12 +3172,23 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         if (screen) await openScreen(screen);
         return;
       }
-      case "go-screen": {
-        const screen = el.dataset.screen as Screen | undefined;
-        if (screen) await openScreen(screen);
-        return;
-      }
-      default:
+  case "go-screen": {
+    const screen = el.dataset.screen as Screen | undefined;
+    if (screen) await openScreen(screen);
+    return;
+  }
+  case "barge-in-live": {
+    triggerLiveBargeIn("manual");
+    return;
+  }
+  case "toggle-live-echo-mode": {
+    state.liveHalfDuplex = !state.liveHalfDuplex;
+    localStorage.setItem("griha_live_half_duplex", state.liveHalfDuplex ? "1" : "0");
+    render();
+    toast(state.liveHalfDuplex ? "Полудуплекс: микрофон ждёт окончания ответа" : "Дуплекс: можно перебивать голосом");
+    return;
+  }
+  default:
         return;
     }
   } catch (error) {

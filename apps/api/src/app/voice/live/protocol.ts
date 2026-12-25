@@ -1,6 +1,6 @@
 import type { DialogueMode } from "@griha/secretary-core";
 
-export const LIVE_PROTOCOL_VERSION = 1;
+export const LIVE_PROTOCOL_VERSION = 2;
 export const LIVE_SAMPLE_RATE = 16000;
 export const LIVE_FRAME_MS = 20;
 export const LIVE_FRAME_SAMPLES = 320;
@@ -23,15 +23,19 @@ export const DEFAULT_LIVE_AUDIO_CONFIG: LiveAudioConfig = {
 export type LiveClientMessage =
   | {
       type: "session.start";
+      protocolVersion?: number;
       conversationId?: string;
       dialogueMode?: DialogueMode;
       audio?: Partial<LiveAudioConfig>;
+      clientFeatures?: { localVad?: boolean; bargeIn?: boolean; binaryAudio?: boolean };
     }
   | { type: "audio.chunk"; seq: number; pcm: string; sampleRate?: number }
   | { type: "audio.end"; seq?: number }
-  | { type: "barge_in" }
+  | { type: "barge_in"; reason?: "speech" | "stop_phrase" | "manual"; seq?: number }
+  | { type: "tts.played"; turnId: string; segmentId: string; seq: number; completed: boolean }
   | { type: "session.stop" }
-  | { type: "ping" };
+  | { type: "ping" }
+  | { type: "pong" };
 
 export type LiveServerMessage =
   | {
@@ -39,7 +43,28 @@ export type LiveServerMessage =
       sessionId: string;
       protocolVersion: number;
       audio: LiveAudioConfig;
-      features: { partial: boolean; tts: boolean; vad: boolean };
+      features: {
+        partial: boolean;
+        tts: boolean;
+        vad: boolean;
+        binaryAudio?: boolean;
+        bargeIn?: boolean;
+        turnModel?: boolean;
+        echoMode?: "full" | "half";
+      };
+    }
+  | { type: "state"; status: "idle" | "listening" | "thinking" | "speaking" | "reconnecting"; turnId?: string }
+  | {
+      type: "metrics";
+      metrics: {
+        speechStartMs?: number;
+        endpointMs?: number;
+        finalMs?: number;
+        firstPartialMs?: number;
+        firstTokenMs?: number;
+        firstAudioMs?: number;
+        interruptMs?: number;
+      };
     }
   | { type: "audio.normalized"; seq: number; frames: number; bytes: number; sampleRate: number; channels: 1; format: "pcm_s16le" }
   | { type: "transcript.partial"; utteranceId: string; text: string }
@@ -49,11 +74,38 @@ export type LiveServerMessage =
   | { type: "assistant.filler"; turnId: string; text: string }
   | { type: "assistant.delta"; turnId: string; text: string }
   | { type: "assistant.completed"; turnId: string; text: string }
-  | { type: "tts.chunk"; turnId: string; segmentId: string; seq: number; mime: string; audio: string }
-  | { type: "tts.stop"; reason: "barge_in" | "turn_cancelled" | "session_closed" }
+  | { type: "tts.chunk"; turnId: string; segmentId: string; seq: number; generation?: number; mime: string; audio: string; text?: string }
+  | { type: "tts.stop"; reason: "barge_in" | "turn_cancelled" | "session_closed"; generation?: number }
+  | { type: "tts.done"; turnId?: string; generation: number }
   | { type: "error"; code: string; message?: string; retryable?: boolean }
   | { type: "session.closed"; reason: string }
+  | { type: "ping" }
   | { type: "pong" };
+
+export const LIVE_BINARY_AUDIO_VERSION = 2;
+export const LIVE_BINARY_AUDIO_HEADER_BYTES = 6;
+
+/** v2 binary audio frame: [version=2][seq u32 LE][flags u8][pcm16le...]. */
+export function encodeLiveAudioFrame(seq: number, pcm: Buffer | Uint8Array, flags = 0): Buffer {
+  const body = Buffer.from(pcm);
+  if (body.length === 0 || body.length % 2 !== 0) throw new LiveProtocolError("invalid_audio_chunk", "PCM16LE must have non-zero even byte length");
+  const frame = Buffer.alloc(LIVE_BINARY_AUDIO_HEADER_BYTES + body.length);
+  frame[0] = LIVE_BINARY_AUDIO_VERSION;
+  frame.writeUInt32LE(seq >>> 0, 1);
+  frame[5] = flags & 0xff;
+  body.copy(frame, LIVE_BINARY_AUDIO_HEADER_BYTES);
+  return frame;
+}
+
+export function decodeLiveAudioFrame(raw: Buffer): { seq: number; pcm: Buffer; flags: number } {
+  if (raw.length < LIVE_BINARY_AUDIO_HEADER_BYTES + 2) throw new LiveProtocolError("invalid_audio_chunk", "binary audio frame is too short");
+  if (raw[0] !== LIVE_BINARY_AUDIO_VERSION) throw new LiveProtocolError("unsupported_audio_version", "unsupported binary audio version");
+  const seq = raw.readUInt32LE(1);
+  const flags = raw[5] ?? 0;
+  const pcm = raw.subarray(LIVE_BINARY_AUDIO_HEADER_BYTES);
+  if (pcm.length % 2 !== 0) throw new LiveProtocolError("invalid_audio_chunk", "binary audio PCM16LE must have even byte length");
+  return { seq, pcm, flags };
+}
 
 export class LiveProtocolError extends Error {
   readonly code: string;
@@ -120,11 +172,25 @@ export function parseLiveClientMessage(raw: string): LiveClientMessage {
         message.dialogueMode === "chat" || message.dialogueMode === "agent" || message.dialogueMode === "auto"
           ? message.dialogueMode
           : undefined;
+      const clientFeatures =
+        message.clientFeatures && typeof message.clientFeatures === "object" && !Array.isArray(message.clientFeatures)
+          ? (message.clientFeatures as Record<string, unknown>)
+          : undefined;
       return {
         type: "session.start",
+        ...(typeof message.protocolVersion === "number" && Number.isInteger(message.protocolVersion) ? { protocolVersion: message.protocolVersion } : {}),
         ...(typeof message.conversationId === "string" && message.conversationId ? { conversationId: message.conversationId.slice(0, 120) } : {}),
         ...(dialogueMode ? { dialogueMode } : {}),
         ...(audio ? { audio } : {}),
+        ...(clientFeatures
+          ? {
+              clientFeatures: {
+                ...(clientFeatures.localVad === true ? { localVad: true } : {}),
+                ...(clientFeatures.bargeIn === true ? { bargeIn: true } : {}),
+                ...(clientFeatures.binaryAudio === true ? { binaryAudio: true } : {}),
+              },
+            }
+          : {}),
       };
     }
     case "audio.chunk": {
@@ -143,12 +209,38 @@ export function parseLiveClientMessage(raw: string): LiveClientMessage {
     }
     case "audio.end":
       return { type: "audio.end", ...(typeof message.seq === "number" ? { seq: message.seq } : {}) };
-    case "barge_in":
-      return { type: "barge_in" };
+    case "barge_in": {
+      const reason =
+        message.reason === "speech" || message.reason === "stop_phrase" || message.reason === "manual"
+          ? message.reason
+          : undefined;
+      return {
+        type: "barge_in",
+        ...(reason ? { reason } : {}),
+        ...(typeof message.seq === "number" && Number.isInteger(message.seq) ? { seq: message.seq } : {}),
+      };
+    }
+    case "tts.played": {
+      if (typeof message.turnId !== "string" || typeof message.segmentId !== "string") {
+        throw new LiveProtocolError("invalid_tts_played", "tts.played requires turnId and segmentId");
+      }
+      if (typeof message.seq !== "number" || !Number.isInteger(message.seq) || message.seq < 0) {
+        throw new LiveProtocolError("invalid_tts_played", "tts.played requires non-negative integer seq");
+      }
+      return {
+        type: "tts.played",
+        turnId: message.turnId.slice(0, 120),
+        segmentId: message.segmentId.slice(0, 160),
+        seq: message.seq,
+        completed: message.completed === true,
+      };
+    }
     case "session.stop":
       return { type: "session.stop" };
     case "ping":
       return { type: "ping" };
+    case "pong":
+      return { type: "pong" };
     default:
       throw new LiveProtocolError("unknown_message", `unknown message type: ${String(message.type)}`);
   }

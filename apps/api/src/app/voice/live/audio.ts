@@ -20,6 +20,8 @@ export interface VadConfig {
   preRollMs: number;
   postRollMs: number;
   partialIntervalMs: number;
+  noiseFloorMultiplier: number;
+  noiseFloorMax: number;
 }
 
 export const DEFAULT_VAD_CONFIG: VadConfig = {
@@ -31,6 +33,8 @@ export const DEFAULT_VAD_CONFIG: VadConfig = {
   preRollMs: 300,
   postRollMs: 250,
   partialIntervalMs: 500,
+  noiseFloorMultiplier: 2.5,
+  noiseFloorMax: 0.06,
 };
 
 export function pcm16Rms(frame: Buffer): number {
@@ -139,6 +143,7 @@ export class VadSegmenter {
   private sequence = 0;
   private lastPartialFrame = 0;
   private lastSpeechDetectedAt = 0;
+  private noiseFloor = 0;
 
   constructor(config: Partial<VadConfig>, callbacks: VadCallbacks, now: () => number = () => Date.now()) {
     this.config = { ...DEFAULT_VAD_CONFIG, ...config };
@@ -152,7 +157,12 @@ export class VadSegmenter {
   }
 
   pushFrame(frame: Buffer): void {
-    const speech = pcm16Rms(frame) >= this.config.speechThreshold;
+    const rms = pcm16Rms(frame);
+    const threshold = Math.max(this.config.speechThreshold, Math.min(this.config.noiseFloorMax, this.noiseFloor * this.config.noiseFloorMultiplier));
+    const speech = rms >= threshold;
+    if (!speech && !this.active) {
+      this.noiseFloor = this.noiseFloor === 0 ? rms : this.noiseFloor * 0.95 + rms * 0.05;
+    }
     if (speech) {
       const now = this.now();
       if (now - this.lastSpeechDetectedAt > 250) this.callbacks.onSpeechDetected();
@@ -217,6 +227,10 @@ export class VadSegmenter {
 
   isActive(): boolean {
     return this.active;
+  }
+
+  currentNoiseFloor(): number {
+    return this.noiseFloor;
   }
 
   activeUtteranceId(): string | null {

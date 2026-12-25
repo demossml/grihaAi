@@ -36,6 +36,17 @@ export interface TtsProvider {
   synthesize(req: TtsRequest): Promise<TtsResult>;
 }
 
+export interface TtsStreamChunk {
+  audio: Buffer;
+  mime: string;
+  final?: boolean;
+}
+
+/** Optional streaming extension; providers without it use sentence-level fallback. */
+export interface StreamingTtsProvider extends TtsProvider {
+  synthesizeStream(req: TtsRequest, signal?: AbortSignal): AsyncIterable<TtsStreamChunk>;
+}
+
 function repoRoot(): string {
   const override = process.env.GRIHA_REPO_ROOT?.trim();
   if (override) return path.resolve(override);
@@ -57,7 +68,7 @@ export class TtsProviderError extends Error {
 }
 
 /** Deterministic silent WAV (8 kHz mono 0.1s) for local dev/tests. */
-export class MockTtsProvider implements TtsProvider {
+export class MockTtsProvider implements StreamingTtsProvider {
   readonly id = "mock";
   readonly defaultVoice = "mock";
 
@@ -67,6 +78,12 @@ export class MockTtsProvider implements TtsProvider {
 
   availableVoices(): string[] {
     return ["mock"];
+  }
+
+  async *synthesizeStream(req: TtsRequest, signal?: AbortSignal): AsyncIterable<TtsStreamChunk> {
+    if (signal?.aborted) return;
+    const result = await this.synthesize(req);
+    yield { audio: result.audio, mime: result.mime, final: true };
   }
 
   async synthesize(_req: TtsRequest): Promise<TtsResult> {

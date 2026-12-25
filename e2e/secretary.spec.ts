@@ -658,6 +658,8 @@ test("live voice button opens authenticated websocket session", async ({ page })
   const frames: string[] = [];
   ws.on("framereceived", (frame) => frames.push(String(typeof frame === "string" ? frame : frame.payload)));
   await expect(page.locator(".recording-strip.live")).toBeVisible({ timeout: 8_000 });
+  await expect(page.locator('[data-action="toggle-live-echo-mode"]')).toBeVisible();
+  await expect(page.locator(".live-meter-fill")).toBeVisible();
   await expect.poll(() => frames.some((frame) => frame.includes('"type":"session.ready"')), { timeout: 8_000 }).toBe(true);
   await expect.poll(() => frames.some((frame) => frame.includes('"type":"audio.normalized"')), { timeout: 8_000 }).toBe(true);
   await expect.poll(() => frames.some((frame) => frame.includes('"type":"transcript.final"')), { timeout: 15_000 }).toBe(true);

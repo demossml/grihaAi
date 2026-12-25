@@ -1,5 +1,6 @@
 /** Thread mode: app bar, composer, timeline, room panels and thread panel (pure renderers). */
 import { esc, fmtDate, icon } from "../lib/html.js";
+import type { LiveVoiceStatus } from "../types.js";
 
 export interface ThreadConversation {
   id: string;
@@ -180,6 +181,10 @@ export interface ThreadComposerModel {
   recording: boolean;
   voiceTranscribing: boolean;
   liveVoice: boolean;
+  liveStatus: LiveVoiceStatus;
+  livePartial: string;
+  liveMicLevel: number;
+  liveHalfDuplex: boolean;
   voiceTimerLabel: string;
   continuousVoiceActive: boolean;
   continuousVoiceAvailable: boolean;
@@ -211,8 +216,20 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
   }
   const streaming = input.sending && Boolean(input.turnId);
   const disabled = !streaming && (input.recording || input.voiceTranscribing || (input.composerText.trim().length === 0 && input.pendingAttachments.length === 0));
+  const liveLabels: Record<LiveVoiceStatus, string> = {
+    idle: "Живой диалог",
+    connecting: "Подключаюсь…",
+    listening: "Слушаю…",
+    thinking: "Думаю…",
+    speaking: "Отвечаю…",
+    reconnecting: "Переподключаюсь…",
+    error: "Ошибка голоса",
+  };
+  const liveStatusHtml = input.liveVoice
+    ? `<div class="recording-strip listening live live-${input.liveStatus}" id="live-status"><span class="spinner-dot"></span><span id="live-status-text">${esc(liveLabels[input.liveStatus])}</span><span class="live-meter" aria-hidden="true"><span class="live-meter-fill" id="live-meter-fill"></span></span>${input.liveHalfDuplex ? `<span class="tiny">полудуплекс</span>` : ""}${input.liveStatus === "speaking" ? `<button class="btn small sec" type="button" data-action="barge-in-live">Перебить</button>` : ""}</div><div class="live-partial" id="live-partial">${esc(input.livePartial)}</div>`
+    : "";
   const voiceStatus = input.liveVoice
-    ? `<div class="recording-strip listening live"><span class="spinner-dot"></span>Живой диалог: ${input.sending ? "думаю…" : "слушаю…"}</div>`
+    ? liveStatusHtml
     : input.recording
     ? `<div class="recording-strip"><span class="recording-dot"></span>Запись <span id="voice-timer">${esc(input.voiceTimerLabel)}</span>…</div>`
     : input.voiceTranscribing
@@ -250,7 +267,7 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
           <button class="tool-btn" type="button" data-action="slash-help" title="Быстрые команды" aria-label="Быстрые команды">/</button>
           ${isGroup ? `<button class="mode-chip" type="button" data-action="call-grisha" title="Обратиться к Грише">Гриша</button>` : ""}
           <button class="mode-chip ${input.dialogueMode}" type="button" data-action="cycle-dialogue-mode" title="Режим диалога" aria-label="Режим диалога">${input.dialogueMode === "chat" ? "Диалог" : input.dialogueMode === "agent" ? "Секретарь" : "Авто"}</button>
-          ${input.realtimeVoice ? `<button class="mode-chip live ${input.liveVoice ? "active" : ""}" type="button" data-action="toggle-live" title="Живой диалог: говорить без нажатия микрофона" aria-label="Живой диалог">${input.liveVoice ? "Живой ✓" : "Живой"}</button>` : ""}
+          ${input.realtimeVoice ? `<button class="mode-chip live ${input.liveVoice ? "active" : ""}" type="button" data-action="toggle-live" title="Живой диалог: говорить без нажатия микрофона" aria-label="Живой диалог">${input.liveVoice ? "Стоп" : "Живой"}</button><button class="mode-chip ${input.liveHalfDuplex ? "active" : ""}" type="button" data-action="toggle-live-echo-mode" title="Режим эхоподавления: дуплекс или полудуплекс" aria-label="Режим эхо">${input.liveHalfDuplex ? "Полудуплекс" : "Дуплекс"}</button>` : ""}
           ${input.continuousVoiceAvailable ? `<button class="mode-chip continuous ${input.continuousVoiceActive ? "active" : ""}" type="button" data-action="toggle-continuous" title="Автоголос: слушать и отвечать без нажатия микрофона" aria-label="Автоголос">${input.continuousVoiceActive ? "Автоголос ✓" : "Автоголос"}</button>` : ""}
           ${streaming && input.composerText.trim() ? `<button class="mode-chip" type="button" data-action="send-message" title="Добавить уточнение к текущему ответу">Уточнить</button>` : ""}
           <span class="composer-model">${esc(input.modelLabel)}</span>

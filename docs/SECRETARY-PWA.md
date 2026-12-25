@@ -73,6 +73,13 @@ PWA — устанавливаемый web-клиент Гриши: чат, го
 - Удаление сообщения: `DELETE /api/app/chat/:id/messages/:messageId` (и существующий комнатный endpoint) делает soft-delete, удаляет файлы вложений/миниатюр/страниц с диска и показывает заглушку «Сообщение удалено».
 
 ## Голос
+- «Живой диалог» открывает WebSocket `/api/app/voice/live` (cookie-сессия, capability `voice`, origin allowlist, heartbeat/pong, лимит сессий и длительности).
+- Клиент шлёт PCM16 16 kHz 20-мс кадры бинарными фреймами v2 (`[version][seq][flags][pcm]`), сервер отвечает `state`, `transcript.*`, `assistant.*`, `tts.chunk`, `tts.done`, `metrics`.
+- Статусы: `Подключаюсь → Слушаю → Думаю → Отвечаю`; уровень микрофона и partial transcript обновляются без полной перерисовки.
+- TTS проигрывается gapless-планировщиком с generation guard; barge-in останавливает локальный звук сразу, отправляет `barge_in` и сервер отменяет очередь/синтез.
+- Режим `Дуплекс` (AEC + локальный VAD) или `Полудуплекс` (микрофон ждёт окончания ответа) переключается кнопкой в композере.
+- Сервер: адаптивный noise floor VAD, фильтр backchannel/коротких перебиваний, событийный watcher turn вместо polling, streaming TTS при поддержке провайдера и fallback по предложениям.
+- Полная архитектура и протокол: [VOICE-LIVE.md](VOICE-LIVE.md).
 
 - Браузерный `SpeechRecognition`/`speechSynthesis` при наличии; fallback `MediaRecorder` → `/api/app/voice/transcribe` и `/api/app/voice/tts` (mock/local/OpenAI-compatible).
 - DeepSeek не даёт STT/TTS; для серверного голоса нужен отдельный провайдер (см. `GRIHA_STT_*`, `GRIHA_TTS_*`).

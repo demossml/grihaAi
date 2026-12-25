@@ -13,6 +13,7 @@ import type { UsageSummary } from "./screens/settings.js";
 export type { OutboxItem, TraceStepRecord, WorkingChatSummary, WorkingTrace, SkillImportPreview, SkillPack, SkillSummary, TaskItem, ReminderItem, FinanceCurrencySummary, FinanceExpenseItem, FinanceInvoiceItem, MemoryItem, ProviderPublic, WidgetDetail, WidgetSummary, ConnectorResult, ConnectorSummary, EnvironmentSummary, McpToolSummary, AssignmentEvent, AssignmentSummary, MemberSummary, UsageSummary };
 
 export type Screen = "chat" | "rooms" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "host" | "devices" | "workflows" | "traces" | "more" | "settings";
+export type LiveVoiceStatus = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "reconnecting" | "error";
 
 export interface AppUser {
   id: string;
@@ -225,6 +226,10 @@ export interface AppState {
   continuousVoice: boolean;
   voiceActive: boolean;
   liveVoice: boolean;
+  liveStatus: LiveVoiceStatus;
+  livePartial: string;
+  liveMicLevel: number;
+  liveHalfDuplex: boolean;
   voiceSettings: { voice?: string; speed?: number; voices: string[]; defaultVoice?: string; providerId?: string | null };
   searchQuery: string;
   searchResults: SearchResults | null;
