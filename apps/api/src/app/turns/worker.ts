@@ -2656,7 +2656,7 @@ export class TurnWorker {
       selectedToolNames = [...new Set([...selectedToolNames, ...pendingNames])];
       advertisedToolNames = [...new Set([...advertisedToolNames, ...pendingNames])];
       this.store.appendEvent(turn.id, "turn.resumed", { approvalId: pending.approvalId });
-      const outcome = await this.processToolBatch(turn, messages, pending.remaining, pending.approvalId, new Set(selectedToolNames), controller.signal);
+      const outcome = await this.processToolBatch(turn, messages, pending.remaining, pending.approvalId, new Set(advertisedToolNames), controller.signal);
       if (outcome === "waiting") {
         clearInterval(cancelWatch);
         clearInterval(leaseWatch);
@@ -2704,7 +2704,10 @@ export class TurnWorker {
     const budgetSpec = this.turnBudget(turn, user, conversation);
     let budgetStopped = false;
     let memoryToolCalled = false;
-    const selectedToolSet = new Set(selectedToolNames);
+    // The model sees advertisedToolNames (stable pack, already filtered by role/assignment/skill allowlists).
+    // The execution gate must match the schemas the model actually received; narrowing it to the per-turn
+    // decision-plan subset makes the model call a visible tool and receive tool_not_allowed_by_plan.
+    const selectedToolSet = new Set(advertisedToolNames);
     const toolOutputPolicy = resolveToolOutputPolicy();
     let pendingDelta = "";
     let lastFlushAt = Date.now();
@@ -2804,14 +2807,14 @@ export class TurnWorker {
           this.processToolBatch(turn, currentMessages, toolCalls, undefined, selectedToolSet, controller.signal),
         shouldRetryWithoutToolCall: (assistantText) =>
           context.mode === "agent" &&
-          selectedToolNames.length > 0 &&
+          advertisedToolNames.length > 0 &&
           PROMISE_ACTION_RE.test(assistantText) &&
           !NEGATION_RE.test(assistantText),
         tryMemoryAutoSave: async (assistantText) => {
           if (
             !memoryToolCalled &&
             context.decisionPlan?.intent.action === "memory.write" &&
-            selectedToolNames.includes("memory_save") &&
+            advertisedToolNames.includes("memory_save") &&
             turnUserMessage?.content
           ) {
             const candidate = extractMemoryCandidates({

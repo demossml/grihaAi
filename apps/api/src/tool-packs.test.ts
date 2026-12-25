@@ -4,6 +4,12 @@ import { openSecretaryStore } from "@griha/secretary-data";
 import { resolveStableToolPack, TOOL_PACKS } from "./app/turns/tool-packs.js";
 import { buildDialogueContext } from "./app/turns/context-builder.js";
 
+function resolveToolPackWithAllPacks(): { packs: string[]; tools: string[] } {
+  const packs = ["core", "web", "coffee", "tgcli", "knowledge", "finance", "cron"];
+  const tools = packs.flatMap((pack) => TOOL_PACKS[pack] ?? []).slice(0, 24);
+  return { packs, tools };
+}
+
 describe("stable tool packs (stage 2)", () => {
   it("keeps the advertised tool list stable and only grows when a new pack is needed", () => {
     const core = resolveStableToolPack({
@@ -45,6 +51,22 @@ describe("stable tool packs (stage 2)", () => {
     assert.equal(withWeb.changed, true);
     assert.deepEqual(withWeb.tools.slice(0, core.tools.length), core.tools, "tool order is deterministic: old prefix is preserved");
     assert.ok(TOOL_PACKS.web!.every((name) => withWeb.tools.includes(name)));
+  });
+
+  it("keeps current selected tools even when the accumulated pack hits the size limit", () => {
+    const previous = resolveToolPackWithAllPacks();
+    const resolved = resolveStableToolPack({
+      conversationId: "c-limit",
+      tenantId: "t1",
+      mode: "agent",
+      selectedToolNames: ["cron_create", "task_list"],
+      previous,
+      allowedToolNames: null,
+      skillToolAllowlist: null,
+    });
+    assert.ok(resolved.tools.includes("cron_create"));
+    assert.ok(resolved.tools.includes("task_list"));
+    assert.ok(resolved.tools.length <= 24);
   });
 
   it("respects capability and skill allowlists in advertised tools", () => {

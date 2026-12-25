@@ -246,6 +246,31 @@ describe("employee tool allowlist enforcement (R-01)", () => {
   });
 });
 
+  it("executes a tool from the stable advertised pack when the decision plan selected another tool", async () => {
+    const ctx = setup();
+    try {
+      const { fetchImpl, requests } = toolCallFetch("task_create", { title: "Задача из стабильного пака" });
+      const { turnId } = await runTurn({
+        store: ctx.store,
+        config: ctx.config,
+        owner: ctx.owner,
+        actor: ctx.owner,
+        fetchImpl,
+        prompt: "Покажи список задач",
+        key: "stable-pack-exec",
+      });
+      assert.equal(ctx.store.getTurn(turnId)?.status, "completed");
+      const tools = (requests[0]?.tools ?? []) as Array<{ function?: { name?: string } }>;
+      assert.ok(tools.some((tool) => tool.function?.name === "task_create"), "advertised stable pack includes task_create");
+      const tasks = ctx.store.listTasks(ctx.owner.tenantId, ctx.owner.id);
+      assert.equal(tasks.length, 1, "a tool visible to the model must be executable (no tool_not_allowed_by_plan mismatch)");
+      assert.equal(tasks[0]?.title, "Задача из стабильного пака");
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+
 describe("assignment scope enforcement (R-36 / AUD-BIZ-019)", () => {
   it("allows the assignment's tools only inside the conversations listed in scope", async () => {
     const ctx = setup();

@@ -569,7 +569,7 @@ export function buildDialogueContext(input: {
     ...(assignmentText ? { assignmentTokens: estimateTokens(assignmentText) } : {}),
   };
   const hasGenerativeUi =
-    selectedToolNames.includes("render_ui") &&
+    advertisedToolNames.includes("render_ui") &&
     /(график|таблиц|дашборд|виджет|покажи|сравни|результат|отч[её]т|kpi|chart|table|dashboard|report)/i.test(userText);
   const requestedMaxOutput = mode === "chat"
     ? budget.maxOutputChat

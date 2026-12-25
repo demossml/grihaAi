@@ -102,6 +102,16 @@ export function resolveStableToolPack(input: StableToolPackInput): StableToolPac
 
   const limit = packLimit();
   const tools = order.slice(0, limit);
+  // A large accumulated pack must never hide the tools selected for the current turn:
+  // the model cannot call a tool whose schema was truncated from the request.
+  const selectedAvailable = selected.filter((name) => order.includes(name));
+  for (const name of selectedAvailable) {
+    if (tools.includes(name)) continue;
+    let replaceIndex = tools.length - 1;
+    while (replaceIndex >= 0 && selectedAvailable.includes(tools[replaceIndex]!)) replaceIndex--;
+    if (replaceIndex >= 0) tools[replaceIndex] = name;
+    else tools.push(name);
+  }
   const changed =
     packs.length !== previousPacks.length ||
     packs.some((pack, index) => previousPacks[index] !== pack) ||
