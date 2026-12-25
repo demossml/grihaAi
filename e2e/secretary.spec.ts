@@ -93,7 +93,7 @@ test("command palette opens, filters and navigates", async ({ page }) => {
   await loginDev(page);
   await page.locator('[data-action="chat-back"]').click();
   await page.locator('.bottomnav [data-action="nav"][data-screen="more"]').click();
-  await page.locator('[data-action="open-command-palette"]').click();
+  await page.locator('.ov-command-trigger').click();
   await expect(page.locator('dialog[data-ui-overlay="command-palette"]')).toBeVisible();
   await page.locator('#command-palette-input').fill("Задачи");
   await page.locator('#command-palette-input').press("Enter");
@@ -526,7 +526,7 @@ test("shows uploaded photos inline with grid and lightbox", async ({ page }) => 
   await expect(page.locator(".msg-attachments .attachment-chip")).toContainText("icon.svg");
   const firstImageSrc = await images.first().getAttribute("src");
   expect(firstImageSrc).toContain("/api/app/attachments/");
-  expect(firstImageSrc).not.toContain("variant=thumb");
+  expect(firstImageSrc).toContain("variant=thumb");
   await page.locator(".msg-images .msg-image-btn").first().click();
   await expect(page.locator(".image-lightbox-panel img")).toBeVisible();
   await expect(page.locator("body")).toHaveClass(/lightbox-open/);

@@ -151,8 +151,9 @@ function attachmentsHtml(attachments: readonly ThreadAttachment[] | undefined): 
         .map((attachment) => {
           const label = attachment.name ?? "Изображение";
           const base = attachmentBaseUrl(attachment);
+          const thumb = `${base}${base.includes("?") ? "&" : "?"}variant=thumb`;
           const dimensions = attachment.width && attachment.height ? ` width="${attachment.width}" height="${attachment.height}"` : "";
-          return `<button class="msg-image-btn" type="button" data-action="open-image" data-src="${esc(base)}" data-name="${esc(label)}"><img class="msg-image"${dimensions} src="${esc(base)}" loading="lazy" decoding="async" alt="${esc(label)}" /></button>`;
+          return `<button class="msg-image-btn" type="button" data-action="open-image" data-src="${esc(base)}" data-name="${esc(label)}"><img class="msg-image"${dimensions} src="${esc(thumb)}" loading="lazy" decoding="async" alt="${esc(label)}" /></button>`;
         })
         .join("")}</div>`
     : "";

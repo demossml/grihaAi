@@ -2596,10 +2596,29 @@ function inspectorHtml(): string {
 
 function sidebarHtml(): string {
   return `<aside class="app-sidebar" aria-label="Навигация">
-    <div class="sidebar-brand"><span class="sidebar-mark">✦</span><div><b>Гриша</b><small>${esc(state.meta?.version ?? "secretary")}</small></div></div>
+    <div class="sidebar-brand"><span class="sidebar-mark">✦</span><div><b>Гриша</b><small>${esc(state.meta?.version ?? "secretary")} · workspace</small></div></div>
+    <div class="sidebar-section-label">Рабочее пространство</div>
     <nav class="side-nav">${navButtonsHtml()}</nav>
-    <div class="sidebar-foot"><span class="connection-dot"></span><span>${state.meta?.name ?? "griha-secretary"}</span></div>
+    <div class="sidebar-foot"><span class="connection-dot"></span><span>${esc(state.meta?.name ?? "griha-secretary")}</span></div>
   </aside>`;
+}
+
+function screenSubtitle(): string {
+  const map: Partial<Record<Screen, string>> = {
+    chat: "AI workspace · чат, голос и агент",
+    rooms: "Пространства, комнаты и ветки",
+    tasks: "Задачи, напоминания и сроки",
+    memory: "То, что Гриша помнит о вас",
+    providers: "Модели, API-ключи и лимиты",
+    approvals: "Действия агента, которым нужно ваше решение",
+    settings: "Профиль, голос, уведомления и приложение",
+    more: "Все возможности Гриши",
+    automations: "Расписания, цели и прогресс",
+    plans: "Планы, утверждения и профили агентов",
+    governance: "Hooks, plugins, права и runtime",
+    "workspace-ops": "Kanban, watch и QA",
+  };
+  return map[state.screen] ?? "Рабочее пространство Гриши";
 }
 
 function screenTitle(): string {
@@ -3409,7 +3428,8 @@ function render(): void {
     ${sidebarHtml()}
     <div class="app-main">
       <header class="topbar">
-        <div class="title">${esc(screenTitle())}</div>
+        <div class="title">${esc(screenTitle())}<small>${esc(screenSubtitle())}</small></div>
+        <button class="ov-command-trigger" type="button" data-action="open-command-palette" aria-label="Команды и поиск">${icon("search")}<span class="ov-command-trigger-label">Поиск и команды</span><kbd>⌘K</kbd></button>
         ${installPrompt?.isAvailable() ? `<button class="icon-btn" type="button" data-action="install-pwa" aria-label="Установить приложение" title="Установить приложение">⤓</button>` : ""}
         ${swUpdateAvailable ? `<button class="icon-btn" type="button" data-action="apply-update" aria-label="Обновить приложение" title="Доступна новая версия">⟳</button>` : ""}
         <button class="icon-btn" data-action="toggle-theme" aria-label="Тема">${state.theme === "dark" ? icon("sun") : icon("moon")}</button>
