@@ -5,4 +5,6 @@ export * from "./registry.js";
 export * from "./capabilities.js";
 export * from "./model-catalog.js";
 export * from "./pricing.js";
+export * from "./cache-policy.js";
 export * from "./url-policy.js";
+export * from "./harness.js";

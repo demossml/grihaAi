@@ -55,6 +55,7 @@ export interface JoinEvent {
   payload: Record<string, unknown>;
   createdAt: string;
   eventLogId: string;
+  durable?: boolean;
 }
 
 export interface SyncEvent {
@@ -86,6 +87,7 @@ export interface CacheRecord<T = unknown> {
 
 export interface SyncTransport {
   snapshot(conversationId: string): Promise<ConversationSnapshot>;
+  replay?(conversationId: string, afterSeq: number, limit?: number): Promise<JoinEvent[]>;
   stream(
     conversationId: string,
     cursor: StreamCursor | undefined,

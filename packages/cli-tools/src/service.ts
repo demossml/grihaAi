@@ -17,7 +17,7 @@ import { defaultCliRoot, normalizeSlug, planHashFor, resolveHostId, sha256FileSy
 import { allToolDescriptors, actionToolDescriptor, CLI_META_TOOL_NAMES, compiledRisk, getAction, isValidAppSlug, manifestContractHash, manifestHashFor, parseManifestJson, validateManifest } from "./manifest.js";
 import { downloadBuffer, parseNpmSpec, resolveCliSource, type SourceResolution } from "./source.js";
 import { detectBinary, installPlanArtifact, type InstallResult } from "./installer.js";
-import { buildCliEnv, probeCliBinary, runCliAction } from "./executor.js";
+import {   buildCliEnv, probeCliBinary, runCliAction, type CliPrepareCommand } from "./executor.js";
 import { getRecipeForRepoUrl } from "./recipes.js";
 
 const PLAN_TTL_MS = 30 * 60_000;
@@ -35,6 +35,7 @@ export interface CliToolServiceOptions {
   hostId?: string;
   githubToken?: string;
   maxDownloadBytes?: number;
+  prepareCommand?: CliPrepareCommand;
 }
 
 export interface CliPlanSummary {
@@ -195,6 +196,7 @@ export class CliToolService {
   private readonly hostId: string;
   private readonly githubToken?: string;
   private readonly maxDownloadBytes?: number;
+  private readonly prepareCommand?: CliPrepareCommand;
 
   constructor(options: CliToolServiceOptions) {
     this.store = options.store;
@@ -209,6 +211,7 @@ export class CliToolService {
     this.hostId = options.hostId ?? resolveHostId({ cliRoot: this.cliRoot, platform: this.platform, arch: this.arch, libc: this.libc, env: this.env });
     this.githubToken = options.githubToken;
     this.maxDownloadBytes = options.maxDownloadBytes;
+    this.prepareCommand = options.prepareCommand;
   }
 
   getRoot(): string {
@@ -1085,7 +1088,7 @@ export class CliToolService {
     return { env, secrets };
   }
 
-  async invoke(owner: CliOwner, args: Record<string, unknown>, options: { signal?: AbortSignal } = {}): Promise<Record<string, unknown>> {
+  async invoke(owner: CliOwner, args: Record<string, unknown>, options: { signal?: AbortSignal; approvalId?: string } = {}): Promise<Record<string, unknown>> {
     requireOwner(owner);
     try {
       let app: CliApp | undefined;
@@ -1144,6 +1147,8 @@ export class CliToolService {
         secretValues: actionEnv.secrets,
         baseEnv: this.env,
         ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.approvalId ? { approvalId: options.approvalId } : {}),
+        ...(this.prepareCommand ? { prepareCommand: this.prepareCommand } : {}),
       });
       const baseResult = {
         ok: result.ok,

@@ -11,6 +11,7 @@ import {
   ProviderError,
   type ChatImage,
   type ChatMessage,
+  type ToolDefinition,
 } from "@griha/providers";
 import type { ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
@@ -27,13 +28,23 @@ import { createTgCliService, createTgCliVaultStore } from "@griha/tgcli";
 import { validateUiSpec } from "@griha/generative-ui";
 import { getWorkflowDefinition, isSafeWorkflowTool, resolveWorkflowSteps, WORKFLOW_DEFINITIONS } from "@griha/workflows";
 
-import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
+import { buildDialogueContext, type DialogueContext } from "./context-builder.js";
+import { TOOL_PACKS } from "./tool-packs.js";
+import { compactConversation } from "./compaction.js";
 import { TOKEN_EFFICIENCY_FLAGS, resolveProviderRoleForTurn, tokenEfficiencyFlag } from "./token-efficiency.js";
 import { estimateInputTokens, runProviderCall, ProviderLimitError } from "./provider-call.js";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection } from "../security/prompt-guard.js";
 import { executeWebFetch, executeWebSearch } from "../tools/web-tools.js";
-import type { CliToolDescriptor } from "@griha/cli-tools";
+import { discoverSkillsSync, filterSkillsForCapabilities, isSkillEnabledForTurn, readSkillBody, readSkillResource } from "@griha/skills";
+import { evaluateExecPolicy, parsePolicyDocument, type ExecPolicyDocument } from "@griha/policy";
+import { defaultSandboxPolicy, RuntimeManager } from "@griha/runtime";
+import { runEditVerification } from "../workspace/verify.js";
+import { buildRepoMap } from "@griha/workspace";
+import { evaluateHooksWithPlugins } from "../hooks/service.js";
+import { processDueAutomations } from "../automations/service.js";
+import type { CliToolDescriptor, CliPrepareCommand } from "@griha/cli-tools";
 import { createCliToolService, dynamicManifestEntries, loadCliToolDescriptors, mergedPwaToolCatalog } from "../tools/cli-tools.js";
+import { getToolCatalogEntry } from "@griha/tool-catalog";
 
 const execFileAsync = promisify(execFile);
 
@@ -167,6 +178,7 @@ export class TurnWorker {
   private lastFeedbackCandidatesAt = 0;
   private readonly secretVault: AppSecretVault;
   private readonly pendingUi = new Map<string, unknown>();
+  private readonly liveTurnTools = new Map<string, { tools: ToolDefinition[]; names: Set<string>; advertised: string[] }>();
   private readonly traceWriter = new TraceWriter();
 
   constructor(
@@ -275,6 +287,7 @@ export class TurnWorker {
       this.store.requeueStaleJobs();
       this.expireApprovalsInTick();
       const scheduledWorkflows = this.store.dispatchDueWorkflowSchedules();
+      const automationsTriggered = processDueAutomations(this.store, this.now());
       const workflowProcessed = await this.processWorkflowRuns();
       // R-15: claim first, run up to K turn slots concurrently, then do housekeeping.
       const concurrency = this.concurrency();
@@ -316,6 +329,7 @@ export class TurnWorker {
       const didWork = Boolean(
         workflowProcessed ||
         scheduledWorkflows > 0 ||
+        automationsTriggered > 0 ||
         notificationResult &&
           (notificationResult.delivered > 0 ||
             notificationResult.partial > 0 ||
@@ -698,6 +712,27 @@ export class TurnWorker {
   }
 
   private async buildContext(turn: Turn, user: User, providerKind: string): Promise<DialogueContext> {
+    if (process.env.GRIHA_REPO_MAP === "1") {
+      const binding = this.store.getConversationWorkspace(turn.conversationId, turn.tenantId);
+      const workspace = binding ? this.store.getHostWorkspace(binding.workspaceId, turn.tenantId) : null;
+      if (workspace) {
+        try {
+          const rawBudget = Number(process.env.GRIHA_REPO_MAP_TOKENS ?? "800");
+          const budgetTokens = Number.isFinite(rawBudget) ? Math.min(4000, Math.max(128, Math.trunc(rawBudget))) : 800;
+          const map = buildRepoMap({ root: workspace.path, budgetTokens });
+          this.store.saveWorkspaceRepoMap({ workspaceId: workspace.id, tenantId: turn.tenantId, rootHash: map.rootHash, budgetTokens, mapText: map.mapText, files: map.files.map((file) => file.path), expiresAt: new Date(this.now().getTime() + 24 * 60 * 60_000).toISOString() });
+        } catch {
+          // repo map refresh is best-effort; context uses the previous cached map
+        }
+      }
+    }
+    await compactConversation({
+      store: this.store,
+      tenantId: turn.tenantId,
+      userId: turn.userId,
+      conversationId: turn.conversationId,
+      turnId: turn.id,
+    });
     const all = this.store.listMessages(turn.conversationId, { limit: 60 });
     const turnUser = [...all].reverse().find((m) => m.role === "user" && m.turnId === turn.id);
     const lastUser = turnUser ?? [...all].reverse().find((m) => m.role === "user");
@@ -937,6 +972,9 @@ export class TurnWorker {
   }
 
   private async executeTool(turn: Turn, name: string, args: Record<string, unknown>, options: { approvalId?: string; signal?: AbortSignal } = {}): Promise<unknown> {
+    const hookEvaluation = await evaluateHooksWithPlugins(this.store, { tenantId: turn.tenantId, event: "PreToolUse", payload: { toolName: name, ...(typeof args.command === "string" ? { command: args.command } : {}) } });
+    if (hookEvaluation.decision === "deny") return { ok: false, error: "hook_denied", reasons: hookEvaluation.reasons };
+    if (hookEvaluation.decision === "prompt" && !options.approvalId) return { ok: false, error: "hook_requires_approval", reasons: hookEvaluation.reasons };
     const conversation = this.store.getConversation(turn.conversationId);
     const user = this.store.getUser(turn.userId);
     if (name.startsWith("cli_")) {
@@ -993,6 +1031,88 @@ export class TurnWorker {
         });
       }
       return { ok: false, error: "unknown_tool" };
+    }
+    if (name === "enable_tools") {
+      const group = typeof args.group === "string" ? args.group.trim() : "";
+      if (!group || !TOOL_PACKS[group]) return { ok: false, error: "unknown_tool_group", group };
+      const enabledGroups = this.store.addConversationDeferredGroup(turn.conversationId, turn.tenantId, group);
+      const live = this.liveTurnTools.get(turn.id);
+      const registry = this.toolRegistryForTurn(turn);
+      const added: string[] = [];
+      for (const toolName of TOOL_PACKS[group] ?? []) {
+        if (!getToolCatalogEntry(toolName)) continue;
+        const definitions = registry.definitionsFor([toolName]);
+        if (definitions.length > 0 && live && !live.names.has(toolName)) {
+          live.tools.push(...definitions);
+          live.names.add(toolName);
+          live.advertised.push(toolName);
+          added.push(toolName);
+        }
+      }
+      this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "tools.deferred_group_enabled", targetType: "conversation", targetId: turn.conversationId, meta: { group, tools: added } });
+      return { ok: true, group, enabledGroups, tools: added };
+    }
+    if (name === "plan_submit") {
+      const title = typeof args.title === "string" ? args.title.trim() : "";
+      const goal = typeof args.goal === "string" ? args.goal.trim() : "";
+      const rawSteps = Array.isArray(args.steps) ? args.steps : [];
+      const steps = rawSteps.slice(0, 50).map((step, index) => {
+        const record = step && typeof step === "object" && !Array.isArray(step) ? (step as Record<string, unknown>) : {};
+        return {
+          id: typeof record.id === "string" && record.id.trim() ? record.id.trim().slice(0, 80) : `step_${index + 1}`,
+          title: typeof record.title === "string" ? record.title.trim().slice(0, 300) : `Шаг ${index + 1}`,
+          ...(typeof record.description === "string" ? { description: record.description.trim().slice(0, 2000) } : {}),
+          status: record.status === "in_progress" || record.status === "done" || record.status === "blocked" ? record.status : "pending",
+        };
+      });
+      if (!title || !goal || steps.length === 0) return { ok: false, error: "plan_fields_required" };
+      const risks = Array.isArray(args.risks) ? args.risks.filter((risk): risk is string => typeof risk === "string").slice(0, 20).map((risk) => risk.slice(0, 500)) : [];
+      const plan = this.store.createPlanArtifact({
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        conversationId: turn.conversationId,
+        turnId: turn.id,
+        title: title.slice(0, 300),
+        goal: goal.slice(0, 5000),
+        steps,
+        risks,
+        status: "pending_approval",
+      });
+      this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "plan.created", targetType: "plan", targetId: String(plan.id), meta: { steps: steps.length, risks: risks.length } });
+      return { ok: true, planId: plan.id, status: "pending_approval" };
+    }
+    if (name === "skill_read") {
+      const skillName = typeof args.name === "string" ? args.name.trim() : "";
+      if (!skillName) return { ok: false, error: "skill_name_required" };
+      const allSkills = discoverSkillsSync();
+      const skill = allSkills.find((item) => item.name === skillName);
+      if (!skill) return { ok: false, error: "skill_not_found" };
+      const enabled = isSkillEnabledForTurn({
+        name: skill.name,
+        ...(skill.trustTier ? { trustTier: skill.trustTier } : {}),
+        userSettings: this.store.listSkillSettings(turn.userId),
+        spaceSettings: conversation?.spaceId ? this.store.listSpaceSkillSettings(conversation.spaceId) : {},
+        roomSettings: this.store.listRoomSkillSettings(turn.conversationId),
+      });
+      if (!enabled) return { ok: false, error: "skill_disabled" };
+      const caps = user?.role === "owner" ? ["*"] : user?.role === "admin" ? ["chat:read", "chat:send", "tools:read", "mcp:call"] : ["chat:read", "chat:send", "tools:read"];
+      if (filterSkillsForCapabilities([skill], caps).length === 0) return { ok: false, error: "skill_capability_denied" };
+      try {
+        const result = typeof args.resource === "string" && args.resource.trim()
+          ? readSkillResource(skill, args.resource.trim())
+          : readSkillBody(skill);
+        const raw = "content" in result ? result.content : "";
+        const scan = scanForInjection(raw, "document");
+        if (scan.blocked) {
+          this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "skill.body_blocked", targetType: "skill", targetId: skill.name, meta: { issues: scan.issues } });
+          return { ok: false, error: "skill_body_blocked" };
+        }
+        const safe = sanitizeForAgent(raw, "document").text;
+        this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "skill.read", targetType: "skill", targetId: skill.name, meta: { resource: typeof args.resource === "string" ? args.resource : null, truncated: "truncated" in result ? result.truncated : false } });
+        return { ok: true, name: skill.name, description: skill.description, content: safe, ...(skill.resources ? { resources: skill.resources } : {}), truncated: "truncated" in result ? result.truncated : false };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : "skill_read_failed" };
+      }
     }
     if (name === "task_create") {
       const title = typeof args.title === "string" ? args.title.trim() : "";
@@ -1399,6 +1519,15 @@ export class TurnWorker {
         riskLevel: "high",
       });
       try {
+        const writeWorkspace = this.store.listHostWorkspaces(turn.tenantId, turn.userId).find((item) => target === item.path || target.startsWith(`${item.path}${path.sep}`));
+        if (writeWorkspace) {
+          const rel = path.relative(writeWorkspace.path, target).replaceAll(path.sep, "/");
+          const blockedByPin = this.store.listWorkspaceContextPins(turn.tenantId, writeWorkspace.id).some((pin) => pin.mode === "read_only" && (rel === pin.path || rel.startsWith(`${pin.path}/`)));
+          if (blockedByPin) {
+            this.store.finishHostOperation(operation.id, { status: "failed", errorMessage: "read_only_pin" });
+            return { ok: false, error: "read_only_pin", path: rel };
+          }
+        }
         fs.mkdirSync(path.dirname(target), { recursive: true });
         if (mode === "create_only" && fs.existsSync(target)) {
           this.store.finishHostOperation(operation.id, { status: "failed", errorMessage: "file_exists" });
@@ -1408,6 +1537,15 @@ export class TurnWorker {
         else fs.writeFileSync(target, content, "utf8");
         this.store.finishHostOperation(operation.id, { status: "done", exitCode: 0 });
         storeAuditHost(this.store, turn, "host.write_file", target);
+        const workspace = this.store.listHostWorkspaces(turn.tenantId, turn.userId).find((item) => target === item.path || target.startsWith(`${item.path}${path.sep}`));
+        const verifyConfig = workspace && process.env.GRIHA_EDIT_REFLECTION !== "0" ? this.store.getWorkspaceVerifyConfig(workspace.id, turn.tenantId) : null;
+        if (workspace && verifyConfig?.enabled && (verifyConfig.lint.length > 0 || verifyConfig.test.length > 0)) {
+          const verification = await runEditVerification({ workspaceRoot: workspace.path, lint: verifyConfig.lint, test: verifyConfig.test, timeoutMs: verifyConfig.timeoutMs });
+          if (!verification.ok) {
+            return { ok: false, error: "verification_failed", path: target, mode, bytes: Buffer.byteLength(content), operationId: operation.id, verification };
+          }
+          return { ok: true, path: target, mode, bytes: Buffer.byteLength(content), operationId: operation.id, verification };
+        }
         return { ok: true, path: target, mode, bytes: Buffer.byteLength(content), operationId: operation.id };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -2040,13 +2178,97 @@ export class TurnWorker {
     args: Record<string, unknown>,
     options: { approvalId?: string; signal?: AbortSignal } = {},
   ): Promise<unknown> {
+    const policyMode = (process.env.GRIHA_EXECPOLICY_MODE ?? "shadow").trim().toLowerCase();
+    const sandboxMode = (process.env.GRIHA_SANDBOX_MODE ?? "off").trim().toLowerCase();
+    const policySets: Array<{ id: string; document: ExecPolicyDocument }> = [];
+    for (const set of this.store.listExecPolicySets(turn.tenantId)) {
+      try {
+        policySets.push({ id: set.id, document: parsePolicyDocument(JSON.parse(set.rulesJson)) });
+      } catch {
+        this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "execpolicy.invalid_set", targetType: "exec_policy", targetId: set.id });
+      }
+    }
+    const runtimeManager = new RuntimeManager({ env: process.env });
+    const prepareCommand: CliPrepareCommand = (input) => {
+      const argv = [input.binaryPath, ...input.argv];
+      const evaluation = evaluateExecPolicy({ argv, policySets });
+      const commandHash = createHash("sha256").update(argv.join(" ")).digest("hex");
+      this.store.recordExecPolicyEvaluation({
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        turnId: turn.id,
+        toolName: name,
+        commandHash,
+        executable: input.binaryPath,
+        decision: evaluation.decision,
+        risk: evaluation.risk,
+        ruleIdsJson: JSON.stringify(evaluation.matchedRules.map((rule) => rule.ruleId)),
+        ...(policySets[0] ? { policySetId: policySets[0].id } : {}),
+        reason: evaluation.reasons.slice(0, 3).join("; ") || undefined,
+      });
+      if (policyMode === "off") return {};
+      if (policyMode !== "enforce") {
+        if (evaluation.decision !== "allow") {
+          this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "execpolicy.shadow", targetType: "tool", targetId: input.action.name, meta: { decision: evaluation.decision, risk: evaluation.risk, reasons: evaluation.reasons.slice(0, 3) } });
+        }
+        return {};
+      }
+      if (evaluation.decision === "forbidden") {
+        this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "execpolicy.blocked", targetType: "tool", targetId: input.action.name, meta: { risk: evaluation.risk, reasons: evaluation.reasons.slice(0, 3) } });
+        return { decision: "forbidden", reason: evaluation.reasons[0] ?? "command blocked by execpolicy" };
+      }
+      if (evaluation.decision === "prompt" && !input.approvalId) {
+        return { decision: "prompt", reason: evaluation.reasons[0] ?? "command requires approval" };
+      }
+      if (sandboxMode === "off") return {};
+      const writableDirs = [input.cwd, input.env.HOME, input.env.XDG_CONFIG_HOME, input.env.XDG_CACHE_HOME, input.env.XDG_DATA_HOME].filter((value): value is string => typeof value === "string" && value.startsWith("/"));
+      const policy = defaultSandboxPolicy(input.cwd, {
+        mode: "workspace_write",
+        workspaceRoots: Array.from(new Set(writableDirs.length ? writableDirs : [input.cwd])),
+        readOnlyPaths: [path.dirname(input.binaryPath)],
+        network: { mode: "deny" },
+        limits: {
+          wallMs: Math.min(10 * 60_000, Math.max(1_000, input.action.timeoutMs ?? 60_000)),
+          memoryMb: 512,
+          pids: 128,
+          maxOutputBytes: Math.min(1_000_000, Math.max(16_384, input.action.output?.maxBytes ?? 65_536)),
+        },
+      });
+      try {
+        const built = runtimeManager.build({
+          policy,
+          binaryPath: input.binaryPath,
+          argv: input.argv,
+          cwd: input.cwd,
+          env: input.env,
+          timeoutMs: policy.limits.wallMs,
+        });
+        if (sandboxMode !== "enforce") {
+          this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "runtime.shadow", targetType: "tool", targetId: input.action.name, meta: { backend: built.backend } });
+          return {};
+        }
+        return { command: built.command, args: built.args, env: built.env };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "sandbox_unavailable";
+        if (sandboxMode !== "enforce") {
+          this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "runtime.shadow_unavailable", targetType: "tool", targetId: input.action.name, meta: { error: message } });
+          return {};
+        }
+        this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "runtime.denied", targetType: "tool", targetId: input.action.name, meta: { error: message } });
+        return { decision: "forbidden", reason: message };
+      }
+    };
     const service = createCliToolService(this.store, this.secretVault, {
       now: this.now,
       ...(this.cliFetchImpl ? { fetchImpl: this.cliFetchImpl } : {}),
+      prepareCommand,
     });
     const owner = { tenantId: turn.tenantId, userId: turn.userId };
     let result: Record<string, unknown>;
-    const execOptions = options.signal ? { signal: options.signal } : {};
+    const execOptions = {
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.approvalId ? { approvalId: options.approvalId } : {}),
+    };
     switch (name) {
       case "cli_install_prepare":
         result = await service.prepareInstall(owner, args);
@@ -2692,6 +2914,7 @@ export class TurnWorker {
       });
     }
     const selectedTools = this.toolRegistryForTurn(turn, context.cliToolDescriptors).definitionsFor(advertisedToolNames);
+    this.liveTurnTools.set(turn.id, { tools: selectedTools, names: new Set(advertisedToolNames), advertised: advertisedToolNames });
     const toolSchemaTokens = selectedTools.length ? Math.max(context.breakdown.toolSchemaTokens, Math.ceil(JSON.stringify(selectedTools).length / 4)) : 0;
     const visionModelOverride = hasImages && runtime.config.kind === "deepseek" && !runtime.config.models.vision ? "deepseek-flash" : undefined;
     let finalText = "";
@@ -2886,7 +3109,13 @@ export class TurnWorker {
         message_role: "assistant",
         message_text: content,
       });
-      maybeSummarizeDialogue(this.store, turn.conversationId);
+      await compactConversation({
+        store: this.store,
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        conversationId: turn.conversationId,
+        turnId: turn.id,
+      });
       await this.captureMemoryFromTurn(turn, turnUserMessage?.content ?? "", content);
       this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content, ...(pendingUi !== undefined ? { ui: pendingUi } : {}) });
       this.store.appendEvent(turn.id, "done", { status: "completed", ...(budgetStopped ? { budgetExceeded: true } : {}) });
@@ -2906,6 +3135,25 @@ export class TurnWorker {
       });
     } catch (error) {
       if (this.store.getTurn(turn.id)?.status === "cancelled") return;
+      if (
+        error instanceof ProviderError &&
+        error.errorClass === "context_overflow" &&
+        turn.attempts < 3
+      ) {
+        const compacted = await compactConversation({
+          store: this.store,
+          tenantId: turn.tenantId,
+          userId: turn.userId,
+          conversationId: turn.conversationId,
+          turnId: turn.id,
+          force: true,
+          reason: "context_overflow",
+        });
+        if (compacted.compacted && this.store.requeueTurnForRetry(turn.id, 0)) {
+          this.store.appendEvent(turn.id, "queue.updated", { reason: "context_overflow_compacted", attempts: turn.attempts });
+          return;
+        }
+      }
       if (error instanceof ProviderLimitError) {
         this.store.appendEvent(turn.id, "turn.failed", { error: error.limit });
         this.store.appendEvent(turn.id, "done", { status: "failed", error: error.limit });
@@ -2944,6 +3192,7 @@ export class TurnWorker {
         this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "turn.failed", targetType: "turn", targetId: turn.id, meta: { errorClass: error.errorClass } });
       }
     } finally {
+      this.liveTurnTools.delete(turn.id);
       flushDelta();
       clearInterval(cancelWatch);
       clearInterval(leaseWatch);

@@ -14,6 +14,8 @@ export interface ModelPrice {
   inputCacheHitPerMillion: number;
   /** USD per 1M output tokens. */
   outputPerMillion: number;
+  /** USD per 1M input tokens written to a provider cache (defaults to miss price). */
+  inputCacheWritePerMillion?: number;
 }
 
 export const PRICING_VERSION = "2026-12-19.1";
@@ -38,6 +40,52 @@ export interface CostUsage {
   inputTokens?: number;
   outputTokens?: number;
   cacheHitTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+}
+
+export interface DetailedCost {
+  costUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  uncachedInputTokens: number;
+  cacheHitRate: number;
+  priced: boolean;
+}
+
+export function estimateCostUsdDetailed(model: string | undefined, usage: CostUsage): DetailedCost {
+  const inputTokens = Math.max(0, Number(usage.inputTokens ?? 0));
+  const outputTokens = Math.max(0, Number(usage.outputTokens ?? 0));
+  const cacheReadTokens = Math.min(inputTokens, Math.max(0, Number(usage.cacheReadTokens ?? usage.cacheHitTokens ?? 0)));
+  const cacheWriteTokens = Math.min(inputTokens - cacheReadTokens, Math.max(0, Number(usage.cacheWriteTokens ?? 0)));
+  const uncachedInputTokens = Math.max(0, inputTokens - cacheReadTokens - cacheWriteTokens);
+  const price = priceForModel(model);
+  if (!price) {
+    return {
+      costUsd: 0,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+      uncachedInputTokens,
+      cacheHitRate: inputTokens > 0 ? cacheReadTokens / inputTokens : 0,
+      priced: false,
+    };
+  }
+  const writePrice = price.inputCacheWritePerMillion ?? price.inputMissPerMillion;
+  const cost = (uncachedInputTokens * price.inputMissPerMillion + cacheReadTokens * price.inputCacheHitPerMillion + cacheWriteTokens * writePrice + outputTokens * price.outputPerMillion) / 1_000_000;
+  return {
+    costUsd: Math.round(cost * 1e8) / 1e8,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    uncachedInputTokens,
+    cacheHitRate: inputTokens > 0 ? cacheReadTokens / inputTokens : 0,
+    priced: true,
+  };
 }
 
 /**
@@ -46,12 +94,5 @@ export interface CostUsage {
  * Unknown models return 0 — callers should mark such rows as estimated.
  */
 export function estimateCostUsd(model: string | undefined, usage: CostUsage): number {
-  const price = priceForModel(model);
-  if (!price) return 0;
-  const input = Math.max(0, Number(usage.inputTokens ?? 0));
-  const output = Math.max(0, Number(usage.outputTokens ?? 0));
-  const cacheHit = Math.min(input, Math.max(0, Number(usage.cacheHitTokens ?? 0)));
-  const miss = input - cacheHit;
-  const cost = (miss * price.inputMissPerMillion + cacheHit * price.inputCacheHitPerMillion + output * price.outputPerMillion) / 1_000_000;
-  return Math.round(cost * 1e8) / 1e8;
+  return estimateCostUsdDetailed(model, usage).costUsd;
 }

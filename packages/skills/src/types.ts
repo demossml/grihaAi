@@ -17,6 +17,19 @@ export interface SkillProvenance {
   importedBy?: string;
 }
 
+export type SkillTrigger =
+  | { type: "keyword"; keywords: string[] }
+  | { type: "task"; taskTypes: string[] }
+  | { type: "path"; globs: string[] };
+
+export type SkillInjectMode = "always" | "on_trigger" | "manual";
+
+export interface SkillResources {
+  scripts?: string[];
+  references?: string[];
+  assets?: string[];
+}
+
 export interface SkillMeta {
   name: string;
   description: string;
@@ -34,4 +47,7 @@ export interface SkillMeta {
   scripts?: string[];
   trustTier?: SkillTrustTier;
   provenance?: SkillProvenance;
+  triggers?: SkillTrigger[];
+  resources?: SkillResources;
+  inject?: SkillInjectMode;
 }

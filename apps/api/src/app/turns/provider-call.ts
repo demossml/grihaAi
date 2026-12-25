@@ -3,9 +3,12 @@ import type { SecretaryStore } from "@griha/secretary-data";
 import {
   createProviderAdapter,
   estimateCostUsd,
+  estimateCostUsdDetailed,
   isModelPriced,
+  promptCachePolicyVersion,
   ProviderError,
   resolveModel,
+  resolvePromptCachePolicy,
   type ChatMessage,
   type ToolDefinition,
 } from "@griha/providers";
@@ -18,6 +21,8 @@ export interface ProviderCallUsage {
   inputTokens: number;
   outputTokens: number;
   cacheHitTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
 }
 
 /** Raised when provider-level limits (rpm / daily tokens / monthly cost) block the call. */
@@ -150,7 +155,12 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
       return scan.redacted ? { ...message, content: scan.content } : message;
     });
   }
-  const reported: ProviderCallUsage = { inputTokens: 0, outputTokens: 0, cacheHitTokens: 0 };
+  const reported: ProviderCallUsage = { inputTokens: 0, outputTokens: 0, cacheHitTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  const cachePolicy = resolvePromptCachePolicy({
+    providerKind: config.kind,
+    ...(model ? { model } : {}),
+    stored: store.listProviderCachePolicies(attribution.tenantId, config.kind),
+  });
   let usageReported = false;
   const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
   let text = "";
@@ -196,6 +206,8 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
             reported.inputTokens += chunk.usage.inputTokens ?? 0;
             reported.outputTokens += chunk.usage.outputTokens ?? 0;
             reported.cacheHitTokens += chunk.usage.cacheHitTokens ?? 0;
+            reported.cacheReadTokens = (reported.cacheReadTokens ?? 0) + (chunk.usage.cacheHitTokens ?? 0);
+            reported.cacheWriteTokens = (reported.cacheWriteTokens ?? 0) + (chunk.usage.cacheWriteTokens ?? 0);
           }
         }
         finished = true;
@@ -257,9 +269,12 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
     if (attempted && hasAnything) {
       const inputTokens = usageReported ? reported.inputTokens : estimateInputTokens(options.messages, options.tools);
       const outputTokens = usageReported ? reported.outputTokens : estimateTokens(text || JSON.stringify(toolCalls));
-      const cacheHitTokens = Math.max(0, Math.min(inputTokens, usageReported ? reported.cacheHitTokens : 0));
-      const cacheMissTokens = Math.max(0, inputTokens - cacheHitTokens);
-      const costUsd = estimateCostUsd(model, { inputTokens, outputTokens, cacheHitTokens });
+      const cacheReadTokens = Math.max(0, Math.min(inputTokens, usageReported ? (reported.cacheReadTokens ?? reported.cacheHitTokens) : 0));
+      const cacheWriteTokens = Math.max(0, Math.min(inputTokens - cacheReadTokens, usageReported ? (reported.cacheWriteTokens ?? 0) : 0));
+      const cacheHitTokens = cacheReadTokens;
+      const cacheMissTokens = Math.max(0, inputTokens - cacheReadTokens - cacheWriteTokens);
+      const detailedCost = estimateCostUsdDetailed(model, { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens });
+      const costUsd = detailedCost.costUsd;
       const estimated = !usageReported || !isModelPriced(model);
       const estimateMethod = usageReported ? "provider_usage" : "payload_estimate";
       try {
@@ -277,6 +292,10 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
           costUsd,
           ...(attribution.mode ? { mode: attribution.mode } : {}),
           cacheHitTokens,
+          cacheReadTokens,
+          cacheWriteTokens,
+          cachePolicyVersion: promptCachePolicyVersion(cachePolicy),
+          cacheEstimated: !usageReported,
           cacheMissTokens,
           systemHash: promptMetrics.systemHash,
           toolsHash: promptMetrics.toolsHash,
@@ -298,7 +317,7 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
         // Usage recording must never mask the original call error.
         console.error("[provider-call] recordUsage failed", error instanceof Error ? error.message : String(error));
       }
-      recorded = { usage: { inputTokens, outputTokens, cacheHitTokens }, costUsd, estimated };
+      recorded = { usage: { inputTokens, outputTokens, cacheHitTokens, cacheReadTokens, cacheWriteTokens }, costUsd, estimated };
     }
   }
   const usage = recorded?.usage ?? reported;

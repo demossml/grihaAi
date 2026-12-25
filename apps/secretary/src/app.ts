@@ -59,6 +59,7 @@ import { LivePlayback } from "./voice/playback.js";
 import { state } from "./state.js";
 import { draftKey, readDraft, writeDraft } from "./pwa/drafts.js";
 import { handleAdminAction } from "./events/admin.js";
+import { handleControlAction } from "./events/control.js";
 import { handleRoomsAction } from "./events/rooms.js";
 import { handleWorkspaceAction } from "./events/workspace.js";
 import { handleChangeElement, handleInputElement, handleKeydownEvent } from "./events/input.js";
@@ -76,6 +77,7 @@ import { connectorsScreenHtml, environmentsScreenHtml } from "./screens/connecto
 import { assignmentsScreenHtml, membersScreenHtml } from "./screens/members.js";
 import { settingsScreenHtml } from "./screens/settings.js";
 import { roomsScreenHtml } from "./screens/rooms.js";
+import { automationsScreenHtml, governanceScreenHtml, plansScreenHtml, workspaceOpsScreenHtml } from "./screens/control.js";
 import {
   roomAgentModalHtml,
   roomPanelScreenHtml,
@@ -209,6 +211,10 @@ function createSyncTransport(): SyncTransport {
         if (signal?.aborted) close();
         return promise;
       },
+    replay: async (conversationId, afterSeq, limit = 200) => {
+      const res = await apiFetch<{ events: Array<JoinEvent> }>(`/sync/events/${encodeURIComponent(conversationId)}?afterSeq=${afterSeq}&limit=${limit}`);
+      return res.events.map((event) => ({ ...event, conversationId, eventLogId: event.eventLogId || conversationId }));
+    },
     sendMessage: async (input) =>
       apiFetch<{ turnId?: string; idempotent?: boolean }>("/sync/commands", {
         method: "POST",
@@ -473,6 +479,10 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "devices") await loadDevices();
     else if (state.screen === "workflows") await loadWorkflows();
     else if (state.screen === "traces") await loadWorkingChats();
+    else if (state.screen === "automations") await loadAutomationsScreen();
+    else if (state.screen === "plans") await loadPlansScreen();
+    else if (state.screen === "governance") await loadGovernanceScreen();
+    else if (state.screen === "workspace-ops") await loadWorkspaceOpsScreen();
   } catch (error) {
     handleError(error);
   }
@@ -1382,6 +1392,8 @@ function cleanupVoice(): void {
 }
 
 let liveSocket: WebSocket | null = null;
+let liveRtcPc: RTCPeerConnection | null = null;
+let liveRtcDc: RTCDataChannel | null = null;
 let liveAudioContext: AudioContext | null = null;
 let liveMediaStream: MediaStream | null = null;
 let liveWorkletNode: AudioWorkletNode | null = null;
@@ -1412,8 +1424,35 @@ function updateLiveDom(): void {
   if (meter) meter.style.transform = `scaleX(${Math.max(0.02, Math.min(1, state.liveMicLevel))})`;
 }
 
+function liveTransportOpen(): boolean {
+  return liveRtcDc?.readyState === "open" || liveSocket?.readyState === WebSocket.OPEN;
+}
+
+function liveTransportBufferedAmount(): number {
+  if (liveRtcDc) return liveRtcDc.bufferedAmount;
+  return liveSocket?.bufferedAmount ?? 0;
+}
+
 function sendLiveJson(payload: Record<string, unknown>): void {
-  if (liveSocket?.readyState === WebSocket.OPEN) liveSocket.send(JSON.stringify(payload));
+  const text = JSON.stringify(payload);
+  if (liveRtcDc?.readyState === "open") liveRtcDc.send(text);
+  else if (liveSocket?.readyState === WebSocket.OPEN) liveSocket.send(text);
+}
+
+function sendLiveBinary(frame: ArrayBuffer): void {
+  if (liveRtcDc?.readyState === "open") liveRtcDc.send(frame);
+  else if (liveSocket?.readyState === WebSocket.OPEN) liveSocket.send(frame);
+}
+
+function liveSessionStartPayload(): Record<string, unknown> {
+  return {
+    type: "session.start",
+    protocolVersion: 2,
+    clientFeatures: { localVad: true, bargeIn: true, binaryAudio: true },
+    ...(state.conversationId ? { conversationId: state.conversationId } : {}),
+    dialogueMode: state.dialogueMode,
+    audio: { format: "pcm_s16le", sampleRate: 16000, channels: 1, frameMs: 20 },
+  };
 }
 
 function stopLivePlayback(): void {
@@ -1462,6 +1501,24 @@ function stopLiveVoice(): void {
     try {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "session.stop" }));
       ws.close();
+    } catch { /* ignore */ }
+  }
+  if (liveRtcDc) {
+    const dc = liveRtcDc;
+    liveRtcDc = null;
+    try {
+      if (dc.readyState === "open") dc.send(JSON.stringify({ type: "session.stop" }));
+      dc.onmessage = null;
+      dc.onclose = null;
+      dc.close();
+    } catch { /* ignore */ }
+  }
+  if (liveRtcPc) {
+    const pc = liveRtcPc;
+    liveRtcPc = null;
+    try {
+      pc.onconnectionstatechange = null;
+      pc.close();
     } catch { /* ignore */ }
   }
   livePlayback.reset();
@@ -1609,7 +1666,7 @@ async function startLiveVoice(): Promise<void> {
     toast("Живой диалог выключен на сервере (GRIHA_SECRETARY_REALTIME=1)", "error");
     return;
   }
-  if (!navigator.mediaDevices?.getUserMedia || !("AudioWorkletNode" in window) || !("WebSocket" in window)) {
+  if (!navigator.mediaDevices?.getUserMedia || !("AudioWorkletNode" in window) || (!("WebSocket" in window) && !("RTCPeerConnection" in window))) {
     toast("Живой диалог не поддерживается этим браузером", "error");
     return;
   }
@@ -1629,32 +1686,81 @@ async function startLiveVoice(): Promise<void> {
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
     liveMediaStream = stream;
-    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${protocol}//${location.host}${API_BASE}/voice/live`);
-    liveSocket = ws;
     liveSeq = 0;
     liveSessionStarted = false;
-    const open = Promise.withResolvers<void>();
-    const timeout = window.setTimeout(() => open.reject(new Error("Сервер живого голоса не ответил")), 5000);
-    ws.addEventListener("open", () => {
-      clearTimeout(timeout);
-      ws.send(JSON.stringify({
-        type: "session.start",
-        protocolVersion: 2,
-        clientFeatures: { localVad: true, bargeIn: true, binaryAudio: true },
-        ...(state.conversationId ? { conversationId: state.conversationId } : {}),
-        dialogueMode: state.dialogueMode,
-        audio: { format: "pcm_s16le", sampleRate: 16000, channels: 1, frameMs: 20 },
-      }));
-      open.resolve();
-    }, { once: true });
-    ws.addEventListener("error", () => {
-      clearTimeout(timeout);
-      open.reject(new Error("Ошибка соединения живого голоса"));
-    }, { once: true });
-    ws.onmessage = (event) => { if (typeof event.data === "string") handleLiveMessage(event.data); };
-    ws.onclose = () => { if (state.liveVoice || liveSocket === ws) stopLiveVoice(); };
-    await open.promise;
+    liveBinaryAudio = false;
+    liveSocket = null;
+    liveRtcPc = null;
+    liveRtcDc = null;
+    const useWebRtc = Boolean(state.meta?.features.webrtcVoice && typeof RTCPeerConnection !== "undefined");
+    if (useWebRtc) {
+      const capabilities = await apiFetch<{ iceServers?: RTCIceServer[] }>("/voice-live/capabilities").catch(() => ({ iceServers: [] }));
+      const pc = new RTCPeerConnection({ iceServers: capabilities.iceServers ?? [] });
+      liveRtcPc = pc;
+      const dc = pc.createDataChannel("griha-live", { ordered: true });
+      liveRtcDc = dc;
+      const open = Promise.withResolvers<void>();
+      const timeout = window.setTimeout(() => open.reject(new Error("WebRTC канал не открылся")), 10_000);
+      dc.onopen = () => {
+        clearTimeout(timeout);
+        liveBinaryAudio = true;
+        sendLiveJson(liveSessionStartPayload());
+        open.resolve();
+      };
+      dc.onmessage = (event) => {
+        if (typeof event.data === "string") handleLiveMessage(event.data);
+      };
+      dc.onclose = () => {
+        if (state.liveVoice || liveRtcDc === dc) stopLiveVoice();
+      };
+      pc.onconnectionstatechange = () => {
+        if ((pc.connectionState === "failed" || pc.connectionState === "closed") && liveRtcPc === pc) stopLiveVoice();
+      };
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      const iceReady = Promise.withResolvers<void>();
+      if (pc.iceGatheringState === "complete") {
+        iceReady.resolve();
+      } else {
+        const timer = window.setTimeout(iceReady.resolve, 2500);
+        pc.addEventListener("icegatheringstatechange", () => {
+          if (pc.iceGatheringState === "complete") {
+            clearTimeout(timer);
+            iceReady.resolve();
+          }
+        }, { once: true });
+      }
+      await iceReady.promise;
+      const res = await apiFetch<{ sdp: string }>("/voice-live/webrtc/offer", {
+        method: "POST",
+        body: JSON.stringify({
+          type: "offer",
+          sdp: pc.localDescription?.sdp ?? "",
+          ...(state.conversationId ? { conversationId: state.conversationId } : {}),
+          dialogueMode: state.dialogueMode,
+        }),
+      });
+      await pc.setRemoteDescription({ type: "answer", sdp: res.sdp });
+      await open.promise;
+    } else {
+      const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${protocol}//${location.host}${API_BASE}/voice/live`);
+      liveSocket = ws;
+      const open = Promise.withResolvers<void>();
+      const timeout = window.setTimeout(() => open.reject(new Error("Сервер живого голоса не ответил")), 5000);
+      ws.addEventListener("open", () => {
+        clearTimeout(timeout);
+        ws.send(JSON.stringify(liveSessionStartPayload()));
+        open.resolve();
+      }, { once: true });
+      ws.addEventListener("error", () => {
+        clearTimeout(timeout);
+        open.reject(new Error("Ошибка соединения живого голоса"));
+      }, { once: true });
+      ws.onmessage = (event) => { if (typeof event.data === "string") handleLiveMessage(event.data); };
+      ws.onclose = () => { if (state.liveVoice || liveSocket === ws) stopLiveVoice(); };
+      await open.promise;
+    }
     const workletUrl = new URL("live-pcm-worklet.js", location.href).href;
     await ctx.audioWorklet.addModule(workletUrl);
     const source = ctx.createMediaStreamSource(stream);
@@ -1680,15 +1786,12 @@ async function startLiveVoice(): Promise<void> {
         triggerLiveBargeIn("speech");
         return;
       }
-      if (!liveSocket || liveSocket.readyState !== WebSocket.OPEN || !liveSessionStarted) return;
+      if (!liveTransportOpen() || !liveSessionStarted) return;
       if (state.liveHalfDuplex && state.liveStatus === "speaking") return;
-      if (liveSocket.bufferedAmount > 64 * 1024) return;
+      if (liveTransportBufferedAmount() > 64 * 1024) return;
       liveSeq++;
-      if (liveBinaryAudio) {
-        liveSocket.send(encodeLiveAudioFrame(liveSeq, buffer));
-      } else {
-        liveSocket.send(JSON.stringify({ type: "audio.chunk", seq: liveSeq, pcm: bytesToBase64(new Uint8Array(buffer)), sampleRate: 16000 }));
-      }
+      if (liveBinaryAudio) sendLiveBinary(encodeLiveAudioFrame(liveSeq, buffer));
+      else sendLiveJson({ type: "audio.chunk", seq: liveSeq, pcm: bytesToBase64(new Uint8Array(buffer)), sampleRate: 16000 });
     };
     state.liveVoice = true;
     state.liveStatus = "connecting";
@@ -2403,6 +2506,10 @@ function screenTitle(): string {
     devices: "Устройства",
     workflows: "Workflows",
     traces: "Рабочие чаты и трейсы",
+    automations: "Автоматизации и цели",
+    plans: "Планы и профили агентов",
+    governance: "Governance и плагины",
+    "workspace-ops": "Workspace-операции",
     more: "Ещё",
     settings: "Настройки",
   };
@@ -2763,6 +2870,64 @@ async function loadTrace(traceId: string): Promise<void> {
   state.selectedTrace = res.trace;
 }
 
+async function loadAutomationsScreen(): Promise<void> {
+  const [automationsRes, goalsRes, progressRes] = await Promise.all([
+    apiFetch<{ automations: typeof state.control.automations }>("/automations").catch(() => ({ automations: [] })),
+    apiFetch<{ goals: typeof state.control.goals }>("/goals").catch(() => ({ goals: [] })),
+    apiFetch<{ progress: typeof state.control.progress }>("/progress").catch(() => ({ progress: null })),
+  ]);
+  state.control.automations = automationsRes.automations;
+  state.control.goals = goalsRes.goals;
+  state.control.progress = progressRes.progress;
+}
+
+async function loadPlansScreen(): Promise<void> {
+  const [plansRes, profilesRes, workspacesRes] = await Promise.all([
+    apiFetch<{ plans: typeof state.control.plans }>("/plans").catch(() => ({ plans: [] })),
+    apiFetch<{ profiles: typeof state.control.agentProfiles }>("/agent-profiles").catch(() => ({ profiles: [] })),
+    apiFetch<{ workspaces: typeof state.control.workspaces }>("/workspaces").catch(() => ({ workspaces: [] })),
+  ]);
+  state.control.plans = plansRes.plans;
+  state.control.agentProfiles = profilesRes.profiles;
+  state.control.workspaces = workspacesRes.workspaces;
+  if (!state.control.selectedWorkspaceId && state.control.workspaces[0]) state.control.selectedWorkspaceId = state.control.workspaces[0].id;
+}
+
+async function loadGovernanceScreen(): Promise<void> {
+  const [hooksRes, pluginsRes, permissionsRes, runtimeRes, policyRes, cacheRes, reviewsRes] = await Promise.all([
+    apiFetch<{ hooks: typeof state.control.hooks }>("/hooks").catch(() => ({ hooks: [] })),
+    apiFetch<{ plugins: typeof state.control.plugins }>("/plugins").catch(() => ({ plugins: [] })),
+    apiFetch<{ profiles: typeof state.control.permissionProfiles }>("/permissions/profiles").catch(() => ({ profiles: [] })),
+    apiFetch<{ profiles: typeof state.control.runtimeProfiles }>("/runtime/profiles").catch(() => ({ profiles: [] })),
+    apiFetch<{ sets: typeof state.control.policySets }>("/policy/exec-policy/sets").catch(() => ({ sets: [] })),
+    apiFetch<{ policies: typeof state.control.cachePolicies }>("/policy/cache-policies").catch(() => ({ policies: [] })),
+    apiFetch<{ reviews: typeof state.control.guardianReviews }>("/permissions/guardian/reviews").catch(() => ({ reviews: [] })),
+  ]);
+  state.control.hooks = hooksRes.hooks;
+  state.control.plugins = pluginsRes.plugins;
+  state.control.permissionProfiles = permissionsRes.profiles;
+  state.control.runtimeProfiles = runtimeRes.profiles;
+  state.control.policySets = policyRes.sets;
+  state.control.cachePolicies = cacheRes.policies;
+  state.control.guardianReviews = reviewsRes.reviews;
+}
+
+async function loadWorkspaceOpsScreen(): Promise<void> {
+  const [workspacesRes, tasksRes, watchRes, qaRes] = await Promise.all([
+    apiFetch<{ workspaces: typeof state.control.workspaces }>("/workspaces").catch(() => ({ workspaces: [] })),
+    apiFetch<{ tasks: typeof state.control.kanbanTasks }>("/kanban/tasks").catch(() => ({ tasks: [] })),
+    apiFetch<{ rules: typeof state.control.watchRules }>("/watch/rules").catch(() => ({ rules: [] })),
+    apiFetch<{ runs: typeof state.control.qaRuns }>("/qa/runs").catch(() => ({ runs: [] })),
+  ]);
+  state.control.workspaces = workspacesRes.workspaces;
+  if (!state.control.selectedWorkspaceId || !state.control.workspaces.some((workspace) => workspace.id === state.control.selectedWorkspaceId)) {
+    state.control.selectedWorkspaceId = state.control.workspaces[0]?.id ?? null;
+  }
+  state.control.kanbanTasks = tasksRes.tasks;
+  state.control.watchRules = watchRes.rules;
+  state.control.qaRuns = qaRes.runs;
+}
+
 async function loadWorkflows(): Promise<void> {
   const res = await apiFetch<{ workflows: typeof workflowRuns }>("/workflows");
   workflowRuns = res.workflows;
@@ -3043,6 +3208,26 @@ function screenBodyHtml(): string {
     case "workflows":
       return workflowsScreenHtml({ workflowRuns });
     case "traces": return tracesScreenHtml({ chats: state.workingChats, trace: state.selectedTrace });
+    case "automations": return automationsScreenHtml({ automations: state.control.automations, goals: state.control.goals, progress: state.control.progress });
+    case "plans": return plansScreenHtml({ plans: state.control.plans, profiles: state.control.agentProfiles, workspaces: state.control.workspaces });
+    case "governance":
+      return governanceScreenHtml({
+        hooks: state.control.hooks,
+        plugins: state.control.plugins,
+        permissionProfiles: state.control.permissionProfiles,
+        guardianReviews: state.control.guardianReviews,
+        runtimeProfiles: state.control.runtimeProfiles,
+        policySets: state.control.policySets,
+        cachePolicies: state.control.cachePolicies,
+      });
+    case "workspace-ops":
+      return workspaceOpsScreenHtml({
+        workspaces: state.control.workspaces,
+        selectedWorkspaceId: state.control.selectedWorkspaceId,
+        tasks: state.control.kanbanTasks,
+        watchRules: state.control.watchRules,
+        qaRuns: state.control.qaRuns,
+      });
     case "settings":
       return settingsScreenHtml({
         user: state.me?.user,
@@ -3184,6 +3369,7 @@ function workspaceActionContext() {
 
 async function handleAction(action: string, el: HTMLElement): Promise<void> {
   try {
+    if (await handleControlAction(action, el, { apiFetch, render, toast, readValue, loadCurrent })) return;
     if (await handleAdminAction(action, el, adminActionContext())) return;
     if (await handleRoomsAction(action, el, roomsActionContext())) return;
     if (await handleWorkspaceAction(action, el, workspaceActionContext())) return;

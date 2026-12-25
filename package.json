@@ -31,7 +31,9 @@
     "eval:security": "tsx scripts/eval.ts --suite security",
     "eval:skills": "tsx scripts/eval.ts --suite skills",
     "eval:feedback:prepare": "tsx scripts/promote-feedback.ts",
-    "eval:feedback:apply": "tsx scripts/promote-feedback.ts --apply"
+    "eval:feedback:apply": "tsx scripts/promote-feedback.ts --apply",
+    "eval:quality": "tsx scripts/eval-quality.ts",
+    "remote-executor": "tsx scripts/remote-executor.ts"
   },
   "overrides": {
     "exceljs": {

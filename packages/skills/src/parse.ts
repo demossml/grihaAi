@@ -23,6 +23,10 @@ export interface SkillFrontmatter {
   allowedTools?: string[] | string;
   required_capabilities?: string[] | string;
   requiredCapabilities?: string[] | string;
+  trigger_keywords?: string[] | string;
+  trigger_tasks?: string[] | string;
+  trigger_paths?: string[] | string;
+  inject?: string;
   [key: string]: unknown;
 }
 
@@ -32,7 +36,7 @@ function parseFlow(value: string): string[] | string {
     return t
       .slice(1, -1)
       .split(",")
-      .map((s) => s.trim())
+      .map((s) => s.trim().replace(/^["']|["']$/g, ""))
       .filter(Boolean);
   }
   return t;
@@ -73,7 +77,10 @@ export function parseFrontmatter(raw: string): SkillFrontmatter {
       key === "allowed-tools" ||
       key === "allowedTools" ||
       key === "required_capabilities" ||
-      key === "requiredCapabilities"
+      key === "requiredCapabilities" ||
+      key === "trigger_keywords" ||
+      key === "trigger_tasks" ||
+      key === "trigger_paths"
     ) {
       fm[key] = parseFlow(value);
     } else if (key === "autoCreated") {

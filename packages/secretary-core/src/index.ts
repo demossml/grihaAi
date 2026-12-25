@@ -353,6 +353,9 @@ export interface Turn {
   channel: Channel;
   sessionId?: string;
   mode?: DialogueMode;
+  operationMode?: "plan" | "act";
+  planId?: string;
+  agentProfileId?: string;
   threadRootId?: string;
   status: TurnStatus;
   idempotencyKey: string;
@@ -721,6 +724,19 @@ export const ROLE_CAPABILITIES: Record<Role, string[]> = {
     "jobs.write",
     "jobs.subagent",
     "remote.control",
+    "runtime.manage",
+    "workspace.checkpoint",
+    "workspace.manage",
+    "plan.approve",
+    "evals.run",
+    "hooks.manage",
+    "automation.manage",
+    "goal.manage",
+    "connectors.manage",
+    "memory.consolidate",
+    "kanban.manage",
+    "watch.manage",
+    "qa.run",
     "audit.read",
     "usage.read",
     "assignments.manage",

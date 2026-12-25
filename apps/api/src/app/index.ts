@@ -26,6 +26,26 @@ import { createDeviceRoutes } from "../routes/app/devices.js";
 import { createAppMcpRoutes } from "../routes/app/mcp.js";
 import { createHostRoutes } from "../routes/app/host.js";
 import { createCliToolRoutes } from "../routes/app/cli-tools.js";
+import { createRuntimeRoutes } from "../routes/app/runtime.js";
+import { createPolicyRoutes } from "../routes/app/policy.js";
+import { createWorkspaceRoutes } from "../routes/app/workspaces.js";
+import { createPlanRoutes, createAgentProfileRoutes } from "../routes/app/plans.js";
+import { createEvalRoutes } from "../routes/app/evals.js";
+import { createHookRoutes } from "../routes/app/hooks.js";
+import { createAutomationRoutes } from "../routes/app/automations.js";
+import { createGoalRoutes } from "../routes/app/goals.js";
+import { createPermissionRoutes } from "../routes/app/permissions.js";
+import { createPluginRoutes } from "../routes/app/plugins.js";
+import { createProgressRoutes } from "../routes/app/progress.js";
+import { createVoiceLiveRoutes } from "../routes/app/voice-live.js";
+import { resolveLiveTransportConfig } from "./voice/live/transport.js";
+import { createUrlContextRoutes } from "../routes/app/url-context.js";
+import { createAcpRoutes } from "../routes/app/acp.js";
+import { createSubagentRoutes } from "../routes/app/subagents.js";
+import { createChannelRoutes } from "../routes/app/channels.js";
+import { createKanbanRoutes } from "../routes/app/kanban.js";
+import { createWatchRoutes } from "../routes/app/watch.js";
+import { createQaRoutes } from "../routes/app/qa.js";
 import { createWorkflowRoutes } from "../routes/app/workflows.js";
 import { createVoiceRoutes } from "../routes/app/voice.js";
 import { createMemoryRoutes } from "../routes/app/memory.js";
@@ -139,10 +159,14 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         serverTts: Boolean(tts && ttsHealth.ok),
         continuousVoice: config.continuousVoice,
         realtimeVoice: Boolean(config.realtimeVoice && streamingStt && streamingHealth.ok),
+        webrtcVoice: Boolean(config.realtimeVoice && streamingStt && streamingHealth.ok && resolveLiveTransportConfig(process.env).webrtc),
         liveStt: Boolean(streamingStt && streamingHealth.ok),
         ...(streamingHealth.ok ? {} : { liveSttError: streamingHealth.detail }),
         ...(stt && !sttHealth.ok ? { serverSttError: sttHealth.detail } : {}),
         ...(tts && !ttsHealth.ok ? { serverTtsError: ttsHealth.detail } : {}),
+        runtime: true,
+        execPolicy: true,
+        cachePolicy: true,
         connectors: true,
         environments: true,
         finance: true,
@@ -162,7 +186,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   // the /api/app and /pult/api/app prefixes.
   const isPublicAppPath = (path: string): boolean => {
     const normalized = path.replace(/^\/(?:pult\/api\/app|api\/app)(?=\/|$)/, "") || "/";
-    return normalized === "/meta" || normalized.startsWith("/auth/") || normalized === "/usage/record" || normalized === "/rooms/bridge/inbound";
+    return normalized === "/meta" || normalized.startsWith("/auth/") || normalized === "/usage/record" || normalized === "/rooms/bridge/inbound" || normalized.startsWith("/automations/webhook/") || normalized.startsWith("/channels/ingress/") || normalized.startsWith("/acp/executor/");
   };
   routes.use("*", async (c, next) => {
     if (isPublicAppPath(c.req.path)) {
@@ -254,6 +278,26 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/app-mcp", createAppMcpRoutes(store));
   routes.route("/host", createHostRoutes(store));
   routes.route("/cli-tools", createCliToolRoutes(store, { secretVault, ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}), now }));
+  routes.route("/runtime", createRuntimeRoutes(store));
+  routes.route("/policy", createPolicyRoutes(store));
+  routes.route("/workspaces", createWorkspaceRoutes(store));
+  routes.route("/plans", createPlanRoutes(store));
+  routes.route("/agent-profiles", createAgentProfileRoutes(store));
+  routes.route("/evals", createEvalRoutes(store));
+  routes.route("/hooks", createHookRoutes(store));
+  routes.route("/automations", createAutomationRoutes(store, { secretVault }));
+  routes.route("/goals", createGoalRoutes(store));
+  routes.route("/permissions", createPermissionRoutes(store, { providers }));
+  routes.route("/plugins", createPluginRoutes(store));
+  routes.route("/progress", createProgressRoutes(store));
+  routes.route("/voice-live", createVoiceLiveRoutes({ store, config, ...(streamingStt ? { streamingStt } : {}), ...(tts ? { tts } : {}), worker }));
+  routes.route("/url-context", createUrlContextRoutes(store));
+  routes.route("/acp", createAcpRoutes(store));
+  routes.route("/subagents", createSubagentRoutes(store));
+  routes.route("/channels", createChannelRoutes(store));
+  routes.route("/kanban", createKanbanRoutes(store));
+  routes.route("/watch", createWatchRoutes(store));
+  routes.route("/qa", createQaRoutes(store));
   routes.route("/workflows", createWorkflowRoutes(store));
   routes.route("/voice", createVoiceRoutes({
     store,
@@ -262,7 +306,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     ...(stt ? { stt } : {}),
     ...(tts ? { tts } : {}),
   }));
-  routes.route("/memory", createMemoryRoutes(store));
+  routes.route("/memory", createMemoryRoutes(store, { providers }));
   routes.route("/finance", createFinanceRoutes(store));
   routes.route("/search", createSearchRoutes(store, widgetRepo));
   routes.route("/digest", createDigestRoutes(store, now));

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { captureSecretsInText, type Turn } from "@griha/secretary-core";
 import { AppSecretVault, captureAndStoreSecrets, createSqliteRepositories, type Repositories, type SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
+import { checkRunQueueCapacity, describeRunAdmission, getRunForUser, queueDepthForConversation } from "../../app/queue/run-queue.js";
 import { appUser } from "../../app/auth/middleware.js";
 
 const CommandSchema = z.object({
@@ -11,6 +12,10 @@ const CommandSchema = z.object({
   conversationId: z.string().min(1).optional(),
   turnId: z.string().min(1).optional(),
   text: z.string().trim().max(20_000).optional(),
+  operationMode: z.enum(["plan", "act"]).optional(),
+  planId: z.string().min(1).max(120).optional(),
+  agentProfileId: z.string().min(1).max(120).optional(),
+  workspaceId: z.string().min(1).max(120).optional(),
 });
 
 export interface SyncRoutesOptions {
@@ -130,6 +135,51 @@ export function createSyncRoutes(
     }
   });
 
+  app.get("/events/:conversationId", (c) => {
+    try {
+      const user = appUser(c);
+      const conv = requireConversation(c.req.param("conversationId"), user);
+      const afterRaw = Number(c.req.query("afterSeq") ?? "0");
+      const afterSeq = Number.isFinite(afterRaw) ? Math.max(0, Math.trunc(afterRaw)) : 0;
+      const limitRaw = Number(c.req.query("limit") ?? "200");
+      const limit = Number.isFinite(limitRaw) ? Math.min(500, Math.max(1, Math.trunc(limitRaw))) : 200;
+      const events = store.listConversationEvents(conv.id, afterSeq).slice(0, limit).map((event) => ({ ...event, eventLogId: conv.id, durable: true }));
+      return c.json({
+        ok: true,
+        events,
+        cursor: { seq: store.latestConversationEventSeq(conv.id), eventLogId: conv.id },
+        contiguous: true,
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/runs/:runId", (c) => {
+    try {
+      const user = appUser(c);
+      const run = getRunForUser(store, c.req.param("runId"), user);
+      if (!run) throw new AppError(404, "run_not_found");
+      if (run.conversationId) requireConversation(run.conversationId, user);
+      return c.json({ ok: true, run });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/runs/:runId/cancel", (c) => {
+    try {
+      const user = appUser(c);
+      const run = getRunForUser(store, c.req.param("runId"), user);
+      if (!run) throw new AppError(404, "run_not_found");
+      const cancelled = store.cancelTurn(run.runId);
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.cancelled", targetType: "turn", targetId: run.runId });
+      return c.json({ ok: true, turn: cancelled });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
   app.post("/commands", async (c) => {
     try {
       const user = appUser(c);
@@ -167,6 +217,31 @@ export function createSyncRoutes(
           persist: conv.kind !== "group",
         }).text;
       }
+      const operationMode = command.operationMode ?? "act";
+      const planId = command.planId;
+    if (command.workspaceId) {
+      const workspace = store.getHostWorkspace(command.workspaceId, user.tenantId);
+      if (!workspace) throw new AppError(404, "workspace_not_found");
+      store.bindConversationWorkspace({ conversationId: conv.id, tenantId: user.tenantId, workspaceId: workspace.id, userId: user.id });
+    }
+    if (planId) {
+      const plan = store.getPlanArtifact(planId, user.tenantId);
+        if (!plan || String(plan.conversation_id) !== conv.id) throw new AppError(404, "plan_not_found");
+        const planStatus = String(plan.status);
+        if (operationMode === "act" && planStatus !== "approved" && planStatus !== "active") throw new AppError(409, "plan_not_approved");
+        if (operationMode === "act" && planStatus === "approved") store.updatePlanStatus(planId, user.tenantId, "active");
+      }
+      if (command.agentProfileId) {
+        const profile = store.getAgentProfile(command.agentProfileId, user.tenantId);
+        if (!profile || Number(profile.enabled ?? 1) !== 1) throw new AppError(404, "agent_profile_not_found");
+      }
+      const existing = store.listTurns(conv.id, 200).find((turn) => turn.idempotencyKey === command.idempotencyKey);
+      if (!existing) {
+        const capacity = checkRunQueueCapacity(store, conv.id);
+        if (!capacity.ok) {
+          return c.json({ ok: false, error: "queue_full", pending: capacity.pending, maxPending: capacity.maxPending, retryAfterSec: capacity.retryAfterSec }, 429, { "Retry-After": String(capacity.retryAfterSec) });
+        }
+      }
       const created = turns.create({
         conversationId: conv.id,
         userId: user.id,
@@ -174,6 +249,9 @@ export function createSyncRoutes(
         channel: conv.channel,
         sessionId: c.get("appSession")?.id,
         idempotencyKey: command.idempotencyKey,
+        operationMode,
+        ...(planId ? { planId } : {}),
+        ...(command.agentProfileId ? { agentProfileId: command.agentProfileId } : {}),
       });
       if (created.created) {
         messages.append({
@@ -193,7 +271,11 @@ export function createSyncRoutes(
         aiTriggered: true,
         conversationId: conv.id,
         turnId: created.turn.id,
+        ...describeRunAdmission(store, conv.id, created.turn.id, created.turn.createdAt),
         status: created.turn.status,
+        operationMode,
+        queueDepth: queueDepthForConversation(store, conv.id),
+        ...(planId ? { planId } : {}),
         idempotent: !created.created,
         storedText: text,
       }, 202);

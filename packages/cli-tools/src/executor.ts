@@ -115,6 +115,24 @@ function listArtifacts(workDir: string, maxFiles: number, maxBytes: number): Arr
   return out;
 }
 
+export interface CliPreparedCommand {
+  decision?: "allow" | "prompt" | "forbidden";
+  reason?: string;
+  backend?: string;
+  command?: string;
+  args?: string[];
+  env?: NodeJS.ProcessEnv;
+}
+
+export type CliPrepareCommand = (input: {
+  binaryPath: string;
+  argv: string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  action: CliAction;
+  approvalId?: string;
+}) => CliPreparedCommand | Promise<CliPreparedCommand>;
+
 export interface RunCliActionOptions {
   action: CliAction;
   args: Record<string, unknown>;
@@ -126,6 +144,8 @@ export interface RunCliActionOptions {
   secretValues?: readonly string[];
   baseEnv?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  approvalId?: string;
+  prepareCommand?: CliPrepareCommand;
 }
 
 export async function runCliAction(options: RunCliActionOptions): Promise<CliRunResult> {
@@ -140,6 +160,27 @@ export async function runCliAction(options: RunCliActionOptions): Promise<CliRun
   const env = buildCliEnv({ configDir, tmpDir, ...(options.extraEnv ? { extraEnv: options.extraEnv } : {}), ...(options.baseEnv ? { baseEnv: options.baseEnv } : {}) });
   const maxResultBytes = Math.min(1_000_000, Math.max(16_384, action.output?.maxBytes ?? 65_536));
   const timeoutMs = action.timeoutMs ?? 60_000;
+  let effectiveBinary = binaryPath;
+  let effectiveArgv = argv;
+  let effectiveEnv = env;
+  if (options.prepareCommand) {
+    let prepared: CliPreparedCommand;
+    try {
+      prepared = await options.prepareCommand({ binaryPath, argv, cwd: workDir, env, action, ...(options.approvalId ? { approvalId: options.approvalId } : {}) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "prepare_command_failed";
+      return { ok: false, exitCode: null, stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false, artifacts: [], durationMs: Math.max(0, Date.now() - startedAt), errorCode: "prepare_command_failed", error: message, argv };
+    }
+    if (prepared.decision === "forbidden") {
+      return { ok: false, exitCode: null, stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false, artifacts: [], durationMs: Math.max(0, Date.now() - startedAt), errorCode: "execpolicy_forbidden", error: prepared.reason ?? "command blocked by execution policy", argv };
+    }
+    if (prepared.decision === "prompt" && !options.approvalId) {
+      return { ok: false, exitCode: null, stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false, artifacts: [], durationMs: Math.max(0, Date.now() - startedAt), errorCode: "execpolicy_approval_required", error: prepared.reason ?? "command requires approval", argv };
+    }
+    if (prepared.command) effectiveBinary = prepared.command;
+    if (prepared.args) effectiveArgv = prepared.args;
+    if (prepared.env) effectiveEnv = prepared.env;
+  }
 
   return await new Promise<CliRunResult>((resolve) => {
     let stdoutChunks: Buffer[] = [];
@@ -152,9 +193,9 @@ export async function runCliAction(options: RunCliActionOptions): Promise<CliRun
     let timedOut = false;
     let cancelled = false;
     let timer: NodeJS.Timeout | undefined;
-    const child = spawn(binaryPath, argv, {
+    const child = spawn(effectiveBinary, effectiveArgv, {
       cwd: workDir,
-      env,
+      env: effectiveEnv,
       shell: false,
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
@@ -250,7 +291,7 @@ export async function runCliAction(options: RunCliActionOptions): Promise<CliRun
         durationMs: Math.max(0, Date.now() - startedAt),
         ...(timedOut ? { timedOut: true } : {}),
         ...(errorCode ? { errorCode, error: errorMessage ?? errorCode } : {}),
-        argv,
+        argv: effectiveArgv,
         ...(parsed !== undefined ? { parsed } : {}),
       });
     };

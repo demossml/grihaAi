@@ -7,6 +7,10 @@ export function moreScreenHtml(input: { canUse: (capability?: string) => boolean
     <div class="card">
       ${button("providers.read", 'data-action="go-screen" data-screen="providers"', "Провайдеры и API-ключи")}
       ${button("approvals.read", 'data-action="go-screen" data-screen="approvals"', "Подтверждения")}
+      ${button("automation.manage", 'data-action="go-screen" data-screen="automations"', "Автоматизации, цели и прогресс")}
+      ${button("plan.approve", 'data-action="go-screen" data-screen="plans"', "Планы и профили агентов")}
+      ${button("hooks.manage", 'data-action="go-screen" data-screen="governance"', "Governance: hooks, plugins, права")}
+      ${button("kanban.manage", 'data-action="go-screen" data-screen="workspace-ops"', "Workspace: Kanban, watch, QA")}
       ${button("chat", 'data-action="open-search"', "Поиск по всему (Ctrl+K)")}
       ${button("tasks", 'data-action="go-screen" data-screen="digest"', "Сводка дня")}
       ${button("widgets.read", 'data-action="go-screen" data-screen="widgets"', "Виджеты")}

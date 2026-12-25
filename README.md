@@ -466,6 +466,11 @@ npx playwright test e2e/mobile.spec.ts
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Общая архитектура и принципы |
 | [docs/SECRETARY-PWA.md](docs/SECRETARY-PWA.md) | PWA/API, память, инструменты, системный промпт |
 | [docs/TOKEN-EFFICIENCY.md](docs/TOKEN-EFFICIENCY.md) | Prompt cache, компакция контекста, tool packs и экономия токенов |
+| [docs/COMPETITOR-ADOPTION.md](docs/COMPETITOR-ADOPTION.md) | Оценка конкурентов, adoption backlog и rejection log |
+| [docs/ADOPTION-ALGORITHM.md](docs/ADOPTION-ALGORITHM.md) | Алгоритм отбора, единый реестр технологий, прогнозы и 5-круговой аудит |
+| [docs/IMPLEMENTATION-BACKLOG.md](docs/IMPLEMENTATION-BACKLOG.md) | Итоговый функционал к внедрению по волнам W1-W8 |
+| [docs/MASTER-IMPLEMENTATION-PLAN.md](docs/MASTER-IMPLEMENTATION-PLAN.md) | Детальный исполняемый план: типы, таблицы, API, тесты, rollout и аудит циклов 1-5 |
+| [docs/REMOTE-EXECUTOR.md](docs/REMOTE-EXECUTOR.md) | Удалённый executor: регистрация, claim/result, sandbox-исполнение |
 | [docs/CLI-TOOLS.md](docs/CLI-TOOLS.md) | Установка CLI, манифест действий, executor и безопасность |
 | [docs/GENERATIVE-UI.md](docs/GENERATIVE-UI.md) | `render_ui`, json-render каталог, ECharts |
 | [docs/TGCLI.md](docs/TGCLI.md) | Telegram CLI: setup через чат и инструменты |

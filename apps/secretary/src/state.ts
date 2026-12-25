@@ -1,7 +1,9 @@
 /** Single mutable UI state store for the Secretary PWA. */
 import type { AppState, DialogueMode } from "./types.js";
+import { emptyControlState } from "./screens/control.js";
 
 export const state: AppState = {
+  control: emptyControlState(),
   meta: null,
   me: null,
   booting: true,

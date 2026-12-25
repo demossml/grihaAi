@@ -2,6 +2,7 @@ import {
   CLI_META_TOOL_NAMES,
   CliToolService,
   dynamicManifestEntriesFromDescriptors,
+  type CliPrepareCommand,
   type CliToolDescriptor,
 } from "@griha/cli-tools";
 import type { AppSecretVault, SecretaryStore } from "@griha/secretary-data";
@@ -22,6 +23,7 @@ export function createCliToolService(
     platform?: string;
     arch?: string;
     libc?: string;
+    prepareCommand?: CliPrepareCommand;
   } = {},
 ): CliToolService {
   return new CliToolService({
@@ -40,6 +42,7 @@ export function createCliToolService(
     ...(options.platform ? { platform: options.platform } : {}),
     ...(options.arch ? { arch: options.arch } : {}),
     ...(options.libc ? { libc: options.libc } : {}),
+    ...(options.prepareCommand ? { prepareCommand: options.prepareCommand } : {}),
   });
 }
 

@@ -87,6 +87,79 @@ async function readDailyBudget(page: Page): Promise<number> {
   });
 }
 
+test("control center screens render and create automation, goal and agent profile", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await page.locator('[data-action="chat-back"]').click();
+  await expect(page.locator(".bottomnav")).toBeVisible();
+
+  await page.locator('.bottomnav [data-action="nav"][data-screen="more"]').click();
+  const automationLoaded = Promise.all(
+    ["/api/app/automations", "/api/app/goals", "/api/app/progress"].map((path) =>
+      page.waitForResponse((response) => response.url().includes(path) && response.status() === 200),
+    ),
+  );
+  await page.locator('[data-action="go-screen"][data-screen="automations"]').click();
+  await automationLoaded;
+  await expect(page.locator("#ctrl-auto-name")).toBeVisible();
+  await page.locator("#ctrl-auto-name").fill("E2E Утренняя сводка");
+  await page.locator("#ctrl-auto-cron").fill("0 9 * * *");
+  await page.locator("#ctrl-auto-tz").fill("UTC");
+  await page.locator("#ctrl-auto-prompt").fill("Собери сводку задач");
+  await page.locator('[data-action="control-automation-create"]').click();
+  await expect(page.locator(".content")).toContainText("E2E Утренняя сводка", { timeout: 8000 });
+
+  await page.locator("#ctrl-goal-title").fill("E2E Цель");
+  await page.locator("#ctrl-goal-objective").fill("Проверить контрольный центр");
+  await page.locator('[data-action="control-goal-create"]').click();
+  await expect(page.locator(".content")).toContainText("E2E Цель", { timeout: 8000 });
+
+  await page.locator('.bottomnav [data-action="nav"][data-screen="more"]').click();
+  const plansLoaded = Promise.all(
+    ["/api/app/plans", "/api/app/agent-profiles", "/api/app/workspaces"].map((path) =>
+      page.waitForResponse((response) => response.url().includes(path) && response.status() === 200),
+    ),
+  );
+  await page.locator('[data-action="go-screen"][data-screen="plans"]').click();
+  await plansLoaded;
+  await expect(page.locator("#ctrl-profile-name")).toBeVisible();
+  await page.locator("#ctrl-profile-name").fill("E2E Аналитик");
+  await page.locator("#ctrl-profile-instructions").fill("Отвечай кратко и по делу");
+  await page.locator('[data-action="control-profile-create"]').click();
+  await expect(page.locator(".content")).toContainText("E2E Аналитик", { timeout: 8000 });
+
+  await page.locator('.bottomnav [data-action="nav"][data-screen="more"]').click();
+  const governanceLoaded = Promise.all(
+    [
+      "/api/app/hooks",
+      "/api/app/plugins",
+      "/api/app/permissions/profiles",
+      "/api/app/permissions/guardian/reviews",
+      "/api/app/runtime/profiles",
+      "/api/app/policy/exec-policy/sets",
+      "/api/app/policy/cache-policies",
+    ].map((path) => page.waitForResponse((response) => response.url().includes(path) && response.status() === 200)),
+  );
+  await page.locator('[data-action="go-screen"][data-screen="governance"]').click();
+  await governanceLoaded;
+  await expect(page.locator("#ctrl-hook-name")).toBeVisible();
+  await expect(page.locator("#ctrl-runtime-name")).toBeVisible();
+  await expect(page.locator("#ctrl-policy-json")).toBeVisible();
+  await page.locator('.bottomnav [data-action="nav"][data-screen="more"]').click();
+  const workspaceLoaded = Promise.all(
+    ["/api/app/workspaces", "/api/app/kanban/tasks", "/api/app/watch/rules", "/api/app/qa/runs"].map((path) =>
+      page.waitForResponse((response) => response.url().includes(path) && response.status() === 200),
+    ),
+  );
+  await page.locator('[data-action="go-screen"][data-screen="workspace-ops"]').click();
+  await workspaceLoaded;
+  await expect(page.locator("#ctrl-task-title")).toBeVisible();
+  await expect(page.locator("#ctrl-watch-glob")).toBeVisible();
+  await expect(page.locator("#ctrl-qa-target")).toBeVisible();
+  expect(pageErrors).toEqual([]);
+});
+
 test("economy chat: mode, streaming response, usage and daily budget", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -665,6 +738,35 @@ test("live voice button opens authenticated websocket session", async ({ page })
   await expect.poll(() => frames.some((frame) => frame.includes('"type":"transcript.final"')), { timeout: 15_000 }).toBe(true);
   await expect.poll(() => frames.some((frame) => frame.includes('"type":"assistant.completed"')), { timeout: 15_000 }).toBe(true);
   await expect.poll(() => frames.some((frame) => frame.includes('"type":"tts.chunk"')), { timeout: 15_000 }).toBe(true);
+  await page.locator('[data-action="toggle-live"]').click();
+  await expect(page.locator(".recording-strip.live")).toBeHidden({ timeout: 5_000 });
+  expect(pageErrors).toEqual([]);
+});
+
+test("live voice uses WebRTC DataChannel when feature is enabled", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await page.route("**/api/app/meta", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as { features?: Record<string, unknown> };
+    body.features = { ...(body.features ?? {}), webrtcVoice: true };
+    await route.fulfill({ response, json: body });
+  });
+  let wsCreated = false;
+  let offerStatus = 0;
+  page.on("websocket", (ws) => {
+    if (ws.url().includes("/api/app/voice/live")) wsCreated = true;
+  });
+  page.on("response", (response) => {
+    if (response.url().includes("/api/app/voice-live/webrtc/offer")) offerStatus = response.status();
+  });
+  await loginDev(page);
+  await page.locator('[data-action="toggle-live"]').click();
+  await expect.poll(() => offerStatus, { timeout: 10_000 }).toBe(200);
+  await expect(page.locator(".recording-strip.live")).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator(".live-meter-fill")).toBeVisible();
+  await expect(page.locator('[data-action="toggle-live-echo-mode"]')).toBeVisible();
+  expect(wsCreated).toBe(false);
   await page.locator('[data-action="toggle-live"]').click();
   await expect(page.locator(".recording-strip.live")).toBeHidden({ timeout: 5_000 });
   expect(pageErrors).toEqual([]);

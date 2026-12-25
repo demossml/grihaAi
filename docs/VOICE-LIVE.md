@@ -45,8 +45,17 @@
 - Кнопка «Живой»/«Стоп», статус (`Подключаюсь/Слушаю/Думаю/Отвечаю/Ошибка`), уровень микрофона, partial transcript, кнопка «Перебить» во время ответа.
 - Переключатель `Дуплекс/Полудуплекс` в композере. Состояние хранится в `localStorage` (`griha_live_half_duplex`).
 
+## WebRTC transport (DataChannel)
+
+- WebSocket v2 остаётся транспортом по умолчанию и fallback. Для WebRTC: `GRIHA_VOICE_TRANSPORT=webrtc` (или `GRIHA_WEBRTC_ENABLED=1` при `GRIHA_VOICE_TRANSPORT=auto`).
+- Signaling: `POST /api/app/voice-live/webrtc/offer` (authenticated cookie + `voice` capability) принимает SDP offer, возвращает SDP answer; ICE candidates собираются до ответа (таймаут `GRIHA_WEBRTC_ICE_GATHER_TIMEOUT_MS`, default 2500 ms).
+- Медиа/управление идут через WebRTC DataChannel `griha-live`: те же JSON-сообщения протокола v2 и бинарные PCM-кадры `[version=2][seq u32 LE][flags][pcm16le]`; TTS chunks приходят JSON. Это не Opus-медиа-трек, а WebRTC SCTP-транспорт для PCM-потока.
+- ICE servers: `GRIHA_WEBRTC_ICE_SERVERS` JSON-массив `[{"urls":"stun:..."}]`; для публичного интернета нужен STUN/TURN, для localhost/LAN достаточно host candidates.
+- Лимиты: `GRIHA_LIVE_MAX_SESSIONS`, `GRIHA_LIVE_MAX_SESSIONS_PER_USER`, `GRIHA_LIVE_MAX_OUTBOUND_BUFFERED_BYTES`; сервер использует `werift` и не требует Python/нативных медиа-библиотек.
+- `GET /api/app/voice-live/capabilities` возвращает активный `transport`, `iceServers`, `webrtcAvailable`; PWA автоматически выбирает WebRTC при включённом флаге и поддержке браузера, иначе WS.
+
 ## Ограничения и следующий слой
 - `tts.played` фиксирует фактически проигранные сегменты; при barge-in сохранённое assistant-сообщение обрезается до произнесённого префикса (`updateAssistantMessageContent`), чтобы неозвученный хвост не попадал в следующий контекст.
 - PWA не имеет фонового аудио/локскрина и системного AEC уровня нативного приложения.
 - Серверный streaming зависит от выбранного STT/TTS провайдера; без streaming-провайдера используется честный fallback по предложениям.
-- Нативная оболочка (Capacitor + `AVAudioEngine`/`AudioRecord` + foreground service + WebRTC) остаётся следующим этапом после стабилизации PWA-контура на реальных устройствах.
+- Нативная оболочка (Capacitor + `AVAudioEngine`/`AudioRecord` + foreground service) остаётся следующим этапом после стабилизации PWA-контура на реальных устройствах. WebRTC DataChannel-транспорт в браузере уже реализован; медиа-трек с Opus/нативным AEC — отдельное расширение.

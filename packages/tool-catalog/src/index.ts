@@ -94,7 +94,47 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
     { domain: "memory", toolset: "memory", risk: "low", write: false, channels: [...PWA], availability: ["always"] },
   ),
   tool(
-    "calendar_list",
+    "skill_read",
+    "Прочитать тело навыка (SKILL.md) или его resource по имени; используй после каталога Available skills, когда навык релевантен задаче.",
+    {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Имя навыка из каталога" },
+        resource: { type: "string", description: "Относительный путь resource (references/..., scripts/...)" },
+      },
+      required: ["name"],
+    },
+    { domain: "skill", toolset: "skills", risk: "low", write: false, channels: [...PWA], availability: ["always"] },
+  ),
+  tool(
+    "plan_submit",
+    "В режиме планирования сохранить согласованный план (шаги и риски) для утверждения владельцем. Не выполняет действий.",
+    {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        goal: { type: "string" },
+        steps: { type: "array", items: { type: "object", properties: { id: { type: "string" }, title: { type: "string" }, description: { type: "string" }, status: { type: "string" } } } },
+        risks: { type: "array", items: { type: "string" } },
+      },
+      required: ["title", "goal", "steps"],
+    },
+    { domain: "plan", toolset: "planning", risk: "low", write: false, channels: [...PWA], availability: ["always"] },
+  ),
+  tool(
+  "enable_tools",
+  "Подключить отложенную группу инструментов (например web, finance, knowledge, tgcli, cron, coffee) и получить их схемы в текущем ходе.",
+  {
+    type: "object",
+    properties: {
+      group: { type: "string", description: "Имя группы из списка Deferred tool groups" },
+    },
+    required: ["group"],
+  },
+  { domain: "tool", toolset: "tooling", risk: "low", write: false, channels: [...PWA], availability: ["always"] },
+),
+tool(
+  "calendar_list",
     "Показать события подключённого календаря.",
     {
       type: "object",

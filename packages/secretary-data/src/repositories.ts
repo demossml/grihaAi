@@ -79,6 +79,11 @@ export interface TurnRepository {
     idempotencyKey: string;
     sessionId?: string;
     mode?: Turn["mode"];
+    modelConfigId?: string;
+    operationMode?: Turn["operationMode"];
+    planId?: string;
+    agentProfileId?: string;
+    threadRootId?: string;
   }): { turn: Turn; created: boolean };
   get(id: string): Turn | null;
   list(conversationId: string, limit?: number): Turn[];

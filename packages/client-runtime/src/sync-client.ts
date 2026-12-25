@@ -1,3 +1,4 @@
+import { SeqCursorBuffer, type SessionEventEnvelope } from "@griha/protocol";
 import { isNewerCursor, type ClientCacheStore } from "./cache.js";
 import type {
   ChatMessage,
@@ -31,6 +32,8 @@ export class GrihaSyncClient {
   private readonly pending = new Map<string, PendingMutation>();
   private readonly controllers = new Map<string, AbortController>();
   private readonly cursors = new Map<string, StreamCursor>();
+  private readonly buffers = new Map<string, SeqCursorBuffer>();
+  private readonly resyncing = new Set<string>();
 
   constructor(options: GrihaSyncClientOptions) {
     this.environmentId = options.environmentId;
@@ -60,6 +63,7 @@ export class GrihaSyncClient {
     const cursor = isNewerCursor(snapshot.cursor, previous) ? snapshot.cursor : previous ?? snapshot.cursor;
     const next: ConversationSnapshot = { ...snapshot, cursor };
     this.cursors.set(conversationId, cursor);
+    this.buffers.set(conversationId, new SeqCursorBuffer(conversationId, cursor.seq));
     this.saveSnapshot(conversationId, next);
     this.onMessages?.(next.messages, next.activeTurn);
     return next;
@@ -95,12 +99,43 @@ export class GrihaSyncClient {
   }
 
   applyEvent(conversationId: string, event: JoinEvent): void {
+    if (event.seq < 0) return;
+    const current = this.cursors.get(conversationId) ?? this.getCachedSnapshot(conversationId)?.cursor;
+    let buffer = this.buffers.get(conversationId);
+    if (!buffer) {
+      buffer = new SeqCursorBuffer(event.eventLogId, current?.seq ?? 0);
+      this.buffers.set(conversationId, buffer);
+    }
+    if (event.seq > 0 && event.durable === false) {
+      const snapshot = this.getCachedSnapshot(conversationId);
+      if (!snapshot) return;
+      const updated = { ...snapshot, messages: applyConversationEvent(snapshot.messages, event) };
+      this.saveSnapshot(conversationId, updated);
+      this.onMessages?.(updated.messages, updated.activeTurn);
+      return;
+    }
     if (event.seq <= 0) return;
+    const envelope: SessionEventEnvelope = {
+      conversationId,
+      seq: event.seq,
+      type: event.type,
+      payload: event.payload,
+      createdAt: event.createdAt,
+      eventLogId: event.eventLogId,
+      durable: event.durable !== false,
+    };
+    const result = buffer.push(envelope);
+    for (const applied of result.applied) this.applyEnvelope(conversationId, applied);
+    if (result.gap) {
+      if (this.transport.replay) void this.replayFrom(conversationId, buffer.cursor.seq);
+      else void this.openConversation(conversationId).catch(() => undefined);
+    }
+  }
+
+  private applyEnvelope(conversationId: string, event: SessionEventEnvelope): void {
     const snapshot = this.getCachedSnapshot(conversationId);
-    const current = snapshot?.cursor ?? this.cursors.get(conversationId);
-    const nextCursor: StreamCursor = { seq: event.seq, eventLogId: event.eventLogId };
-    if (!isNewerCursor(nextCursor, current)) return;
-    this.cursors.set(conversationId, nextCursor);
+    const nextCursor: StreamCursor = event.durable ? { seq: event.seq, eventLogId: event.eventLogId } : snapshot?.cursor ?? { seq: 0, eventLogId: event.eventLogId };
+    if (event.durable) this.cursors.set(conversationId, nextCursor);
     if (!snapshot) return;
     const updated: ConversationSnapshot = {
       ...snapshot,
@@ -109,6 +144,29 @@ export class GrihaSyncClient {
     };
     this.saveSnapshot(conversationId, updated);
     this.onMessages?.(updated.messages, updated.activeTurn);
+  }
+
+  private async replayFrom(conversationId: string, afterSeq: number): Promise<void> {
+    if (this.resyncing.has(conversationId) || !this.transport.replay) return;
+    this.resyncing.add(conversationId);
+    try {
+      const events = await this.transport.replay(conversationId, afterSeq, 200);
+      for (const event of events) this.applyEvent(conversationId, event);
+      const buffer = this.buffers.get(conversationId);
+      if (buffer && buffer.pendingCount > 0) {
+        const snapshot = await this.transport.snapshot(conversationId);
+        const cursor = isNewerCursor(snapshot.cursor, buffer.cursor) ? snapshot.cursor : buffer.cursor;
+        this.cursors.set(conversationId, cursor);
+        this.buffers.set(conversationId, new SeqCursorBuffer(conversationId, cursor.seq));
+        const next = { ...snapshot, cursor };
+        this.saveSnapshot(conversationId, next);
+        this.onMessages?.(next.messages, next.activeTurn);
+      }
+    } catch {
+      // Keep buffered events; next reconnect/snapshot attempt will retry.
+    } finally {
+      this.resyncing.delete(conversationId);
+    }
   }
 
   async sendMessage(input: { conversationId: string; text: string; idempotencyKey?: string }): Promise<PendingMutation> {

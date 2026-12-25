@@ -1,0 +1,110 @@
+import { Hono } from "hono";
+import { z } from "zod";
+import { hasCapability } from "@griha/secretary-core";
+import type { SecretaryStore } from "@griha/secretary-data";
+import { AppError, appErrorResponse } from "../../app/errors.js";
+import { appUser } from "../../app/auth/middleware.js";
+
+const CreateGoalSchema = z.object({
+  title: z.string().min(1).max(300),
+  objective: z.string().min(1).max(5000),
+  definitionOfDone: z.string().max(3000).optional(),
+  conversationId: z.string().max(120).optional(),
+  workspaceId: z.string().max(120).optional(),
+  maxTokens: z.number().int().min(100).max(10_000_000).optional(),
+  maxCostUsd: z.number().min(0).max(1000).optional(),
+  maxSteps: z.number().int().min(1).max(100).optional(),
+  noProgressLimit: z.number().int().min(1).max(20).optional(),
+  steps: z.array(z.object({ title: z.string().min(1).max(500), status: z.enum(["pending", "in_progress", "done", "blocked"]).optional() })).max(50).optional(),
+});
+
+const StepUpdateSchema = z.object({
+  status: z.enum(["pending", "in_progress", "done", "blocked"]),
+  evidence: z.record(z.string(), z.unknown()).optional(),
+});
+
+function requireManage(user: { role: string }): void {
+  if (!hasCapability(user.role as Parameters<typeof hasCapability>[0], "goal.manage")) throw new AppError(403, "capability_denied");
+}
+
+export function createGoalRoutes(store: SecretaryStore): Hono {
+  const app = new Hono();
+
+  app.get("/", (c) => {
+    try {
+      const user = appUser(c);
+      return c.json({ ok: true, goals: store.listGoals(user.tenantId, user.id) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/", async (c) => {
+    try {
+      const user = appUser(c);
+      requireManage(user);
+      const parsed = CreateGoalSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const goal = store.createGoal({ tenantId: user.tenantId, userId: user.id, ...parsed.data });
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "goal.created", targetType: "goal", targetId: String(goal.id), meta: { title: parsed.data.title } });
+      return c.json({ ok: true, goal }, 201);
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/:id", (c) => {
+    try {
+      const user = appUser(c);
+      const goal = store.getGoal(c.req.param("id"), user.tenantId);
+      if (!goal || String(goal.user_id) !== user.id) throw new AppError(404, "goal_not_found");
+      return c.json({ ok: true, goal });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  for (const action of ["pause", "resume", "cancel", "complete"] as const) {
+    app.post(`/:id/${action}`, (c) => {
+      try {
+        const user = appUser(c);
+        requireManage(user);
+        const goal = store.getGoal(c.req.param("id"), user.tenantId);
+        if (!goal) throw new AppError(404, "goal_not_found");
+        if (action === "resume" && !["paused", "failed"].includes(String(goal.status))) throw new AppError(409, "goal_not_resumable");
+        const nextStatus = action === "pause" ? "paused" : action === "resume" ? "active" : action === "cancel" ? "cancelled" : "completed";
+        store.updateGoalStatus(String(goal.id), user.tenantId, nextStatus);
+        store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: `goal.${action}`, targetType: "goal", targetId: String(goal.id) });
+        return c.json({ ok: true, goal: store.getGoal(String(goal.id), user.tenantId) });
+      } catch (error) {
+        return appErrorResponse(error);
+      }
+    });
+  }
+
+  app.post("/:id/steps/:stepId", async (c) => {
+    try {
+      const user = appUser(c);
+      requireManage(user);
+      const goal = store.getGoal(c.req.param("id"), user.tenantId);
+      if (!goal) throw new AppError(404, "goal_not_found");
+      const parsed = StepUpdateSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const steps = store.listGoalSteps(String(goal.id));
+      const step = steps.find((item) => String(item.id) === c.req.param("stepId"));
+      if (!step) throw new AppError(404, "goal_step_not_found");
+      store.updateGoalStep(String(step.id), parsed.data.status, parsed.data.evidence);
+      const updatedSteps = store.listGoalSteps(String(goal.id));
+      if (updatedSteps.length > 0 && updatedSteps.every((item) => String(item.status) === "done")) {
+        store.updateGoalStatus(String(goal.id), user.tenantId, "completed");
+      }
+      const latest = store.getGoal(String(goal.id), user.tenantId);
+      if (latest && typeof latest.last_error === "string" && latest.last_error) throw new AppError(409, "goal_budget_or_progress_error");
+      return c.json({ ok: true, goal: latest });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  return app;
+}

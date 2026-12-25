@@ -3,7 +3,7 @@ import path from "node:path";
 import { parseFrontmatter, parseStringList } from "./parse.js";
 import { getSkillsRoot, getUserSkillsRoot } from "./paths.js";
 import { classifySkillTrust, normalizeSkillCapabilities, verifySkillProvenanceSignature } from "./trust.js";
-import type { SkillMeta, SkillProvenance, SkillTrustTier } from "./types.js";
+import type { SkillMeta, SkillProvenance, SkillResources, SkillTrigger, SkillTrustTier } from "./types.js";
 
 function pathExists(p: string): boolean {
   try {
@@ -55,6 +55,53 @@ function readProvenance(dir: string): SkillProvenance | undefined {
   } catch {
     return undefined;
   }
+}
+
+function listResourceDir(dir: string, subdir: string): string[] | undefined {
+  const target = path.join(dir, subdir);
+  if (!pathExists(target)) return undefined;
+  try {
+    const out: string[] = [];
+    const walk = (current: string, prefix: string): void => {
+      for (const entry of fs.readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        const full = path.join(current, entry.name);
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) walk(full, rel);
+        else if (entry.isFile() && out.length < 100) out.push(rel);
+      }
+    };
+    walk(target, "");
+    return out.length > 0 ? out : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readSkillResources(dir: string): SkillResources | undefined {
+  const scripts = listResourceDir(dir, "scripts");
+  const references = listResourceDir(dir, "references");
+  const assets = listResourceDir(dir, "assets");
+  if (!scripts && !references && !assets) return undefined;
+  return {
+    ...(scripts ? { scripts } : {}),
+    ...(references ? { references } : {}),
+    ...(assets ? { assets } : {}),
+  };
+}
+
+function readSkillTriggers(frontmatter: Record<string, unknown>): SkillTrigger[] | undefined {
+  const triggers: SkillTrigger[] = [];
+  const keywords = parseStringList(frontmatter.trigger_keywords ?? frontmatter.triggerKeywords);
+  if (keywords?.length) triggers.push({ type: "keyword", keywords });
+  const tasks = parseStringList(frontmatter.trigger_tasks ?? frontmatter.triggerTasks);
+  if (tasks?.length) triggers.push({ type: "task", taskTypes: tasks });
+  const paths = parseStringList(frontmatter.trigger_paths ?? frontmatter.triggerPaths);
+  if (paths?.length) triggers.push({ type: "path", globs: paths });
+  return triggers.length > 0 ? triggers : undefined;
+}
+
+function readInjectMode(value: unknown): SkillMeta["inject"] {
+  return value === "always" || value === "on_trigger" || value === "manual" ? value : undefined;
 }
 
 function listScripts(dir: string): string[] | undefined {
@@ -112,6 +159,9 @@ function parseSkillFile(filePath: string, baseDir: string, root: string): SkillM
     ...(listScripts(dir) ? { scripts: listScripts(dir) } : {}),
     trustTier,
     ...(provenance ? { provenance } : {}),
+    ...(readSkillTriggers(frontmatter) ? { triggers: readSkillTriggers(frontmatter) } : {}),
+    ...(readSkillResources(dir) ? { resources: readSkillResources(dir) } : {}),
+    ...(readInjectMode(frontmatter.inject) ? { inject: readInjectMode(frontmatter.inject) } : {}),
   };
 }
 

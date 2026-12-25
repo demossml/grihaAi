@@ -1386,6 +1386,9 @@ function rowToTurn(row: Record<string, unknown>): Turn {
     channel: row.channel as Channel,
     ...(row.session_id ? { sessionId: String(row.session_id) } : {}),
     ...(row.mode === "chat" || row.mode === "agent" || row.mode === "auto" ? { mode: row.mode } : {}),
+    ...(row.operation_mode === "plan" || row.operation_mode === "act" ? { operationMode: row.operation_mode } : {}),
+    ...(row.plan_id ? { planId: String(row.plan_id) } : {}),
+    ...(row.agent_profile_id ? { agentProfileId: String(row.agent_profile_id) } : {}),
     ...(row.thread_root_id ? { threadRootId: String(row.thread_root_id) } : {}),
     status: row.status as TurnStatus,
     idempotencyKey: String(row.idempotency_key),
@@ -1929,6 +1932,739 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_conversation_events_type ON conversation_events(conversation_id, type, seq)");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_conversation_events_message ON conversation_events(message_id)");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_messages_conv_deleted ON messages(conversation_id, deleted_at, created_at)");
+    this.migrateW1SecurityV1();
+    this.migrateW2WorkspaceV1();
+    this.migrateW3ContextV1();
+    this.migrateW4AutomationV1();
+    this.migrateW5GovernanceV1();
+    this.migrateW6IntegrationV1();
+    this.migrateW7ConnectorsMemoryV1();
+    this.migrateW8WorkspaceToolsV1();
+  }
+
+  private migrateW8WorkspaceToolsV1(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS workspace_tasks (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT,
+        status TEXT NOT NULL DEFAULT 'todo',
+        depends_on_json TEXT NOT NULL DEFAULT '[]',
+        worktree_path TEXT,
+        branch TEXT,
+        agent_profile_id TEXT,
+        commit_sha TEXT,
+        pr_url TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_workspace_tasks_ws ON workspace_tasks(tenant_id, workspace_id, status);
+      CREATE TABLE IF NOT EXISTS watch_rules (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        path_glob TEXT NOT NULL DEFAULT '**/*',
+        marker TEXT NOT NULL DEFAULT 'AI!',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        debounce_ms INTEGER NOT NULL DEFAULT 500,
+        conversation_id TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS qa_runs (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        skill TEXT NOT NULL DEFAULT 'qa',
+        target TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        args_json TEXT NOT NULL DEFAULT '{}',
+        result_json TEXT,
+        artifacts_json TEXT NOT NULL DEFAULT '[]',
+        error_message TEXT,
+        approval_id TEXT,
+        created_at TEXT NOT NULL,
+        finished_at TEXT
+      );
+    `);
+    this.db.prepare(`INSERT OR IGNORE INTO schema_meta (key, value, updated_at) VALUES ('migration.w8_workspace_tools_v1', 'done', ?)`).run(this.nowIso);
+  }
+
+  private migrateW7ConnectorsMemoryV1(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS connector_threads (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        external_thread_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(tenant_id, channel, external_thread_id)
+      );
+      CREATE TABLE IF NOT EXISTS connector_sender_rules (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        external_user_id TEXT NOT NULL,
+        action TEXT NOT NULL DEFAULT 'deny',
+        created_at TEXT NOT NULL,
+        UNIQUE(tenant_id, channel, external_user_id)
+      );
+      CREATE TABLE IF NOT EXISTS connector_webhook_events (
+        channel TEXT NOT NULL,
+        event_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL,
+        received_at TEXT NOT NULL,
+        PRIMARY KEY(channel, event_id)
+      );
+      CREATE TABLE IF NOT EXISTS episodic_memories (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        conversation_id TEXT,
+        source_turn_id TEXT,
+        source_message_id TEXT,
+        kind TEXT NOT NULL DEFAULT 'fact',
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        facts_json TEXT NOT NULL DEFAULT '[]',
+        citations_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'candidate',
+        importance REAL NOT NULL DEFAULT 0.5,
+        confidence REAL NOT NULL DEFAULT 0.7,
+        usage_count INTEGER NOT NULL DEFAULT 0,
+        last_used_at TEXT,
+        content_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(tenant_id, user_id, content_hash)
+      );
+      CREATE INDEX IF NOT EXISTS idx_episodic_tenant_user ON episodic_memories(tenant_id, user_id, status, updated_at DESC);
+      CREATE VIRTUAL TABLE IF NOT EXISTS episodic_memory_fts USING fts5(memory_id UNINDEXED, title, summary, facts_text);
+      CREATE TABLE IF NOT EXISTS memory_consolidation_runs (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'running',
+        stats_json TEXT NOT NULL DEFAULT '{}',
+        error_message TEXT,
+        started_at TEXT NOT NULL,
+        finished_at TEXT
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_consolidation_running ON memory_consolidation_runs(tenant_id, user_id) WHERE status = 'running';
+    `);
+    this.db.prepare(`INSERT OR IGNORE INTO schema_meta (key, value, updated_at) VALUES ('migration.w7_connectors_memory_v1', 'done', ?)`).run(this.nowIso);
+  }
+
+  private migrateW6IntegrationV1(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS url_fetch_cache (
+        url_hash TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        url TEXT NOT NULL,
+        final_url TEXT NOT NULL,
+        title TEXT,
+        content_md TEXT NOT NULL,
+        content_type TEXT,
+        bytes INTEGER NOT NULL DEFAULT 0,
+        fetched_at TEXT NOT NULL,
+        expires_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_url_cache_tenant ON url_fetch_cache(tenant_id, fetched_at DESC);
+      CREATE TABLE IF NOT EXISTS acp_backends (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        command TEXT NOT NULL,
+        args_json TEXT NOT NULL DEFAULT '[]',
+        env_refs_json TEXT NOT NULL DEFAULT '{}',
+        cwd TEXT,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'unknown',
+        capabilities_json TEXT NOT NULL DEFAULT '{}',
+        last_health_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(tenant_id, name)
+      );
+      CREATE TABLE IF NOT EXISTS acp_sessions (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        conversation_id TEXT,
+        backend_id TEXT NOT NULL,
+        external_session_id TEXT,
+        status TEXT NOT NULL DEFAULT 'starting',
+        cursor_seq INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        ended_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_acp_sessions_user ON acp_sessions(tenant_id, user_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS remote_executors (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        endpoint TEXT NOT NULL,
+        public_key TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        capabilities_json TEXT NOT NULL DEFAULT '{}',
+        last_seen_at TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS remote_executor_jobs (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        executor_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'exec',
+        command_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        lease_until TEXT,
+        result_json TEXT,
+        error_message TEXT,
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        finished_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_remote_executor_jobs_claim ON remote_executor_jobs(executor_id, status, created_at);
+    `);
+    this.ensureColumn("remote_executors", "token_hash", "TEXT");
+    this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_remote_executors_token ON remote_executors(token_hash) WHERE token_hash IS NOT NULL`);
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS subagent_runs (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        parent_turn_id TEXT,
+        conversation_id TEXT,
+        role TEXT NOT NULL DEFAULT 'assistant',
+        status TEXT NOT NULL DEFAULT 'queued',
+        depth INTEGER NOT NULL DEFAULT 0,
+        max_turns INTEGER NOT NULL DEFAULT 10,
+        timeout_ms INTEGER NOT NULL DEFAULT 120000,
+        max_budget_usd REAL,
+        allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+        result_summary TEXT,
+        error_message TEXT,
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        finished_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_subagent_runs_user ON subagent_runs(tenant_id, user_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS agent_teams (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        conversation_id TEXT,
+        name TEXT NOT NULL,
+        coordinator TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS team_tasks (
+        id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        assigned_to TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS agent_mailbox (
+        id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        from_agent TEXT NOT NULL,
+        to_agent TEXT NOT NULL,
+        body TEXT NOT NULL,
+        read_at TEXT,
+        created_at TEXT NOT NULL
+      );
+    `);
+    this.db.prepare(`INSERT OR IGNORE INTO schema_meta (key, value, updated_at) VALUES ('migration.w6_integration_v1', 'done', ?)`).run(this.nowIso);
+  }
+
+  private migrateW5GovernanceV1(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS plugins (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        version TEXT NOT NULL,
+        source TEXT NOT NULL,
+        source_ref TEXT,
+        manifest_json TEXT NOT NULL,
+        capabilities_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'enabled',
+        checksum TEXT,
+        installed_by TEXT NOT NULL,
+        installed_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(tenant_id, name)
+      );
+      CREATE TABLE IF NOT EXISTS plugin_settings (
+        tenant_id TEXT NOT NULL,
+        scope_type TEXT NOT NULL,
+        scope_id TEXT NOT NULL,
+        plugin_name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(tenant_id, scope_type, scope_id, plugin_name)
+      );
+      CREATE TABLE IF NOT EXISTS permission_profiles (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'smart',
+        rules_json TEXT NOT NULL DEFAULT '{}',
+        max_risk_auto TEXT NOT NULL DEFAULT 'low',
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(tenant_id, name)
+      );
+      CREATE TABLE IF NOT EXISTS tool_permission_rules (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        profile_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        action TEXT NOT NULL,
+        constraints_json TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS guardian_reviews (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        approval_id TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        decision TEXT NOT NULL,
+        confidence REAL NOT NULL DEFAULT 0,
+        reason TEXT,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        latency_ms INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_guardian_reviews_approval ON guardian_reviews(tenant_id, approval_id, created_at DESC);
+    `);
+    this.db.prepare(`INSERT OR IGNORE INTO schema_meta (key, value, updated_at) VALUES ('migration.w5_governance_v1', 'done', ?)`).run(this.nowIso);
+  }
+
+  private migrateW4AutomationV1(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS hook_definitions (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        scope_type TEXT NOT NULL DEFAULT 'tenant',
+        scope_id TEXT,
+        name TEXT NOT NULL,
+        event TEXT NOT NULL,
+        matcher TEXT,
+        handler_type TEXT NOT NULL DEFAULT 'builtin',
+        handler_json TEXT NOT NULL,
+        timeout_ms INTEGER NOT NULL DEFAULT 5000,
+        on_failure TEXT NOT NULL DEFAULT 'allow',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_hooks_event ON hook_definitions(tenant_id, event, enabled);
+      CREATE TABLE IF NOT EXISTS hook_invocations (
+        id TEXT PRIMARY KEY,
+        hook_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL,
+        event TEXT NOT NULL,
+        decision TEXT NOT NULL,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        error_message TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_hook_invocations ON hook_invocations(tenant_id, hook_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS automations (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        conversation_id TEXT,
+        name TEXT NOT NULL,
+        description TEXT,
+        trigger_type TEXT NOT NULL DEFAULT 'manual',
+        trigger_json TEXT NOT NULL DEFAULT '{}',
+        recipe_json TEXT NOT NULL,
+        timezone TEXT NOT NULL DEFAULT 'Europe/Moscow',
+        mode TEXT NOT NULL DEFAULT 'exclusive',
+        max_budget_usd REAL,
+        max_iterations INTEGER NOT NULL DEFAULT 20,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        next_run_at TEXT,
+        version INTEGER NOT NULL DEFAULT 1,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_automations_due ON automations(enabled, next_run_at);
+      CREATE TABLE IF NOT EXISTS automation_runs (
+        id TEXT PRIMARY KEY,
+        automation_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        trigger_source TEXT NOT NULL,
+        input_json TEXT NOT NULL DEFAULT '{}',
+        output_json TEXT,
+        error_message TEXT,
+        turn_id TEXT,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        tokens INTEGER NOT NULL DEFAULT 0,
+        started_at TEXT,
+        finished_at TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_automation_runs_auto ON automation_runs(automation_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS automation_steps (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        step_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        status TEXT NOT NULL,
+        input_json TEXT NOT NULL DEFAULT '{}',
+        output_json TEXT,
+        error_message TEXT,
+        started_at TEXT,
+        finished_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_automation_steps_run ON automation_steps(run_id);
+      CREATE TABLE IF NOT EXISTS automation_webhook_keys (
+        id TEXT PRIMARY KEY,
+        automation_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL,
+        secret_ref TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        revoked_at TEXT
+      );
+      CREATE TABLE IF NOT EXISTS automation_webhook_events (
+        automation_id TEXT NOT NULL,
+        event_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL,
+        received_at TEXT NOT NULL,
+        PRIMARY KEY(automation_id, event_id)
+      );
+      CREATE TABLE IF NOT EXISTS automation_kv (
+        automation_id TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(automation_id, key)
+      );
+      CREATE TABLE IF NOT EXISTS goals (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        conversation_id TEXT,
+        workspace_id TEXT,
+        title TEXT NOT NULL,
+        objective TEXT NOT NULL,
+        definition_of_done TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        max_tokens INTEGER,
+        max_cost_usd REAL,
+        max_steps INTEGER NOT NULL DEFAULT 20,
+        no_progress_limit INTEGER NOT NULL DEFAULT 3,
+        no_progress_count INTEGER NOT NULL DEFAULT 0,
+        tokens_used INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        next_wake_at TEXT,
+        revision INTEGER NOT NULL DEFAULT 1,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        completed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_goals_user ON goals(tenant_id, user_id, status, updated_at DESC);
+      CREATE TABLE IF NOT EXISTS goal_steps (
+        id TEXT PRIMARY KEY,
+        goal_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        evidence_json TEXT,
+        tokens_used INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        completed_at TEXT,
+        UNIQUE(goal_id, seq)
+      );
+    `);
+    this.db.prepare(`INSERT OR IGNORE INTO schema_meta (key, value, updated_at) VALUES ('migration.w4_automation_v1', 'done', ?)`).run(this.nowIso);
+  }
+
+  private migrateW3ContextV1(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS context_compactions (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT,
+        conversation_id TEXT NOT NULL,
+        turn_id TEXT,
+        strategy TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        before_tokens INTEGER NOT NULL DEFAULT 0,
+        after_tokens INTEGER NOT NULL DEFAULT 0,
+        summary_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_context_compactions_conv ON context_compactions(tenant_id, conversation_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS workspace_repo_maps (
+        workspace_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        root_hash TEXT NOT NULL,
+        budget_tokens INTEGER NOT NULL,
+        map_text TEXT NOT NULL,
+        files_json TEXT NOT NULL DEFAULT '[]',
+        generated_at TEXT NOT NULL,
+        expires_at TEXT
+      );
+      CREATE TABLE IF NOT EXISTS workspace_context_pins (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'read_only',
+        label TEXT,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(tenant_id, workspace_id, path)
+      );
+      CREATE INDEX IF NOT EXISTS idx_workspace_pins ON workspace_context_pins(tenant_id, workspace_id);
+      CREATE TABLE IF NOT EXISTS workspace_verify_configs (
+        workspace_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        lint_json TEXT NOT NULL DEFAULT '[]',
+        test_json TEXT NOT NULL DEFAULT '[]',
+        timeout_ms INTEGER NOT NULL DEFAULT 60000,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS conversation_workspace_bindings (
+        conversation_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        updated_by TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_conv_workspace_tenant ON conversation_workspace_bindings(tenant_id, workspace_id);
+    `);
+    this.ensureColumn("conversation_tool_packs", "deferred_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.db.prepare(`INSERT OR IGNORE INTO schema_meta (key, value, updated_at) VALUES ('migration.w3_context_v1', 'done', ?)`).run(this.nowIso);
+  }
+
+  private migrateW2WorkspaceV1(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS workspace_checkpoints (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        conversation_id TEXT,
+        turn_id TEXT,
+        workspace_id TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'files',
+        git_ref TEXT NOT NULL,
+        index_scratch TEXT,
+        manifest_json TEXT NOT NULL DEFAULT '[]',
+        task_snapshot_json TEXT,
+        file_count INTEGER NOT NULL DEFAULT 0,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        expires_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_workspace_checkpoints_tenant ON workspace_checkpoints(tenant_id, workspace_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_workspace_checkpoints_conversation ON workspace_checkpoints(tenant_id, conversation_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS workspace_restores (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        checkpoint_id TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        status TEXT NOT NULL,
+        files_restored INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        finished_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_workspace_restores_tenant ON workspace_restores(tenant_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS plan_artifacts (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        turn_id TEXT,
+        title TEXT NOT NULL,
+        goal TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending_approval',
+        steps_json TEXT NOT NULL DEFAULT '[]',
+        risks_json TEXT NOT NULL DEFAULT '[]',
+        approval_id TEXT,
+        approved_by TEXT,
+        approved_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_plan_artifacts_conversation ON plan_artifacts(tenant_id, conversation_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS agent_profiles (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        space_id TEXT,
+        room_id TEXT,
+        name TEXT NOT NULL,
+        description TEXT,
+        instructions TEXT NOT NULL,
+        model_role TEXT NOT NULL DEFAULT 'main',
+        allowed_tools_json TEXT,
+        max_turns INTEGER,
+        max_budget_usd REAL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_profiles_tenant ON agent_profiles(tenant_id, enabled, updated_at DESC);
+      CREATE TABLE IF NOT EXISTS eval_runs (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        suite TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'running',
+        commit_sha TEXT,
+        model TEXT,
+        metrics_json TEXT NOT NULL DEFAULT '{}',
+        cost_usd REAL NOT NULL DEFAULT 0,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        error TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_eval_runs_tenant ON eval_runs(tenant_id, started_at DESC);
+      CREATE TABLE IF NOT EXISTS eval_results (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL,
+        case_id TEXT NOT NULL,
+        category TEXT,
+        status TEXT NOT NULL,
+        score REAL,
+        details_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_eval_results_run ON eval_results(run_id, case_id);
+    `);
+    this.ensureColumn("turns", "operation_mode", "TEXT NOT NULL DEFAULT 'act'");
+    this.ensureColumn("turns", "plan_id", "TEXT");
+    this.ensureColumn("turns", "agent_profile_id", "TEXT");
+    this.ensureColumn("messages", "restored_from_checkpoint_id", "TEXT");
+    this.ensureColumn("room_agent_profiles", "agent_profile_id", "TEXT");
+    this.ensureColumn("skill_registry", "triggers_json", "TEXT");
+    this.ensureColumn("skill_registry", "resources_json", "TEXT");
+    this.ensureColumn("skill_registry", "body_sha256", "TEXT");
+    this.ensureColumn("skill_registry", "metadata_hash", "TEXT");
+    this.ensureColumn("skill_registry", "last_indexed_at", "TEXT");
+    this.db.prepare(`INSERT OR IGNORE INTO schema_meta (key, value, updated_at) VALUES ('migration.w2_workspace_v1', 'done', ?)`).run(this.nowIso);
+  }
+
+  private migrateW1SecurityV1(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS runtime_profiles (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        policy_json TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_by TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(tenant_id, name)
+      );
+      CREATE INDEX IF NOT EXISTS idx_runtime_profiles_tenant ON runtime_profiles(tenant_id, enabled, updated_at DESC);
+      CREATE TABLE IF NOT EXISTS runtime_instances (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        conversation_id TEXT,
+        workspace_id TEXT,
+        profile_id TEXT NOT NULL,
+        backend TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        work_dir TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT NOT NULL,
+        released_at TEXT,
+        error TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_runtime_instances_tenant ON runtime_instances(tenant_id, user_id, status, last_used_at DESC);
+      CREATE TABLE IF NOT EXISTS sandbox_violations (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        runtime_id TEXT,
+        user_id TEXT,
+        kind TEXT NOT NULL,
+        path TEXT,
+        detail TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_sandbox_violations_tenant ON sandbox_violations(tenant_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS exec_policy_sets (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        scope_type TEXT NOT NULL DEFAULT 'tenant',
+        scope_id TEXT,
+        version INTEGER NOT NULL DEFAULT 1,
+        rules_json TEXT NOT NULL,
+        checksum TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_by TEXT NOT NULL,
+        updated_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(tenant_id, name, version)
+      );
+      CREATE INDEX IF NOT EXISTS idx_exec_policy_sets_scope ON exec_policy_sets(tenant_id, scope_type, scope_id, enabled, version DESC);
+      CREATE TABLE IF NOT EXISTS exec_policy_evaluations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        turn_id TEXT,
+        tool_name TEXT,
+        command_hash TEXT NOT NULL,
+        executable TEXT,
+        decision TEXT NOT NULL,
+        risk REAL NOT NULL DEFAULT 0,
+        rule_ids_json TEXT NOT NULL DEFAULT '[]',
+        policy_set_id TEXT,
+        reason TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_exec_policy_eval_tenant ON exec_policy_evaluations(tenant_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_exec_policy_eval_turn ON exec_policy_evaluations(turn_id, created_at);
+      CREATE TABLE IF NOT EXISTS provider_cache_policies (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        provider_kind TEXT NOT NULL,
+        model_pattern TEXT NOT NULL DEFAULT '*',
+        policy_json TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(tenant_id, provider_kind, model_pattern, version)
+      );
+      CREATE INDEX IF NOT EXISTS idx_provider_cache_policies ON provider_cache_policies(tenant_id, provider_kind, enabled, version DESC);
+    `);
+    this.ensureColumn("provider_usage", "cache_read_tokens", "INTEGER");
+    this.ensureColumn("provider_usage", "cache_write_tokens", "INTEGER");
+    this.ensureColumn("provider_usage", "cache_policy_version", "TEXT");
+    this.ensureColumn("provider_usage", "cache_estimated", "INTEGER");
+    this.db.prepare(
+      `INSERT OR IGNORE INTO schema_meta (key, value, updated_at) VALUES ('migration.w1_security_v1', 'done', ?)`,
+    ).run(this.nowIso);
   }
 
   private migrateRoomAccessV1(): void {
@@ -4893,7 +5629,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }
 
   // ---------- turns/events ----------
-  createTurn(input: { conversationId: string; userId: string; tenantId: string; channel: Channel; idempotencyKey: string; sessionId?: string; modelConfigId?: string; mode?: DialogueMode; threadRootId?: string }): { turn: Turn; created: boolean } {
+  createTurn(input: { conversationId: string; userId: string; tenantId: string; channel: Channel; idempotencyKey: string; sessionId?: string; modelConfigId?: string; mode?: DialogueMode; operationMode?: "plan" | "act"; planId?: string; agentProfileId?: string; threadRootId?: string }): { turn: Turn; created: boolean } {
     const existing = this.db
       .prepare(`SELECT * FROM turns WHERE conversation_id = ? AND idempotency_key = ?`)
       .get(input.conversationId, input.idempotencyKey) as Record<string, unknown> | undefined;
@@ -4901,10 +5637,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const id = shortId("t");
     this.db
       .prepare(
-        `INSERT INTO turns (id, conversation_id, user_id, tenant_id, channel, session_id, status, idempotency_key, model_config_id, mode, thread_root_id, attempts, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, 0, ?)`,
+        `INSERT INTO turns (id, conversation_id, user_id, tenant_id, channel, session_id, status, idempotency_key, model_config_id, mode, operation_mode, plan_id, agent_profile_id, thread_root_id, attempts, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
       )
-      .run(id, input.conversationId, input.userId, input.tenantId, input.channel, input.sessionId ?? null, input.idempotencyKey, input.modelConfigId ?? null, input.mode ?? "auto", input.threadRootId ?? null, this.nowIso);
+      .run(id, input.conversationId, input.userId, input.tenantId, input.channel, input.sessionId ?? null, input.idempotencyKey, input.modelConfigId ?? null, input.mode ?? "auto", input.operationMode ?? "act", input.planId ?? null, input.agentProfileId ?? null, input.threadRootId ?? null, this.nowIso);
     return { turn: this.getTurn(id)!, created: true };
   }
 
@@ -7158,6 +7894,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     costUsd?: number;
     mode?: string;
     cacheHitTokens?: number;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+    cachePolicyVersion?: string;
+    cacheEstimated?: boolean;
     contextTokens?: number;
     summaryTokens?: number;
     memoryTokens?: number;
@@ -7176,12 +7916,14 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     retryCount?: number;
   }): void {
     const inputTokens = input.inputTokens ?? 0;
-    const cacheHitTokens = Math.max(0, Math.min(inputTokens, input.cacheHitTokens ?? 0));
-    const cacheMissTokens = Math.max(0, Math.min(inputTokens, input.cacheMissTokens ?? Math.max(0, inputTokens - cacheHitTokens)));
+    const cacheReadTokens = Math.max(0, Math.min(inputTokens, input.cacheReadTokens ?? input.cacheHitTokens ?? 0));
+    const cacheWriteTokens = Math.max(0, Math.min(inputTokens - cacheReadTokens, input.cacheWriteTokens ?? 0));
+    const cacheHitTokens = Math.max(0, Math.min(inputTokens, input.cacheHitTokens ?? cacheReadTokens));
+    const cacheMissTokens = Math.max(0, Math.min(inputTokens, input.cacheMissTokens ?? Math.max(0, inputTokens - cacheHitTokens - cacheWriteTokens)));
     this.db
       .prepare(
-        `INSERT INTO provider_usage (tenant_id, user_id, provider_config_id, model, turn_id, input_tokens, output_tokens, cost_usd, mode, cache_hit_tokens, context_tokens, summary_tokens, memory_tokens, tool_schema_tokens, conversation_id, billing_user_id, job_id, estimated, estimate_method, latency_ms, ttft_ms, created_at, cache_miss_tokens, system_hash, tools_hash, history_hash, volatile_hash, tool_calls, tool_result_bytes, retry_count)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO provider_usage (tenant_id, user_id, provider_config_id, model, turn_id, input_tokens, output_tokens, cost_usd, mode, cache_hit_tokens, context_tokens, summary_tokens, memory_tokens, tool_schema_tokens, conversation_id, billing_user_id, job_id, estimated, estimate_method, latency_ms, ttft_ms, created_at, cache_miss_tokens, system_hash, tools_hash, history_hash, volatile_hash, tool_calls, tool_result_bytes, retry_count, cache_read_tokens, cache_write_tokens, cache_policy_version, cache_estimated)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.tenantId,
@@ -7214,6 +7956,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         input.toolCalls ?? 0,
         input.toolResultBytes ?? 0,
         input.retryCount ?? 0,
+        cacheReadTokens,
+        cacheWriteTokens,
+        input.cachePolicyVersion ?? null,
+        input.cacheEstimated ? 1 : 0,
       );
   }
 
@@ -7730,6 +8476,13 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     };
   }
 
+  addConversationDeferredGroup(conversationId: string, tenantId: string, group: string): string[] {
+    const current = this.getConversationDeferredGroups(conversationId, tenantId);
+    const next = current.includes(group) ? current : [...current, group];
+    this.setConversationDeferredGroups({ conversationId, tenantId, groups: next });
+    return next;
+  }
+
   getConversationToolPack(conversationId: string, tenantId: string): { packs: string[]; tools: string[] } | null {
     const row = this.db
       .prepare(`SELECT packs_json, tools_json FROM conversation_tool_packs WHERE conversation_id = ? AND tenant_id = ?`)
@@ -7989,6 +8742,890 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.db
       .prepare(`INSERT INTO user_settings (user_id, permission_mode, daily_token_budget, updated_at) VALUES (?, 'default', ?, ?) ON CONFLICT(user_id) DO UPDATE SET daily_token_budget = excluded.daily_token_budget, updated_at = excluded.updated_at`)
       .run(userId, Math.max(0, Math.floor(budget)), this.nowIso);
+  }
+
+  listHostWorkspaces(tenantId: string, userId: string): Array<{ id: string; tenantId: string; userId: string; name: string; path: string; repoUrl?: string; baseSha?: string; status: string; createdAt: string; updatedAt: string }> {
+    const rows = this.db.prepare(`SELECT * FROM host_workspaces WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 100`).all(tenantId, userId) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      name: String(row.name),
+      path: String(row.path),
+      ...(row.repo_url ? { repoUrl: String(row.repo_url) } : {}),
+      ...(row.base_sha ? { baseSha: String(row.base_sha) } : {}),
+      status: String(row.status),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    }));
+  }
+
+  createHostWorkspace(input: { id?: string; tenantId: string; userId: string; name: string; path: string; repoUrl?: string; baseSha?: string }): { id: string; name: string; path: string; status: string; createdAt: string } {
+    const id = input.id ?? shortId("wsp");
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT INTO host_workspaces (id, tenant_id, user_id, name, path, repo_url, base_sha, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`).run(id, input.tenantId, input.userId, input.name, input.path, input.repoUrl ?? null, input.baseSha ?? null, ts, ts);
+    return { id, name: input.name, path: input.path, status: "active", createdAt: ts };
+  }
+
+  getHostWorkspace(id: string, tenantId: string): { id: string; tenantId: string; userId: string; name: string; path: string; status: string } | null {
+    const row = this.db.prepare(`SELECT * FROM host_workspaces WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return { id: String(row.id), tenantId: String(row.tenant_id), userId: String(row.user_id), name: String(row.name), path: String(row.path), status: String(row.status) };
+  }
+
+  recordContextCompaction(input: { tenantId: string; userId?: string; conversationId: string; turnId?: string; strategy: string; reason: string; beforeTokens: number; afterTokens: number; summary: Record<string, unknown> }): { id: string; createdAt: string } {
+    const id = shortId("cmp");
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT INTO context_compactions (id, tenant_id, user_id, conversation_id, turn_id, strategy, reason, before_tokens, after_tokens, summary_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.userId ?? null, input.conversationId, input.turnId ?? null, input.strategy, input.reason, input.beforeTokens, input.afterTokens, JSON.stringify(input.summary), ts);
+    return { id, createdAt: ts };
+  }
+
+  listContextCompactions(tenantId: string, conversationId: string, limit = 20): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM context_compactions WHERE tenant_id = ? AND conversation_id = ? ORDER BY created_at DESC LIMIT ?`).all(tenantId, conversationId, Math.min(100, Math.max(1, limit))) as Array<Record<string, unknown>>;
+  }
+
+  bindConversationWorkspace(input: { conversationId: string; tenantId: string; workspaceId: string; userId: string }): void {
+    this.db.prepare(`INSERT INTO conversation_workspace_bindings (conversation_id, tenant_id, workspace_id, updated_by, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(conversation_id) DO UPDATE SET workspace_id = excluded.workspace_id, updated_by = excluded.updated_by, updated_at = excluded.updated_at`).run(input.conversationId, input.tenantId, input.workspaceId, input.userId, this.nowIso);
+  }
+
+  getConversationWorkspace(conversationId: string, tenantId: string): { workspaceId: string } | null {
+    const row = this.db.prepare(`SELECT workspace_id FROM conversation_workspace_bindings WHERE conversation_id = ? AND tenant_id = ?`).get(conversationId, tenantId) as { workspace_id?: string } | undefined;
+    return row?.workspace_id ? { workspaceId: row.workspace_id } : null;
+  }
+
+  saveWorkspaceRepoMap(input: { workspaceId: string; tenantId: string; rootHash: string; budgetTokens: number; mapText: string; files: string[]; expiresAt?: string }): void {
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT INTO workspace_repo_maps (workspace_id, tenant_id, root_hash, budget_tokens, map_text, files_json, generated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(workspace_id) DO UPDATE SET root_hash = excluded.root_hash, budget_tokens = excluded.budget_tokens, map_text = excluded.map_text, files_json = excluded.files_json, generated_at = excluded.generated_at, expires_at = excluded.expires_at`).run(input.workspaceId, input.tenantId, input.rootHash, input.budgetTokens, input.mapText, JSON.stringify(input.files), ts, input.expiresAt ?? null);
+  }
+
+  getWorkspaceRepoMap(workspaceId: string, tenantId: string): { workspaceId: string; rootHash: string; budgetTokens: number; mapText: string; files: string[]; generatedAt: string; expiresAt?: string } | null {
+    const row = this.db.prepare(`SELECT * FROM workspace_repo_maps WHERE workspace_id = ? AND tenant_id = ?`).get(workspaceId, tenantId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      workspaceId: String(row.workspace_id),
+      rootHash: String(row.root_hash),
+      budgetTokens: Number(row.budget_tokens ?? 0),
+      mapText: String(row.map_text ?? ""),
+      files: parseJson<string[]>(String(row.files_json ?? "[]"), []),
+      generatedAt: String(row.generated_at),
+      ...(row.expires_at ? { expiresAt: String(row.expires_at) } : {}),
+    };
+  }
+
+  listWorkspaceContextPins(tenantId: string, workspaceId: string): Array<{ id: string; path: string; mode: string; label?: string }> {
+    const rows = this.db.prepare(`SELECT * FROM workspace_context_pins WHERE tenant_id = ? AND workspace_id = ? ORDER BY created_at ASC`).all(tenantId, workspaceId) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({ id: String(row.id), path: String(row.path), mode: String(row.mode), ...(row.label ? { label: String(row.label) } : {}) }));
+  }
+
+  upsertWorkspaceContextPin(input: { tenantId: string; workspaceId: string; path: string; mode: "read_only" | "editable"; label?: string; userId: string }): { id: string } {
+    const existing = this.db.prepare(`SELECT id FROM workspace_context_pins WHERE tenant_id = ? AND workspace_id = ? AND path = ?`).get(input.tenantId, input.workspaceId, input.path) as { id?: string } | undefined;
+    if (existing?.id) {
+      this.db.prepare(`UPDATE workspace_context_pins SET mode = ?, label = ? WHERE id = ?`).run(input.mode, input.label ?? null, existing.id);
+      return { id: existing.id };
+    }
+    const id = shortId("wpin");
+    this.db.prepare(`INSERT INTO workspace_context_pins (id, tenant_id, workspace_id, path, mode, label, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.workspaceId, input.path, input.mode, input.label ?? null, input.userId, this.nowIso);
+    return { id };
+  }
+
+  deleteWorkspaceContextPin(id: string, tenantId: string): boolean {
+    return this.db.prepare(`DELETE FROM workspace_context_pins WHERE id = ? AND tenant_id = ?`).run(id, tenantId).changes > 0;
+  }
+
+  getWorkspaceVerifyConfig(workspaceId: string, tenantId: string): { lint: string[]; test: string[]; timeoutMs: number; enabled: boolean } | null {
+    const row = this.db.prepare(`SELECT * FROM workspace_verify_configs WHERE workspace_id = ? AND tenant_id = ?`).get(workspaceId, tenantId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return { lint: parseJson<string[]>(String(row.lint_json ?? "[]"), []), test: parseJson<string[]>(String(row.test_json ?? "[]"), []), timeoutMs: Number(row.timeout_ms ?? 60_000), enabled: Number(row.enabled ?? 1) === 1 };
+  }
+
+  upsertWorkspaceVerifyConfig(input: { workspaceId: string; tenantId: string; lint: string[]; test: string[]; timeoutMs?: number; enabled?: boolean }): void {
+    this.db.prepare(`INSERT INTO workspace_verify_configs (workspace_id, tenant_id, lint_json, test_json, timeout_ms, enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(workspace_id) DO UPDATE SET lint_json = excluded.lint_json, test_json = excluded.test_json, timeout_ms = excluded.timeout_ms, enabled = excluded.enabled, updated_at = excluded.updated_at`).run(input.workspaceId, input.tenantId, JSON.stringify(input.lint), JSON.stringify(input.test), input.timeoutMs ?? 60_000, input.enabled === false ? 0 : 1, this.nowIso);
+  }
+
+  getConversationDeferredGroups(conversationId: string, tenantId: string): string[] {
+    const row = this.db.prepare(`SELECT deferred_json FROM conversation_tool_packs WHERE conversation_id = ? AND tenant_id = ?`).get(conversationId, tenantId) as { deferred_json?: string } | undefined;
+    return row ? parseJson<string[]>(String(row.deferred_json ?? "[]"), []) : [];
+  }
+
+  setConversationDeferredGroups(input: { conversationId: string; tenantId: string; groups: string[] }): void {
+    const existing = this.db.prepare(`SELECT conversation_id FROM conversation_tool_packs WHERE conversation_id = ? AND tenant_id = ?`).get(input.conversationId, input.tenantId);
+    if (existing) {
+      this.db.prepare(`UPDATE conversation_tool_packs SET deferred_json = ?, updated_at = ? WHERE conversation_id = ? AND tenant_id = ?`).run(JSON.stringify(input.groups), this.nowIso, input.conversationId, input.tenantId);
+    } else {
+      this.db.prepare(`INSERT INTO conversation_tool_packs (conversation_id, tenant_id, packs_json, tools_json, deferred_json, updated_at) VALUES (?, ?, '[]', '[]', ?, ?)`).run(input.conversationId, input.tenantId, JSON.stringify(input.groups), this.nowIso);
+    }
+  }
+
+  requeueTurnForRetry(turnId: string, delayMs = 0): boolean {
+    const nextAttempt = new Date(this.now().getTime() + Math.max(0, delayMs)).toISOString();
+    const info = this.db.prepare(`UPDATE turns SET status = 'queued', lease_until = NULL, worker_id = NULL, next_attempt_at = ?, started_at = NULL WHERE id = ? AND status = 'running'`).run(nextAttempt, turnId);
+    return info.changes > 0;
+  }
+
+  // ---------- W2: workspace checkpoints ----------
+  createWorkspaceCheckpoint(input: { tenantId: string; userId: string; conversationId?: string; turnId?: string; workspaceId: string; kind?: string; gitRef: string; indexScratch?: string; manifest: string[]; taskSnapshot?: Record<string, unknown>; sizeBytes?: number; expiresAt?: string }): { id: string; createdAt: string; gitRef: string } {
+    const id = shortId("wcp");
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT INTO workspace_checkpoints (id, tenant_id, user_id, conversation_id, turn_id, workspace_id, kind, git_ref, index_scratch, manifest_json, task_snapshot_json, file_count, size_bytes, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.userId, input.conversationId ?? null, input.turnId ?? null, input.workspaceId, input.kind ?? "files", input.gitRef, input.indexScratch ?? null, JSON.stringify(input.manifest), input.taskSnapshot ? JSON.stringify(input.taskSnapshot) : null, input.manifest.length, input.sizeBytes ?? 0, ts, input.expiresAt ?? null);
+    return { id, createdAt: ts, gitRef: input.gitRef };
+  }
+
+  listWorkspaceCheckpoints(tenantId: string, filter: { workspaceId?: string; conversationId?: string; limit?: number } = {}): Array<Record<string, unknown>> {
+    const where = ["tenant_id = ?"];
+    const params: unknown[] = [tenantId];
+    if (filter.workspaceId) { where.push("workspace_id = ?"); params.push(filter.workspaceId); }
+    if (filter.conversationId) { where.push("conversation_id = ?"); params.push(filter.conversationId); }
+    const limit = Math.min(200, Math.max(1, filter.limit ?? 50));
+    return this.db.prepare(`SELECT * FROM workspace_checkpoints WHERE ${where.join(" AND ")} ORDER BY created_at DESC LIMIT ?`).all(...params, limit) as Array<Record<string, unknown>>;
+  }
+
+  getWorkspaceCheckpoint(id: string, tenantId: string): Record<string, unknown> | null {
+    const row = this.db.prepare(`SELECT * FROM workspace_checkpoints WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined;
+    return row ?? null;
+  }
+
+  recordWorkspaceRestore(input: { tenantId: string; userId: string; checkpointId: string; mode: string; status: string; filesRestored?: number; error?: string }): { id: string; createdAt: string } {
+    const id = shortId("wrs");
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT INTO workspace_restores (id, tenant_id, user_id, checkpoint_id, mode, status, files_restored, error, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.userId, input.checkpointId, input.mode, input.status, input.filesRestored ?? 0, input.error ?? null, ts, input.status === "done" || input.status === "failed" ? ts : null);
+    return { id, createdAt: ts };
+  }
+
+  // ---------- W2: plans and agent profiles ----------
+  createPlanArtifact(input: { tenantId: string; userId: string; conversationId: string; turnId?: string; title: string; goal: string; status?: string; steps?: unknown[]; risks?: unknown[]; approvalId?: string }): Record<string, unknown> {
+    const id = shortId("plan");
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT INTO plan_artifacts (id, tenant_id, user_id, conversation_id, turn_id, title, goal, status, steps_json, risks_json, approval_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.userId, input.conversationId, input.turnId ?? null, input.title, input.goal, input.status ?? "pending_approval", JSON.stringify(input.steps ?? []), JSON.stringify(input.risks ?? []), input.approvalId ?? null, ts, ts);
+    return this.getPlanArtifact(id, input.tenantId)!;
+  }
+
+  getPlanArtifact(id: string, tenantId: string): Record<string, unknown> | null {
+    const row = this.db.prepare(`SELECT * FROM plan_artifacts WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined;
+    return row ?? null;
+  }
+
+  listPlanArtifacts(tenantId: string, conversationId?: string, limit = 50): Array<Record<string, unknown>> {
+    const rows = (conversationId
+      ? this.db.prepare(`SELECT * FROM plan_artifacts WHERE tenant_id = ? AND conversation_id = ? ORDER BY created_at DESC LIMIT ?`).all(tenantId, conversationId, limit)
+      : this.db.prepare(`SELECT * FROM plan_artifacts WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?`).all(tenantId, limit)) as Array<Record<string, unknown>>;
+    return rows;
+  }
+
+  updatePlanStatus(id: string, tenantId: string, status: string, input: { approvedBy?: string; approvalId?: string; steps?: unknown[] } = {}): Record<string, unknown> | null {
+    const current = this.getPlanArtifact(id, tenantId);
+    if (!current) return null;
+    const ts = this.nowIso;
+    this.db.prepare(`UPDATE plan_artifacts SET status = ?, approved_by = COALESCE(?, approved_by), approved_at = CASE WHEN ? = 'approved' THEN ? ELSE approved_at END, approval_id = COALESCE(?, approval_id), steps_json = COALESCE(?, steps_json), updated_at = ? WHERE id = ? AND tenant_id = ?`).run(status, input.approvedBy ?? null, status, ts, input.approvalId ?? null, input.steps ? JSON.stringify(input.steps) : null, ts, id, tenantId);
+    return this.getPlanArtifact(id, tenantId);
+  }
+
+  createAgentProfile(input: { tenantId: string; createdBy: string; spaceId?: string; roomId?: string; name: string; description?: string; instructions: string; modelRole?: string; allowedTools?: string[]; maxTurns?: number; maxBudgetUsd?: number; enabled?: boolean }): Record<string, unknown> {
+    const id = shortId("agp");
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT INTO agent_profiles (id, tenant_id, space_id, room_id, name, description, instructions, model_role, allowed_tools_json, max_turns, max_budget_usd, enabled, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.spaceId ?? null, input.roomId ?? null, input.name, input.description ?? null, input.instructions, input.modelRole ?? "main", input.allowedTools ? JSON.stringify(input.allowedTools) : null, input.maxTurns ?? null, input.maxBudgetUsd ?? null, input.enabled === false ? 0 : 1, input.createdBy, ts, ts);
+    return this.getAgentProfile(id, input.tenantId)!;
+  }
+
+  getAgentProfile(id: string, tenantId: string): Record<string, unknown> | null {
+    const row = this.db.prepare(`SELECT * FROM agent_profiles WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined;
+    return row ?? null;
+  }
+
+  listAgentProfiles(tenantId: string, filter: { roomId?: string; spaceId?: string } = {}): Array<Record<string, unknown>> {
+    const where = ["tenant_id = ?"];
+    const params: unknown[] = [tenantId];
+    if (filter.roomId) { where.push("(room_id = ? OR room_id IS NULL)"); params.push(filter.roomId); }
+    if (filter.spaceId) { where.push("(space_id = ? OR space_id IS NULL)"); params.push(filter.spaceId); }
+    return this.db.prepare(`SELECT * FROM agent_profiles WHERE ${where.join(" AND ")} ORDER BY updated_at DESC LIMIT 100`).all(...params) as Array<Record<string, unknown>>;
+  }
+
+  // ---------- W2: eval runs ----------
+  createEvalRun(input: { tenantId: string; userId: string; suite: string; commitSha?: string; model?: string }): { id: string; startedAt: string } {
+    const id = shortId("evr");
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT INTO eval_runs (id, tenant_id, user_id, suite, status, commit_sha, model, started_at) VALUES (?, ?, ?, ?, 'running', ?, ?, ?)`).run(id, input.tenantId, input.userId, input.suite, input.commitSha ?? null, input.model ?? null, ts);
+    return { id, startedAt: ts };
+  }
+
+  addEvalResult(input: { runId: string; caseId: string; category?: string; status: string; score?: number; details?: Record<string, unknown> }): void {
+    this.db.prepare(`INSERT INTO eval_results (run_id, case_id, category, status, score, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(input.runId, input.caseId, input.category ?? null, input.status, input.score ?? null, JSON.stringify(input.details ?? {}), this.nowIso);
+  }
+
+  finishEvalRun(id: string, input: { status: string; metrics: Record<string, unknown>; costUsd?: number; error?: string }): Record<string, unknown> | null {
+    const ts = this.nowIso;
+    this.db.prepare(`UPDATE eval_runs SET status = ?, metrics_json = ?, cost_usd = ?, error = ?, finished_at = ? WHERE id = ?`).run(input.status, JSON.stringify(input.metrics), input.costUsd ?? 0, input.error ?? null, ts, id);
+    return this.getEvalRun(id);
+  }
+
+  getEvalRun(id: string): Record<string, unknown> | null {
+    const row = this.db.prepare(`SELECT * FROM eval_runs WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ?? null;
+  }
+
+  listEvalRuns(tenantId: string, limit = 50): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM eval_runs WHERE tenant_id = ? ORDER BY started_at DESC LIMIT ?`).all(tenantId, Math.min(200, Math.max(1, limit))) as Array<Record<string, unknown>>;
+  }
+
+  listEvalResults(runId: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM eval_results WHERE run_id = ? ORDER BY id ASC`).all(runId) as Array<Record<string, unknown>>;
+  }
+
+  // ---------- W8: worktree kanban / watch / QA ----------
+  createWorkspaceTask(input: { tenantId: string; userId: string; workspaceId: string; title: string; description?: string; dependsOn?: string[]; worktreePath?: string; branch?: string; agentProfileId?: string }): Record<string, unknown> {
+    const id = shortId("ktask");
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT INTO workspace_tasks (id, tenant_id, user_id, workspace_id, title, description, depends_on_json, worktree_path, branch, agent_profile_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.userId, input.workspaceId, input.title, input.description ?? null, JSON.stringify(input.dependsOn ?? []), input.worktreePath ?? null, input.branch ?? null, input.agentProfileId ?? null, ts, ts);
+    return this.db.prepare(`SELECT * FROM workspace_tasks WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  getWorkspaceTask(id: string, tenantId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM workspace_tasks WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  listWorkspaceTasks(tenantId: string, workspaceId: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM workspace_tasks WHERE tenant_id = ? AND workspace_id = ? ORDER BY created_at ASC`).all(tenantId, workspaceId) as Array<Record<string, unknown>>;
+  }
+
+  updateWorkspaceTask(id: string, tenantId: string, patch: { status?: string; commitSha?: string; prUrl?: string }): boolean {
+    return this.db.prepare(`UPDATE workspace_tasks SET status = COALESCE(?, status), commit_sha = COALESCE(?, commit_sha), pr_url = COALESCE(?, pr_url), updated_at = ? WHERE id = ? AND tenant_id = ?`).run(patch.status ?? null, patch.commitSha ?? null, patch.prUrl ?? null, this.nowIso, id, tenantId).changes > 0;
+  }
+
+  createWatchRule(input: { tenantId: string; userId: string; workspaceId: string; pathGlob?: string; marker?: string; debounceMs?: number; conversationId?: string }): Record<string, unknown> {
+    const id = shortId("watch");
+    this.db.prepare(`INSERT INTO watch_rules (id, tenant_id, user_id, workspace_id, path_glob, marker, debounce_ms, conversation_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.userId, input.workspaceId, input.pathGlob ?? "**/*", input.marker ?? "AI!", input.debounceMs ?? 500, input.conversationId ?? null, this.nowIso);
+    return this.db.prepare(`SELECT * FROM watch_rules WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  listWatchRules(tenantId: string, workspaceId?: string): Array<Record<string, unknown>> {
+    return (workspaceId
+      ? this.db.prepare(`SELECT * FROM watch_rules WHERE tenant_id = ? AND workspace_id = ? AND enabled = 1 ORDER BY created_at ASC`).all(tenantId, workspaceId)
+      : this.db.prepare(`SELECT * FROM watch_rules WHERE tenant_id = ? ORDER BY created_at DESC`).all(tenantId)) as Array<Record<string, unknown>>;
+  }
+
+  deleteWatchRule(id: string, tenantId: string): boolean {
+    return this.db.prepare(`DELETE FROM watch_rules WHERE id = ? AND tenant_id = ?`).run(id, tenantId).changes > 0;
+  }
+
+  createQaRun(input: { tenantId: string; userId: string; skill?: string; target: string; args?: Record<string, unknown>; approvalId?: string }): Record<string, unknown> {
+    const id = shortId("qa");
+    this.db.prepare(`INSERT INTO qa_runs (id, tenant_id, user_id, skill, target, args_json, approval_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.userId, input.skill ?? "qa", input.target, JSON.stringify(input.args ?? {}), input.approvalId ?? null, this.nowIso);
+    return this.db.prepare(`SELECT * FROM qa_runs WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  finishQaRun(id: string, tenantId: string, input: { status: string; result?: unknown; artifacts?: unknown[]; error?: string }): boolean {
+    return this.db.prepare(`UPDATE qa_runs SET status = ?, result_json = ?, artifacts_json = ?, error_message = ?, finished_at = ? WHERE id = ? AND tenant_id = ?`).run(input.status, input.result === undefined ? null : JSON.stringify(input.result), JSON.stringify(input.artifacts ?? []), input.error ?? null, this.nowIso, id, tenantId).changes > 0;
+  }
+
+  getQaRun(id: string, tenantId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM qa_runs WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  listQaRuns(tenantId: string, limit = 50): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM qa_runs WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?`).all(tenantId, Math.min(200, Math.max(1, limit))) as Array<Record<string, unknown>>;
+  }
+
+  // ---------- W7: connector channel bindings + episodic memory ----------
+  upsertConnectorThread(input: { tenantId: string; channel: string; externalThreadId: string; conversationId: string }): Record<string, unknown> {
+    const existing = this.db.prepare(`SELECT id FROM connector_threads WHERE tenant_id = ? AND channel = ? AND external_thread_id = ?`).get(input.tenantId, input.channel, input.externalThreadId) as { id?: string } | undefined;
+    const id = existing?.id ?? shortId("cthr");
+    if (existing) this.db.prepare(`UPDATE connector_threads SET conversation_id = ?, updated_at = ? WHERE id = ?`).run(input.conversationId, this.nowIso, id);
+    else this.db.prepare(`INSERT INTO connector_threads (id, tenant_id, channel, external_thread_id, conversation_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.channel, input.externalThreadId, input.conversationId, this.nowIso, this.nowIso);
+    return this.db.prepare(`SELECT * FROM connector_threads WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  getConnectorThread(tenantId: string, channel: string, externalThreadId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM connector_threads WHERE tenant_id = ? AND channel = ? AND external_thread_id = ?`).get(tenantId, channel, externalThreadId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  upsertConnectorSenderRule(input: { tenantId: string; channel: string; externalUserId: string; action: "allow" | "deny" }): Record<string, unknown> {
+    const id = shortId("csr");
+    this.db.prepare(`INSERT INTO connector_sender_rules (id, tenant_id, channel, external_user_id, action, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(tenant_id, channel, external_user_id) DO UPDATE SET action = excluded.action`).run(id, input.tenantId, input.channel, input.externalUserId, input.action, this.nowIso);
+    return this.db.prepare(`SELECT * FROM connector_sender_rules WHERE tenant_id = ? AND channel = ? AND external_user_id = ?`).get(input.tenantId, input.channel, input.externalUserId) as Record<string, unknown>;
+  }
+
+  isConnectorSenderAllowed(tenantId: string, channel: string, externalUserId: string): boolean {
+    const row = this.db.prepare(`SELECT action FROM connector_sender_rules WHERE tenant_id = ? AND channel = ? AND external_user_id IN (?, '*') ORDER BY CASE WHEN external_user_id = '*' THEN 1 ELSE 0 END LIMIT 1`).get(tenantId, channel, externalUserId) as { action?: string } | undefined;
+    return row?.action === "allow";
+  }
+
+  recordConnectorWebhookEvent(channel: string, tenantId: string, eventId: string): boolean {
+    return this.db.prepare(`INSERT OR IGNORE INTO connector_webhook_events (channel, event_id, tenant_id, received_at) VALUES (?, ?, ?, ?)`).run(channel, eventId, tenantId, this.nowIso).changes > 0;
+  }
+
+  createEpisodicMemory(input: { tenantId: string; userId: string; conversationId?: string; sourceTurnId?: string; sourceMessageId?: string; kind?: string; title: string; summary: string; facts: string[]; citations: Array<Record<string, unknown>>; importance?: number; confidence?: number; contentHash: string; status?: string }): Record<string, unknown> | null {
+    const existing = this.db.prepare(`SELECT * FROM episodic_memories WHERE tenant_id = ? AND user_id = ? AND content_hash = ?`).get(input.tenantId, input.userId, input.contentHash) as Record<string, unknown> | undefined;
+    if (existing) return existing;
+    const id = shortId("emem");
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT INTO episodic_memories (id, tenant_id, user_id, conversation_id, source_turn_id, source_message_id, kind, title, summary, facts_json, citations_json, status, importance, confidence, content_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.userId, input.conversationId ?? null, input.sourceTurnId ?? null, input.sourceMessageId ?? null, input.kind ?? "fact", input.title, input.summary, JSON.stringify(input.facts), JSON.stringify(input.citations), input.status ?? "candidate", input.importance ?? 0.6, input.confidence ?? 0.7, input.contentHash, ts, ts);
+    this.db.prepare(`INSERT INTO episodic_memory_fts (memory_id, title, summary, facts_text) VALUES (?, ?, ?, ?)`).run(id, input.title, input.summary, input.facts.join(" "));
+    return this.db.prepare(`SELECT * FROM episodic_memories WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  searchEpisodicMemories(input: { tenantId: string; userId: string; query: string; limit?: number }): Array<Record<string, unknown>> {
+    const limit = Math.min(20, Math.max(1, input.limit ?? 5));
+    const query = input.query.trim();
+    const rows = (query
+      ? this.db.prepare(`SELECT * FROM episodic_memories WHERE tenant_id = ? AND user_id = ? AND status IN ('candidate','consolidated') AND (title LIKE ? OR summary LIKE ? OR facts_json LIKE ?) ORDER BY usage_count DESC, importance DESC, updated_at DESC LIMIT ?`).all(input.tenantId, input.userId, `%${query}%`, `%${query}%`, `%${query}%`, limit)
+      : this.db.prepare(`SELECT * FROM episodic_memories WHERE tenant_id = ? AND user_id = ? AND status IN ('candidate','consolidated') ORDER BY usage_count DESC, importance DESC, updated_at DESC LIMIT ?`).all(input.tenantId, input.userId, limit)) as Array<Record<string, unknown>>;
+    for (const row of rows) this.db.prepare(`UPDATE episodic_memories SET usage_count = usage_count + 1, last_used_at = ? WHERE id = ?`).run(this.nowIso, String(row.id));
+    return rows;
+  }
+
+  listEpisodicMemories(tenantId: string, userId: string, limit = 100): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM episodic_memories WHERE tenant_id = ? AND user_id = ? ORDER BY updated_at DESC LIMIT ?`).all(tenantId, userId, Math.min(500, Math.max(1, limit))) as Array<Record<string, unknown>>;
+  }
+
+  updateEpisodicMemory(id: string, tenantId: string, userId: string, patch: { title?: string; summary?: string; facts?: string[]; status?: string; importance?: number; confidence?: number }): Record<string, unknown> | null {
+    const existing = this.db.prepare(`SELECT * FROM episodic_memories WHERE id = ? AND tenant_id = ? AND user_id = ?`).get(id, tenantId, userId) as Record<string, unknown> | undefined;
+    if (!existing) return null;
+    const title = patch.title ?? String(existing.title ?? "");
+    const summary = patch.summary ?? String(existing.summary ?? "");
+    const facts = patch.facts ?? (() => { try { const parsed: unknown = JSON.parse(String(existing.facts_json ?? "[]")); return Array.isArray(parsed) ? parsed.map(String) : []; } catch { return []; } })();
+    const status = patch.status ?? String(existing.status ?? "candidate");
+    const importance = patch.importance ?? Number(existing.importance ?? 0.6);
+    const confidence = patch.confidence ?? Number(existing.confidence ?? 0.7);
+    this.db.prepare(`UPDATE episodic_memories SET title = ?, summary = ?, facts_json = ?, status = ?, importance = ?, confidence = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND user_id = ?`).run(title, summary, JSON.stringify(facts), status, importance, confidence, this.nowIso, id, tenantId, userId);
+    this.db.prepare(`DELETE FROM episodic_memory_fts WHERE memory_id = ?`).run(id);
+    this.db.prepare(`INSERT INTO episodic_memory_fts (memory_id, title, summary, facts_text) VALUES (?, ?, ?, ?)`).run(id, title, summary, facts.join(" "));
+    return this.db.prepare(`SELECT * FROM episodic_memories WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  deleteEpisodicMemory(id: string, tenantId: string, userId: string): boolean {
+    const row = this.db.prepare(`SELECT id FROM episodic_memories WHERE id = ? AND tenant_id = ? AND user_id = ?`).get(id, tenantId, userId) as { id?: string } | undefined;
+    if (!row) return false;
+    this.db.prepare(`DELETE FROM episodic_memory_fts WHERE memory_id = ?`).run(id);
+    return this.db.prepare(`DELETE FROM episodic_memories WHERE id = ?`).run(id).changes > 0;
+  }
+
+  startMemoryConsolidation(tenantId: string, userId: string): string | null {
+    const id = shortId("mrun");
+    try {
+      this.db.prepare(`INSERT INTO memory_consolidation_runs (id, tenant_id, user_id, status, started_at) VALUES (?, ?, ?, 'running', ?)`).run(id, tenantId, userId, this.nowIso);
+      return id;
+    } catch {
+      return null;
+    }
+  }
+
+  finishMemoryConsolidation(id: string, tenantId: string, stats: Record<string, unknown>, error?: string): void {
+    this.db.prepare(`UPDATE memory_consolidation_runs SET status = ?, stats_json = ?, error_message = ?, finished_at = ? WHERE id = ? AND tenant_id = ?`).run(error ? "failed" : "completed", JSON.stringify(stats), error ?? null, this.nowIso, id, tenantId);
+  }
+
+  consolidateEpisodicMemories(tenantId: string, userId: string): { consolidated: number; archived: number } {
+    const rows = this.db.prepare(`SELECT * FROM episodic_memories WHERE tenant_id = ? AND user_id = ? ORDER BY updated_at DESC LIMIT 500`).all(tenantId, userId) as Array<Record<string, unknown>>;
+    let consolidated = 0;
+    let archived = 0;
+    for (const row of rows) {
+      const status = String(row.status ?? "candidate");
+      if (status === "candidate") {
+        this.db.prepare(`UPDATE episodic_memories SET status = 'consolidated', updated_at = ? WHERE id = ?`).run(this.nowIso, String(row.id));
+        consolidated += 1;
+      } else if (status === "archived") {
+        archived += 1;
+      }
+    }
+    return { consolidated, archived };
+  }
+
+  listMemoryConsolidationRuns(tenantId: string, userId: string, limit = 20): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM memory_consolidation_runs WHERE tenant_id = ? AND user_id = ? ORDER BY started_at DESC LIMIT ?`).all(tenantId, userId, Math.min(100, Math.max(1, limit))) as Array<Record<string, unknown>>;
+  }
+
+  // ---------- W6: URL cache / ACP / remote / subagents / teams ----------
+  getUrlFetchCache(urlHash: string, tenantId: string): Record<string, unknown> | null {
+    const row = this.db.prepare(`SELECT * FROM url_fetch_cache WHERE url_hash = ? AND tenant_id = ?`).get(urlHash, tenantId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return row;
+  }
+
+  putUrlFetchCache(input: { urlHash: string; tenantId: string; url: string; finalUrl: string; title?: string; contentMd: string; contentType?: string; bytes: number; expiresAt?: string }): void {
+    this.db.prepare(`INSERT INTO url_fetch_cache (url_hash, tenant_id, url, final_url, title, content_md, content_type, bytes, fetched_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(url_hash) DO UPDATE SET final_url = excluded.final_url, title = excluded.title, content_md = excluded.content_md, content_type = excluded.content_type, bytes = excluded.bytes, fetched_at = excluded.fetched_at, expires_at = excluded.expires_at`).run(input.urlHash, input.tenantId, input.url, input.finalUrl, input.title ?? null, input.contentMd, input.contentType ?? null, input.bytes, this.nowIso, input.expiresAt ?? null);
+  }
+
+  upsertAcpBackend(input: { tenantId: string; name: string; command: string; args: string[]; envRefs?: Record<string, string>; cwd?: string; enabled?: boolean }): Record<string, unknown> {
+    const existing = this.db.prepare(`SELECT id FROM acp_backends WHERE tenant_id = ? AND name = ?`).get(input.tenantId, input.name) as { id?: string } | undefined;
+    const id = existing?.id ?? shortId("acp");
+    const ts = this.nowIso;
+    if (existing) {
+      this.db.prepare(`UPDATE acp_backends SET command = ?, args_json = ?, env_refs_json = ?, cwd = ?, enabled = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`).run(input.command, JSON.stringify(input.args), JSON.stringify(input.envRefs ?? {}), input.cwd ?? null, input.enabled === false ? 0 : 1, ts, id, input.tenantId);
+    } else {
+      this.db.prepare(`INSERT INTO acp_backends (id, tenant_id, name, command, args_json, env_refs_json, cwd, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.name, input.command, JSON.stringify(input.args), JSON.stringify(input.envRefs ?? {}), input.cwd ?? null, input.enabled === false ? 0 : 1, ts, ts);
+    }
+    return this.db.prepare(`SELECT * FROM acp_backends WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  listAcpBackends(tenantId: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM acp_backends WHERE tenant_id = ? ORDER BY name ASC`).all(tenantId) as Array<Record<string, unknown>>;
+  }
+
+  getAcpBackend(id: string, tenantId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM acp_backends WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  createAcpSession(input: { tenantId: string; userId: string; backendId: string; conversationId?: string; externalSessionId?: string; status?: string }): Record<string, unknown> {
+    const id = shortId("acps");
+    this.db.prepare(`INSERT INTO acp_sessions (id, tenant_id, user_id, conversation_id, backend_id, external_session_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.userId, input.conversationId ?? null, input.backendId, input.externalSessionId ?? null, input.status ?? "active", this.nowIso);
+    return this.db.prepare(`SELECT * FROM acp_sessions WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  updateAcpSession(id: string, tenantId: string, patch: { externalSessionId?: string; status?: string; error?: string }): void {
+    this.db.prepare(`UPDATE acp_sessions SET external_session_id = COALESCE(?, external_session_id), status = COALESCE(?, status), last_error = COALESCE(?, last_error), ended_at = CASE WHEN ? IN ('ended','failed') THEN ? ELSE ended_at END WHERE id = ? AND tenant_id = ?`).run(patch.externalSessionId ?? null, patch.status ?? null, patch.error ?? null, patch.status ?? null, this.nowIso, id, tenantId);
+  }
+
+  getAcpSession(id: string, tenantId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM acp_sessions WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  registerRemoteExecutor(input: { tenantId: string; name: string; endpoint: string; publicKey?: string; capabilities?: Record<string, unknown> }): Record<string, unknown> {
+    const id = shortId("rexe");
+    const token = `rxt_${randomBytes(24).toString("hex")}`;
+    const tokenHash = createHash("sha256").update(token).digest("hex");
+    this.db.prepare(`INSERT INTO remote_executors (id, tenant_id, name, endpoint, public_key, capabilities_json, token_hash, last_seen_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.name, input.endpoint, input.publicKey ?? null, JSON.stringify(input.capabilities ?? {}), tokenHash, this.nowIso, this.nowIso);
+    const row = this.db.prepare(`SELECT id, tenant_id, name, endpoint, public_key, status, capabilities_json, last_seen_at, created_at FROM remote_executors WHERE id = ?`).get(id) as Record<string, unknown>;
+    return { ...row, token };
+  }
+
+  listRemoteExecutors(tenantId: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT id, tenant_id, name, endpoint, public_key, status, capabilities_json, last_seen_at, created_at FROM remote_executors WHERE tenant_id = ? ORDER BY created_at DESC`).all(tenantId) as Array<Record<string, unknown>>;
+  }
+
+  findRemoteExecutorByTokenHash(tokenHash: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM remote_executors WHERE token_hash = ? AND status = 'active'`).get(tokenHash) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  touchRemoteExecutor(id: string, tenantId: string, input: { status?: string; capabilities?: Record<string, unknown> } = {}): boolean {
+    return this.db.prepare(`UPDATE remote_executors SET last_seen_at = ?, status = COALESCE(?, status), capabilities_json = COALESCE(?, capabilities_json) WHERE id = ? AND tenant_id = ?`).run(this.nowIso, input.status ?? null, input.capabilities ? JSON.stringify(input.capabilities) : null, id, tenantId).changes > 0;
+  }
+
+  createRemoteExecutorJob(input: { tenantId: string; executorId: string; userId: string; kind?: string; command: string; args?: string[]; cwd?: string; timeoutMs?: number }): Record<string, unknown> | null {
+    const executor = this.db.prepare(`SELECT id FROM remote_executors WHERE id = ? AND tenant_id = ?`).get(input.executorId, input.tenantId) as { id?: string } | undefined;
+    if (!executor) return null;
+    const id = shortId("rxj");
+    this.db.prepare(`INSERT INTO remote_executor_jobs (id, tenant_id, executor_id, user_id, kind, command_json, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)`).run(id, input.tenantId, input.executorId, input.userId, input.kind ?? "exec", JSON.stringify({ command: input.command, args: input.args ?? [], ...(input.cwd ? { cwd: input.cwd } : {}), ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}) }), this.nowIso);
+    return this.getRemoteExecutorJob(id, input.tenantId);
+  }
+
+  getRemoteExecutorJob(id: string, tenantId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM remote_executor_jobs WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  listRemoteExecutorJobs(tenantId: string, executorId: string, limit = 50): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM remote_executor_jobs WHERE tenant_id = ? AND executor_id = ? ORDER BY created_at DESC LIMIT ?`).all(tenantId, executorId, Math.min(200, Math.max(1, limit))) as Array<Record<string, unknown>>;
+  }
+
+  claimRemoteExecutorJob(input: { tenantId: string; executorId: string; leaseMs?: number }): Record<string, unknown> | null {
+    const ts = this.nowIso;
+    const leaseUntil = new Date(this.now().getTime() + Math.max(1000, input.leaseMs ?? 120_000)).toISOString();
+    const candidate = this.db.prepare(`SELECT id FROM remote_executor_jobs WHERE tenant_id = ? AND executor_id = ? AND status = 'queued' ORDER BY created_at ASC LIMIT 1`).get(input.tenantId, input.executorId) as { id?: string } | undefined;
+    if (!candidate?.id) return null;
+    const changed = this.db.prepare(`UPDATE remote_executor_jobs SET status = 'running', lease_until = ?, started_at = ? WHERE id = ? AND tenant_id = ? AND executor_id = ? AND status = 'queued'`).run(leaseUntil, ts, candidate.id, input.tenantId, input.executorId).changes;
+    if (!changed) return null;
+    return this.getRemoteExecutorJob(candidate.id, input.tenantId);
+  }
+
+  completeRemoteExecutorJob(input: { id: string; tenantId: string; executorId: string; status: "completed" | "failed"; result?: unknown; error?: string }): Record<string, unknown> | null {
+    const changed = this.db.prepare(`UPDATE remote_executor_jobs SET status = ?, result_json = ?, error_message = ?, lease_until = NULL, finished_at = ? WHERE id = ? AND tenant_id = ? AND executor_id = ? AND status = 'running'`).run(input.status, input.result === undefined ? null : JSON.stringify(input.result), input.error ?? null, this.nowIso, input.id, input.tenantId, input.executorId).changes;
+    if (!changed) return null;
+    return this.getRemoteExecutorJob(input.id, input.tenantId);
+  }
+
+  createSubagentRun(input: { tenantId: string; userId: string; parentTurnId?: string; conversationId?: string; role?: string; depth?: number; maxTurns?: number; timeoutMs?: number; maxBudgetUsd?: number; allowedTools: string[] }): Record<string, unknown> {
+    const id = shortId("sub");
+    this.db.prepare(`INSERT INTO subagent_runs (id, tenant_id, user_id, parent_turn_id, conversation_id, role, depth, max_turns, timeout_ms, max_budget_usd, allowed_tools_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.userId, input.parentTurnId ?? null, input.conversationId ?? null, input.role ?? "assistant", input.depth ?? 0, input.maxTurns ?? 10, input.timeoutMs ?? 120_000, input.maxBudgetUsd ?? null, JSON.stringify(input.allowedTools), this.nowIso);
+    return this.db.prepare(`SELECT * FROM subagent_runs WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  getSubagentRun(id: string, tenantId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM subagent_runs WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  updateSubagentRun(id: string, tenantId: string, input: { status: string; resultSummary?: string; error?: string }): boolean {
+    const ts = this.nowIso;
+    return this.db.prepare(`UPDATE subagent_runs SET status = ?, result_summary = COALESCE(?, result_summary), error_message = COALESCE(?, error_message), started_at = CASE WHEN ? = 'running' AND started_at IS NULL THEN ? ELSE started_at END, finished_at = CASE WHEN ? IN ('completed','failed','cancelled') THEN ? ELSE finished_at END WHERE id = ? AND tenant_id = ?`).run(input.status, input.resultSummary ?? null, input.error ?? null, input.status, ts, input.status, ts, id, tenantId).changes > 0;
+  }
+
+  createAgentTeam(input: { tenantId: string; conversationId?: string; name: string; coordinator: string }): Record<string, unknown> {
+    const id = shortId("team");
+    this.db.prepare(`INSERT INTO agent_teams (id, tenant_id, conversation_id, name, coordinator, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.conversationId ?? null, input.name, input.coordinator, this.nowIso, this.nowIso);
+    return this.db.prepare(`SELECT * FROM agent_teams WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  addTeamTask(teamId: string, title: string): Record<string, unknown> {
+    const id = shortId("ttask");
+    this.db.prepare(`INSERT INTO team_tasks (id, team_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`).run(id, teamId, title, this.nowIso, this.nowIso);
+    return this.db.prepare(`SELECT * FROM team_tasks WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  sendTeamMail(input: { teamId: string; fromAgent: string; toAgent: string; body: string }): Record<string, unknown> {
+    const id = shortId("mail");
+    this.db.prepare(`INSERT INTO agent_mailbox (id, team_id, from_agent, to_agent, body, created_at) VALUES (?, ?, ?, ?, ?, ?)`).run(id, input.teamId, input.fromAgent, input.toAgent, input.body, this.nowIso);
+    return this.db.prepare(`SELECT * FROM agent_mailbox WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  // ---------- W5: plugins / permissions / guardian ----------
+  upsertPlugin(input: { tenantId: string; userId: string; name: string; version: string; source: string; sourceRef?: string; manifest: Record<string, unknown>; capabilities: string[]; checksum?: string }): Record<string, unknown> {
+    const existing = this.db.prepare(`SELECT id FROM plugins WHERE tenant_id = ? AND name = ?`).get(input.tenantId, input.name) as { id?: string } | undefined;
+    const id = existing?.id ?? shortId("plug");
+    const ts = this.nowIso;
+    if (existing) {
+      this.db.prepare(`UPDATE plugins SET version = ?, source = ?, source_ref = ?, manifest_json = ?, capabilities_json = ?, checksum = ?, status = 'enabled', updated_at = ? WHERE id = ? AND tenant_id = ?`).run(input.version, input.source, input.sourceRef ?? null, JSON.stringify(input.manifest), JSON.stringify(input.capabilities), input.checksum ?? null, ts, id, input.tenantId);
+    } else {
+      this.db.prepare(`INSERT INTO plugins (id, tenant_id, name, version, source, source_ref, manifest_json, capabilities_json, status, checksum, installed_by, installed_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'enabled', ?, ?, ?, ?)`).run(id, input.tenantId, input.name, input.version, input.source, input.sourceRef ?? null, JSON.stringify(input.manifest), JSON.stringify(input.capabilities), input.checksum ?? null, input.userId, ts, ts);
+    }
+    return this.db.prepare(`SELECT * FROM plugins WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  getPlugin(name: string, tenantId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM plugins WHERE tenant_id = ? AND name = ?`).get(tenantId, name) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  listPlugins(tenantId: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM plugins WHERE tenant_id = ? ORDER BY name ASC`).all(tenantId) as Array<Record<string, unknown>>;
+  }
+
+  setPluginStatus(name: string, tenantId: string, status: string): boolean {
+    return this.db.prepare(`UPDATE plugins SET status = ?, updated_at = ? WHERE tenant_id = ? AND name = ?`).run(status, this.nowIso, tenantId, name).changes > 0;
+  }
+
+  setPluginSetting(input: { tenantId: string; scopeType: string; scopeId: string; pluginName: string; enabled: boolean }): void {
+    this.db.prepare(`INSERT INTO plugin_settings (tenant_id, scope_type, scope_id, plugin_name, enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(tenant_id, scope_type, scope_id, plugin_name) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at`).run(input.tenantId, input.scopeType, input.scopeId, input.pluginName, input.enabled ? 1 : 0, this.nowIso);
+  }
+
+  isPluginEnabled(input: { tenantId: string; scopeType: string; scopeId: string; pluginName: string }): boolean {
+    const row = this.db.prepare(`SELECT enabled FROM plugin_settings WHERE tenant_id = ? AND scope_type = ? AND scope_id = ? AND plugin_name = ?`).get(input.tenantId, input.scopeType, input.scopeId, input.pluginName) as { enabled?: number } | undefined;
+    return row ? Number(row.enabled) === 1 : true;
+  }
+
+  upsertPermissionProfile(input: { tenantId: string; userId: string; name: string; mode: string; rules: Record<string, unknown>; maxRiskAuto?: string }): Record<string, unknown> {
+    const existing = this.db.prepare(`SELECT id FROM permission_profiles WHERE tenant_id = ? AND name = ?`).get(input.tenantId, input.name) as { id?: string } | undefined;
+    const id = existing?.id ?? shortId("pprof");
+    const ts = this.nowIso;
+    if (existing) {
+      this.db.prepare(`UPDATE permission_profiles SET mode = ?, rules_json = ?, max_risk_auto = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`).run(input.mode, JSON.stringify(input.rules), input.maxRiskAuto ?? "low", ts, id, input.tenantId);
+    } else {
+      this.db.prepare(`INSERT INTO permission_profiles (id, tenant_id, name, mode, rules_json, max_risk_auto, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.name, input.mode, JSON.stringify(input.rules), input.maxRiskAuto ?? "low", input.userId, ts, ts);
+    }
+    return this.db.prepare(`SELECT * FROM permission_profiles WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  listPermissionProfiles(tenantId: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM permission_profiles WHERE tenant_id = ? ORDER BY name ASC`).all(tenantId) as Array<Record<string, unknown>>;
+  }
+
+  recordGuardianReview(input: { tenantId: string; approvalId: string; mode: string; decision: string; confidence: number; reason?: string; costUsd?: number; latencyMs?: number }): Record<string, unknown> {
+    const id = shortId("guard");
+    this.db.prepare(`INSERT INTO guardian_reviews (id, tenant_id, approval_id, mode, decision, confidence, reason, cost_usd, latency_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.approvalId, input.mode, input.decision, input.confidence, input.reason ?? null, input.costUsd ?? 0, input.latencyMs ?? 0, this.nowIso);
+    return this.db.prepare(`SELECT * FROM guardian_reviews WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  listGuardianReviews(tenantId: string, approvalId?: string): Array<Record<string, unknown>> {
+    return (approvalId
+      ? this.db.prepare(`SELECT * FROM guardian_reviews WHERE tenant_id = ? AND approval_id = ? ORDER BY created_at DESC`).all(tenantId, approvalId)
+      : this.db.prepare(`SELECT * FROM guardian_reviews WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 100`).all(tenantId)) as Array<Record<string, unknown>>;
+  }
+
+  // ---------- W4: hooks / automations / goals ----------
+  createHook(input: { tenantId: string; userId: string; name: string; event: string; matcher?: string; handlerType?: string; handler: Record<string, unknown>; timeoutMs?: number; onFailure?: string; scopeType?: string; scopeId?: string }): Record<string, unknown> {
+    const id = shortId("hook");
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT INTO hook_definitions (id, tenant_id, scope_type, scope_id, name, event, matcher, handler_type, handler_json, timeout_ms, on_failure, enabled, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`).run(id, input.tenantId, input.scopeType ?? "tenant", input.scopeId ?? null, input.name, input.event, input.matcher ?? null, input.handlerType ?? "builtin", JSON.stringify(input.handler), input.timeoutMs ?? 5000, input.onFailure ?? "allow", input.userId, ts, ts);
+    return this.db.prepare(`SELECT * FROM hook_definitions WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  listHooks(tenantId: string, event?: string): Array<Record<string, unknown>> {
+    return (event
+      ? this.db.prepare(`SELECT * FROM hook_definitions WHERE tenant_id = ? AND event = ? AND enabled = 1 ORDER BY created_at ASC`).all(tenantId, event)
+      : this.db.prepare(`SELECT * FROM hook_definitions WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 200`).all(tenantId)) as Array<Record<string, unknown>>;
+  }
+
+  deleteHook(id: string, tenantId: string): boolean {
+    return this.db.prepare(`DELETE FROM hook_definitions WHERE id = ? AND tenant_id = ?`).run(id, tenantId).changes > 0;
+  }
+
+  recordHookInvocation(input: { hookId: string; tenantId: string; event: string; decision: string; durationMs: number; error?: string }): void {
+    this.db.prepare(`INSERT INTO hook_invocations (id, hook_id, tenant_id, event, decision, duration_ms, error_message, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(shortId("hinv"), input.hookId, input.tenantId, input.event, input.decision, Math.max(0, Math.trunc(input.durationMs)), input.error ?? null, this.nowIso);
+  }
+
+  createAutomation(input: { tenantId: string; userId: string; conversationId?: string; name: string; description?: string; triggerType: string; trigger: Record<string, unknown>; recipe: Record<string, unknown>; timezone?: string; mode?: string; maxBudgetUsd?: number | null; maxIterations?: number; nextRunAt?: string | null }): Record<string, unknown> {
+    const id = shortId("auto");
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT INTO automations (id, tenant_id, user_id, conversation_id, name, description, trigger_type, trigger_json, recipe_json, timezone, mode, max_budget_usd, max_iterations, enabled, next_run_at, version, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?, ?)`).run(id, input.tenantId, input.userId, input.conversationId ?? null, input.name, input.description ?? null, input.triggerType, JSON.stringify(input.trigger), JSON.stringify(input.recipe), input.timezone ?? "Europe/Moscow", input.mode ?? "exclusive", input.maxBudgetUsd ?? null, input.maxIterations ?? 20, input.nextRunAt ?? null, input.userId, ts, ts);
+    return this.db.prepare(`SELECT * FROM automations WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  getAutomation(id: string, tenantId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM automations WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  listAutomations(tenantId: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM automations WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 200`).all(tenantId) as Array<Record<string, unknown>>;
+  }
+
+  setAutomationEnabled(id: string, tenantId: string, enabled: boolean): boolean {
+    return this.db.prepare(`UPDATE automations SET enabled = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`).run(enabled ? 1 : 0, this.nowIso, id, tenantId).changes > 0;
+  }
+
+  setAutomationNextRun(id: string, tenantId: string, nextRunAt: string | null): void {
+    this.db.prepare(`UPDATE automations SET next_run_at = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`).run(nextRunAt, this.nowIso, id, tenantId);
+  }
+
+  createAutomationRun(input: { automationId: string; tenantId: string; status?: string; triggerSource: string; input?: Record<string, unknown>; turnId?: string }): Record<string, unknown> {
+    const id = shortId("arun");
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT INTO automation_runs (id, automation_id, tenant_id, status, trigger_source, input_json, turn_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.automationId, input.tenantId, input.status ?? "queued", input.triggerSource, JSON.stringify(input.input ?? {}), input.turnId ?? null, ts);
+    return this.db.prepare(`SELECT * FROM automation_runs WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  finishAutomationRun(id: string, tenantId: string, input: { status: string; output?: Record<string, unknown>; error?: string; costUsd?: number; tokens?: number }): boolean {
+    const ts = this.nowIso;
+    return this.db.prepare(`UPDATE automation_runs SET status = ?, output_json = ?, error_message = ?, cost_usd = ?, tokens = ?, finished_at = ? WHERE id = ? AND tenant_id = ?`).run(input.status, input.output ? JSON.stringify(input.output) : null, input.error ?? null, input.costUsd ?? 0, input.tokens ?? 0, ts, id, tenantId).changes > 0;
+  }
+
+  listAutomationRuns(automationId: string, tenantId: string, limit = 50): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM automation_runs WHERE automation_id = ? AND tenant_id = ? ORDER BY created_at DESC LIMIT ?`).all(automationId, tenantId, Math.min(200, Math.max(1, limit))) as Array<Record<string, unknown>>;
+  }
+
+  addAutomationWebhookKey(input: { automationId: string; tenantId: string; secretRef: string }): Record<string, unknown> {
+    const id = shortId("awk");
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT INTO automation_webhook_keys (id, automation_id, tenant_id, secret_ref, created_at) VALUES (?, ?, ?, ?, ?)`).run(id, input.automationId, input.tenantId, input.secretRef, ts);
+    return this.db.prepare(`SELECT * FROM automation_webhook_keys WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  listAutomationWebhookKeys(automationId: string, tenantId: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM automation_webhook_keys WHERE automation_id = ? AND tenant_id = ? AND revoked_at IS NULL ORDER BY created_at DESC`).all(automationId, tenantId) as Array<Record<string, unknown>>;
+  }
+
+  hasAutomationWebhookEvent(automationId: string, eventId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM automation_webhook_events WHERE automation_id = ? AND event_id = ?`).get(automationId, eventId));
+  }
+
+  recordAutomationWebhookEvent(automationId: string, tenantId: string, eventId: string): boolean {
+    const info = this.db.prepare(`INSERT OR IGNORE INTO automation_webhook_events (automation_id, event_id, tenant_id, received_at) VALUES (?, ?, ?, ?)`).run(automationId, eventId, tenantId, this.nowIso);
+    return info.changes > 0;
+  }
+
+  putAutomationKv(automationId: string, key: string, value: unknown): void {
+    this.db.prepare(`INSERT INTO automation_kv (automation_id, key, value_json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(automation_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`).run(automationId, key, JSON.stringify(value), this.nowIso);
+  }
+
+  getAutomationKv(automationId: string, key: string): unknown {
+    const row = this.db.prepare(`SELECT value_json FROM automation_kv WHERE automation_id = ? AND key = ?`).get(automationId, key) as { value_json?: string } | undefined;
+    return row?.value_json ? parseJson<unknown>(row.value_json, null) : null;
+  }
+
+  createGoal(input: { tenantId: string; userId: string; conversationId?: string; workspaceId?: string; title: string; objective: string; definitionOfDone?: string; maxTokens?: number; maxCostUsd?: number; maxSteps?: number; noProgressLimit?: number; steps?: Array<{ title: string; status?: string }> }): Record<string, unknown> {
+    const id = shortId("goal");
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT INTO goals (id, tenant_id, user_id, conversation_id, workspace_id, title, objective, definition_of_done, max_tokens, max_cost_usd, max_steps, no_progress_limit, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.userId, input.conversationId ?? null, input.workspaceId ?? null, input.title, input.objective, input.definitionOfDone ?? null, input.maxTokens ?? null, input.maxCostUsd ?? null, input.maxSteps ?? 20, input.noProgressLimit ?? 3, ts, ts);
+    (input.steps ?? []).forEach((step, index) => this.addGoalStep({ goalId: id, seq: index + 1, title: step.title, status: step.status ?? "pending" }));
+    return this.getGoal(id, input.tenantId) as Record<string, unknown>;
+  }
+
+  getGoal(id: string, tenantId: string): Record<string, unknown> | null {
+    const row = this.db.prepare(`SELECT * FROM goals WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return { ...row, steps: this.listGoalSteps(id) };
+  }
+
+  listGoals(tenantId: string, userId: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM goals WHERE tenant_id = ? AND user_id = ? ORDER BY updated_at DESC LIMIT 100`).all(tenantId, userId) as Array<Record<string, unknown>>;
+  }
+
+  updateGoalStatus(id: string, tenantId: string, status: string, patch: { error?: string } = {}): boolean {
+    const ts = this.nowIso;
+    return this.db.prepare(`UPDATE goals SET status = ?, last_error = COALESCE(?, last_error), completed_at = CASE WHEN ? IN ('completed','failed','cancelled') THEN ? ELSE completed_at END, updated_at = ? WHERE id = ? AND tenant_id = ?`).run(status, patch.error ?? null, status, ts, ts, id, tenantId).changes > 0;
+  }
+
+  addGoalStep(input: { goalId: string; seq: number; title: string; status?: string }): Record<string, unknown> {
+    const id = shortId("gstep");
+    this.db.prepare(`INSERT INTO goal_steps (id, goal_id, seq, title, status, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(goal_id, seq) DO UPDATE SET title = excluded.title`).run(id, input.goalId, input.seq, input.title, input.status ?? "pending", this.nowIso);
+    return this.db.prepare(`SELECT * FROM goal_steps WHERE goal_id = ? AND seq = ?`).get(input.goalId, input.seq) as Record<string, unknown>;
+  }
+
+  listGoalSteps(goalId: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM goal_steps WHERE goal_id = ? ORDER BY seq ASC`).all(goalId) as Array<Record<string, unknown>>;
+  }
+
+  updateGoalStep(id: string, status: string, evidence?: Record<string, unknown>): boolean {
+    const ts = this.nowIso;
+    return this.db.prepare(`UPDATE goal_steps SET status = ?, evidence_json = COALESCE(?, evidence_json), completed_at = CASE WHEN ? = 'done' THEN ? ELSE completed_at END WHERE id = ?`).run(status, evidence ? JSON.stringify(evidence) : null, status, ts, id).changes > 0;
+  }
+
+  // ---------- W1: runtime/sandbox profiles ----------
+  listRuntimeProfiles(tenantId: string): Array<{ id: string; tenantId: string; name: string; policy: Record<string, unknown>; enabled: boolean; createdAt: string; updatedAt: string }> {
+    const rows = this.db.prepare(`SELECT * FROM runtime_profiles WHERE tenant_id = ? ORDER BY updated_at DESC`).all(tenantId) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      name: String(row.name),
+      policy: parseJson<Record<string, unknown>>(String(row.policy_json ?? "{}"), {}),
+      enabled: Number(row.enabled ?? 1) === 1,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    }));
+  }
+
+  getRuntimeProfile(id: string, tenantId: string): { id: string; tenantId: string; name: string; policy: Record<string, unknown>; enabled: boolean; createdAt: string; updatedAt: string } | null {
+    const row = this.db.prepare(`SELECT * FROM runtime_profiles WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      name: String(row.name),
+      policy: parseJson<Record<string, unknown>>(String(row.policy_json ?? "{}"), {}),
+      enabled: Number(row.enabled ?? 1) === 1,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  upsertRuntimeProfile(input: { tenantId: string; userId: string; name: string; policy: Record<string, unknown>; enabled?: boolean }): { id: string; name: string; policy: Record<string, unknown>; enabled: boolean; createdAt: string; updatedAt: string } {
+    const existing = this.db.prepare(`SELECT id, created_at FROM runtime_profiles WHERE tenant_id = ? AND name = ?`).get(input.tenantId, input.name) as { id?: string; created_at?: string } | undefined;
+    const ts = this.nowIso;
+    const id = existing?.id ?? shortId("rtp");
+    if (existing) {
+      this.db.prepare(`UPDATE runtime_profiles SET policy_json = ?, enabled = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`).run(JSON.stringify(input.policy), input.enabled === false ? 0 : 1, ts, id, input.tenantId);
+    } else {
+      this.db.prepare(`INSERT INTO runtime_profiles (id, tenant_id, name, policy_json, enabled, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.name, JSON.stringify(input.policy), input.enabled === false ? 0 : 1, input.userId, ts, ts);
+    }
+    return {
+      id,
+      name: input.name,
+      policy: input.policy,
+      enabled: input.enabled !== false,
+      createdAt: existing?.created_at ?? ts,
+      updatedAt: ts,
+    };
+  }
+
+  deleteRuntimeProfile(id: string, tenantId: string): boolean {
+    return this.db.prepare(`DELETE FROM runtime_profiles WHERE id = ? AND tenant_id = ?`).run(id, tenantId).changes > 0;
+  }
+
+  createRuntimeInstance(input: { tenantId: string; userId: string; conversationId?: string; workspaceId?: string; profileId: string; backend: string; workDir: string }): { id: string; status: string; backend: string; workDir: string; createdAt: string } {
+    const id = shortId("rti");
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT INTO runtime_instances (id, tenant_id, user_id, conversation_id, workspace_id, profile_id, backend, status, work_dir, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`).run(id, input.tenantId, input.userId, input.conversationId ?? null, input.workspaceId ?? null, input.profileId, input.backend, input.workDir, ts, ts);
+    return { id, status: "active", backend: input.backend, workDir: input.workDir, createdAt: ts };
+  }
+
+  getRuntimeInstance(id: string, tenantId: string): Record<string, unknown> | null {
+    const row = this.db.prepare(`SELECT * FROM runtime_instances WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined;
+    return row ?? null;
+  }
+
+  releaseRuntimeInstance(id: string, tenantId: string): boolean {
+    const ts = this.nowIso;
+    return this.db.prepare(`UPDATE runtime_instances SET status = 'released', released_at = ?, last_used_at = ? WHERE id = ? AND tenant_id = ? AND status = 'active'`).run(ts, ts, id, tenantId).changes > 0;
+  }
+
+  recordSandboxViolation(input: { tenantId: string; userId?: string; runtimeId?: string; kind: string; path?: string; detail: string }): { id: string; createdAt: string } {
+    const id = shortId("sbv");
+    const createdAt = this.nowIso;
+    this.db.prepare(`INSERT INTO sandbox_violations (id, tenant_id, runtime_id, user_id, kind, path, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.runtimeId ?? null, input.userId ?? null, input.kind, input.path ?? null, input.detail, createdAt);
+    return { id, createdAt };
+  }
+
+  listSandboxViolations(tenantId: string, limit = 100): Array<Record<string, unknown>> {
+    const rows = this.db.prepare(`SELECT * FROM sandbox_violations WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?`).all(tenantId, Math.min(500, Math.max(1, limit))) as Array<Record<string, unknown>>;
+    return rows;
+  }
+
+  // ---------- W1: execpolicy ----------
+  listExecPolicySets(tenantId: string, opts: { scopeType?: string; scopeId?: string; includeDisabled?: boolean } = {}): Array<{ id: string; tenantId: string; name: string; scopeType: string; scopeId?: string; version: number; rulesJson: string; checksum: string; enabled: boolean; createdAt: string; updatedAt: string }> {
+    const where = ["tenant_id = ?"];
+    const params: unknown[] = [tenantId];
+    if (opts.scopeType) { where.push("scope_type = ?"); params.push(opts.scopeType); }
+    if (opts.scopeId) { where.push("scope_id = ?"); params.push(opts.scopeId); }
+    if (!opts.includeDisabled) where.push("enabled = 1");
+    const rows = this.db.prepare(`SELECT * FROM exec_policy_sets WHERE ${where.join(" AND ")} ORDER BY version DESC, updated_at DESC`).all(...params) as Array<Record<string, unknown>>;
+    const seen = new Set<string>();
+    const out: Array<{ id: string; tenantId: string; name: string; scopeType: string; scopeId?: string; version: number; rulesJson: string; checksum: string; enabled: boolean; createdAt: string; updatedAt: string }> = [];
+    for (const row of rows) {
+      const name = String(row.name);
+      if (seen.has(name)) continue;
+      seen.add(name);
+      out.push({
+        id: String(row.id),
+        tenantId: String(row.tenant_id),
+        name,
+        scopeType: String(row.scope_type),
+        ...(row.scope_id ? { scopeId: String(row.scope_id) } : {}),
+        version: Number(row.version ?? 1),
+        rulesJson: String(row.rules_json),
+        checksum: String(row.checksum),
+        enabled: Number(row.enabled ?? 1) === 1,
+        createdAt: String(row.created_at),
+        updatedAt: String(row.updated_at),
+      });
+    }
+    return out;
+  }
+
+  getExecPolicySetByName(tenantId: string, name: string): { id: string; tenantId: string; name: string; scopeType: string; scopeId?: string; version: number; rulesJson: string; checksum: string; enabled: boolean; createdAt: string; updatedAt: string } | null {
+    const row = this.db.prepare(`SELECT * FROM exec_policy_sets WHERE tenant_id = ? AND name = ? ORDER BY version DESC LIMIT 1`).get(tenantId, name) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      name: String(row.name),
+      scopeType: String(row.scope_type),
+      ...(row.scope_id ? { scopeId: String(row.scope_id) } : {}),
+      version: Number(row.version ?? 1),
+      rulesJson: String(row.rules_json),
+      checksum: String(row.checksum),
+      enabled: Number(row.enabled ?? 1) === 1,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  upsertExecPolicySet(input: { tenantId: string; userId: string; name: string; scopeType?: string; scopeId?: string; rulesJson: string; checksum: string; enabled?: boolean }): { id: string; name: string; version: number; checksum: string; enabled: boolean; createdAt: string } {
+    const current = this.getExecPolicySetByName(input.tenantId, input.name);
+    const version = (current?.version ?? 0) + 1;
+    const id = shortId("eps");
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT INTO exec_policy_sets (id, tenant_id, name, scope_type, scope_id, version, rules_json, checksum, enabled, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.name, input.scopeType ?? "tenant", input.scopeId ?? null, version, input.rulesJson, input.checksum, input.enabled === false ? 0 : 1, input.userId, input.userId, ts, ts);
+    return { id, name: input.name, version, checksum: input.checksum, enabled: input.enabled !== false, createdAt: ts };
+  }
+
+  deleteExecPolicySet(id: string, tenantId: string): boolean {
+    return this.db.prepare(`DELETE FROM exec_policy_sets WHERE id = ? AND tenant_id = ?`).run(id, tenantId).changes > 0;
+  }
+
+  recordExecPolicyEvaluation(input: { tenantId: string; userId: string; turnId?: string; toolName?: string; commandHash: string; executable?: string; decision: string; risk: number; ruleIdsJson?: string; policySetId?: string; reason?: string }): void {
+    this.db.prepare(`INSERT INTO exec_policy_evaluations (tenant_id, user_id, turn_id, tool_name, command_hash, executable, decision, risk, rule_ids_json, policy_set_id, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(input.tenantId, input.userId, input.turnId ?? null, input.toolName ?? null, input.commandHash, input.executable ?? null, input.decision, input.risk, input.ruleIdsJson ?? "[]", input.policySetId ?? null, input.reason ?? null, this.nowIso);
+  }
+
+  listExecPolicyEvaluations(tenantId: string, limit = 100): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM exec_policy_evaluations WHERE tenant_id = ? ORDER BY id DESC LIMIT ?`).all(tenantId, Math.min(500, Math.max(1, limit))) as Array<Record<string, unknown>>;
+  }
+
+  listProviderCachePolicies(tenantId: string, providerKind?: string): Array<{ id: string; providerKind: string; modelPattern: string; policy: Record<string, unknown>; version: number; enabled: boolean; updatedAt: string }> {
+    const rows = (providerKind
+      ? this.db.prepare(`SELECT * FROM provider_cache_policies WHERE tenant_id = ? AND provider_kind = ? AND enabled = 1 ORDER BY version DESC`).all(tenantId, providerKind)
+      : this.db.prepare(`SELECT * FROM provider_cache_policies WHERE tenant_id = ? AND enabled = 1 ORDER BY updated_at DESC`).all(tenantId)) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      providerKind: String(row.provider_kind),
+      modelPattern: String(row.model_pattern),
+      policy: parseJson<Record<string, unknown>>(String(row.policy_json ?? "{}"), {}),
+      version: Number(row.version ?? 1),
+      enabled: Number(row.enabled ?? 1) === 1,
+      updatedAt: String(row.updated_at),
+    }));
+  }
+
+  upsertProviderCachePolicy(input: { tenantId: string; providerKind: string; modelPattern?: string; policy: Record<string, unknown>; enabled?: boolean }): { id: string; version: number } {
+    const modelPattern = input.modelPattern?.trim() || "*";
+    const existing = this.db.prepare(`SELECT version FROM provider_cache_policies WHERE tenant_id = ? AND provider_kind = ? AND model_pattern = ? ORDER BY version DESC LIMIT 1`).get(input.tenantId, input.providerKind, modelPattern) as { version?: number } | undefined;
+    const version = Number(existing?.version ?? 0) + 1;
+    const id = shortId("pcp");
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT INTO provider_cache_policies (id, tenant_id, provider_kind, model_pattern, policy_json, version, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.providerKind, modelPattern, JSON.stringify(input.policy), version, input.enabled === false ? 0 : 1, ts, ts);
+    return { id, version };
   }
 }
 

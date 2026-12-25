@@ -4,6 +4,10 @@ import { looksLikeSecretText, type MemoryKind } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
+import { hasCapability } from "@griha/secretary-core";
+import { consolidateEpisodicMemories, extractEpisodicMemories } from "../../app/memory/episodic.js";
+import { consolidateEpisodicMemoriesLlm, extractEpisodicMemoriesLlm } from "../../app/memory/llm.js";
+import type { ProviderService } from "../../app/providers/service.js";
 
 const KINDS = ["preference", "fact", "decision", "task_context", "contact", "summary", "lesson"] as const;
 const CreateSchema = z.object({
@@ -18,7 +22,11 @@ const PatchSchema = z.object({
   importance: z.number().min(0).max(1).optional(),
 });
 
-export function createMemoryRoutes(store: SecretaryStore): Hono {
+export interface MemoryRouteOptions {
+  providers?: ProviderService;
+}
+
+export function createMemoryRoutes(store: SecretaryStore, options: MemoryRouteOptions = {}): Hono {
   const app = new Hono();
 
   app.get("/", async (c) => {
@@ -38,6 +46,89 @@ export function createMemoryRoutes(store: SecretaryStore): Hono {
         }
       }
       return c.json({ ok: true, items: lexical, retrieval: "lexical" });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/episodic", (c) => {
+    try {
+      const user = appUser(c);
+      const query = (c.req.query("query") ?? "").trim();
+      const rawLimit = Number(c.req.query("limit") ?? "20");
+      const limit = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, Math.trunc(rawLimit))) : 20;
+      const items = query
+        ? store.searchEpisodicMemories({ tenantId: user.tenantId, userId: user.id, query, limit })
+        : store.listEpisodicMemories(user.tenantId, user.id, limit);
+      return c.json({ ok: true, items, retrieval: "episodic" });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/episodic/extract", async (c) => {
+    try {
+      const user = appUser(c);
+      const body = (await c.req.json().catch(() => null)) as { conversationId?: unknown; mode?: unknown } | null;
+      const conversationId = typeof body?.conversationId === "string" ? body.conversationId : "";
+      if (!conversationId) throw new AppError(400, "conversation_id_required");
+      if (!store.canAccessConversation(conversationId, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      const requestedMode = body?.mode === "llm" || body?.mode === "heuristic" ? body.mode : undefined;
+      const useLlm = requestedMode ? requestedMode === "llm" : process.env.GRIHA_MEMORY_LLM === "1";
+      if (useLlm && options.providers) {
+        const fullUser = store.getUser(user.id) ?? user;
+        try {
+          const result = await extractEpisodicMemoriesLlm({ store, providers: options.providers, user: fullUser, conversationId });
+          return c.json({ ok: true, ...result });
+        } catch (error) {
+          store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "memory.episodic.llm_fallback", targetType: "conversation", targetId: conversationId, meta: { error: error instanceof Error ? error.message : "llm_failed" } });
+        }
+      }
+      const result = extractEpisodicMemories({ store, tenantId: user.tenantId, userId: user.id, conversationId });
+      return c.json({ ok: true, ...result, mode: "heuristic" });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/episodic/consolidate", async (c) => {
+    try {
+      const user = appUser(c);
+      if (!hasCapability(user.role, "memory.consolidate")) throw new AppError(403, "capability_denied");
+      const body = (await c.req.json().catch(() => null)) as { mode?: unknown } | null;
+      const requestedMode = body?.mode === "llm" || body?.mode === "heuristic" ? body.mode : undefined;
+      const useLlm = requestedMode ? requestedMode === "llm" : process.env.GRIHA_MEMORY_LLM === "1";
+      if (useLlm && options.providers) {
+        const fullUser = store.getUser(user.id) ?? user;
+        try {
+          const result = await consolidateEpisodicMemoriesLlm({ store, providers: options.providers, user: fullUser });
+          return c.json({ ok: true, ...result });
+        } catch (error) {
+          store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "memory.consolidation.llm_fallback", targetType: "user", targetId: user.id, meta: { error: error instanceof Error ? error.message : "llm_failed" } });
+        }
+      }
+      const result = consolidateEpisodicMemories({ store, tenantId: user.tenantId, userId: user.id });
+      return c.json({ ok: true, ...result, mode: "heuristic" });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/episodic/runs", (c) => {
+    try {
+      const user = appUser(c);
+      return c.json({ ok: true, runs: store.listMemoryConsolidationRuns(user.tenantId, user.id) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.delete("/episodic/:id", (c) => {
+    try {
+      const user = appUser(c);
+      const deleted = store.deleteEpisodicMemory(c.req.param("id"), user.tenantId, user.id);
+      if (!deleted) throw new AppError(404, "episodic_memory_not_found");
+      return c.json({ ok: true, deleted: true });
     } catch (error) {
       return appErrorResponse(error);
     }
