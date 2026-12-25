@@ -47,6 +47,7 @@ export const state: AppState = {
   ttsHadDelta: false,
   usage: null,
   dailyTokenBudget: 0,
+  assistantStyle: null,
   pushSubscribed: false,
   notifications: [],
   members: [],

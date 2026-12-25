@@ -76,7 +76,7 @@ export function createAppWithRuntime(options: CreateAppOptions = {}): { app: Hon
   const secretaryRequested = options.secretary !== undefined && options.secretary !== null;
   const secretaryEnabled = secretaryRequested ? (options.secretary?.config?.enabled ?? true) : process.env.GRIHA_SECRETARY_PWA === "1";
   if (options.secretary !== null && secretaryEnabled) {
-    secretaryRuntime = createSecretaryRuntime({ ...(options.secretary ?? {}), widgetRepo, peerStore });
+    secretaryRuntime = createSecretaryRuntime({ ...(options.secretary ?? {}), widgetRepo, peerStore, miniProvider });
     app.route("/api/app", secretaryRuntime.routes);
     app.route("/pult/api/app", secretaryRuntime.routes);
     app.route("/", appStaticRoutes());

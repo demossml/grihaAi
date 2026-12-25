@@ -1,6 +1,6 @@
 /** Domain action handlers: jobs/devices/workflows/connectors/skills/admin/settings. */
 import { state } from "../state.js";
-import type { AppUser, AssignmentEvent, PermissionMode, Screen, SkillImportPreview } from "../types.js";
+import type { AppUser, AssignmentEvent, AssistantStyle, PermissionMode, Screen, SkillImportPreview } from "../types.js";
 
 export interface AdminActionContext {
   apiFetch: <T>(path: string, options?: RequestInit) => Promise<T>;
@@ -444,6 +444,20 @@ export async function handleAdminAction(action: string, el: HTMLElement, ctx: Ad
       if (state.me) state.me = { ...state.me, user: res.user };
       render();
       toast("Профиль сохранён");
+      return true;
+    }
+    case "save-assistant-style": {
+      const style = {
+        tone: readValue("style-tone"),
+        length: readValue("style-length"),
+        language: readValue("style-language"),
+        emoji: readValue("style-emoji"),
+        address: readValue("style-address"),
+      };
+      const res = await apiFetch<{ style: AssistantStyle }>("/assistant-style", { method: "PATCH", body: JSON.stringify(style) });
+      state.assistantStyle = res.style;
+      render();
+      toast("Стиль сохранён");
       return true;
     }
     default:

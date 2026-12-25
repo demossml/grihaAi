@@ -73,6 +73,7 @@ import { createMemberRoutes } from "../routes/app/members.js";
 import { createAssignmentRoutes } from "../routes/app/assignments.js";
 import { createGrantRoutes } from "../routes/app/grants.js";
 import { NotificationDispatcher, type NotificationDispatcherOptions } from "./notifications/dispatcher.js";
+import type { MiniAppProvider } from "../mini-app/provider.js";
 
 export interface SecretaryRuntimeOptions {
   store?: SecretaryStore;
@@ -91,6 +92,8 @@ export interface SecretaryRuntimeOptions {
   repositories?: RepositoryOverrides;
   secretVault?: AppSecretVault;
   evolutionSink?: EvolutionSink;
+  /** Shared assistant style (Mini App settings) exposed to the PWA settings screen. */
+  miniProvider?: MiniAppProvider;
 }
 
 export interface SecretaryRuntime {
@@ -260,6 +263,51 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         permissionMode: store.getPermissionMode(user.id),
         dailyTokenBudget: store.getDailyTokenBudget(user.id),
       });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  // Shared "how Grisha talks" style. The same settings power the Telegram Mini App;
+  // only owner/admin may change them, everyone authenticated may read them.
+  const AssistantStyleSchema = z.object({
+    tone: z.enum(["business", "neutral", "friendly"]).optional(),
+    length: z.enum(["short", "balanced", "detailed"]).optional(),
+    language: z.enum(["auto", "ru", "en"]).optional(),
+    emoji: z.enum(["none", "low", "normal"]).optional(),
+    address: z.enum(["you", "formal"]).optional(),
+  }).strict();
+
+  routes.get("/assistant-style", async (c) => {
+    try {
+      appUser(c);
+      if (!options.miniProvider) return c.json({ ok: true, style: null });
+      const assistant = await options.miniProvider.getAssistant();
+      return c.json({ ok: true, style: assistant.settings.style });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  routes.patch("/assistant-style", async (c) => {
+    try {
+      const user = appUser(c);
+      if (user.role !== "owner" && user.role !== "admin") {
+        store.appendAudit({
+          tenantId: user.tenantId,
+          userId: user.id,
+          action: "capability.denied",
+          targetType: "route",
+          targetId: "/assistant-style",
+          meta: { field: "assistantStyle" },
+        });
+        throw new AppError(403, "capability_denied", { field: "assistantStyle" });
+      }
+      const parsed = AssistantStyleSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success || Object.keys(parsed.data).length === 0) throw new AppError(400, "validation_error");
+      if (!options.miniProvider) throw new AppError(503, "assistant_settings_unavailable");
+      const result = await options.miniProvider.updateAssistant({ style: parsed.data }, user.id);
+      return c.json({ ok: true, style: result.settings.style });
     } catch (error) {
       return appErrorResponse(error);
     }

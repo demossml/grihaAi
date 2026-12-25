@@ -744,9 +744,9 @@ function sourceChip(setting: EffectiveSetting): string {
 }
 
 function segmentedControl(setting: EffectiveSetting, action: string, extraAttrs = ""): string {
-  const options = setting.options ?? [];
+  const options = (setting.options ?? []).filter((opt) => !opt.disabled);
   return `<div class="segmented">${options.map((opt) => `
-    <button class="${opt.value === setting.value ? "active" : ""}" data-action="${action}" data-key="${esc(setting.id)}" data-value="${esc(opt.value)}" ${opt.disabled ? "disabled" : ""} ${extraAttrs}>${esc(opt.label)}</button>
+    <button class="${opt.value === setting.value ? "active" : ""}" data-action="${action}" data-key="${esc(setting.id)}" data-value="${esc(opt.value)}" ${extraAttrs}>${esc(opt.label)}</button>
   `).join("")}</div>`;
 }
 
@@ -939,6 +939,9 @@ function screenChat(): string {
 function chatOverviewHtml(detail: ChatDetail): string {
   const visibility = getSetting(detail, "visibility");
   const behavior = detail.settings.filter((s) => s.group === "behavior" && s.id !== "visibility");
+  const primaryBehaviorIds: Record<string, true> = { only_my_messages: true, ignore_bots: true, ignore_if_other_mention: true, listen_only: true };
+  const primaryBehavior = behavior.filter((s) => primaryBehaviorIds[s.id] === true);
+  const extraBehavior = behavior.filter((s) => primaryBehaviorIds[s.id] !== true);
   const advanced = detail.settings.filter((s) => s.group === "advanced");
   const style = detail.settings.filter((s) => s.group === "style");
   const presetDesc = detail.presets.find((p) => p.id === detail.chat.presetId)?.description ?? "Правила заданы вручную.";
@@ -962,8 +965,9 @@ function chatOverviewHtml(detail: ChatDetail): string {
 
     <div class="section-title">Быстрая настройка</div>
     <div class="card">
-      ${behavior.map((setting) => settingRowHtml(setting)).join("")}
+      ${primaryBehavior.map((setting) => settingRowHtml(setting)).join("")}
       <details class="detail" style="margin-top:6px"><summary>Дополнительные переключатели</summary>
+        ${extraBehavior.map((setting) => settingRowHtml(setting)).join("")}
         ${advanced.map((setting) => settingRowHtml(setting)).join("")}
         ${style.map((setting) => settingRowHtml(setting)).join("")}
       </details>

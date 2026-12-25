@@ -380,7 +380,7 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
           </div>
           ${input.onboardingDismissed ? "" : `<div class="thread-onboarding card flat">
             <div class="card-title">С чего начать</div>
-            <div class="tiny">1. Спросите Гришу текстом или голосом. 2. Настройте пространства и skills в «Ещё». 3. Установите приложение на телефон из меню браузера.</div>
+            <div class="tiny">1. Спросите Гришу текстом или голосом. 2. Настройте имя, голос и уведомления в «Настройках». 3. Установите приложение на телефон.</div>
             <div class="btn-row" style="margin-top:8px">
               <button class="btn small" type="button" data-action="onboarding-dismiss">Понятно</button>
               <button class="btn small sec" type="button" data-action="go-screen" data-screen="settings">Настройки</button>

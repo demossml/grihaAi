@@ -9,6 +9,7 @@ import type {
   AppState,
   AppUser,
   ApprovalItem,
+  AssistantStyle,
   AssignmentSummary,
   AttachmentMeta,
   BackgroundJob,
@@ -99,7 +100,7 @@ import {
   type InstallPromptController,
 } from "./pwa/lifecycle.js";
 import { withViewTransition } from "./ui/view-transition.js";
-import { applyTheme as applyDocumentTheme, readThemePreference, watchSystemTheme } from "./ui/theme.js";
+import { applyTheme as applyDocumentTheme, readThemePreference, THEME_STORAGE_KEY, watchSystemTheme, type ThemePreference } from "./ui/theme.js";
 import { openOverlay, closeOverlay } from "./ui/overlay.js";
 import { filterPaletteCommands, navigationPaletteCommands, paletteContentHtml, paletteRowsHtml, type PaletteCommand } from "./ui/command-palette.js";
 import { setupServiceWorkerUpdates, type ServiceWorkerUpdateHandle } from "./pwa/update.js";
@@ -555,7 +556,7 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "environments") await loadEnvironments();
     else if (state.screen === "skills") await loadSkills();
     else if (state.screen === "finance") await loadFinance();
-    else if (state.screen === "settings") await Promise.all([loadUsage(), loadPushState(), loadVoiceSettings()]);
+    else if (state.screen === "settings") await Promise.all([loadUsage(), loadPushState(), loadVoiceSettings(), loadAssistantStyle()]);
     else if (state.screen === "members") await loadMembers();
     else if (state.screen === "assignments") await loadAssignments();
     else if (state.screen === "search") await loadSearch();
@@ -2569,7 +2570,7 @@ function navButtonsHtml(): string {
       const active =
         state.screen === item.screen ||
         (item.screen === "more" &&
-          ["providers", "widgets", "approvals", "jobs", "connectors", "environments", "skills", "finance", "members", "assignments", "search", "digest", "traces"].includes(state.screen));
+          ["providers", "widgets", "approvals", "jobs", "connectors", "environments", "skills", "finance", "members", "assignments", "search", "digest", "traces", "automations", "plans", "governance", "workspace-ops", "devices", "host", "workflows"].includes(state.screen));
       return `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
     })
     .join("");
@@ -3190,6 +3191,15 @@ async function loadVoiceSettings(): Promise<void> {
   }
 }
 
+async function loadAssistantStyle(): Promise<void> {
+  try {
+    const res = await apiFetch<{ style: AssistantStyle | null }>("/assistant-style");
+    state.assistantStyle = res.style ?? null;
+  } catch {
+    state.assistantStyle = null;
+  }
+}
+
 async function loadPushState(): Promise<void> {
   const [subs, notes] = await Promise.all([
     apiFetch<{ subscriptions: Array<{ id: string }> }>("/push/subscriptions"),
@@ -3373,10 +3383,12 @@ function screenBodyHtml(): string {
         qaRuns: state.control.qaRuns,
         checkpoints: state.control.checkpoints,
       });
-    case "settings":
+    case "settings": {
+      const isAdmin = state.me?.user.role === "owner" || state.me?.user.role === "admin";
       return settingsScreenHtml({
         user: state.me?.user,
         permissionMode: state.permissionMode,
+        canManagePolicy: isAdmin,
         usage: state.usage,
         dailyTokenBudget: state.dailyTokenBudget,
         meta: state.meta,
@@ -3385,9 +3397,18 @@ function screenBodyHtml(): string {
         notifications: state.notifications,
         origin: location.origin,
         builtinAi: detectBuiltinAi(),
+        assistantStyle: state.assistantStyle,
+        canEditAssistantStyle: isAdmin,
+        installAvailable: installPrompt?.isAvailable() ?? false,
+        themePreference: readThemePreference(),
       });
+    }
     case "more":
-      return moreScreenHtml({ canUse, isOwner: state.me?.user.role === "owner" });
+      return moreScreenHtml({
+        canUse,
+        isOwner: state.me?.user.role === "owner",
+        isAdmin: state.me?.user.role === "owner" || state.me?.user.role === "admin",
+      });
   }
 }
 
@@ -3607,10 +3628,31 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         return;
       }
       case "toggle-theme": {
-        state.theme = state.theme === "dark" ? "light" : "dark";
-        localStorage.setItem("griha_secretary_theme", state.theme);
-        document.body.classList.toggle("dark", state.theme === "dark");
+        const next = state.theme === "dark" ? "light" : "dark";
+        localStorage.setItem(THEME_STORAGE_KEY, next);
+        state.theme = applyDocumentTheme(next);
         render();
+        return;
+      }
+      case "set-theme": {
+        const pref = el.dataset.theme as ThemePreference | undefined;
+        if (pref !== "light" && pref !== "dark" && pref !== "system") return;
+        localStorage.setItem(THEME_STORAGE_KEY, pref);
+        state.theme = applyDocumentTheme(pref);
+        render();
+        return;
+      }
+      case "detect-timezone": {
+        const select = document.getElementById("profile-tz") as HTMLSelectElement | null;
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if (!select || !tz) return;
+        if (![...select.options].some((option) => option.value === tz)) {
+          const option = document.createElement("option");
+          option.value = tz;
+          option.textContent = tz;
+          select.append(option);
+        }
+        select.value = tz;
         return;
       }
       case "nav": {

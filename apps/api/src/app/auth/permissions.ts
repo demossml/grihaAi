@@ -17,6 +17,8 @@ interface CapabilityRule {
 const RULES: CapabilityRule[] = [
   { method: "GET", pattern: /^\/me$/, capability: undefined },
   { method: "PATCH", pattern: /^\/me$/, capability: undefined },
+  { method: "GET", pattern: /^\/assistant-style$/, capability: undefined },
+  { method: "PATCH", pattern: /^\/assistant-style$/, capability: undefined },
   { method: "*", pattern: /^\/dev(?:\/|$)/, capability: "system.dev" },
   { method: "GET", pattern: /^\/audit$/, capability: "audit.read" },
   { method: "GET", pattern: /^\/security(?:\/|$)/, capability: "audit.read" },

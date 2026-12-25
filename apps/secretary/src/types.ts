@@ -8,10 +8,10 @@ import type { MemoryItem } from "./screens/memory.js";
 import type { ProviderPublic, WidgetDetail, WidgetSummary } from "./screens/providers.js";
 import type { ConnectorResult, ConnectorSummary, EnvironmentSummary, McpToolSummary } from "./screens/connectors.js";
 import type { AssignmentEvent, AssignmentSummary, MemberSummary } from "./screens/members.js";
-import type { UsageSummary } from "./screens/settings.js";
+import type { AssistantStyle, UsageSummary } from "./screens/settings.js";
 import type { ControlState } from "./screens/control.js";
 
-export type { OutboxItem, TraceStepRecord, WorkingChatSummary, WorkingTrace, SkillImportPreview, SkillPack, SkillSummary, TaskItem, ReminderItem, FinanceCurrencySummary, FinanceExpenseItem, FinanceInvoiceItem, MemoryItem, ProviderPublic, WidgetDetail, WidgetSummary, ConnectorResult, ConnectorSummary, EnvironmentSummary, McpToolSummary, AssignmentEvent, AssignmentSummary, MemberSummary, UsageSummary, ControlState };
+export type { OutboxItem, TraceStepRecord, WorkingChatSummary, WorkingTrace, SkillImportPreview, SkillPack, SkillSummary, TaskItem, ReminderItem, FinanceCurrencySummary, FinanceExpenseItem, FinanceInvoiceItem, MemoryItem, ProviderPublic, WidgetDetail, WidgetSummary, ConnectorResult, ConnectorSummary, EnvironmentSummary, McpToolSummary, AssignmentEvent, AssignmentSummary, MemberSummary, AssistantStyle, UsageSummary, ControlState };
 
 export type Screen = "chat" | "rooms" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "host" | "devices" | "workflows" | "traces" | "automations" | "plans" | "governance" | "workspace-ops" | "more" | "settings";
 export type LiveVoiceStatus = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "reconnecting" | "error";
@@ -192,6 +192,7 @@ export interface AppState {
   ttsHadDelta: boolean;
   usage: UsageSummary | null;
   dailyTokenBudget: number;
+  assistantStyle: AssistantStyle | null;
   pushSubscribed: boolean;
   notifications: AppNotification[];
   members: MemberSummary[];
