@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import type { SecretaryStore } from "@griha/secretary-data";
 import type { WebFetchService } from "@griha/web-tools";
 
@@ -24,6 +26,32 @@ function isPrivateIpv4(octets: number[]): boolean {
   return false;
 }
 
+function isPrivateIpv6(host: string): boolean {
+  const value = host.toLowerCase();
+  if (value === "::1" || value === "::") return true;
+  if (value.startsWith("::ffff:")) {
+    const mapped = value.slice(7);
+    const octets = mapped.split(".").map(Number);
+    if (octets.length === 4 && isPrivateIpv4(octets)) return true;
+  }
+  const first = Number.parseInt(value.split(":")[0] ?? "0", 16);
+  if (!Number.isFinite(first)) return true;
+  if ((first & 0xfe00) === 0xfc00) return true;
+  if ((first & 0xffc0) === 0xfe80) return true;
+  if ((first & 0xff00) === 0xff00) return true;
+  return false;
+}
+
+function isPrivateAddress(address: string): boolean {
+  const normalized = address.trim().toLowerCase();
+  if (isIP(normalized) === 4) {
+    const octets = normalized.split(".").map(Number);
+    return isPrivateIpv4(octets);
+  }
+  if (isIP(normalized) === 6) return isPrivateIpv6(normalized);
+  return true;
+}
+
 export function validatePublicUrl(raw: string): URL {
   let url: URL;
   try {
@@ -37,8 +65,18 @@ export function validatePublicUrl(raw: string): URL {
   if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) throw new Error("url_host_forbidden");
   const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (ipv4 && isPrivateIpv4([Number(ipv4[1]), Number(ipv4[2]), Number(ipv4[3]), Number(ipv4[4])])) throw new Error("url_ip_forbidden");
-  if (host.includes(":")) {
-    if (host === "::1" || host === "::" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80")) throw new Error("url_ip_forbidden");
+  if (host.includes(":") && isPrivateIpv6(host)) throw new Error("url_ip_forbidden");
+  return url;
+}
+
+export async function validatePublicUrlDns(raw: string): Promise<URL> {
+  const url = validatePublicUrl(raw);
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (isIP(host) !== 0) return url;
+  const addresses = await lookup(host, { all: true, verbatim: true });
+  if (addresses.length === 0) throw new Error("url_dns_empty");
+  for (const entry of addresses) {
+    if (isPrivateAddress(entry.address)) throw new Error("url_ip_forbidden");
   }
   return url;
 }
@@ -53,7 +91,7 @@ export async function readUrlContext(input: {
 }): Promise<UrlContextResult> {
   let url: URL;
   try {
-    url = validatePublicUrl(input.url.trim());
+    url = await validatePublicUrlDns(input.url.trim());
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : "invalid_url" };
   }

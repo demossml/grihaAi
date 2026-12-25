@@ -108,6 +108,9 @@ export function createRuntimeRoutes(store: SecretaryStore): Hono {
       if (!profile || !profile.enabled) throw new AppError(404, "runtime_profile_not_found");
       const policy = parsePolicy({ ...profile.policy, version: 1 } as z.infer<typeof PolicySchema>);
       if (!path.isAbsolute(parsed.data.workDir)) throw new AppError(400, "sandbox_policy_invalid", { field: "workDir" });
+      const workDir = path.resolve(parsed.data.workDir);
+      const insideRoots = policy.workspaceRoots.some((root) => workDir === path.resolve(root) || workDir.startsWith(`${path.resolve(root)}${path.sep}`));
+      if (!insideRoots) throw new AppError(400, "sandbox_policy_invalid", { field: "workDir", reason: "workdir_outside_workspace_roots" });
       let backend;
       try {
         backend = resolveBackend({

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { canonicalJson } from "./canonical.js";
-import { analyzeShellCommand } from "./analyzer.js";
-import { tokenizeShell } from "./tokenize.js";
+import { analyzeArgvTokens, analyzeShellCommand } from "./analyzer.js";
+import { tokenizeShell, type TokenizeResult } from "./tokenize.js";
 import type {
   ExecDecision,
   ExecEvaluation,
@@ -134,6 +134,18 @@ function executableName(tokens: string[]): string | undefined {
   return tokens[0];
 }
 
+function executableBasename(token: string | undefined): string {
+  if (!token) return "";
+  return token.replace(/\\/g, "/").split("/").pop() ?? token;
+}
+
+function ruleMatchesWithBasename(rule: PrefixRule, tokens: string[]): string[] | null {
+  if (ruleMatchesTokens(rule, tokens)) return tokens;
+  if (tokens.length === 0) return null;
+  const withBasename = [executableBasename(tokens[0]), ...tokens.slice(1)];
+  return ruleMatchesTokens(rule, withBasename) ? withBasename : null;
+}
+
 function hostExecutableAllowed(document: ExecPolicyDocument, executable: string | undefined): boolean | undefined {
   if (!executable || !document.hostExecutables?.length) return undefined;
   const base = executable.replace(/\\/g, "/").split("/").pop() ?? executable;
@@ -145,7 +157,9 @@ function hostExecutableAllowed(document: ExecPolicyDocument, executable: string 
 
 export function evaluateExecPolicy(input: PolicyCheckInput): ExecEvaluation {
   const commandText = input.command?.trim() ?? "";
-  const tokenized = input.argv ? { tokens: input.argv, commands: [{ tokens: input.argv }], operators: [], ambiguous: false } : tokenizeShell(commandText);
+  const tokenized: TokenizeResult = input.argv
+    ? { tokens: input.argv, commands: [{ tokens: input.argv, raw: input.argv.join(" ") }], operators: [], ambiguous: false }
+    : tokenizeShell(commandText);
   const tokens = tokenized.tokens;
   const matchedRules: MatchedRule[] = [];
   const reasons: string[] = [];
@@ -168,7 +182,12 @@ export function evaluateExecPolicy(input: PolicyCheckInput): ExecEvaluation {
     }
     const segmentVariants = tokenized.commands.length ? tokenized.commands.map((segment) => segment.tokens) : [tokens];
     for (const [ruleIndex, rule] of set.document.rules.entries()) {
-      const hit = segmentVariants.find((variant) => ruleMatchesTokens(rule, variant)) ?? (ruleMatchesTokens(rule, tokens) ? tokens : null);
+      let hit: string[] | null = null;
+      for (const variant of segmentVariants) {
+        hit = ruleMatchesWithBasename(rule, variant);
+        if (hit) break;
+      }
+      if (!hit && segmentVariants.length > 0) hit = ruleMatchesWithBasename(rule, tokens);
       if (!hit) continue;
       const decision = rule.decision ?? "allow";
       matchedRules.push({
@@ -185,7 +204,11 @@ export function evaluateExecPolicy(input: PolicyCheckInput): ExecEvaluation {
     }
   }
 
-  const analysis = input.includeAnalyzer === false ? null : analyzeShellCommand(commandText || (input.argv ?? []).join(" "));
+  const analysis = input.includeAnalyzer === false
+    ? null
+    : input.argv
+      ? analyzeArgvTokens(input.argv)
+      : analyzeShellCommand(commandText);
   if (analysis) {
     decisions.push(analysis.decision);
     for (const finding of analysis.findings) {
@@ -194,7 +217,7 @@ export function evaluateExecPolicy(input: PolicyCheckInput): ExecEvaluation {
     }
   }
 
-  const fallbackDecision = input.defaultDecision ?? (policySets.length === 0 ? "prompt" : "allow");
+  const fallbackDecision = input.defaultDecision ?? "prompt";
   if (decisions.length === 0) decisions.push(fallbackDecision);
   const decision = strictestDecision(...decisions);
   const risk = analysis?.risk ?? (decision === "forbidden" ? 1 : decision === "prompt" ? 0.5 : 0);

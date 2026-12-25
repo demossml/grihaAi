@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { looksLikeSecretText } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 
 const MEMORY_MARKERS = /(запомни|помни|предпочитаю|люблю|ненавижу|мой день рождения|работаю|живу|важно|договорились|не забудь)/i;
@@ -13,6 +14,10 @@ export function extractEpisodicMemories(input: { store: SecretaryStore; tenantId
     const sentences = text.split(/(?<=[.!?])\s+/).map((part) => part.trim()).filter(Boolean);
     for (const sentence of sentences) {
       if (!MEMORY_MARKERS.test(sentence) || sentence.length < 8) continue;
+      if (looksLikeSecretText(sentence)) {
+        input.store.appendAudit({ tenantId: input.tenantId, userId: input.userId, action: "memory.secret_skipped", targetType: "conversation", targetId: input.conversationId, meta: { source: "heuristic" } });
+        continue;
+      }
       const normalized = sentence.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim();
       const contentHash = createHash("sha256").update(normalized).digest("hex");
       const result = input.store.createEpisodicMemory({

@@ -58,6 +58,9 @@ export interface StableToolPackInput {
   previous: { packs: string[]; tools: string[] } | null;
   allowedToolNames: ReadonlySet<string> | null;
   skillToolAllowlist: ReadonlySet<string> | null;
+  profileAllowedTools?: ReadonlySet<string> | null;
+  operationMode?: "plan" | "act";
+  isToolAllowed?: (name: string) => boolean;
   domain?: string;
 }
 
@@ -93,6 +96,8 @@ export function resolveStableToolPack(input: StableToolPackInput): StableToolPac
     if (order.includes(name)) return;
     if (input.allowedToolNames && !input.allowedToolNames.has(name)) return;
     if (input.skillToolAllowlist && !input.skillToolAllowlist.has(name)) return;
+    if (input.profileAllowedTools && !input.profileAllowedTools.has(name)) return;
+    if (input.isToolAllowed && !input.isToolAllowed(name)) return;
     order.push(name);
   };
   for (const pack of packs) for (const name of TOOL_PACKS[pack] ?? []) add(name);

@@ -95,6 +95,10 @@ export async function extractEpisodicMemoriesLlm(input: {
     if (!title || !summary) continue;
     if (looksLikeSecretText(title) || looksLikeSecretText(summary)) continue;
     const factsRaw = Array.isArray(item.facts) ? item.facts.map(String).filter(Boolean).slice(0, 10) : [];
+    if (factsRaw.some((fact) => looksLikeSecretText(fact))) {
+      input.store.appendAudit({ tenantId: input.user.tenantId, userId: input.user.id, action: "memory.secret_skipped", targetType: "conversation", targetId: input.conversationId, meta: { source: "llm_extract" } });
+      continue;
+    }
     const facts = factsRaw.map((fact) => fact.slice(0, 300));
     const messageId = typeof item.sourceMessageId === "string" && validMessageIds.has(item.sourceMessageId) ? item.sourceMessageId : messages[messages.length - 1]!.id;
     const contentHash = normalizeHash(summary);
@@ -178,12 +182,19 @@ export async function consolidateEpisodicMemoriesLlm(input: {
       if (!allowed.has(id)) continue;
       const action = decision.action === "archive" ? "archive" : "keep";
       const patch: { title?: string; summary?: string; facts?: string[]; status?: string; importance?: number; confidence?: number } = { status: action === "archive" ? "archived" : "consolidated" };
-      if (typeof decision.title === "string" && decision.title.trim()) patch.title = decision.title.trim().slice(0, 120);
+      if (typeof decision.title === "string" && decision.title.trim()) {
+        if (looksLikeSecretText(decision.title)) continue;
+        patch.title = decision.title.trim().slice(0, 120);
+      }
       if (typeof decision.summary === "string" && decision.summary.trim()) {
         if (looksLikeSecretText(decision.summary)) continue;
         patch.summary = decision.summary.trim().slice(0, 500);
       }
-      if (Array.isArray(decision.facts)) patch.facts = decision.facts.map(String).filter(Boolean).slice(0, 10).map((fact) => fact.slice(0, 300));
+      if (Array.isArray(decision.facts)) {
+        const facts = decision.facts.map(String).filter(Boolean).slice(0, 10).map((fact) => fact.slice(0, 300));
+        if (facts.some((fact) => looksLikeSecretText(fact))) continue;
+        patch.facts = facts;
+      }
       if (Number.isFinite(Number(decision.importance))) patch.importance = Math.min(1, Math.max(0, Number(decision.importance)));
       if (Number.isFinite(Number(decision.confidence))) patch.confidence = Math.min(1, Math.max(0, Number(decision.confidence)));
       const original = rows.find((row) => String(row.id) === id);

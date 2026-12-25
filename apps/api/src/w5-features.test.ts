@@ -79,8 +79,10 @@ describe("W5: plugins, permissions/guardian, progress, voice transport", () => {
     const lowShadow = await reviewApprovalWithGuardian({ store, tenantId, approval: { id: "ap-low", risk: "low", actionHash: "abc", toolName: "task_create" }, mode: "shadow" });
     assert.equal(lowShadow.decision, "escalate");
     assert.equal(lowShadow.reason.includes("shadow_would_auto_approve"), true);
-    const lowEnforce = await reviewApprovalWithGuardian({ store, tenantId, approval: { id: "ap-low2", risk: "low", actionHash: "abc", toolName: "task_create" }, mode: "enforce" });
+    const pendingApproval = store.createApproval({ tenantId, userId: ownerId, toolName: "task_create", actionHash: "abc", risk: "low" });
+    const lowEnforce = await reviewApprovalWithGuardian({ store, tenantId, approval: { id: pendingApproval.id, risk: "low", actionHash: "abc", toolName: "task_create" }, mode: "enforce" });
     assert.equal(lowEnforce.decision, "auto_approve");
+    assert.equal(store.getApproval(pendingApproval.id)?.status, "approved");
     assert.ok(store.listGuardianReviews(tenantId).length >= 3);
   });
 

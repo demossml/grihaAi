@@ -8,6 +8,7 @@ interface ClaimedJob {
   args: string[];
   cwd?: string;
   timeoutMs?: number;
+  leaseToken?: string;
 }
 
 const apiUrl = (process.env.GRIHA_API_URL?.trim() || "http://127.0.0.1:8787").replace(/\/+$/, "");
@@ -50,7 +51,7 @@ async function claim(): Promise<ClaimedJob | null> {
   return body.job ?? null;
 }
 
-async function postResult(jobId: string, input: { status: "completed" | "failed"; result?: unknown; error?: string }): Promise<void> {
+async function postResult(jobId: string, input: { status: "completed" | "failed"; result?: unknown; error?: string; leaseToken?: string }): Promise<void> {
   const res = await callApi(`/acp/executor/jobs/${encodeURIComponent(jobId)}/result`, { method: "POST", body: JSON.stringify(input) });
   if (!res.ok) throw new Error(`result_http_${res.status}`);
 }
@@ -107,7 +108,7 @@ async function main(): Promise<void> {
         continue;
       }
       const outcome = await execute(job);
-      await postResult(job.id, outcome);
+      await postResult(job.id, { ...outcome, ...(job.leaseToken ? { leaseToken: job.leaseToken } : {}) });
     } catch (error) {
       console.error(JSON.stringify({ event: "remote_executor_error", error: error instanceof Error ? error.message : String(error) }));
       await new Promise((resolve) => setTimeout(resolve, pollMs));

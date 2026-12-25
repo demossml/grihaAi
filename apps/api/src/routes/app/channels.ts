@@ -68,9 +68,23 @@ export function createChannelRoutes(store: SecretaryStore): Hono {
       if (!thread) throw new AppError(404, "thread_not_bound");
       if (!store.isConnectorSenderAllowed(parsed.data.tenantId, channel.data, parsed.data.senderId)) throw new AppError(403, "sender_not_allowed");
       if (!store.recordConnectorWebhookEvent(channel.data, parsed.data.tenantId, parsed.data.eventId)) throw new AppError(409, "webhook_replay");
-      const message = store.appendMessage({ conversationId: String(thread.conversation_id), role: "user", content: parsed.data.text, authorId: parsed.data.senderId });
-      store.appendAudit({ tenantId: parsed.data.tenantId, userId: parsed.data.senderId, action: "channel.ingress", targetType: "conversation", targetId: String(thread.conversation_id), meta: { channel: channel.data, eventId: parsed.data.eventId } });
-      return c.json({ ok: true, messageId: message.id, conversationId: thread.conversation_id }, 202);
+      const conversationId = String(thread.conversation_id);
+      const conversation = store.getConversation(conversationId);
+      if (!conversation || conversation.tenantId !== parsed.data.tenantId) throw new AppError(404, "thread_not_bound");
+      const message = store.appendMessage({ conversationId, role: "user", content: parsed.data.text, authorId: parsed.data.senderId });
+      let turnId: string | undefined;
+      try {
+        const idempotencyKey = `channel:${channel.data}:${parsed.data.tenantId}:${parsed.data.eventId}`;
+        const turn = store.createTurn({ conversationId, userId: conversation.userId, tenantId: parsed.data.tenantId, channel: "pwa", idempotencyKey, operationMode: "act" }).turn;
+        if (turn.status === "queued") {
+          store.appendEvent(turn.id, "turn.queued", { source: "channel", channel: channel.data, eventId: parsed.data.eventId, messageId: message.id });
+        }
+        turnId = turn.id;
+      } catch {
+        // message is durable; inbound provider retry can still be processed manually
+      }
+      store.appendAudit({ tenantId: parsed.data.tenantId, userId: parsed.data.senderId, action: "channel.ingress", targetType: "conversation", targetId: conversationId, meta: { channel: channel.data, eventId: parsed.data.eventId, turnId: turnId ?? null } });
+      return c.json({ ok: true, messageId: message.id, conversationId, ...(turnId ? { turnId } : {}) }, 202);
     } catch (error) {
       return appErrorResponse(error);
     }

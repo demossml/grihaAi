@@ -49,10 +49,14 @@ function parseIceServers(raw: string | undefined): RTCIceServer[] {
       .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object" && !Array.isArray(item))
       .flatMap((item): RTCIceServer[] => {
         const urls = item.urls;
-        if (typeof urls === "string") return [{ urls }];
+        const auth = {
+          ...(typeof item.username === "string" ? { username: item.username } : {}),
+          ...(typeof item.credential === "string" ? { credential: item.credential } : {}),
+        };
+        if (typeof urls === "string") return [{ urls, ...auth }];
         if (Array.isArray(urls)) {
           const cleaned = urls.filter((url): url is string => typeof url === "string" && url.length > 0);
-          return cleaned.length > 0 ? [{ urls: cleaned }] : [];
+          return cleaned.length > 0 ? [{ urls: cleaned, ...auth }] : [];
         }
         return [];
       });
@@ -66,7 +70,9 @@ export function defaultWebRtcIceServers(env: NodeJS.ProcessEnv = process.env): R
 }
 
 function maxNumber(name: string, fallback: number, min: number, max: number, env: NodeJS.ProcessEnv): number {
-  const raw = Number(env[name] ?? "");
+  const text = env[name];
+  if (text === undefined || text.trim() === "") return fallback;
+  const raw = Number(text);
   return Number.isFinite(raw) ? Math.min(max, Math.max(min, Math.trunc(raw))) : fallback;
 }
 
@@ -132,7 +138,11 @@ export class WebRtcVoiceTransport {
       if (!session.isClosed()) void session.close("start_timeout");
     }, 10_000);
     startTimer.unref?.();
-    peer.cleanup = () => clearTimeout(startTimer);
+    const previousCleanup = peer.cleanup;
+    peer.cleanup = () => {
+      previousCleanup();
+      clearTimeout(startTimer);
+    };
     const handleRaw = async (raw: string | Buffer): Promise<void> => {
       try {
         if (Buffer.isBuffer(raw)) {
@@ -174,6 +184,12 @@ export class WebRtcVoiceTransport {
 
   async createOffer(user: User, input: WebRtcOfferInput): Promise<WebRtcOfferResult> {
     this.canUse(user);
+    if (input.conversationId) {
+      const conversation = this.deps.store.getConversation(input.conversationId);
+      if (!conversation || conversation.tenantId !== user.tenantId || !this.deps.store.canAccessConversation(input.conversationId, user.tenantId, user.id)) {
+        throw new Error("conversation_not_found");
+      }
+    }
     const sessionId = `lv_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
     const config: RTCPeerConnectionConfig = {
       iceServers: defaultWebRtcIceServers(this.env),
@@ -192,6 +208,9 @@ export class WebRtcVoiceTransport {
       closed: false,
       cleanup: () => undefined,
     };
+    const connectTimer = setTimeout(() => this.finish(peer, "peer_connect_timeout"), maxNumber("GRIHA_WEBRTC_CONNECT_TIMEOUT_MS", 15_000, 1000, 60_000, this.env));
+    connectTimer.unref?.();
+    peer.cleanup = () => clearTimeout(connectTimer);
     this.active.set(sessionId, peer);
     pc.onDataChannel.subscribe((channel) => {
       this.attachDataChannel(peer, channel, user);

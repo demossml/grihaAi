@@ -43,14 +43,14 @@ function addFinding(findings: SecurityFinding[], finding: SecurityFinding): void
   if (!findings.some((item) => item.id === finding.id)) findings.push(finding);
 }
 
-function analyzeCommandTokens(tokens: string[], commands: string[][], operators: string[]): SecurityFinding[] {
+function analyzeSingleCommandTokens(tokens: string[]): SecurityFinding[] {
   const findings: SecurityFinding[] = [];
   const command = tokens.map((token) => token.toLowerCase());
   const exe = command[0] ? basename(command[0]) : "";
   const hasFlag = (...flags: string[]): boolean => command.some((token) => flags.some((flag) => token === flag || token.startsWith(`${flag}=`) || token.startsWith(flag)));
   const hasDownloader = command.some((token) => DOWNLOADERS.has(basename(token)));
   const hasShell = command.some((token) => SHELLS.has(basename(token)));
-  const hasPipe = operators.includes("|");
+  const hasPipe = false;
 
   if (exe === "rm") {
     const recursive = hasFlag("-r", "-R", "--recursive", "-rf", "-fr");
@@ -204,12 +204,101 @@ function analyzeCommandTokens(tokens: string[], commands: string[][], operators:
       reason: "raw sockets can bypass normal network controls",
     });
   }
-  for (const segment of commands.slice(1)) {
-    if (segment.length && segment[0] && DOWNLOADERS.has(basename(segment[0]))) {
-      // handled above as combined operators; keep segment info for callers
+  return findings;
+}
+
+function unwrapSegment(segment: string[]): string[] {
+  let effective = segment;
+  while (effective.length > 0) {
+    const head = basename(effective[0] ?? "");
+    if (head === "env") {
+      let index = 1;
+      while (index < effective.length) {
+        const token = effective[index] ?? "";
+        if (token.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
+          index += 1;
+          continue;
+        }
+        break;
+      }
+      effective = effective.slice(index);
+      continue;
+    }
+    if (head === "command" || head === "nohup" || head === "exec") {
+      let index = 1;
+      while (index < effective.length && (effective[index] ?? "").startsWith("-")) index += 1;
+      effective = effective.slice(index);
+      continue;
+    }
+    break;
+  }
+  return effective;
+}
+
+function analyzeCommandTokens(tokens: string[], commands: string[][], operators: string[]): SecurityFinding[] {
+  const findings: SecurityFinding[] = [];
+  const segments = commands.length > 0 ? commands : (tokens.length > 0 ? [tokens] : []);
+  for (const segment of segments) {
+    const effective = unwrapSegment(segment);
+    if (effective.length === 0) continue;
+    for (const finding of analyzeSingleCommandTokens(effective)) addFinding(findings, finding);
+    const shell = basename(effective[0] ?? "");
+    if (SHELLS.has(shell)) {
+      const flagIndex = effective.findIndex((token) => token === "-c" || token === "/c");
+      const nested = flagIndex >= 0 ? effective[flagIndex + 1] : undefined;
+      if (nested) for (const finding of analyzeShellCommand(nested).findings) addFinding(findings, finding);
     }
   }
+  const hasPipe = operators.includes("|");
+  const hasChain = operators.some((operator) => operator === ";" || operator === "&&" || operator === "||");
+  const executableNames = segments.map((segment) => basename(unwrapSegment(segment)[0] ?? ""));
+  const hasDownloader = executableNames.some((name) => DOWNLOADERS.has(name));
+  const hasShell = executableNames.some((name) => SHELLS.has(name));
+  if (hasDownloader && hasPipe && hasShell) {
+    addFinding(findings, {
+      id: "rails.fetch_to_exec",
+      title: "Download piped directly into a shell",
+      severity: "critical",
+      weight: 0.97,
+      decision: "forbidden",
+      reason: "remote content is executed immediately without integrity review",
+    });
+  } else if (hasDownloader && hasChain && hasShell) {
+    addFinding(findings, {
+      id: "rails.fetch_to_exec_chain",
+      title: "Download followed by shell execution in one command chain",
+      severity: "critical",
+      weight: 0.96,
+      decision: "forbidden",
+      reason: "downloaded content is executed in the same command chain",
+    });
+  }
   return findings;
+}
+
+export function analyzeArgvTokens(argv: string[]): CommandAnalysis {
+  const effective = unwrapSegment(argv);
+  const findings = analyzeSingleCommandTokens(effective);
+  if (effective.length === 0) {
+    findings.push({
+      id: "parser.empty",
+      title: "Empty command",
+      severity: "low",
+      weight: 0.05,
+      decision: "allow",
+      reason: "no executable command found",
+    });
+  }
+  let survivable = 1;
+  for (const finding of findings) survivable *= 1 - Math.max(0, Math.min(0.999, finding.weight));
+  const risk = Math.min(1, Math.max(0, 1 - survivable));
+  const decision = strictestDecision(...findings.map((finding) => finding.decision));
+  return {
+    risk: Math.round(risk * 1000) / 1000,
+    decision,
+    findings,
+    tokenized: { tokens: [...argv], commands: [{ tokens: [...argv], raw: argv.join(" ") }], operators: [], ambiguous: false },
+  };
 }
 
 export function analyzeShellCommand(input: string): CommandAnalysis {

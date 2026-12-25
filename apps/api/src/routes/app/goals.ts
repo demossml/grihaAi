@@ -45,9 +45,49 @@ export function createGoalRoutes(store: SecretaryStore): Hono {
       requireManage(user);
       const parsed = CreateGoalSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
+      if (parsed.data.conversationId && !store.canAccessConversation(parsed.data.conversationId, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
+      if (parsed.data.workspaceId) {
+        const workspace = store.getHostWorkspace(parsed.data.workspaceId, user.tenantId);
+        if (!workspace || workspace.userId !== user.id) throw new AppError(404, "workspace_not_found");
+      }
       const goal = store.createGoal({ tenantId: user.tenantId, userId: user.id, ...parsed.data });
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "goal.created", targetType: "goal", targetId: String(goal.id), meta: { title: parsed.data.title } });
       return c.json({ ok: true, goal }, 201);
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/:id/run", async (c) => {
+    try {
+      const user = appUser(c);
+      requireManage(user);
+      const goal = store.getGoal(c.req.param("id"), user.tenantId);
+      if (!goal || String(goal.user_id) !== user.id) throw new AppError(404, "goal_not_found");
+      if (!["active", "paused", "waiting"].includes(String(goal.status))) throw new AppError(409, "goal_not_runnable");
+      let conversationId = typeof goal.conversation_id === "string" && goal.conversation_id ? goal.conversation_id : "";
+      if (!conversationId) {
+        const conversation = store.createConversation({ tenantId: user.tenantId, userId: user.id, channel: "pwa", title: `Goal: ${String(goal.title ?? goal.id)}` });
+        conversationId = conversation.id;
+        store.db.prepare(`UPDATE goals SET conversation_id = ?, status = 'active', updated_at = ? WHERE id = ? AND tenant_id = ?`).run(conversationId, new Date().toISOString(), String(goal.id), user.tenantId);
+      }
+      const steps = store.listGoalSteps(String(goal.id));
+      const pendingSteps = steps.filter((step) => String(step.status) !== "done").map((step) => `- ${String(step.title)} (${String(step.status)})`).join("\n");
+      const prompt = `Цель: ${String(goal.objective ?? "")}\nКритерий готовности: ${String(goal.definition_of_done ?? "не задан")}\nТекущие шаги:\n${pendingSteps || "- шагов нет"}\nПродолжи выполнение цели и кратко зафиксируй результат/следующий шаг.`;
+      const turn = store.createTurn({
+        conversationId,
+        userId: user.id,
+        tenantId: user.tenantId,
+        channel: "pwa",
+        idempotencyKey: `goal:${String(goal.id)}:rev:${String(goal.revision ?? 1)}`,
+        operationMode: "act",
+      }).turn;
+      if (turn.status === "queued") {
+        store.appendMessage({ conversationId, role: "user", content: prompt, authorId: user.id });
+        store.appendEvent(turn.id, "turn.queued", { source: "goal", goalId: goal.id });
+        store.updateGoalStatus(String(goal.id), user.tenantId, "active");
+      }
+      return c.json({ ok: true, goalId: goal.id, conversationId, turnId: turn.id, status: turn.status }, 202);
     } catch (error) {
       return appErrorResponse(error);
     }

@@ -1940,6 +1940,59 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.migrateW6IntegrationV1();
     this.migrateW7ConnectorsMemoryV1();
     this.migrateW8WorkspaceToolsV1();
+    this.migrateAuditFixesV1();
+  }
+
+  private migrateAuditFixesV1(): void {
+    const urlPrimaryKey = this.db.prepare(`PRAGMA table_info(url_fetch_cache)`).all() as Array<{ name?: string; pk?: number }>;
+    const urlHashPk = urlPrimaryKey.some((column) => column.name === "url_hash" && Number(column.pk) > 0);
+    const tenantPk = urlPrimaryKey.some((column) => column.name === "tenant_id" && Number(column.pk) > 0);
+    if (urlHashPk && !tenantPk) {
+      const migrateUrlCache = this.db.transaction(() => {
+        this.db.exec(`
+          ALTER TABLE url_fetch_cache RENAME TO url_fetch_cache_old;
+          CREATE TABLE url_fetch_cache (
+            url_hash TEXT NOT NULL,
+            tenant_id TEXT NOT NULL,
+            url TEXT NOT NULL,
+            final_url TEXT NOT NULL,
+            title TEXT,
+            content_md TEXT NOT NULL,
+            content_type TEXT,
+            bytes INTEGER NOT NULL DEFAULT 0,
+            fetched_at TEXT NOT NULL,
+            expires_at TEXT,
+            PRIMARY KEY (tenant_id, url_hash)
+          );
+          INSERT OR REPLACE INTO url_fetch_cache (url_hash, tenant_id, url, final_url, title, content_md, content_type, bytes, fetched_at, expires_at)
+            SELECT url_hash, tenant_id, url, final_url, title, content_md, content_type, bytes, fetched_at, expires_at FROM url_fetch_cache_old;
+          DROP TABLE url_fetch_cache_old;
+          CREATE INDEX IF NOT EXISTS idx_url_cache_tenant ON url_fetch_cache(tenant_id, fetched_at DESC);
+        `);
+      });
+      migrateUrlCache();
+    }
+    this.db.prepare(`INSERT OR IGNORE INTO schema_meta (key, value, updated_at) VALUES ('migration.audit_url_cache_v2', 'done', ?)`).run(this.nowIso);
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS permission_profile_bindings (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        profile_id TEXT NOT NULL,
+        user_id TEXT,
+        room_id TEXT,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(tenant_id, profile_id, user_id, room_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_permission_profile_bindings_scope
+        ON permission_profile_bindings(tenant_id, user_id, room_id, created_at DESC);
+    `);
+    this.ensureColumn("remote_executor_jobs", "idempotency_key", "TEXT");
+    this.ensureColumn("remote_executor_jobs", "attempts", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("remote_executor_jobs", "lease_owner", "TEXT");
+    this.ensureColumn("subagent_runs", "prompt", "TEXT");
+    this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_remote_executor_jobs_idempotency ON remote_executor_jobs(executor_id, idempotency_key) WHERE idempotency_key IS NOT NULL`);
+    this.db.prepare(`INSERT OR IGNORE INTO schema_meta (key, value, updated_at) VALUES ('migration.audit_remote_jobs_v2', 'done', ?)`).run(this.nowIso);
   }
 
   private migrateW8WorkspaceToolsV1(): void {
@@ -2063,7 +2116,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   private migrateW6IntegrationV1(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS url_fetch_cache (
-        url_hash TEXT PRIMARY KEY,
+        url_hash TEXT NOT NULL,
         tenant_id TEXT NOT NULL,
         url TEXT NOT NULL,
         final_url TEXT NOT NULL,
@@ -2072,7 +2125,8 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         content_type TEXT,
         bytes INTEGER NOT NULL DEFAULT 0,
         fetched_at TEXT NOT NULL,
-        expires_at TEXT
+        expires_at TEXT,
+        PRIMARY KEY (tenant_id, url_hash)
       );
       CREATE INDEX IF NOT EXISTS idx_url_cache_tenant ON url_fetch_cache(tenant_id, fetched_at DESC);
       CREATE TABLE IF NOT EXISTS acp_backends (
@@ -9140,7 +9194,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }
 
   putUrlFetchCache(input: { urlHash: string; tenantId: string; url: string; finalUrl: string; title?: string; contentMd: string; contentType?: string; bytes: number; expiresAt?: string }): void {
-    this.db.prepare(`INSERT INTO url_fetch_cache (url_hash, tenant_id, url, final_url, title, content_md, content_type, bytes, fetched_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(url_hash) DO UPDATE SET final_url = excluded.final_url, title = excluded.title, content_md = excluded.content_md, content_type = excluded.content_type, bytes = excluded.bytes, fetched_at = excluded.fetched_at, expires_at = excluded.expires_at`).run(input.urlHash, input.tenantId, input.url, input.finalUrl, input.title ?? null, input.contentMd, input.contentType ?? null, input.bytes, this.nowIso, input.expiresAt ?? null);
+    this.db.prepare(`INSERT INTO url_fetch_cache (url_hash, tenant_id, url, final_url, title, content_md, content_type, bytes, fetched_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(tenant_id, url_hash) DO UPDATE SET final_url = excluded.final_url, title = excluded.title, content_md = excluded.content_md, content_type = excluded.content_type, bytes = excluded.bytes, fetched_at = excluded.fetched_at, expires_at = excluded.expires_at`).run(input.urlHash, input.tenantId, input.url, input.finalUrl, input.title ?? null, input.contentMd, input.contentType ?? null, input.bytes, this.nowIso, input.expiresAt ?? null);
   }
 
   upsertAcpBackend(input: { tenantId: string; name: string; command: string; args: string[]; envRefs?: Record<string, string>; cwd?: string; enabled?: boolean }): Record<string, unknown> {
@@ -9198,11 +9252,15 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return this.db.prepare(`UPDATE remote_executors SET last_seen_at = ?, status = COALESCE(?, status), capabilities_json = COALESCE(?, capabilities_json) WHERE id = ? AND tenant_id = ?`).run(this.nowIso, input.status ?? null, input.capabilities ? JSON.stringify(input.capabilities) : null, id, tenantId).changes > 0;
   }
 
-  createRemoteExecutorJob(input: { tenantId: string; executorId: string; userId: string; kind?: string; command: string; args?: string[]; cwd?: string; timeoutMs?: number }): Record<string, unknown> | null {
+  createRemoteExecutorJob(input: { tenantId: string; executorId: string; userId: string; kind?: string; command: string; args?: string[]; cwd?: string; timeoutMs?: number; idempotencyKey?: string }): Record<string, unknown> | null {
     const executor = this.db.prepare(`SELECT id FROM remote_executors WHERE id = ? AND tenant_id = ?`).get(input.executorId, input.tenantId) as { id?: string } | undefined;
     if (!executor) return null;
+    if (input.idempotencyKey) {
+      const existing = this.db.prepare(`SELECT * FROM remote_executor_jobs WHERE executor_id = ? AND tenant_id = ? AND idempotency_key = ?`).get(input.executorId, input.tenantId, input.idempotencyKey) as Record<string, unknown> | undefined;
+      if (existing) return existing;
+    }
     const id = shortId("rxj");
-    this.db.prepare(`INSERT INTO remote_executor_jobs (id, tenant_id, executor_id, user_id, kind, command_json, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)`).run(id, input.tenantId, input.executorId, input.userId, input.kind ?? "exec", JSON.stringify({ command: input.command, args: input.args ?? [], ...(input.cwd ? { cwd: input.cwd } : {}), ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}) }), this.nowIso);
+    this.db.prepare(`INSERT INTO remote_executor_jobs (id, tenant_id, executor_id, user_id, kind, command_json, status, idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)`).run(id, input.tenantId, input.executorId, input.userId, input.kind ?? "exec", JSON.stringify({ command: input.command, args: input.args ?? [], ...(input.cwd ? { cwd: input.cwd } : {}), ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}) }), input.idempotencyKey ?? null, this.nowIso);
     return this.getRemoteExecutorJob(id, input.tenantId);
   }
 
@@ -9217,27 +9275,37 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   claimRemoteExecutorJob(input: { tenantId: string; executorId: string; leaseMs?: number }): Record<string, unknown> | null {
     const ts = this.nowIso;
     const leaseUntil = new Date(this.now().getTime() + Math.max(1000, input.leaseMs ?? 120_000)).toISOString();
-    const candidate = this.db.prepare(`SELECT id FROM remote_executor_jobs WHERE tenant_id = ? AND executor_id = ? AND status = 'queued' ORDER BY created_at ASC LIMIT 1`).get(input.tenantId, input.executorId) as { id?: string } | undefined;
+    const leaseOwner = randomBytes(12).toString("hex");
+    const candidate = this.db.prepare(`SELECT id FROM remote_executor_jobs WHERE tenant_id = ? AND executor_id = ? AND (status = 'queued' OR (status = 'running' AND lease_until IS NOT NULL AND lease_until <= ?)) ORDER BY created_at ASC LIMIT 1`).get(input.tenantId, input.executorId, ts) as { id?: string } | undefined;
     if (!candidate?.id) return null;
-    const changed = this.db.prepare(`UPDATE remote_executor_jobs SET status = 'running', lease_until = ?, started_at = ? WHERE id = ? AND tenant_id = ? AND executor_id = ? AND status = 'queued'`).run(leaseUntil, ts, candidate.id, input.tenantId, input.executorId).changes;
+    const changed = this.db.prepare(`UPDATE remote_executor_jobs SET status = 'running', lease_until = ?, lease_owner = ?, attempts = attempts + 1, started_at = ?, finished_at = NULL WHERE id = ? AND tenant_id = ? AND executor_id = ? AND (status = 'queued' OR (status = 'running' AND lease_until IS NOT NULL AND lease_until <= ?))`).run(leaseUntil, leaseOwner, ts, candidate.id, input.tenantId, input.executorId, ts).changes;
     if (!changed) return null;
-    return this.getRemoteExecutorJob(candidate.id, input.tenantId);
+    const job = this.getRemoteExecutorJob(candidate.id, input.tenantId);
+    return job ? { ...job, lease_owner: leaseOwner, lease_token: leaseOwner } : null;
   }
 
-  completeRemoteExecutorJob(input: { id: string; tenantId: string; executorId: string; status: "completed" | "failed"; result?: unknown; error?: string }): Record<string, unknown> | null {
-    const changed = this.db.prepare(`UPDATE remote_executor_jobs SET status = ?, result_json = ?, error_message = ?, lease_until = NULL, finished_at = ? WHERE id = ? AND tenant_id = ? AND executor_id = ? AND status = 'running'`).run(input.status, input.result === undefined ? null : JSON.stringify(input.result), input.error ?? null, this.nowIso, input.id, input.tenantId, input.executorId).changes;
+  completeRemoteExecutorJob(input: { id: string; tenantId: string; executorId: string; status: "completed" | "failed"; result?: unknown; error?: string; leaseToken?: string }): Record<string, unknown> | null {
+    const changed = this.db.prepare(`UPDATE remote_executor_jobs SET status = ?, result_json = ?, error_message = ?, lease_until = NULL, finished_at = ? WHERE id = ? AND tenant_id = ? AND executor_id = ? AND status = 'running' AND (lease_owner IS NULL OR lease_owner = ?)`).run(input.status, input.result === undefined ? null : JSON.stringify(input.result), input.error ?? null, this.nowIso, input.id, input.tenantId, input.executorId, input.leaseToken ?? "").changes;
     if (!changed) return null;
     return this.getRemoteExecutorJob(input.id, input.tenantId);
   }
 
-  createSubagentRun(input: { tenantId: string; userId: string; parentTurnId?: string; conversationId?: string; role?: string; depth?: number; maxTurns?: number; timeoutMs?: number; maxBudgetUsd?: number; allowedTools: string[] }): Record<string, unknown> {
+  createSubagentRun(input: { tenantId: string; userId: string; parentTurnId?: string; conversationId?: string; role?: string; prompt?: string; depth?: number; maxTurns?: number; timeoutMs?: number; maxBudgetUsd?: number; allowedTools: string[] }): Record<string, unknown> {
     const id = shortId("sub");
-    this.db.prepare(`INSERT INTO subagent_runs (id, tenant_id, user_id, parent_turn_id, conversation_id, role, depth, max_turns, timeout_ms, max_budget_usd, allowed_tools_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.userId, input.parentTurnId ?? null, input.conversationId ?? null, input.role ?? "assistant", input.depth ?? 0, input.maxTurns ?? 10, input.timeoutMs ?? 120_000, input.maxBudgetUsd ?? null, JSON.stringify(input.allowedTools), this.nowIso);
+    this.db.prepare(`INSERT INTO subagent_runs (id, tenant_id, user_id, parent_turn_id, conversation_id, role, prompt, depth, max_turns, timeout_ms, max_budget_usd, allowed_tools_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.userId, input.parentTurnId ?? null, input.conversationId ?? null, input.role ?? "assistant", input.prompt ?? null, input.depth ?? 0, input.maxTurns ?? 10, input.timeoutMs ?? 120_000, input.maxBudgetUsd ?? null, JSON.stringify(input.allowedTools), this.nowIso);
     return this.db.prepare(`SELECT * FROM subagent_runs WHERE id = ?`).get(id) as Record<string, unknown>;
   }
 
   getSubagentRun(id: string, tenantId: string): Record<string, unknown> | null {
     return (this.db.prepare(`SELECT * FROM subagent_runs WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  claimSubagentRun(): Record<string, unknown> | null {
+    const candidate = this.db.prepare(`SELECT * FROM subagent_runs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1`).get() as Record<string, unknown> | undefined;
+    if (!candidate?.id) return null;
+    const changed = this.db.prepare(`UPDATE subagent_runs SET status = 'running', started_at = ? WHERE id = ? AND status = 'queued'`).run(this.nowIso, String(candidate.id)).changes;
+    if (!changed) return null;
+    return this.getSubagentRun(String(candidate.id), String(candidate.tenant_id));
   }
 
   updateSubagentRun(id: string, tenantId: string, input: { status: string; resultSummary?: string; error?: string }): boolean {
@@ -9313,6 +9381,33 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return this.db.prepare(`SELECT * FROM permission_profiles WHERE tenant_id = ? ORDER BY name ASC`).all(tenantId) as Array<Record<string, unknown>>;
   }
 
+  bindPermissionProfile(input: { tenantId: string; profileId: string; userId?: string; roomId?: string; createdBy: string }): Record<string, unknown> {
+    const profile = this.db.prepare(`SELECT id FROM permission_profiles WHERE id = ? AND tenant_id = ?`).get(input.profileId, input.tenantId) as { id?: string } | undefined;
+    if (!profile) return {};
+    const id = shortId("ppb");
+    this.db.prepare(`INSERT INTO permission_profile_bindings (id, tenant_id, profile_id, user_id, room_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.profileId, input.userId ?? null, input.roomId ?? null, input.createdBy, this.nowIso);
+    return this.db.prepare(`SELECT * FROM permission_profile_bindings WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  resolvePermissionProfile(tenantId: string, userId: string, roomId?: string): { id: string; mode: string; max_risk_auto: string; rules_json: string } | null {
+    const row = this.db.prepare(`
+      SELECT p.id, p.mode, p.max_risk_auto, p.rules_json
+      FROM permission_profile_bindings b
+      JOIN permission_profiles p ON p.id = b.profile_id AND p.tenant_id = b.tenant_id
+      WHERE b.tenant_id = ? AND ((b.user_id = ?) OR (b.room_id IS NOT NULL AND b.room_id = ?))
+      ORDER BY CASE WHEN b.user_id = ? THEN 0 ELSE 1 END, b.created_at DESC
+      LIMIT 1
+    `).get(tenantId, userId, roomId ?? "", userId) as { id?: string; mode?: string; max_risk_auto?: string; rules_json?: string } | undefined;
+    if (!row?.id) return null;
+    return { id: row.id, mode: row.mode ?? "smart", max_risk_auto: row.max_risk_auto ?? "low", rules_json: row.rules_json ?? "{}" };
+  }
+
+  guardianSpendToday(tenantId: string): number {
+    const dayStart = `${this.nowIso.slice(0, 10)}T00:00:00.000Z`;
+    const row = this.db.prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS total FROM provider_usage WHERE tenant_id = ? AND mode = 'guardian' AND created_at >= ?`).get(tenantId, dayStart) as { total?: number } | undefined;
+    return Number(row?.total ?? 0);
+  }
+
   recordGuardianReview(input: { tenantId: string; approvalId: string; mode: string; decision: string; confidence: number; reason?: string; costUsd?: number; latencyMs?: number }): Record<string, unknown> {
     const id = shortId("guard");
     this.db.prepare(`INSERT INTO guardian_reviews (id, tenant_id, approval_id, mode, decision, confidence, reason, cost_usd, latency_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.approvalId, input.mode, input.decision, input.confidence, input.reason ?? null, input.costUsd ?? 0, input.latencyMs ?? 0, this.nowIso);
@@ -9375,6 +9470,20 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const ts = this.nowIso;
     this.db.prepare(`INSERT INTO automation_runs (id, automation_id, tenant_id, status, trigger_source, input_json, turn_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.automationId, input.tenantId, input.status ?? "queued", input.triggerSource, JSON.stringify(input.input ?? {}), input.turnId ?? null, ts);
     return this.db.prepare(`SELECT * FROM automation_runs WHERE id = ?`).get(id) as Record<string, unknown>;
+  }
+
+  getAutomationRunForTurn(turnId: string, tenantId: string): { id: string; automation_id: string; max_iterations: number | null; max_budget_usd: number | null; status: string } | null {
+    const row = this.db
+      .prepare(`SELECT ar.id, ar.automation_id, ar.status, a.max_iterations, a.max_budget_usd FROM automation_runs ar JOIN automations a ON a.id = ar.automation_id AND a.tenant_id = ar.tenant_id WHERE ar.turn_id = ? AND ar.tenant_id = ? LIMIT 1`)
+      .get(turnId, tenantId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      automation_id: String(row.automation_id),
+      status: String(row.status ?? "queued"),
+      max_iterations: row.max_iterations === null || row.max_iterations === undefined ? null : Number(row.max_iterations),
+      max_budget_usd: row.max_budget_usd === null || row.max_budget_usd === undefined ? null : Number(row.max_budget_usd),
+    };
   }
 
   finishAutomationRun(id: string, tenantId: string, input: { status: string; output?: Record<string, unknown>; error?: string; costUsd?: number; tokens?: number }): boolean {

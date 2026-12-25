@@ -71,6 +71,7 @@ export function createPluginRoutes(store: SecretaryStore): Hono {
   app.post("/:name/invoke", async (c) => {
     try {
       const user = appUser(c);
+      requireManage(user);
       const parsed = InvokeSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
       const result = await invokePluginHook({

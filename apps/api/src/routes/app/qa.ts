@@ -33,7 +33,14 @@ function requireManage(user: { role: string }): void {
 async function defaultRunner(input: { target: string; args: Record<string, unknown>; timeoutMs: number }): Promise<{ result: unknown; artifacts: unknown[] }> {
   const harness = process.env.GRIHA_QA_HARNESS?.trim();
   if (!harness) throw new Error("qa_harness_missing");
-  const { stdout } = await execFileAsync(process.execPath, [harness, input.target, JSON.stringify(input.args)], { timeout: input.timeoutMs, maxBuffer: 1_000_000, env: { ...process.env, GRIHA_QA_TARGET: input.target } });
+  const env: NodeJS.ProcessEnv = {
+    ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+    ...(process.env.HOME ? { HOME: process.env.HOME } : {}),
+    ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}),
+    ...(process.env.LANG ? { LANG: process.env.LANG } : {}),
+    GRIHA_QA_TARGET: input.target,
+  };
+  const { stdout } = await execFileAsync(process.execPath, [harness, input.target, JSON.stringify(input.args)], { timeout: input.timeoutMs, maxBuffer: 1_000_000, env });
   let parsed: unknown = stdout;
   try {
     parsed = JSON.parse(stdout) as unknown;

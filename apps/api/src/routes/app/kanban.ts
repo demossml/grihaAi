@@ -86,6 +86,20 @@ export function createKanbanRoutes(store: SecretaryStore): Hono {
       if (!task) throw new AppError(404, "task_not_found");
       const parsed = TaskUpdateSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
+      if (parsed.data.status && ["in_progress", "review", "done"].includes(parsed.data.status)) {
+        let dependencies: string[] = [];
+        try {
+          const parsedDeps: unknown = JSON.parse(String(task.depends_on_json ?? "[]"));
+          if (Array.isArray(parsedDeps)) dependencies = parsedDeps.map(String);
+        } catch {
+          dependencies = [];
+        }
+        const blocked = dependencies.filter((dependencyId) => {
+          const dependency = store.getWorkspaceTask(dependencyId, user.tenantId);
+          return !dependency || String(dependency.status) !== "done";
+        });
+        if (blocked.length > 0) throw new AppError(409, "task_dependencies_blocked", { dependencies: blocked });
+      }
       store.updateWorkspaceTask(String(task.id), user.tenantId, { ...(parsed.data.status ? { status: parsed.data.status } : {}), ...(parsed.data.commitSha ? { commitSha: parsed.data.commitSha } : {}), ...(parsed.data.prUrl ? { prUrl: parsed.data.prUrl } : {}) });
       return c.json({ ok: true, task: store.getWorkspaceTask(String(task.id), user.tenantId) });
     } catch (error) {

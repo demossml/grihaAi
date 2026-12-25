@@ -2,6 +2,7 @@ import type { ModelRole, ProviderConfig, User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import {
   createProviderAdapter,
+  resolveHarnessProfile,
   estimateCostUsd,
   estimateCostUsdDetailed,
   isModelPriced,
@@ -156,10 +157,13 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
     });
   }
   const reported: ProviderCallUsage = { inputTokens: 0, outputTokens: 0, cacheHitTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  const harness = resolveHarnessProfile({ providerKind: config.kind, ...(model ? { model } : {}) });
+  const effectiveMaxTokens = harness.maxOutputTokens ? Math.min(options.maxTokens, harness.maxOutputTokens) : options.maxTokens;
   const cachePolicy = resolvePromptCachePolicy({
     providerKind: config.kind,
     ...(model ? { model } : {}),
     stored: store.listProviderCachePolicies(attribution.tenantId, config.kind),
+    env: process.env,
   });
   let usageReported = false;
   const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
@@ -186,7 +190,7 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
           messages: outboundMessages,
           ...(options.tools?.length ? { tools: options.tools } : {}),
           ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
-          maxTokens: options.maxTokens,
+          maxTokens: effectiveMaxTokens,
           ...(options.signal ? { signal: options.signal } : {}),
           timeoutMs: options.timeoutMs ?? Number(process.env.GRIHA_PROVIDER_TIMEOUT_MS ?? 120_000),
           idleTimeoutMs: options.idleTimeoutMs ?? Number(process.env.GRIHA_PROVIDER_IDLE_TIMEOUT_MS ?? 30_000),

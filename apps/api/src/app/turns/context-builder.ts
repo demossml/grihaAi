@@ -8,6 +8,7 @@ import { buildDecisionPlan, inheritFollowUpPlan, type DecisionPlan } from "@grih
 import { discoverSkillsSync, filterSkillsForCapabilities, formatSkillsForPrompt, isSkillEnabledForTurn, selectTriggeredSkills, type SkillMeta } from "@griha/skills";
 import { readFileSync } from "node:fs";
 import { getToolCatalogEntry } from "@griha/tool-catalog";
+import { effectiveToolPolicy, filterToolsByPolicy, isToolAllowedByPolicy, type EffectiveToolPolicy } from "./tool-policy.js";
 import type { CliToolDescriptor } from "@griha/cli-tools";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection, wrapExternalContent } from "../security/prompt-guard.js";
 import { CLI_META_TOOL_NAMES, dynamicManifestEntries, loadCliToolDescriptors } from "../tools/cli-tools.js";
@@ -49,6 +50,7 @@ export interface DialogueContext {
   decisionPlan?: DecisionPlan;
   /** Dynamic CLI tools available for this owner on this turn. */
   cliToolDescriptors?: CliToolDescriptor[];
+  toolPolicy?: EffectiveToolPolicy;
 }
 
 /**
@@ -518,6 +520,12 @@ export function buildDialogueContext(input: {
   } catch {
     // skills are optional — never fail a turn over them
   }
+  const toolPolicy = effectiveToolPolicy({
+    allowedToolNames,
+    skillToolAllowlist,
+    profileAllowedTools,
+    operationMode: turn.operationMode,
+  });
   if (user.role === "owner" && (cliToolDescriptors.length > 0 || decisionPlan.intent.domain === "cli")) {
     const lines = cliToolDescriptors.slice(0, 20).map((descriptor) => {
       const safe = scanForInjection(descriptor.description, "tool-result").issues.length > 0
@@ -581,53 +589,32 @@ export function buildDialogueContext(input: {
   // decision-core is the single source of truth for selected tools. Never
   // widen an empty plan to every assigned tool: that sent unrelated schemas
   // (e.g. invoice_add for a coffee sales-rating request) to the model.
-  let selectedToolNames = decisionPlan.allowedTools
-    .filter((name) => !allowedToolNames || allowedToolNames.has(name))
-    .filter((name) => !skillToolAllowlist || skillToolAllowlist.has(name))
-    .filter((name) => !profileAllowedTools || profileAllowedTools.includes(name))
-    .slice(0, budget.maxToolSchemas);
-  if (turn.operationMode === "plan") {
-    selectedToolNames = selectedToolNames.filter((name) => {
-      if (name === "plan_submit") return true;
-      const entry = getToolCatalogEntry(name);
-      return Boolean(entry && entry.write === false);
-    });
-    if (
-      (!allowedToolNames || allowedToolNames.has("plan_submit")) &&
-      (!skillToolAllowlist || skillToolAllowlist.has("plan_submit")) &&
-      (!profileAllowedTools || profileAllowedTools.includes("plan_submit")) &&
-      !selectedToolNames.includes("plan_submit")
-    ) {
-      selectedToolNames = [...selectedToolNames, "plan_submit"];
-    }
+  let selectedToolNames = filterToolsByPolicy(decisionPlan.allowedTools, toolPolicy).slice(0, budget.maxToolSchemas);
+  if (turn.operationMode === "plan" && isToolAllowedByPolicy("plan_submit", toolPolicy) && !selectedToolNames.includes("plan_submit")) {
+    selectedToolNames.push("plan_submit");
   }
   if (
     hasAvailableSkills &&
     mode === "agent" &&
     needsSkillReadTool &&
     progressiveSkillMode &&
-    (!allowedToolNames || allowedToolNames.has("skill_read")) &&
-    (!skillToolAllowlist || skillToolAllowlist.has("skill_read")) &&
+    isToolAllowedByPolicy("skill_read", toolPolicy) &&
     !selectedToolNames.includes("skill_read")
   ) {
-    selectedToolNames = [...selectedToolNames, "skill_read"];
+    selectedToolNames.push("skill_read");
   }
   if (deferralEnabled && mode === "agent") {
     for (const group of enabledDeferredGroups) {
       for (const toolName of TOOL_PACKS[group] ?? []) {
-        if (!allowedToolNames || allowedToolNames.has(toolName)) {
-          if (!skillToolAllowlist || skillToolAllowlist.has(toolName)) {
-            if (!profileAllowedTools || profileAllowedTools.includes(toolName)) {
-              if (!selectedToolNames.includes(toolName)) selectedToolNames.push(toolName);
-            }
-          }
-        }
+        if (!isToolAllowedByPolicy(toolName, toolPolicy)) continue;
+        if (!selectedToolNames.includes(toolName)) selectedToolNames.push(toolName);
       }
     }
-    if (deferredAvailableGroups.length > 0 && (!allowedToolNames || allowedToolNames.has("enable_tools")) && (!skillToolAllowlist || skillToolAllowlist.has("enable_tools")) && (!profileAllowedTools || profileAllowedTools.includes("enable_tools")) && !selectedToolNames.includes("enable_tools")) {
+    if (deferredAvailableGroups.length > 0 && isToolAllowedByPolicy("enable_tools", toolPolicy) && !selectedToolNames.includes("enable_tools")) {
       selectedToolNames.push("enable_tools");
     }
   }
+  selectedToolNames = filterToolsByPolicy(selectedToolNames, toolPolicy);
   let advertisedToolNames = selectedToolNames;
   if (tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.stableToolPacks)) {
     const previousPack = store.getConversationToolPack(turn.conversationId, turn.tenantId);
@@ -639,6 +626,9 @@ export function buildDialogueContext(input: {
       previous: previousPack,
       allowedToolNames,
       skillToolAllowlist,
+      profileAllowedTools: toolPolicy.profileAllowedTools,
+      operationMode: turn.operationMode,
+      isToolAllowed: (name) => isToolAllowedByPolicy(name, toolPolicy),
       domain: decisionPlan.intent.domain,
     });
     if (resolvedPack.changed) {
@@ -649,7 +639,7 @@ export function buildDialogueContext(input: {
         tools: resolvedPack.tools,
       });
     }
-    advertisedToolNames = resolvedPack.tools;
+    advertisedToolNames = filterToolsByPolicy(resolvedPack.tools, toolPolicy);
   }
   const messages: ChatMessage[] = [{ role: "system", content: system }];
   if (!cacheFriendlyLayout && dynamic) messages.push({ role: "system", content: dynamic });
@@ -715,6 +705,7 @@ export function buildDialogueContext(input: {
     maxOutputTokens: Math.min(requestedMaxOutput, maxTurnOutputTokens(mode, { generativeUi: hasGenerativeUi })),
     breakdown,
     decisionPlan,
+    toolPolicy,
     ...(cliToolDescriptors.length ? { cliToolDescriptors } : {}),
   };
 }

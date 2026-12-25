@@ -55,8 +55,8 @@ export interface SkillReadResult {
 const MAX_SKILL_READ_CHARS = 12_000;
 
 export function readSkillBody(skill: SkillMeta, maxChars = MAX_SKILL_READ_CHARS): SkillReadResult {
-  const root = path.resolve(path.dirname(skill.path));
-  const resolved = path.resolve(skill.path);
+  const root = fs.realpathSync(path.dirname(skill.path));
+  const resolved = fs.realpathSync(path.resolve(skill.path));
   if (!resolved.startsWith(`${root}${path.sep}`) && resolved !== root) {
     throw new Error("skill_path_escape");
   }
@@ -72,12 +72,16 @@ export function readSkillBody(skill: SkillMeta, maxChars = MAX_SKILL_READ_CHARS)
 }
 
 export function readSkillResource(skill: SkillMeta, relativePath: string, maxChars = MAX_SKILL_READ_CHARS): { path: string; content: string; truncated: boolean } {
-  const root = path.resolve(path.dirname(skill.path));
+  const root = fs.realpathSync(path.dirname(skill.path));
   const clean = relativePath.replace(/\\/g, "/").replace(/^\/+/, "");
   if (!clean || clean.includes("..")) throw new Error("skill_resource_invalid");
+  const topDir = clean.split("/")[0] ?? "";
+  if (!["references", "scripts", "assets"].includes(topDir)) throw new Error("skill_resource_not_allowed");
   const resolved = path.resolve(root, clean);
   if (!resolved.startsWith(`${root}${path.sep}`)) throw new Error("skill_resource_escape");
-  const raw = fs.readFileSync(resolved, "utf8");
+  const realResolved = fs.realpathSync(resolved);
+  if (!realResolved.startsWith(`${root}${path.sep}`)) throw new Error("skill_resource_escape");
+  const raw = fs.readFileSync(realResolved, "utf8");
   const content = raw.length > maxChars ? raw.slice(0, maxChars) : raw;
   return { path: clean, content, truncated: raw.length > maxChars };
 }

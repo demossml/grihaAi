@@ -24,9 +24,11 @@ export interface RuntimeManagerOptions {
 
 export class RuntimeManager {
   private readonly env: NodeJS.ProcessEnv;
+  private readonly onViolation?: RuntimeManagerOptions["onViolation"];
 
   constructor(options: RuntimeManagerOptions = {}) {
     this.env = options.env ?? process.env;
+    this.onViolation = options.onViolation;
   }
 
   build(request: RuntimeExecutionRequest): BuiltRuntimeInvocation {
@@ -62,11 +64,17 @@ export class RuntimeManager {
       }
       throw error;
     }
+    const normalizedPolicy = normalizeSandboxPolicy(request.policy);
+    const normalizedRequest: RuntimeExecutionRequest = {
+      ...request,
+      policy: normalizedPolicy,
+      ...(request.allowHostFallback ?? this.env.GRIHA_SANDBOX_ALLOW_HOST === "1" ? { allowHostFallback: true } : {}),
+    };
     const timeoutMs = Math.min(
-      request.timeoutMs ?? request.policy.limits.wallMs,
-      request.policy.limits.wallMs,
+      request.timeoutMs ?? normalizedPolicy.limits.wallMs,
+      normalizedPolicy.limits.wallMs,
     );
-    const maxOutput = request.policy.limits.maxOutputBytes;
+    const maxOutput = normalizedPolicy.limits.maxOutputBytes;
     const { promise, resolve } = Promise.withResolvers<RuntimeExecutionResult>();
     {
       let settled = false;
@@ -150,6 +158,9 @@ export class RuntimeManager {
         const stderr = Buffer.concat(stderrChunks).toString("utf8");
         const combined = `${stdout}\n${stderr}`;
         const violations = VIOLATION_PATTERNS.filter((item) => item.pattern.test(combined)).map((item) => item.kind);
+        for (const kind of violations) {
+          this.onViolation?.({ kind, detail: stderr.slice(0, 500) || stdout.slice(0, 500), request: normalizedRequest });
+        }
         resolve({
           ok: !errorCode && exitCode === 0 && !timedOut && !cancelled,
           backend: built.backend,

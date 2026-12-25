@@ -55,7 +55,7 @@ function matchesHook(matcher: string | null | undefined, payload: Record<string,
   }
 }
 
-export function evaluateHooks(store: SecretaryStore, input: { tenantId: string; event: HookEvent; payload: Record<string, unknown> }): HookEvaluation {
+export function evaluateHooks(store: SecretaryStore, input: { tenantId: string; event: HookEvent; payload: Record<string, unknown>; userId?: string; roomId?: string }): HookEvaluation {
   const hooks = store.listHooks(input.tenantId, input.event);
   const matched: HookEvaluation["matched"] = [];
   const decisions: HookDecision[] = [input.event === "PreToolUse" ? "allow" : "allow"];
@@ -63,6 +63,10 @@ export function evaluateHooks(store: SecretaryStore, input: { tenantId: string; 
   for (const row of hooks) {
     const hookId = String(row.id);
     const name = String(row.name ?? "");
+    const scopeType = String(row.scope_type ?? "tenant");
+    const scopeId = typeof row.scope_id === "string" ? row.scope_id : "";
+    if (scopeType === "user" && (!input.userId || scopeId !== input.userId)) continue;
+    if (scopeType === "workspace" && (!input.roomId || scopeId !== input.roomId)) continue;
     const matcher = typeof row.matcher === "string" ? row.matcher : null;
     if (!matchesHook(matcher, input.payload)) continue;
     const handlerType = String(row.handler_type ?? "builtin");
@@ -92,7 +96,7 @@ function pluginDecision(value: unknown): HookDecision | null {
   return null;
 }
 
-export async function evaluateHooksWithPlugins(store: SecretaryStore, input: { tenantId: string; event: HookEvent; payload: Record<string, unknown> }): Promise<HookEvaluation> {
+export async function evaluateHooksWithPlugins(store: SecretaryStore, input: { tenantId: string; event: HookEvent; payload: Record<string, unknown>; userId?: string; roomId?: string }): Promise<HookEvaluation> {
   const base = evaluateHooks(store, input);
   if (!input.event.startsWith("Pre") && input.event !== "PermissionRequest") return base;
   const decisions: HookDecision[] = [base.decision];

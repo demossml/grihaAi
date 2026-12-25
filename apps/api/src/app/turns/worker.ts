@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { getConfigDir } from "@griha/config";
 import { BoundaryGuard } from "@griha/core";
-import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, capToolResultContent, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, pruneToolMessages, resolveToolOutputPolicy, toolApprovalDecision, type BackgroundJob, type Conversation, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
+import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, capToolResultContent, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, pruneToolMessages, resolveToolOutputPolicy, toolApprovalDecision, type BackgroundJob, type Conversation, type PermissionMode, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, buildFeedbackCandidates, type SecretaryStore, type TurnFeedbackCandidateRecord } from "@griha/secretary-data";
 import {
   ProviderError,
@@ -37,9 +37,10 @@ import { escapeExternalTags, sanitizeForAgent, scanForInjection } from "../secur
 import { executeWebFetch, executeWebSearch } from "../tools/web-tools.js";
 import { discoverSkillsSync, filterSkillsForCapabilities, isSkillEnabledForTurn, readSkillBody, readSkillResource } from "@griha/skills";
 import { evaluateExecPolicy, parsePolicyDocument, type ExecPolicyDocument } from "@griha/policy";
-import { defaultSandboxPolicy, RuntimeManager } from "@griha/runtime";
+import { defaultSandboxPolicy, normalizeSandboxPolicy, RuntimeManager, type SandboxPolicy } from "@griha/runtime";
 import { runEditVerification } from "../workspace/verify.js";
-import { buildRepoMap } from "@griha/workspace";
+import { buildRepoMap, createShadowCheckpoint } from "@griha/workspace";
+import { isToolAllowedByPolicy, type EffectiveToolPolicy } from "./tool-policy.js";
 import { evaluateHooksWithPlugins } from "../hooks/service.js";
 import { processDueAutomations } from "../automations/service.js";
 import type { CliToolDescriptor, CliPrepareCommand } from "@griha/cli-tools";
@@ -178,7 +179,7 @@ export class TurnWorker {
   private lastFeedbackCandidatesAt = 0;
   private readonly secretVault: AppSecretVault;
   private readonly pendingUi = new Map<string, unknown>();
-  private readonly liveTurnTools = new Map<string, { tools: ToolDefinition[]; names: Set<string>; advertised: string[] }>();
+  private readonly liveTurnTools = new Map<string, { tools: ToolDefinition[]; names: Set<string>; advertised: string[]; gate: Set<string>; toolPolicy?: EffectiveToolPolicy }>();
   private readonly traceWriter = new TraceWriter();
 
   constructor(
@@ -288,6 +289,7 @@ export class TurnWorker {
       this.expireApprovalsInTick();
       const scheduledWorkflows = this.store.dispatchDueWorkflowSchedules();
       const automationsTriggered = processDueAutomations(this.store, this.now());
+      const subagentsProcessed = await this.processSubagentRuns();
       const workflowProcessed = await this.processWorkflowRuns();
       // R-15: claim first, run up to K turn slots concurrently, then do housekeeping.
       const concurrency = this.concurrency();
@@ -330,6 +332,7 @@ export class TurnWorker {
         workflowProcessed ||
         scheduledWorkflows > 0 ||
         automationsTriggered > 0 ||
+        subagentsProcessed > 0 ||
         notificationResult &&
           (notificationResult.delivered > 0 ||
             notificationResult.partial > 0 ||
@@ -423,6 +426,55 @@ export class TurnWorker {
       updatedAt: String(row.updated_at),
       completedAt: row.completed_at ?? null,
     };
+  }
+
+  private async processSubagentRuns(): Promise<number> {
+    let processed = 0;
+    for (let i = 0; i < 3; i += 1) {
+      const run = this.store.claimSubagentRun();
+      if (!run) break;
+      const userId = String(run.user_id ?? "");
+      const tenantId = String(run.tenant_id ?? "");
+      const user = this.store.getUser(userId);
+      const runtime = user ? this.providers.getRuntime(user) : null;
+      if (!user || !runtime) {
+        this.store.updateSubagentRun(String(run.id), tenantId, { status: "failed", error: "provider_or_user_not_configured" });
+        processed += 1;
+        continue;
+      }
+      const role = String(run.role ?? "assistant");
+      const prompt = String(run.prompt ?? "").trim() || `Выполни поручение в роли ${role}. Верни краткий результат.`;
+      try {
+        const timeoutMs = Number.isFinite(Number(run.timeout_ms)) ? Math.max(1000, Math.min(300_000, Number(run.timeout_ms))) : 120_000;
+        const call = await runProviderCall({
+          providers: this.providers,
+          store: this.store,
+          config: runtime.config,
+          apiKey: runtime.apiKey,
+          user,
+          role: "fast",
+          messages: [
+            { role: "system", content: `Ты subagent Гриши. Роль: ${role}. Работай в рамках разрешённых инструментов; верни краткий проверяемый результат.` },
+            { role: "user", content: prompt },
+          ],
+          maxTokens: 800,
+          timeoutMs,
+          attribution: {
+            tenantId,
+            userId,
+            jobId: String(run.id),
+            ...(run.conversation_id ? { conversationId: String(run.conversation_id) } : {}),
+            providerConfigId: runtime.config.id,
+            mode: "subagent",
+          },
+        });
+        this.store.updateSubagentRun(String(run.id), tenantId, { status: "completed", resultSummary: call.text.slice(0, 4000) });
+      } catch (error) {
+        this.store.updateSubagentRun(String(run.id), tenantId, { status: "failed", error: error instanceof Error ? error.message : "subagent_failed" });
+      }
+      processed += 1;
+    }
+    return processed;
   }
 
   private async processWorkflowRuns(): Promise<boolean> {
@@ -972,7 +1024,7 @@ export class TurnWorker {
   }
 
   private async executeTool(turn: Turn, name: string, args: Record<string, unknown>, options: { approvalId?: string; signal?: AbortSignal } = {}): Promise<unknown> {
-    const hookEvaluation = await evaluateHooksWithPlugins(this.store, { tenantId: turn.tenantId, event: "PreToolUse", payload: { toolName: name, ...(typeof args.command === "string" ? { command: args.command } : {}) } });
+    const hookEvaluation = await evaluateHooksWithPlugins(this.store, { tenantId: turn.tenantId, userId: turn.userId, roomId: turn.conversationId, event: "PreToolUse", payload: { toolName: name, ...(typeof args.command === "string" ? { command: args.command } : {}) } });
     if (hookEvaluation.decision === "deny") return { ok: false, error: "hook_denied", reasons: hookEvaluation.reasons };
     if (hookEvaluation.decision === "prompt" && !options.approvalId) return { ok: false, error: "hook_requires_approval", reasons: hookEvaluation.reasons };
     const conversation = this.store.getConversation(turn.conversationId);
@@ -1041,11 +1093,13 @@ export class TurnWorker {
       const added: string[] = [];
       for (const toolName of TOOL_PACKS[group] ?? []) {
         if (!getToolCatalogEntry(toolName)) continue;
+        if (live?.toolPolicy && !isToolAllowedByPolicy(toolName, live.toolPolicy)) continue;
         const definitions = registry.definitionsFor([toolName]);
         if (definitions.length > 0 && live && !live.names.has(toolName)) {
           live.tools.push(...definitions);
           live.names.add(toolName);
           live.advertised.push(toolName);
+          live.gate.add(toolName);
           added.push(toolName);
         }
       }
@@ -1537,6 +1591,7 @@ export class TurnWorker {
         else fs.writeFileSync(target, content, "utf8");
         this.store.finishHostOperation(operation.id, { status: "done", exitCode: 0 });
         storeAuditHost(this.store, turn, "host.write_file", target);
+        if (writeWorkspace) await this.createAutoCheckpoint(turn, writeWorkspace);
         const workspace = this.store.listHostWorkspaces(turn.tenantId, turn.userId).find((item) => target === item.path || target.startsWith(`${item.path}${path.sep}`));
         const verifyConfig = workspace && process.env.GRIHA_EDIT_REFLECTION !== "0" ? this.store.getWorkspaceVerifyConfig(workspace.id, turn.tenantId) : null;
         if (workspace && verifyConfig?.enabled && (verifyConfig.lint.length > 0 || verifyConfig.test.length > 0)) {
@@ -2167,6 +2222,40 @@ export class TurnWorker {
     return createPwaToolRegistry(mergedPwaToolCatalog(cliDescriptors));
   }
 
+  private async createAutoCheckpoint(turn: Turn, workspace: { id: string; path: string }): Promise<void> {
+    try {
+      const root = path.join(getConfigDir(), "workspaces", turn.tenantId, workspace.id);
+      const checkpoint = await createShadowCheckpoint({
+        workspaceRoot: workspace.path,
+        shadowDir: path.join(root, "checkpoint.git"),
+        scratchDir: path.join(root, "checkpoint-scratch"),
+        sessionId: turn.conversationId,
+        label: `auto ${turn.id}`,
+      });
+      let sizeBytes = 0;
+      for (const file of checkpoint.files) {
+        try {
+          sizeBytes += fs.statSync(path.join(workspace.path, file)).size;
+        } catch {
+          // file disappeared between snapshot and stat
+        }
+      }
+      this.store.createWorkspaceCheckpoint({
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        conversationId: turn.conversationId,
+        turnId: turn.id,
+        workspaceId: workspace.id,
+        kind: "files",
+        gitRef: checkpoint.ref,
+        manifest: checkpoint.files,
+        sizeBytes,
+      });
+    } catch (error) {
+      this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "checkpoint.auto_failed", targetType: "workspace", targetId: workspace.id, meta: { error: error instanceof Error ? error.message : "checkpoint_failed" } });
+    }
+  }
+
   private sanitizeCliText(value: unknown): string | undefined {
     if (typeof value !== "string" || !value) return undefined;
     return sanitizeForAgent(value, "tool-result").text;
@@ -2188,7 +2277,17 @@ export class TurnWorker {
         this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "execpolicy.invalid_set", targetType: "exec_policy", targetId: set.id });
       }
     }
-    const runtimeManager = new RuntimeManager({ env: process.env });
+    const runtimeManager = new RuntimeManager({
+      env: process.env,
+      onViolation: ({ kind, detail }) => {
+        this.store.recordSandboxViolation({
+          tenantId: turn.tenantId,
+          userId: turn.userId,
+          kind,
+          detail,
+        });
+      },
+    });
     const prepareCommand: CliPrepareCommand = (input) => {
       const argv = [input.binaryPath, ...input.argv];
       const evaluation = evaluateExecPolicy({ argv, policySets });
@@ -2222,7 +2321,7 @@ export class TurnWorker {
       }
       if (sandboxMode === "off") return {};
       const writableDirs = [input.cwd, input.env.HOME, input.env.XDG_CONFIG_HOME, input.env.XDG_CACHE_HOME, input.env.XDG_DATA_HOME].filter((value): value is string => typeof value === "string" && value.startsWith("/"));
-      const policy = defaultSandboxPolicy(input.cwd, {
+      let policy: SandboxPolicy = defaultSandboxPolicy(input.cwd, {
         mode: "workspace_write",
         workspaceRoots: Array.from(new Set(writableDirs.length ? writableDirs : [input.cwd])),
         readOnlyPaths: [path.dirname(input.binaryPath)],
@@ -2234,6 +2333,19 @@ export class TurnWorker {
           maxOutputBytes: Math.min(1_000_000, Math.max(16_384, input.action.output?.maxBytes ?? 65_536)),
         },
       });
+      const runtimeProfile = this.store.listRuntimeProfiles(turn.tenantId).find((profile) => profile.enabled);
+      if (runtimeProfile) {
+        try {
+          policy = normalizeSandboxPolicy({ ...runtimeProfile.policy, version: 1 } as unknown as SandboxPolicy);
+        } catch {
+          this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "runtime.invalid_profile", targetType: "runtime_profile", targetId: runtimeProfile.id });
+        }
+      }
+      const cwdResolved = path.resolve(input.cwd);
+      const cwdWithinPolicy = policy.workspaceRoots.some((root) => cwdResolved === path.resolve(root) || cwdResolved.startsWith(`${path.resolve(root)}${path.sep}`));
+      if (!cwdWithinPolicy) {
+        return { decision: "forbidden", reason: "runtime_workdir_outside_workspace_roots" };
+      }
       try {
         const built = runtimeManager.build({
           policy,
@@ -2333,7 +2445,25 @@ export class TurnWorker {
     allowedToolNames?: Set<string>,
     signal?: AbortSignal,
   ): Promise<"continue" | "waiting"> {
-    const mode = this.store.getPermissionMode(turn.userId);
+    const permissionProfile = this.store.resolvePermissionProfile(turn.tenantId, turn.userId, turn.conversationId);
+    const mode: PermissionMode = permissionProfile
+      ? permissionProfile.mode === "auto"
+        ? "auto_safe"
+        : permissionProfile.mode === "manual"
+          ? "strict"
+          : permissionProfile.max_risk_auto === "medium"
+            ? "auto_safe"
+            : "default"
+      : this.store.getPermissionMode(turn.userId);
+    let profileRules: Record<string, unknown> = {};
+    if (permissionProfile) {
+      try {
+        const parsed = JSON.parse(permissionProfile.rules_json) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) profileRules = parsed as Record<string, unknown>;
+      } catch {
+        profileRules = {};
+      }
+    }
     const turnTools = this.toolRegistryForTurn(turn);
     const toolOutputPolicy = resolveToolOutputPolicy();
     const pushToolResult = (toolCallId: string, name: string, result: unknown): void => {
@@ -2449,7 +2579,11 @@ export class TurnWorker {
         pushToolResult(tc.id, tc.name, result);
         continue;
       }
-      const decision = toolApprovalDecision(mode, meta.risk, meta.requiresApproval === true, meta.write);
+      let decision = toolApprovalDecision(mode, meta.risk, meta.requiresApproval === true, meta.write);
+      const ruleRaw = profileRules[tc.name];
+      const ruleAction = typeof ruleRaw === "string" ? ruleRaw : ruleRaw && typeof ruleRaw === "object" && !Array.isArray(ruleRaw) && typeof (ruleRaw as Record<string, unknown>).action === "string" ? String((ruleRaw as Record<string, unknown>).action) : "";
+      if (ruleAction === "deny") decision = "deny";
+      else if (ruleAction === "ask" || ruleAction === "require_approval") decision = "require_approval";
       if (decision === "deny") {
         result = { ok: false, error: "permission_denied" };
         this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "permission_denied" });
@@ -2857,13 +2991,20 @@ export class TurnWorker {
       });
     }
     const hasImages = context.messages.some((message) => Boolean(message.images?.length));
-    const providerRole: "fast" | "main" | "vision" = resolveProviderRoleForTurn({
+    const agentProfile = turn.agentProfileId ? this.store.getAgentProfile(turn.agentProfileId, turn.tenantId) : null;
+    const profileModelRole = agentProfile && typeof agentProfile.model_role === "string" ? agentProfile.model_role : "";
+    const baseProviderRole: "fast" | "main" | "vision" = resolveProviderRoleForTurn({
       mode: context.mode,
       hasImages,
       ...(runtime.config.models.vision ? { visionModel: runtime.config.models.vision } : {}),
       kind: runtime.config.kind,
       auxiliaryRouting: tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.auxModelRouting),
     });
+    const providerRole: "fast" | "main" | "vision" = profileModelRole === "fast" || profileModelRole === "weak"
+      ? "fast"
+      : profileModelRole === "vision" && hasImages
+        ? "vision"
+        : baseProviderRole;
     const providerModelName = hasImages
       ? runtime.config.models.vision ?? (runtime.config.kind === "deepseek" ? "deepseek-flash" : runtime.config.models.main)
       : providerRole === "fast"
@@ -2914,7 +3055,6 @@ export class TurnWorker {
       });
     }
     const selectedTools = this.toolRegistryForTurn(turn, context.cliToolDescriptors).definitionsFor(advertisedToolNames);
-    this.liveTurnTools.set(turn.id, { tools: selectedTools, names: new Set(advertisedToolNames), advertised: advertisedToolNames });
     const toolSchemaTokens = selectedTools.length ? Math.max(context.breakdown.toolSchemaTokens, Math.ceil(JSON.stringify(selectedTools).length / 4)) : 0;
     const visionModelOverride = hasImages && runtime.config.kind === "deepseek" && !runtime.config.models.vision ? "deepseek-flash" : undefined;
     let finalText = "";
@@ -2931,6 +3071,7 @@ export class TurnWorker {
     // The execution gate must match the schemas the model actually received; narrowing it to the per-turn
     // decision-plan subset makes the model call a visible tool and receive tool_not_allowed_by_plan.
     const selectedToolSet = new Set(advertisedToolNames);
+    this.liveTurnTools.set(turn.id, { tools: selectedTools, names: new Set(advertisedToolNames), advertised: [...advertisedToolNames], gate: selectedToolSet, ...(context.toolPolicy ? { toolPolicy: context.toolPolicy } : {}) });
     const toolOutputPolicy = resolveToolOutputPolicy();
     let pendingDelta = "";
     let lastFlushAt = Date.now();
@@ -2942,9 +3083,17 @@ export class TurnWorker {
       lastFlushAt = Date.now();
     };
     try {
+      const automationRun = this.store.getAutomationRunForTurn(turn.id, turn.tenantId);
+      const profileMaxTurns = agentProfile && Number.isFinite(Number(agentProfile.max_turns)) && Number(agentProfile.max_turns) > 0 ? Math.trunc(Number(agentProfile.max_turns)) : null;
+      const iterationLimits = [
+        ...(automationRun?.max_iterations && automationRun.max_iterations > 0 ? [Math.trunc(automationRun.max_iterations)] : []),
+        ...(profileMaxTurns ? [profileMaxTurns] : []),
+      ];
+      const maxIterations = iterationLimits.length > 0 ? Math.min(100, Math.max(1, Math.min(...iterationLimits))) : undefined;
       const loop = await runTurnLoop<ChatMessage>({
         mode: context.mode,
         maxOutputTokens: context.maxOutputTokens,
+        ...(maxIterations ? { maxIterations } : {}),
         hasTools: selectedTools.length > 0,
         messages,
         isCancelled: () => this.store.getTurn(turn.id)?.status === "cancelled",

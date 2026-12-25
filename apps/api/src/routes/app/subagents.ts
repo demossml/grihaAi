@@ -14,6 +14,7 @@ const MAX_BUDGET_USD = 5;
 
 const SubagentSchema = z.object({
   role: z.string().max(80).optional(),
+  prompt: z.string().min(1).max(20_000).optional(),
   parentTurnId: z.string().max(120).optional(),
   conversationId: z.string().max(120).optional(),
   depth: z.number().int().min(0).max(5).default(0),
@@ -55,6 +56,13 @@ export function createSubagentRoutes(store: SecretaryStore): Hono {
       if (!parsed.success) throw new AppError(400, "validation_error");
       const active = store.db.prepare(`SELECT COUNT(*) AS count FROM subagent_runs WHERE tenant_id = ? AND user_id = ? AND parent_turn_id = ? AND status IN ('queued','running')`).get(user.tenantId, user.id, parsed.data.parentTurnId ?? "") as { count?: number } | undefined;
       if (Number(active?.count ?? 0) >= MAX_CHILDREN) throw new AppError(409, "subagent_children_limit");
+      if (parsed.data.parentTurnId) {
+        const parent = store.getTurn(parsed.data.parentTurnId);
+        if (!parent || parent.tenantId !== user.tenantId || parent.userId !== user.id) throw new AppError(404, "parent_turn_not_found");
+      }
+      if (parsed.data.conversationId && !store.canAccessConversation(parsed.data.conversationId, user.tenantId, user.id)) {
+        throw new AppError(404, "conversation_not_found");
+      }
       const limits = resolveSubagentLimits({ depth: parsed.data.depth, requestedTools: parsed.data.allowedTools, ...(parsed.data.maxTurns !== undefined ? { maxTurns: parsed.data.maxTurns } : {}), ...(parsed.data.timeoutMs !== undefined ? { timeoutMs: parsed.data.timeoutMs } : {}), ...(parsed.data.maxBudgetUsd !== undefined ? { maxBudgetUsd: parsed.data.maxBudgetUsd } : {}) });
       const run = store.createSubagentRun({
         tenantId: user.tenantId,
@@ -62,6 +70,7 @@ export function createSubagentRoutes(store: SecretaryStore): Hono {
         ...(parsed.data.parentTurnId ? { parentTurnId: parsed.data.parentTurnId } : {}),
         ...(parsed.data.conversationId ? { conversationId: parsed.data.conversationId } : {}),
         ...(parsed.data.role ? { role: parsed.data.role } : {}),
+        ...(parsed.data.prompt ? { prompt: parsed.data.prompt } : {}),
         depth: parsed.data.depth,
         maxTurns: limits.maxTurns,
         timeoutMs: limits.timeoutMs,

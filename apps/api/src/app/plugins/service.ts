@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
+import { pathToFileURL } from "node:url";
 import type { SecretaryStore } from "@griha/secretary-data";
 
 export interface PluginManifest {
@@ -36,15 +37,17 @@ export interface PluginInvocationResult {
 }
 
 export function installLocalPlugin(store: SecretaryStore, input: { tenantId: string; userId: string; sourcePath: string }): { plugin: Record<string, unknown>; manifest: PluginManifest } {
-  const sourcePath = path.resolve(input.sourcePath);
+  const sourcePath = fs.realpathSync(path.resolve(input.sourcePath));
   const manifestPath = path.join(sourcePath, "manifest.json");
   if (!fs.existsSync(manifestPath)) throw new Error("plugin_manifest_missing");
   const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as Partial<PluginManifest>;
   if (!parsed.name || !parsed.version || !parsed.entry) throw new Error("plugin_manifest_invalid");
   if (!/^[a-z0-9._-]{1,64}$/i.test(parsed.name) || !/^[0-9A-Za-z._-]{1,32}$/.test(parsed.version)) throw new Error("plugin_manifest_invalid");
-  const entryPath = path.resolve(sourcePath, parsed.entry);
-  if (entryPath !== sourcePath && !entryPath.startsWith(`${sourcePath}${path.sep}`)) throw new Error("plugin_entry_outside_package");
-  if (!fs.existsSync(entryPath)) throw new Error("plugin_entry_missing");
+  const resolvedEntry = path.resolve(sourcePath, parsed.entry);
+  if (resolvedEntry !== sourcePath && !resolvedEntry.startsWith(`${sourcePath}${path.sep}`)) throw new Error("plugin_entry_outside_package");
+  if (!fs.existsSync(resolvedEntry)) throw new Error("plugin_entry_missing");
+  const entryPath = fs.realpathSync(resolvedEntry);
+  if (entryPath !== sourcePath && !entryPath.startsWith(`${sourcePath}${path.sep}`)) throw new Error("plugin_entry_symlink_escape");
   const manifest: PluginManifest = {
     name: parsed.name,
     version: parsed.version,
@@ -61,7 +64,7 @@ export function installLocalPlugin(store: SecretaryStore, input: { tenantId: str
     version: manifest.version,
     source: "local",
     sourceRef: sourcePath,
-    manifest: { ...manifest, entryPath },
+    manifest: { ...manifest, entryPath, sourceRoot: sourcePath },
     capabilities: manifest.capabilities ?? [],
     checksum,
   });
@@ -85,9 +88,22 @@ export async function invokePluginHook(input: { store: SecretaryStore; tenantId:
   }
   const entryPath = typeof manifest.entryPath === "string" ? manifest.entryPath : "";
   if (!entryPath || !fs.existsSync(entryPath)) return { ok: false, error: "plugin_entry_missing", durationMs: Date.now() - started };
+  const realEntry = fs.realpathSync(entryPath);
+  const packageRoot = typeof manifest.sourceRoot === "string" ? fs.realpathSync(manifest.sourceRoot) : typeof manifest.sourceRef === "string" ? fs.realpathSync(manifest.sourceRef) : path.dirname(realEntry);
+  if (realEntry !== packageRoot && !realEntry.startsWith(`${packageRoot}${path.sep}`)) return { ok: false, error: "plugin_entry_outside_package", durationMs: Date.now() - started };
   const timeoutMs = Math.min(30_000, Math.max(100, input.timeoutMs ?? 5000));
   const { promise, resolve } = Promise.withResolvers<PluginInvocationResult>();
-  const worker = new Worker(WORKER_CODE, { eval: true, workerData: { entryUrl: `file://${path.resolve(entryPath)}`, hook: input.hook, payload: input.payload } });
+  const worker = new Worker(WORKER_CODE, {
+    eval: true,
+    workerData: { entryUrl: pathToFileURL(realEntry).href, hook: input.hook, payload: input.payload },
+    env: {
+      ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+      ...(process.env.HOME ? { HOME: process.env.HOME } : {}),
+      ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}),
+      ...(process.env.LANG ? { LANG: process.env.LANG } : {}),
+    },
+    resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 32 },
+  });
   let settled = false;
   const finish = (result: PluginInvocationResult): void => {
     if (settled) return;

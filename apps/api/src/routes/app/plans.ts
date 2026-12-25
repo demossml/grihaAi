@@ -75,6 +75,7 @@ export function createPlanRoutes(store: SecretaryStore): Hono {
       if (!parsed.success) throw new AppError(400, "validation_error");
       const plan = store.getPlanArtifact(c.req.param("id"), user.tenantId);
       if (!plan) throw new AppError(404, "plan_not_found");
+      if (String(plan.status) !== "pending_approval") throw new AppError(409, "plan_not_pending");
       const updated = store.updatePlanStatus(String(plan.id), user.tenantId, "rejected", { approvedBy: user.id });
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "plan.rejected", targetType: "plan", targetId: String(plan.id), meta: { reason: parsed.data.reason ?? null } });
       return c.json({ ok: true, plan: updated });

@@ -64,7 +64,9 @@ export function resolveLiveTransportConfig(env: NodeJS.ProcessEnv = process.env)
   const resolved = requested === "auto" ? (env.GRIHA_WEBRTC_ENABLED === "1" ? "webrtc" : "ws") : requested;
   if (resolved !== "ws" && resolved !== "webrtc") throw new Error("live_voice_transport_unsupported");
   const numberEnv = (name: string, fallback: number, min: number, max: number): number => {
-    const raw = Number(env[name] ?? "");
+    const text = env[name];
+    if (text === undefined || text.trim() === "") return fallback;
+    const raw = Number(text);
     return Number.isFinite(raw) ? Math.min(max, Math.max(min, Math.trunc(raw))) : fallback;
   };
   return {

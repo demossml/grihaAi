@@ -90,6 +90,21 @@ export function createAutomationRoutes(store: SecretaryStore, options: { secretV
     });
   }
 
+  app.delete("/:id", (c) => {
+    try {
+      const user = appUser(c);
+      requireManage(user);
+      const automation = store.getAutomation(c.req.param("id"), user.tenantId);
+      if (!automation) throw new AppError(404, "automation_not_found");
+      store.db.prepare(`DELETE FROM automation_webhook_keys WHERE automation_id = ? AND tenant_id = ?`).run(String(automation.id), user.tenantId);
+      store.db.prepare(`DELETE FROM automations WHERE id = ? AND tenant_id = ?`).run(String(automation.id), user.tenantId);
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "automation.deleted", targetType: "automation", targetId: String(automation.id) });
+      return c.json({ ok: true, deleted: true });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
   app.post("/:id/trigger", (c) => {
     try {
       const user = appUser(c);

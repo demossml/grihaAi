@@ -129,10 +129,11 @@ describe("final gaps: LLM wiring and remote executor dispatch", () => {
       body: "{}",
     });
     assert.equal(claimed.status, 200);
-    const claimBody = (await claimed.json()) as { job: { id: string; command: string; args: string[] } };
+    const claimBody = (await claimed.json()) as { job: { id: string; command: string; args: string[]; leaseToken?: string } };
     assert.equal(claimBody.job.id, jobId);
     assert.equal(claimBody.job.command, "echo");
     assert.deepEqual(claimBody.job.args, ["hello"]);
+    assert.ok(claimBody.job.leaseToken);
     const secondClaim = await app.request("/api/app/acp/executor/claim", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${regBody.executor.token}` },
@@ -142,7 +143,7 @@ describe("final gaps: LLM wiring and remote executor dispatch", () => {
     const result = await app.request(`/api/app/acp/executor/jobs/${jobId}/result`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${regBody.executor.token}` },
-      body: JSON.stringify({ status: "completed", result: { stdout: "hello\n" } }),
+      body: JSON.stringify({ status: "completed", result: { stdout: "hello\n" }, leaseToken: claimBody.job.leaseToken }),
     });
     assert.equal(result.status, 200);
     assert.equal(((await result.json()) as { job: { status: string } }).job.status, "completed");

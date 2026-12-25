@@ -53,6 +53,27 @@ export function createPermissionRoutes(store: SecretaryStore, options: Permissio
     }
   });
 
+  app.post("/profiles/:id/bind", async (c) => {
+    try {
+      const user = appUser(c);
+      requireManage(user);
+      const parsed = z.object({ userId: z.string().min(1).max(120).optional(), roomId: z.string().min(1).max(120).optional() }).safeParse(await c.req.json().catch(() => ({})));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const binding = store.bindPermissionProfile({
+        tenantId: user.tenantId,
+        profileId: c.req.param("id"),
+        createdBy: user.id,
+        ...(parsed.data.userId ? { userId: parsed.data.userId } : {}),
+        ...(parsed.data.roomId ? { roomId: parsed.data.roomId } : {}),
+      });
+      if (!binding.id) throw new AppError(404, "permission_profile_not_found");
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "permission_profile.bind", targetType: "permission_profile", targetId: String(binding.id), meta: { profileId: c.req.param("id"), ...(parsed.data.userId ? { userId: parsed.data.userId } : {}), ...(parsed.data.roomId ? { roomId: parsed.data.roomId } : {}) } });
+      return c.json({ ok: true, binding }, 201);
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
   app.get("/guardian/reviews", (c) => {
     try {
       const user = appUser(c);

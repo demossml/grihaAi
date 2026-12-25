@@ -124,9 +124,12 @@ export async function compactConversation(input: {
     return { compacted: false, strategy: "structured", beforeTokens: state?.summaryTokens ?? 0, afterTokens: state?.summaryTokens ?? 0 };
   }
   const structured = buildStructuredSummary(old);
-  let summaryText = formatStructuredSummary(structured);
+  const previousSummary = state?.summary?.trim() ?? "";
+  const previousExcerpt = previousSummary ? compactText(previousSummary, 1200) : "";
+  const freshText = formatStructuredSummary(structured);
+  const combinedSummary = [previousExcerpt ? `Предыдущая сводка (сохранено):\n${previousExcerpt}` : "", freshText].filter(Boolean).join("\n\n");
   const maxChars = 4000;
-  if (summaryText.length > maxChars) summaryText = `${summaryText.slice(0, maxChars - 1)}…`;
+  const summaryText = combinedSummary.length > maxChars ? combinedSummary.slice(0, maxChars - 1).trimEnd() + "..." : combinedSummary;
   const beforeTokens = old.reduce((sum, message) => sum + estimateTokens(message.content), 0) + (state?.summaryTokens ?? 0);
   const afterTokens = estimateTokens(summaryText);
   input.store.upsertDialogueState({

@@ -67,9 +67,15 @@ export function createAutomation(store: SecretaryStore, input: { tenantId: strin
   });
 }
 
-export function triggerAutomation(store: SecretaryStore, input: { automation: Record<string, unknown>; tenantId: string; userId: string; triggerSource: string; triggerInput?: Record<string, unknown> }): { skipped?: string; run?: Record<string, unknown>; turnId?: string } {
+function triggerAutomationInner(store: SecretaryStore, input: { automation: Record<string, unknown>; tenantId: string; userId: string; triggerSource: string; triggerInput?: Record<string, unknown> }): { skipped?: string; run?: Record<string, unknown>; turnId?: string } {
   const automationId = String(input.automation.id);
   if (Number(input.automation.enabled ?? 0) !== 1) return { skipped: "automation_disabled" };
+  const maxBudgetRaw = input.automation.max_budget_usd;
+  const maxBudget = maxBudgetRaw === null || maxBudgetRaw === undefined ? null : Number(maxBudgetRaw);
+  if (maxBudget !== null && Number.isFinite(maxBudget) && maxBudget >= 0) {
+    const spentRow = store.db.prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS total FROM automation_runs WHERE automation_id = ? AND tenant_id = ?`).get(automationId, input.tenantId) as { total?: number } | undefined;
+    if (Number(spentRow?.total ?? 0) >= maxBudget) return { skipped: "automation_budget_exhausted" };
+  }
   const mode = String(input.automation.mode ?? "exclusive");
   if (mode === "exclusive") {
     const running = store.listAutomationRuns(automationId, input.tenantId, 20).some((run) => run.status === "queued" || run.status === "running");
@@ -104,6 +110,10 @@ export function triggerAutomation(store: SecretaryStore, input: { automation: Re
   return { run: { ...run, turn_id: turn.id }, turnId: turn.id };
 }
 
+export function triggerAutomation(store: SecretaryStore, input: { automation: Record<string, unknown>; tenantId: string; userId: string; triggerSource: string; triggerInput?: Record<string, unknown> }): { skipped?: string; run?: Record<string, unknown>; turnId?: string } {
+  return store.db.transaction(() => triggerAutomationInner(store, input))();
+}
+
 export function refreshAutomationRuns(store: SecretaryStore, automationId: string, tenantId: string, limit = 50): Array<Record<string, unknown>> {
   const runs = store.listAutomationRuns(automationId, tenantId, limit);
   return runs.map((run) => {
@@ -127,13 +137,16 @@ export function processDueAutomations(store: SecretaryStore, now: Date = new Dat
     const userId = String(automation.user_id);
     const trigger = parseJsonRecord(automation.trigger_json);
     const triggerType = String(automation.trigger_type ?? "manual");
+    let oneOffTriggered = false;
     if (triggerType === "one_off") {
-      store.setAutomationEnabled(automationId, tenantId, false);
-      store.setAutomationNextRun(automationId, tenantId, null);
+      oneOffTriggered = true;
     } else if (triggerType === "schedule" && typeof trigger.cron === "string") {
       try {
         const next = nextCronTime(trigger.cron, now, String(automation.timezone ?? "Europe/Moscow"));
-        store.setAutomationNextRun(automationId, tenantId, next.toISOString());
+        const claimed = store.db
+          .prepare(`UPDATE automations SET next_run_at = ? WHERE id = ? AND tenant_id = ? AND enabled = 1 AND next_run_at = ?`)
+          .run(next.toISOString(), automationId, tenantId, automation.next_run_at).changes;
+        if (!claimed) continue;
       } catch {
         store.setAutomationEnabled(automationId, tenantId, false);
         store.setAutomationNextRun(automationId, tenantId, null);
@@ -141,7 +154,11 @@ export function processDueAutomations(store: SecretaryStore, now: Date = new Dat
     } else {
       store.setAutomationNextRun(automationId, tenantId, null);
     }
-    const result = triggerAutomation(store, { automation, tenantId, userId, triggerSource: "schedule" });
+    const result = triggerAutomation(store, { automation, tenantId, userId, triggerSource: oneOffTriggered ? "one_off" : "schedule" });
+    if (oneOffTriggered && result.run) {
+      store.setAutomationEnabled(automationId, tenantId, false);
+      store.setAutomationNextRun(automationId, tenantId, null);
+    }
     store.appendAudit({ tenantId, userId, action: "automation.scheduled_trigger", targetType: "automation", targetId: automationId, meta: { runId: result.run?.id ?? null, skipped: result.skipped ?? null } });
     if (result.run) processed += 1;
   }

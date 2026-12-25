@@ -22,9 +22,10 @@ const RemoteJobSchema = z.object({
   args: z.array(z.string().max(1000)).max(50).default([]),
   cwd: z.string().max(1000).optional(),
   timeoutMs: z.number().int().min(100).max(600_000).optional(),
+  idempotencyKey: z.string().min(1).max(160).optional(),
 });
 const ExecutorHeartbeatSchema = z.object({ status: z.string().max(40).optional(), capabilities: z.record(z.string(), z.unknown()).optional() });
-const ExecutorResultSchema = z.object({ status: z.enum(["completed", "failed"]), result: z.unknown().optional(), error: z.string().max(2000).optional() });
+const ExecutorResultSchema = z.object({ status: z.enum(["completed", "failed"]), result: z.unknown().optional(), error: z.string().max(2000).optional(), leaseToken: z.string().max(160).optional() });
 
 function executorFromBearer(store: SecretaryStore, auth: string | undefined): Record<string, unknown> | null {
   const raw = (auth ?? "").trim();
@@ -112,6 +113,7 @@ export function createAcpRoutes(store: SecretaryStore): Hono {
   app.post("/sessions/:id/cancel", async (c) => {
     try {
       const user = appUser(c);
+      requireManage(user);
       const session = store.getAcpSession(c.req.param("id"), user.tenantId);
       if (!session) throw new AppError(404, "acp_session_not_found");
       const client = clients.get(String(session.id));
@@ -131,6 +133,33 @@ export function createAcpRoutes(store: SecretaryStore): Hono {
       clients.delete(String(session.id));
       store.updateAcpSession(String(session.id), user.tenantId, { status: "ended" });
       return c.json({ ok: true });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/sessions/:id/resume", async (c) => {
+    try {
+      const user = appUser(c);
+      requireManage(user);
+      const session = store.getAcpSession(c.req.param("id"), user.tenantId);
+      if (!session) throw new AppError(404, "acp_session_not_found");
+      if (!session.external_session_id) throw new AppError(409, "acp_session_not_initialized");
+      if (clients.has(String(session.id))) return c.json({ ok: true, session });
+      const backend = store.getAcpBackend(String(session.backend_id), user.tenantId);
+      if (!backend || Number(backend.enabled ?? 1) !== 1) throw new AppError(404, "acp_backend_not_found");
+      const args = JSON.parse(String(backend.args_json ?? "[]")) as string[];
+      const client = new AcpProcessClient({ command: String(backend.command), args, ...(backend.cwd ? { cwd: String(backend.cwd) } : {}) });
+      try {
+        await client.initialize();
+        await client.sessionLoad(String(session.external_session_id));
+        clients.set(String(session.id), client);
+        store.updateAcpSession(String(session.id), user.tenantId, { status: "active" });
+        return c.json({ ok: true, session: store.getAcpSession(String(session.id), user.tenantId) });
+      } catch (error) {
+        client.close();
+        throw new AppError(502, "acp_resume_failed", { message: error instanceof Error ? error.message : String(error) });
+      }
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -183,6 +212,7 @@ export function createAcpRoutes(store: SecretaryStore): Hono {
         executorId: String(executor.id),
         userId: user.id,
         ...parsed.data,
+        ...(parsed.data.idempotencyKey ? { idempotencyKey: parsed.data.idempotencyKey } : {}),
       });
       if (!job) throw new AppError(404, "remote_executor_not_found");
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "remote.job.enqueue", targetType: "remote_executor", targetId: String(executor.id), meta: { jobId: job.id, command: parsed.data.command } });
@@ -215,7 +245,7 @@ export function createAcpRoutes(store: SecretaryStore): Hono {
       store.touchRemoteExecutor(String(executor.id), String(executor.tenant_id), { status: "active" });
       if (!job) return c.json({ ok: true, job: null });
       const command = JSON.parse(String(job.command_json ?? "{}")) as { command?: string; args?: string[]; cwd?: string; timeoutMs?: number };
-      return c.json({ ok: true, job: { id: job.id, kind: job.kind, command: command.command ?? "", args: Array.isArray(command.args) ? command.args : [], ...(command.cwd ? { cwd: command.cwd } : {}), ...(command.timeoutMs ? { timeoutMs: command.timeoutMs } : {}) } });
+      return c.json({ ok: true, job: { id: job.id, kind: job.kind, command: command.command ?? "", args: Array.isArray(command.args) ? command.args : [], ...(command.cwd ? { cwd: command.cwd } : {}), ...(command.timeoutMs ? { timeoutMs: command.timeoutMs } : {}), ...(job.lease_token ? { leaseToken: String(job.lease_token) } : {}) } });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -234,6 +264,7 @@ export function createAcpRoutes(store: SecretaryStore): Hono {
         status: parsed.data.status,
         ...(parsed.data.result !== undefined ? { result: parsed.data.result } : {}),
         ...(parsed.data.error ? { error: parsed.data.error } : {}),
+        ...(parsed.data.leaseToken ? { leaseToken: parsed.data.leaseToken } : {}),
       });
       if (!job) throw new AppError(404, "remote_job_not_found");
       store.appendAudit({ tenantId: String(executor.tenant_id), userId: String(executor.id), action: "remote.job.result", targetType: "remote_job", targetId: String(job.id), meta: { status: parsed.data.status } });
