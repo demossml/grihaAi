@@ -54,11 +54,23 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
   switch (action) {
     case "chat-back": {
       if (state.activeRoomId) {
+        const leavingRoomId = state.activeRoomId;
         state.activeRoomId = null;
         state.activeRoom = null;
         state.roomAccess = null;
         state.roomMessages = [];
         state.roomMembers = [];
+        state.roomThread = null;
+        state.roomHasMore = false;
+        state.roomBefore = null;
+        state.roomTelegram = null;
+        state.roomInvites = [];
+        state.messages = [];
+        state.turnId = null;
+        state.sending = false;
+        state.streamingText = "";
+        state.activity = null;
+        if (state.conversationId === leavingRoomId) state.conversationId = null;
         state.pendingAttachments = [];
         state.replyTo = null;
         state.slashHelp = false;

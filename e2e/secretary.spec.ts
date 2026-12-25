@@ -710,6 +710,35 @@ test("thematic rooms support root posts and thread replies in the PWA", async ({
   expect(pageErrors).toEqual([]);
 });
 
+test("room AI replies do not leak into personal chat after closing the room", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await openRooms(page);
+  const stamp = Date.now();
+  const title = `E2E Leak ${stamp}`;
+  await page.locator('[data-action="open-create-room"]').click();
+  await page.locator("#room-title").fill(title);
+  await page.locator('[data-action="create-room"]').click();
+  await expect(page.locator(".thread-mode")).toBeVisible({ timeout: 5_000 });
+  const question = `Гриша, проверка комнаты ${stamp}`;
+  await page.locator("#composer-input").fill(question);
+  await page.locator("#send-btn").click();
+  await expect(page.locator(".msg.user", { hasText: question })).toBeVisible({ timeout: 5_000 });
+  await page.locator(".msg.user", { hasText: question }).locator('[data-action="open-thread"]').click();
+  await expect(page.locator(".room-thread-panel")).toContainText("Mock-ответ", { timeout: 10_000 });
+  await page.locator('[data-action="chat-back"]').click();
+  await expect(page.locator(".rooms-page")).toBeVisible();
+  await page.locator('.bottomnav [data-action="nav"][data-screen="chat"]').click();
+  await expect(page.locator(".thread-mode")).toBeVisible();
+  await expect(page.locator(".msg.user", { hasText: question })).toHaveCount(0);
+  await openRooms(page);
+  await page.locator(".room-card", { hasText: title }).click();
+  await expect(page.locator(".msg.user", { hasText: question })).toBeVisible({ timeout: 5_000 });
+  expect(pageErrors).toEqual([]);
+});
+
+
 test("rooms tab shows only the list and plus, with create sheet and outside-click popovers", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));

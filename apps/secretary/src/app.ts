@@ -408,12 +408,24 @@ async function openScreen(screen: Screen): Promise<void> {
   if (screen === "chat" && state.screen !== "chat") state.chatReturnScreen = state.screen;
   if (state.screen === "chat" && screen !== "chat") cleanupVoice();
   if (screen !== "chat" && state.activeRoomId) {
+    const leavingRoomId = state.activeRoomId;
     state.activeRoomId = null;
     state.activeRoom = null;
     state.roomAccess = null;
     state.roomMessages = [];
     state.roomMembers = [];
     state.roomPanel = null;
+    state.roomThread = null;
+    state.roomHasMore = false;
+    state.roomBefore = null;
+    state.roomTelegram = null;
+    state.roomInvites = [];
+    state.messages = [];
+    state.turnId = null;
+    state.sending = false;
+    state.streamingText = "";
+    state.activity = null;
+    if (state.conversationId === leavingRoomId) state.conversationId = null;
     state.conversationEvents?.close();
     state.conversationEvents = null;
   }
@@ -611,10 +623,15 @@ async function loadChat(): Promise<void> {
   }
   const res = await apiFetch<{ conversations: Conversation[] }>("/chat");
   state.conversations = res.conversations;
-  if (!state.conversationId) {
-    // Keep the default chat as a regular conversation; rooms are opened from the Rooms screen.
+  const currentConversation = res.conversations.find((c) => c.id === state.conversationId);
+  if (!state.conversationId || !currentConversation || currentConversation.roomKey) {
+    // Rooms live in their own view; never keep a room as the personal chat target.
     const preferred = res.conversations.find((c) => !c.roomKey && c.kind !== "group");
-    if (preferred) state.conversationId = preferred.id;
+    state.conversationId = preferred?.id ?? null;
+    state.messages = [];
+    state.roomThread = null;
+    state.roomHasMore = false;
+    state.roomBefore = null;
   }
   state.chatPinnedToBottom = true;
   if (!state.composerText) state.composerText = readDraft(draftKey(state.conversationId, null));

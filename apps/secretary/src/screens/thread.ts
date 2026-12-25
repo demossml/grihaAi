@@ -73,7 +73,8 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
   const isRoom = Boolean(conv?.roomKey);
   const modeLabel = conv?.aiMode === "always" ? "Гриша: всегда" : conv?.aiMode === "silent" ? "Гриша: выкл" : "Гриша: по имени";
   const convOptions = input.conversations
-    .map((c) => `<option value="${esc(c.id)}" ${c.id === input.conversationId ? "selected" : ""}>${c.roomKey ? `${c.roomIcon || "💬"} ` : c.visibility === "shared" ? "[общий] " : ""}${esc(c.title || `Чат от ${fmtDate(c.updatedAt)}`)}</option>`)
+    .filter((c) => !c.roomKey)
+    .map((c) => `<option value="${esc(c.id)}" ${c.id === input.conversationId ? "selected" : ""}>${c.visibility === "shared" ? "[общий] " : ""}${esc(c.title || `Чат от ${fmtDate(c.updatedAt)}`)}</option>`)
     .join("");
   const titleBlock = isRoom && conv
     ? `<div class="thread-title-wrap">
