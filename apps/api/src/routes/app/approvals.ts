@@ -8,6 +8,8 @@ import { appUser } from "../../app/auth/middleware.js";
 const DecisionSchema = z.object({
   decision: z.enum(["approve", "reject"]),
   reason: z.string().max(500).optional(),
+  scope: z.enum(["once", "conversation", "automation"]).optional(),
+  scopeId: z.string().min(1).max(120).optional(),
 });
 
 export function createApprovalRoutes(store: SecretaryStore, repositories: Repositories = createSqliteRepositories(store)): Hono {
@@ -38,6 +40,18 @@ export function createApprovalRoutes(store: SecretaryStore, repositories: Reposi
       if (current.status !== "pending") throw new AppError(409, "approval_not_pending");
       const approval = approvals.decide(current.id, user.tenantId, user.id, parsed.data.decision, parsed.data.reason, user.id);
       if (!approval) throw new AppError(404, "approval_not_found");
+      const scope = parsed.data.scope ?? "once";
+      const scopeId = parsed.data.scopeId ?? current.conversationId;
+      if (parsed.data.decision === "approve" && scope !== "once" && scopeId) {
+        store.createApprovalGrant({
+          tenantId: user.tenantId,
+          userId: user.id,
+          scopeType: scope,
+          scopeId,
+          toolName: current.toolName,
+          actionHash: current.actionHash,
+        });
+      }
       if (current.turnId) {
         turns.appendEvent(current.turnId, "approval.resolved", {
           approvalId: approval.id,
@@ -51,7 +65,7 @@ export function createApprovalRoutes(store: SecretaryStore, repositories: Reposi
         action: "approval.decide",
         targetType: "approval",
         targetId: approval.id,
-        meta: { decision: parsed.data.decision, tool: approval.toolName },
+        meta: { decision: parsed.data.decision, tool: approval.toolName, scope, ...(scopeId ? { scopeId } : {}) },
       });
       return c.json({ ok: true, approval });
     } catch (error) {

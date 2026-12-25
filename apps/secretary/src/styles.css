@@ -1,3 +1,35 @@
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+@import "./styles/components.css";
+
+@source "./**/*.ts";
+@source "../index.html";
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+}
+
+@custom-variant dark (&:where(.dark, .dark *));
+
 /* shadcn/ui — base-nova · neutral theme (https://ui.shadcn.com/docs/theming) */
 :root {
   --radius: 0.625rem;
@@ -827,3 +859,46 @@ body.lightbox-open { overflow: hidden; }
 .room-agent-examples { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .room-agent-example { border: 1px solid var(--border); border-radius: 12px; padding: 10px; background: var(--muted); display: flex; flex-direction: column; gap: 4px; }
 .room-agent-example .btn { align-self: flex-start; }
+
+/* ---------- 2026 UI platform layer: mobile shell, accessibility, performance ---------- */
+:root { color-scheme: light dark; }
+html { scrollbar-gutter: stable; }
+.mini-shell { min-height: 100svh; }
+.mini-shell.thread-mode,
+#app,
+.app-main { min-height: 0; }
+@supports (height: 100dvh) {
+  .mini-shell { height: var(--app-height, 100dvh); }
+  .composer-dock { padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }
+}
+.topbar { min-height: 52px; padding-top: calc(8px + env(safe-area-inset-top, 0px)); }
+.content { padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
+.bottomnav button { min-height: 48px; min-width: 44px; }
+.icon-btn { min-width: 44px; min-height: 44px; }
+.btn { min-height: 44px; }
+.btn.small { min-height: 36px; }
+.msg { scroll-margin-block: 80px; }
+.message-list .msg:nth-last-child(n+25) { content-visibility: auto; contain-intrinsic-size: 84px; }
+.trace-step, .provider-item, .card, .widget-doc { contain: layout style paint; }
+.composer-card textarea { field-sizing: content; }
+h1, h2, h3, .card-title, .thread-empty .big { text-wrap: balance; }
+.msg, .bubble-text, .muted { text-wrap: pretty; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+[data-overlay-trigger]:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+@media (prefers-reduced-transparency: reduce) {
+  .ui-dialog::backdrop, .ui-sheet::backdrop, .modal-backdrop { backdrop-filter: none; }
+}
+@media (prefers-contrast: more) {
+  :root { --border: oklch(0.35 0 0); --muted-foreground: oklch(0.3 0 0); }
+  body.dark { --border: oklch(0.75 0 0); --muted-foreground: oklch(0.85 0 0); }
+}
+body.dark .ui-dialog, body.dark .ui-sheet { background: var(--background); }
+@media (max-width: 700px) {
+  .composer-dock { transform: translateY(calc(-1 * var(--keyboard-inset, 0px))); }
+  .thread-scroll { scroll-padding-bottom: calc(96px + var(--keyboard-inset, 0px)); }
+  .ui-sheet { width: 100%; max-width: 100%; border-left: 0; border-right: 0; border-bottom: 0; }
+  .ui-btn, .btn { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

@@ -120,6 +120,14 @@ export interface ControlWatchRule {
   enabled?: number | boolean;
   created_at?: string;
 }
+export interface ControlCheckpoint {
+  id: string;
+  kind?: string;
+  file_count?: number;
+  created_at?: string;
+  git_ref?: string;
+}
+
 export interface ControlQaRun {
   id: string;
   skill: string;
@@ -145,6 +153,7 @@ export interface ControlState {
   kanbanTasks: ControlKanbanTask[];
   watchRules: ControlWatchRule[];
   qaRuns: ControlQaRun[];
+  checkpoints?: ControlCheckpoint[];
   selectedWorkspaceId: string | null;
 }
 
@@ -166,6 +175,7 @@ export function emptyControlState(): ControlState {
     kanbanTasks: [],
     watchRules: [],
     qaRuns: [],
+    checkpoints: [],
     selectedWorkspaceId: null,
   };
 }
@@ -318,6 +328,7 @@ export function workspaceOpsScreenHtml(input: {
   tasks: ControlKanbanTask[];
   watchRules: ControlWatchRule[];
   qaRuns: ControlQaRun[];
+  checkpoints?: ControlCheckpoint[];
 }): string {
   const options = workspaceOptions(input.workspaces, input.selectedWorkspaceId);
   const taskRows = input.tasks.length
@@ -326,6 +337,9 @@ export function workspaceOpsScreenHtml(input: {
   const watchRows = input.watchRules.length
     ? input.watchRules.map((rule) => `<div class="provider-item"><div class="row between"><b>${esc(rule.path_glob)}</b><span class="chip">${esc(rule.marker)}</span></div><div class="tiny">workspace: ${esc(rule.workspace_id)} · ${esc(fmtDate(rule.created_at ?? ""))}</div></div>`).join("")
     : `<div class="empty"><div class="tiny">Watch-правил нет</div></div>`;
+  const checkpointRows = (input.checkpoints ?? []).length
+    ? (input.checkpoints ?? []).map((checkpoint) => `<div class="provider-item"><div class="row between"><b>${esc(checkpoint.id)}</b><span class="chip">${esc(checkpoint.kind ?? "files")}</span></div><div class="tiny">${esc(fmtDate(checkpoint.created_at ?? ""))} · файлов: ${checkpoint.file_count ?? 0}</div><div class="row-actions"><button class="btn small sec" type="button" data-action="control-checkpoint-restore" data-id="${esc(checkpoint.id)}">Восстановить файлы</button></div></div>`).join("")
+    : `<div class="empty"><div class="tiny">Чекпоинтов нет</div></div>`;
   const qaRows = input.qaRuns.length
     ? input.qaRuns.map((run) => `<div class="provider-item"><div class="row between"><b>${esc(run.target)}</b>${chip(run.status)}</div><div class="tiny">${esc(run.skill)} · ${esc(fmtDate(run.created_at ?? ""))}${run.error_message ? ` · ${esc(run.error_message)}` : ""}</div></div>`).join("")
     : `<div class="empty"><div class="tiny">QA-запусков нет</div></div>`;
@@ -336,6 +350,8 @@ export function workspaceOpsScreenHtml(input: {
     </div>
     <div class="card"><div class="card-title">Новая Kanban-задача</div><input id="ctrl-task-title" placeholder="Задача" /><button class="btn small" type="button" data-action="control-task-create">Создать (git worktree)</button></div>
     <div class="section-title">Kanban (${input.tasks.length})</div><div class="card">${taskRows}</div>
+    <div class="section-title">Checkpoints (${(input.checkpoints ?? []).length})</div>
+    <div class="card"><div class="row-actions"><button class="btn small" type="button" data-action="control-checkpoint-create">Создать checkpoint</button></div>${checkpointRows}</div>
     <div class="section-title">Watch (${input.watchRules.length})</div><div class="card">${watchRows}</div>
     <div class="card"><div class="card-title">Новое watch-правило</div><input id="ctrl-watch-glob" placeholder="**/*.ts" /><input id="ctrl-watch-marker" placeholder="AI!" /><div class="btn-row"><button class="btn small" type="button" data-action="control-watch-create">Создать</button><button class="btn small sec" type="button" data-action="control-watch-scan">Сканировать</button></div></div>
     <div class="section-title">QA (${input.qaRuns.length})</div><div class="card">${qaRows}</div>

@@ -247,6 +247,29 @@ export async function handleControlAction(action: string, el: HTMLElement, ctx: 
       await reload();
       return true;
     }
+    case "control-checkpoint-create": {
+      const workspaceId = readValue("ctrl-workspace-id");
+      if (!workspaceId) {
+        toast("Выберите workspace", "error");
+        return true;
+      }
+      await apiFetch(`/workspaces/${encodeURIComponent(workspaceId)}/checkpoints`, { method: "POST", body: JSON.stringify({}) });
+      toast("Checkpoint создан");
+      await reload();
+      return true;
+    }
+    case "control-checkpoint-restore": {
+      const workspaceId = readValue("ctrl-workspace-id");
+      const checkpointId = el.dataset.id ?? "";
+      if (!workspaceId || !checkpointId) {
+        toast("Выберите workspace и checkpoint", "error");
+        return true;
+      }
+      await apiFetch(`/workspaces/${encodeURIComponent(workspaceId)}/checkpoints/${encodeURIComponent(checkpointId)}/restore`, { method: "POST", body: JSON.stringify({ mode: "files", confirm: true }) });
+      toast("Файлы восстановлены");
+      await reload();
+      return true;
+    }
     case "control-watch-create": {
       const workspaceId = readValue("ctrl-workspace-id");
       const pathGlob = readValue("ctrl-watch-glob") || "**/*";

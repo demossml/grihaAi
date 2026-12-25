@@ -277,6 +277,13 @@ export async function handleAdminAction(action: string, el: HTMLElement, ctx: Ad
       toast("Подтверждено");
       return true;
     }
+    case "approval-approve-chat": {
+      await apiFetch(`/approvals/${encodeURIComponent(el.dataset.id ?? "")}/decide`, { method: "POST", body: JSON.stringify({ decision: "approve", scope: "conversation" }) });
+      await loadApprovals();
+      render();
+      toast("Разрешено в этом чате");
+      return true;
+    }
     case "approval-reject": {
       await apiFetch(`/approvals/${encodeURIComponent(el.dataset.id ?? "")}/decide`, { method: "POST", body: JSON.stringify({ decision: "reject" }) });
       await loadApprovals();

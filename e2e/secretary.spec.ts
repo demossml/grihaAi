@@ -87,6 +87,20 @@ async function readDailyBudget(page: Page): Promise<number> {
   });
 }
 
+test("command palette opens, filters and navigates", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await page.locator('[data-action="chat-back"]').click();
+  await page.locator('.bottomnav [data-action="nav"][data-screen="more"]').click();
+  await page.locator('[data-action="open-command-palette"]').click();
+  await expect(page.locator('dialog[data-ui-overlay="command-palette"]')).toBeVisible();
+  await page.locator('#command-palette-input').fill("Задачи");
+  await page.locator('#command-palette-input').press("Enter");
+  await expect(page.locator(".content")).toContainText("Задачи", { timeout: 8000 });
+  expect(pageErrors).toEqual([]);
+});
+
 test("control center screens render and create automation, goal and agent profile", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));

@@ -229,7 +229,7 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
     error: "Ошибка голоса",
   };
   const liveStatusHtml = input.liveVoice
-    ? `<div class="recording-strip listening live live-${input.liveStatus}" id="live-status"><span class="spinner-dot"></span><span id="live-status-text">${esc(liveLabels[input.liveStatus])}</span><span class="live-meter" aria-hidden="true"><span class="live-meter-fill" id="live-meter-fill"></span></span>${input.liveHalfDuplex ? `<span class="tiny">полудуплекс</span>` : ""}${input.liveStatus === "speaking" ? `<button class="btn small sec" type="button" data-action="barge-in-live">Перебить</button>` : ""}</div><div class="live-partial" id="live-partial">${esc(input.livePartial)}</div>`
+    ? `<div class="recording-strip listening live live-${input.liveStatus}" id="live-status"><span class="voice-orb live-${input.liveStatus}" aria-hidden="true"></span><span id="live-status-text">${esc(liveLabels[input.liveStatus])}</span><span class="live-meter" aria-hidden="true"><span class="live-meter-fill" id="live-meter-fill"></span></span>${input.liveHalfDuplex ? `<span class="tiny">полудуплекс</span>` : ""}${input.liveStatus === "speaking" ? `<button class="btn small sec" type="button" data-action="barge-in-live">Перебить</button>` : ""}</div><div class="live-partial" id="live-partial">${esc(input.livePartial)}</div>`
     : "";
   const voiceStatus = input.liveVoice
     ? liveStatusHtml
@@ -445,8 +445,7 @@ export function roomAgentModalHtml(input: RoomAgentModalModel): string {
       ${input.canEdit ? `<button class="btn small sec" type="button" data-action="room-agent-remove-example" data-index="${index}">${icon("close")} Удалить пример</button>` : ""}
     </div>`)
     .join("");
-  return `<div class="modal-backdrop" data-backdrop="room-agent">
-    <div class="modal-card room-agent-card" data-modal="room-agent" role="dialog" aria-modal="true" aria-labelledby="room-agent-title">
+  return `<dialog class="ui-sheet modal-card room-agent-card" data-native-dialog data-backdrop="room-agent" data-modal="room-agent" aria-labelledby="room-agent-title">
       <div class="row between"><b id="room-agent-title">Правила Гриши${input.roomTitle ? ` · ${esc(input.roomTitle)}` : ""}</b><button class="icon-btn" type="button" data-action="close-room-agent" aria-label="Закрыть">${icon("close")}</button></div>
       <div class="tiny">Напиши простыми словами, что Гриша должен делать в этой комнате. Правила действуют на все сообщения и фотографии.</div>
       ${input.loading ? `<div class="skeleton"></div><div class="skeleton short"></div>` : `
@@ -464,8 +463,7 @@ export function roomAgentModalHtml(input: RoomAgentModalModel): string {
           <button class="btn small sec" type="button" data-action="close-room-agent">Закрыть</button>
         </div>
       `}
-    </div>
-  </div>`;
+  </dialog>`;
 }
 
 export function roomPanelScreenHtml(input: RoomPanelModel): string {

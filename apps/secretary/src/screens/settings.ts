@@ -18,6 +18,7 @@ export interface SettingsModel {
   pushSubscribed: boolean;
   notifications: Array<{ id: string; payload: { title: string }; status: string }>;
   origin: string;
+  builtinAi?: { prompt: boolean; summarizer: boolean; translator: boolean; languageDetector: boolean };
 }
 
 export function settingsScreenHtml(input: SettingsModel): string {
@@ -62,6 +63,15 @@ export function settingsScreenHtml(input: SettingsModel): string {
       <div class="btn-row" style="margin-top:8px">
         <button class="btn small" data-action="save-voice-settings">Сохранить голос</button>
       </div>
+    </div>
+    <div class="card">
+      <div class="card-title">AI на устройстве</div>
+      <div class="kv-line"><span>Локальная сводка</span><span>${input.builtinAi?.summarizer ? "доступна" : "недоступна в этом браузере"}</span></div>
+      <div class="kv-line"><span>Перевод / язык</span><span>${input.builtinAi?.translator || input.builtinAi?.languageDetector ? "доступны" : "недоступны"}</span></div>
+      <div class="btn-row" style="margin-top:8px">
+        <button class="btn small sec" data-action="summarize-chat" ${input.builtinAi?.summarizer ? "" : "disabled"}>Локально сократить последние сообщения</button>
+      </div>
+      <div class="tiny" style="margin-top:6px">Использует встроенную модель браузера, если она есть; иначе кнопка отключена. Данные не уходят с устройства.</div>
     </div>
     <div class="card">
       <div class="card-title">Уведомления</div>

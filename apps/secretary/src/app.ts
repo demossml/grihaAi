@@ -98,6 +98,17 @@ import {
   registerConnectivity,
   type InstallPromptController,
 } from "./pwa/lifecycle.js";
+import { withViewTransition } from "./ui/view-transition.js";
+import { applyTheme as applyDocumentTheme, readThemePreference, watchSystemTheme } from "./ui/theme.js";
+import { openOverlay, closeOverlay } from "./ui/overlay.js";
+import { filterPaletteCommands, navigationPaletteCommands, paletteContentHtml, paletteRowsHtml, type PaletteCommand } from "./ui/command-palette.js";
+import { setupServiceWorkerUpdates, type ServiceWorkerUpdateHandle } from "./pwa/update.js";
+import { parseShareTarget, sharePayloadToText, shortcutFromSearch } from "./pwa/share-target.js";
+import { registerLaunchQueue } from "./pwa/launch.js";
+import { setAppBadge } from "./pwa/push.js";
+import { observeWebVitals, type PerfSample } from "./pwa/perf.js";
+import { requestOutboxSync } from "./pwa/sync.js";
+import { detectBuiltinAi, localSummarize } from "./ui/builtin-ai.js";
 
 const API_BASE = (() => {
   const p = location.pathname;
@@ -119,11 +130,61 @@ class ApiError extends Error {
 }
 
 let installPrompt: InstallPromptController | null = null;
+let swUpdates: ServiceWorkerUpdateHandle | null = null;
+let swUpdateAvailable = false;
+let paletteCommands: PaletteCommand[] = [];
+let paletteQuery = "";
 
 function applyTheme(): void {
-  const saved = localStorage.getItem("griha_secretary_theme");
-  state.theme = saved === "dark" ? "dark" : saved === "light" ? "light" : window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  document.body.classList.toggle("dark", state.theme === "dark");
+  state.theme = applyDocumentTheme(readThemePreference());
+}
+
+function openCommandPalette(): void {
+  paletteCommands = navigationPaletteCommands(canUse);
+  paletteQuery = "";
+  openOverlay({ id: "command-palette", title: "Команды и поиск", kind: "dialog", content: paletteContentHtml(filterPaletteCommands(paletteCommands, ""), "") });
+  const input = document.getElementById("command-palette-input") as HTMLInputElement | null;
+  input?.addEventListener("input", () => {
+    paletteQuery = input.value;
+    const list = document.querySelector<HTMLElement>(".ui-palette-list");
+    if (!list) return;
+    const rows = paletteQuery.trim()
+      ? [{ id: "ai:ask", label: `Спросить Гришу: ${paletteQuery.trim()}`, hint: "Отправить в чат", group: "ai" as const }, ...filterPaletteCommands(paletteCommands, paletteQuery)]
+      : filterPaletteCommands(paletteCommands, "");
+    list.innerHTML = paletteRowsHtml(rows);
+  });
+  input?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    const query = paletteQuery.trim();
+    if (!query) return;
+    const first = filterPaletteCommands(paletteCommands, query)[0];
+    closeOverlay("command-palette");
+    if (first?.screen) void openScreen(first.screen as Screen);
+    else void openScreen("chat").then(() => {
+      state.composerText = query;
+      setComposerText(query);
+      focusComposer();
+    });
+  });
+  input?.focus();
+}
+
+function setupViewportTracking(): void {
+  const sync = (): void => {
+    const viewport = window.visualViewport;
+    const height = viewport?.height ?? window.innerHeight;
+    const offsetTop = viewport?.offsetTop ?? 0;
+    const keyboard = Math.max(0, window.innerHeight - height - offsetTop);
+    const root = document.documentElement.style;
+    root.setProperty("--app-height", `${Math.round(height)}px`);
+    root.setProperty("--app-offset-top", `${Math.round(offsetTop)}px`);
+    root.setProperty("--keyboard-inset", `${Math.round(keyboard)}px`);
+  };
+  sync();
+  window.addEventListener("resize", sync, { passive: true });
+  window.visualViewport?.addEventListener("resize", sync, { passive: true });
+  window.visualViewport?.addEventListener("scroll", sync, { passive: true });
 }
 
 async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -340,6 +401,13 @@ function handleError(error: unknown): void {
 // ---------- boot/auth ----------
 async function boot(): Promise<void> {
   applyTheme();
+  setupViewportTracking();
+  watchSystemTheme(() => {
+    if (readThemePreference() === "system") {
+      state.theme = applyDocumentTheme("system");
+      render();
+    }
+  });
   state.online = navigator.onLine;
   state.onboardingDismissed = isOnboardingDismissed();
   state.outbox = readOutbox();
@@ -398,6 +466,20 @@ async function boot(): Promise<void> {
       render();
       return;
     }
+    const shared = parseShareTarget(location.search);
+    if (shared) {
+      state.screen = "chat";
+      state.composerText = sharePayloadToText(shared);
+      const url = new URL(location.href);
+      url.searchParams.delete("share");
+      history.replaceState(null, "", url.toString());
+    } else {
+      const shortcut = shortcutFromSearch(location.search);
+      if (shortcut === "tasks") state.screen = "tasks";
+      else if (shortcut === "approvals") state.screen = "approvals";
+      else if (shortcut === "voice") state.screen = "chat";
+      else if (shortcut === "chat") state.screen = "chat";
+    }
     await loadCurrent();
     render();
   } catch (error) {
@@ -449,9 +531,12 @@ async function openScreen(screen: Screen): Promise<void> {
   }
   state.screen = screen;
   state.error = null;
-  render();
+  // Chat/More are navigation shells used by existing back/nav flows; render them
+  // immediately so back navigation is never blocked on data loading. Data-heavy
+  // screens render once after load to avoid wiping user input.
+  if (screen === "chat" || screen === "more") render();
   await loadCurrent();
-  render();
+  await withViewTransition(() => render());
 }
 
 async function loadCurrent(): Promise<void> {
@@ -1403,7 +1488,36 @@ let liveSeq = 0;
 let liveSessionStarted = false;
 let liveBinaryAudio = false;
 let livePingTimer: number | null = null;
+let voiceWakeLock: WakeLockSentinel | null = null;
+let perfSamples: PerfSample[] = [];
 const livePlayback = new LivePlayback();
+
+async function acquireVoiceWakeLock(): Promise<void> {
+  const nav = navigator as Navigator & { wakeLock?: { request: (type: "screen") => Promise<WakeLockSentinel> } };
+  if (!nav.wakeLock || document.visibilityState !== "visible") return;
+  try {
+    voiceWakeLock = await nav.wakeLock.request("screen");
+  } catch {
+    // Wake Lock is optional and may be denied by the browser.
+  }
+}
+
+function releaseVoiceWakeLock(): void {
+  const lock = voiceWakeLock;
+  voiceWakeLock = null;
+  void lock?.release().catch(() => undefined);
+}
+
+function setupVoiceMediaSession(): void {
+  if (!("mediaSession" in navigator)) return;
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({ title: "Гриша — живой диалог", artist: "Гриша" });
+    navigator.mediaSession.setActionHandler("pause", () => stopLiveVoice());
+    navigator.mediaSession.setActionHandler("stop", () => stopLiveVoice());
+  } catch {
+    // Media Session is optional.
+  }
+}
 
 const LIVE_STATUS_LABELS = {
   idle: "Живой диалог",
@@ -1476,6 +1590,7 @@ function stopLiveVoice(): void {
   state.liveStatus = "idle";
   state.livePartial = "";
   state.liveMicLevel = 0;
+  releaseVoiceWakeLock();
   liveSessionStarted = false;
   liveBinaryAudio = false;
   clearInterval(livePingTimer ?? undefined);
@@ -1796,6 +1911,8 @@ async function startLiveVoice(): Promise<void> {
     state.liveVoice = true;
     state.liveStatus = "connecting";
     state.activity = "Живой диалог: подключаюсь…";
+    void acquireVoiceWakeLock();
+    setupVoiceMediaSession();
     render();
   } catch (error) {
     stopLiveVoice();
@@ -2327,6 +2444,7 @@ async function loadProviders(): Promise<void> {
 async function loadApprovals(): Promise<void> {
   const res = await apiFetch<{ approvals: ApprovalItem[] }>("/approvals");
   state.approvals = res.approvals;
+  void setAppBadge(state.approvals.filter((item) => item.status === "pending").length);
 }
 
 async function loadWidgets(): Promise<void> {
@@ -2848,6 +2966,7 @@ function renderThread(app: HTMLElement): void {
   ${pdfModal}
   ${roomAgentModal}`;
   afterThreadRender();
+  syncNativeDialogs();
 }
 
 async function loadJobs(): Promise<void> {
@@ -2926,6 +3045,12 @@ async function loadWorkspaceOpsScreen(): Promise<void> {
   state.control.kanbanTasks = tasksRes.tasks;
   state.control.watchRules = watchRes.rules;
   state.control.qaRuns = qaRes.runs;
+  if (state.control.selectedWorkspaceId) {
+    const checkpointsRes = await apiFetch<{ checkpoints: typeof state.control.checkpoints }>(`/workspaces/${encodeURIComponent(state.control.selectedWorkspaceId)}/checkpoints`).catch(() => ({ checkpoints: [] }));
+    state.control.checkpoints = checkpointsRes.checkpoints;
+  } else {
+    state.control.checkpoints = [];
+  }
 }
 
 async function loadWorkflows(): Promise<void> {
@@ -3227,6 +3352,7 @@ function screenBodyHtml(): string {
         tasks: state.control.kanbanTasks,
         watchRules: state.control.watchRules,
         qaRuns: state.control.qaRuns,
+        checkpoints: state.control.checkpoints,
       });
     case "settings":
       return settingsScreenHtml({
@@ -3239,10 +3365,31 @@ function screenBodyHtml(): string {
         pushSubscribed: state.pushSubscribed,
         notifications: state.notifications,
         origin: location.origin,
+        builtinAi: detectBuiltinAi(),
       });
     case "more":
       return moreScreenHtml({ canUse, isOwner: state.me?.user.role === "owner" });
   }
+}
+
+function syncNativeDialogs(): void {
+  document.querySelectorAll<HTMLDialogElement>("dialog[data-native-dialog]").forEach((dialog) => {
+    if (dialog.open) return;
+    if (typeof dialog.showModal === "function") {
+      try {
+        dialog.showModal();
+      } catch {
+        dialog.setAttribute("open", "");
+      }
+    } else {
+      dialog.setAttribute("open", "");
+    }
+    dialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      const action = dialog.dataset.backdrop === "room-agent" ? "close-room-agent" : "close-create-room";
+      void handleAction(action, dialog);
+    }, { once: true });
+  });
 }
 
 function render(): void {
@@ -3264,6 +3411,7 @@ function render(): void {
       <header class="topbar">
         <div class="title">${esc(screenTitle())}</div>
         ${installPrompt?.isAvailable() ? `<button class="icon-btn" type="button" data-action="install-pwa" aria-label="Установить приложение" title="Установить приложение">⤓</button>` : ""}
+        ${swUpdateAvailable ? `<button class="icon-btn" type="button" data-action="apply-update" aria-label="Обновить приложение" title="Доступна новая версия">⟳</button>` : ""}
         <button class="icon-btn" data-action="toggle-theme" aria-label="Тема">${state.theme === "dark" ? icon("sun") : icon("moon")}</button>
       </header>
       ${offlineBannerHtml()}
@@ -3274,6 +3422,7 @@ function render(): void {
       <nav class="bottomnav">${nav}</nav>
     </div>
   </div>`;
+  syncNativeDialogs();
   const input = document.getElementById("composer-input") as HTMLTextAreaElement | null;
   if (input && document.activeElement?.id !== "composer-input") input.value = state.composerText;
 }
@@ -3374,6 +3523,51 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
     if (await handleRoomsAction(action, el, roomsActionContext())) return;
     if (await handleWorkspaceAction(action, el, workspaceActionContext())) return;
     switch (action) {
+      case "open-command-palette": {
+        openCommandPalette();
+        return;
+      }
+      case "summarize-chat": {
+        const text = state.messages
+          .slice(-12)
+          .map((message) => `${message.role === "user" ? "Пользователь" : "Гриша"}: ${message.content}`)
+          .join("\n");
+        const summary = await localSummarize(text);
+        if (!summary) {
+          toast("Локальный AI недоступен в этом браузере", "error");
+          return;
+        }
+        await openScreen("chat");
+        state.composerText = summary;
+        setComposerText(summary);
+        focusComposer();
+        toast("Локальная сводка вставлена в поле ввода");
+        return;
+      }
+      case "palette-run": {
+        const id = el.dataset.id ?? "";
+        const query = paletteQuery.trim();
+        closeOverlay("command-palette");
+        if (id.startsWith("nav:")) {
+          const screen = el.dataset.screen as Screen | undefined;
+          if (screen) await openScreen(screen);
+          return;
+        }
+        if (id === "ai:ask" || query) {
+          await openScreen("chat");
+          if (query) {
+            state.composerText = query;
+            setComposerText(query);
+            focusComposer();
+          }
+          return;
+        }
+        return;
+      }
+      case "apply-update": {
+        swUpdates?.requestUpdate();
+        return;
+      }
       case "flush-outbox": {
         await flushOutbox();
         render();
@@ -3511,15 +3705,51 @@ registerConnectivity((online) => {
   state.online = online;
   render();
   if (online) void flushOutbox();
+  else void requestOutboxSync();
+});
+observeWebVitals((sample) => {
+  perfSamples = [...perfSamples.slice(-19), sample];
+  (window as Window & { __grihaVitals?: PerfSample[] }).__grihaVitals = perfSamples;
 });
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js").catch(() => {
-      /* SW unsupported/offline */
+    swUpdates = setupServiceWorkerUpdates({
+      swUrl: "./sw.js",
+      onChange: (available) => {
+        swUpdateAvailable = available;
+        render();
+        if (available) toast("Доступна новая версия — нажмите ⟳ в шапке");
+      },
     });
   });
 }
+document.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    event.stopPropagation();
+    openCommandPalette();
+  }
+}, true);
+window.addEventListener("griha-outbox-sync", () => {
+  void flushOutbox();
+});
+registerLaunchQueue(({ files }) => {
+  if (files.length === 0) return;
+  void (async () => {
+    const dt = new DataTransfer();
+    for (const item of files.slice(0, 5)) {
+      try {
+        dt.items.add(await item.file());
+      } catch {
+        // ignore malformed launch file
+      }
+    }
+    await openScreen("chat");
+    await uploadAttachmentFiles(dt.files);
+    render();
+  })();
+});
 
 function initViewport(): void {
   const vv = window.visualViewport;

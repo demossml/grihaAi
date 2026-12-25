@@ -8,6 +8,7 @@ export interface ApprovalRow {
   status: string;
   reason?: string;
   argsRedacted?: Record<string, unknown>;
+  conversationId?: string;
   createdAt: string;
 }
 
@@ -41,6 +42,7 @@ export function approvalsScreenHtml(input: { approvals: ApprovalRow[] }): string
             ${a.reason ? `<div class="tiny">Причина: ${esc(a.reason)}</div>` : ""}
             ${a.status === "pending" ? `<div class="row-actions">
               <button class="btn small" data-action="approval-approve" data-id="${esc(a.id)}">Разрешить</button>
+              ${a.conversationId ? `<button class="btn small sec" data-action="approval-approve-chat" data-id="${esc(a.id)}">Разрешить в чате</button>` : ""}
               <button class="btn small sec" data-action="approval-reject" data-id="${esc(a.id)}">Отклонить</button>
             </div>` : ""}
           </div>`,

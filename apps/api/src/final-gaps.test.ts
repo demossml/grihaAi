@@ -151,4 +151,29 @@ describe("final gaps: LLM wiring and remote executor dispatch", () => {
     assert.equal(listed.status, 200);
     assert.equal(((await listed.json()) as { jobs: Array<{ status: string }> }).jobs[0]!.status, "completed");
   });
+
+  it("persists conversation-scoped approval grants and rejects non-scoped approvals", async () => {
+    const tenantId = store.getUser(ownerId)!.tenantId;
+    const approval = store.createApproval({
+      tenantId,
+      userId: ownerId,
+      conversationId: "conv-scope-test",
+      toolName: "host_exec",
+      actionHash: "hash-scope-1",
+      risk: "high",
+    });
+    const decision = await authed(`/api/app/approvals/${approval.id}/decide`, {
+      method: "POST",
+      body: JSON.stringify({ decision: "approve", scope: "conversation" }),
+    });
+    assert.equal(decision.status, 200);
+    const body = (await decision.json()) as { approval: { status: string; scope?: string } };
+    assert.equal(body.approval.status, "approved");
+    assert.equal(body.approval.scope, "once");
+    assert.equal(store.hasApprovalGrant({ tenantId, userId: ownerId, scopeType: "conversation", scopeId: "conv-scope-test", toolName: "host_exec", actionHash: "hash-scope-1" }), true);
+    const rejected = store.createApproval({ tenantId, userId: ownerId, conversationId: "conv-scope-test", toolName: "host_exec", actionHash: "hash-scope-2", risk: "high" });
+    const reject = await authed(`/api/app/approvals/${rejected.id}/decide`, { method: "POST", body: JSON.stringify({ decision: "reject", scope: "conversation" }) });
+    assert.equal(reject.status, 200);
+    assert.equal(store.hasApprovalGrant({ tenantId, userId: ownerId, scopeType: "conversation", scopeId: "conv-scope-test", toolName: "host_exec", actionHash: "hash-scope-2" }), false);
+  });
 });

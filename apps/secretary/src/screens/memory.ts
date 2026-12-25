@@ -7,9 +7,11 @@ export interface MemoryItem {
   text: string;
   status: string;
   importance: number;
+  confidence?: number;
   updatedAt: string;
   sourceConversationId?: string;
   sourceMessageId?: string;
+  citations?: Array<Record<string, unknown>>;
 }
 
 export function memoryScreenHtml(input: { items: MemoryItem[]; query: string }): string {
@@ -18,7 +20,8 @@ export function memoryScreenHtml(input: { items: MemoryItem[]; query: string }):
         .map(
           (m) => `<div class="provider-item">
             <div class="row between"><b>${esc(m.text)}</b><span class="chip">${esc(m.kind)}</span></div>
-            <div class="tiny">${esc(m.status)} · ${esc(fmtDate(m.updatedAt))}</div>
+            <div class="tiny">${esc(m.status)} · важность ${(m.importance * 100).toFixed(0)}%${m.confidence !== undefined ? ` · уверенность ${(m.confidence * 100).toFixed(0)}%` : ""} · ${esc(fmtDate(m.updatedAt))}</div>
+            <details class="detail"><summary>Почему это здесь?</summary><div class="tiny">Тип: ${esc(m.kind)}${m.sourceConversationId ? ` · чат: ${esc(m.sourceConversationId)}` : ""}${m.sourceMessageId ? ` · сообщение: ${esc(m.sourceMessageId)}` : ""}${m.citations?.length ? ` · источников: ${m.citations.length}` : ""}</div></details>
             <div class="row-actions">
               ${m.sourceMessageId || m.sourceConversationId ? `<button class="btn small sec" data-action="memory-source" data-id="${esc(m.id)}">Источник</button>` : ""}
               <button class="btn small sec" data-action="memory-delete" data-id="${esc(m.id)}">Удалить</button>

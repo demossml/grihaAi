@@ -5,9 +5,9 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = path.join(root, "dist");
 fs.mkdirSync(dist, { recursive: true });
-for (const file of ["index.html", "src/styles.css", "public/manifest.webmanifest", "public/sw.js", "public/live-pcm-worklet.js"]) {
+for (const file of ["index.html", "public/manifest.webmanifest", "public/sw.js", "public/live-pcm-worklet.js"]) {
   const src = path.join(root, file);
-  const target = file === "src/styles.css" ? path.join(dist, "styles.css") : path.join(dist, path.basename(file));
+  const target = path.join(dist, path.basename(file));
   fs.copyFileSync(src, target);
 }
 const iconsSrc = path.join(root, "public/icons");

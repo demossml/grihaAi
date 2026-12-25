@@ -96,8 +96,7 @@ export function roomsScreenHtml(input: RoomsScreenModel): string {
   </div>`;
   const modalMode = activeSpace ? input.createRoomMode : "space";
   const createSheet = input.createRoomOpen
-    ? `<div class="modal-backdrop" data-backdrop="create-room">
-        <div class="modal-card" data-modal="create-room" role="dialog" aria-modal="true" aria-label="Создать">
+    ? `<dialog class="ui-sheet modal-card" data-native-dialog data-backdrop="create-room" data-modal="create-room" aria-label="Создать">
           <div class="row between"><b>Создать</b><button class="icon-btn" type="button" data-action="close-create-room" aria-label="Закрыть">${icon("close")}</button></div>
           ${activeSpace ? `<div class="screen-tabs modal-tabs">
             <button class="${modalMode === "group" ? "active" : ""}" type="button" data-action="set-create-room-mode" data-mode="group">Комната</button>
@@ -105,8 +104,7 @@ export function roomsScreenHtml(input: RoomsScreenModel): string {
             <button class="${modalMode === "space" ? "active" : ""}" type="button" data-action="set-create-room-mode" data-mode="space">Пространство</button>
           </div>` : `<div class="tiny" style="margin-top:8px">Сначала создайте пространство - комнаты живут внутри него.</div>`}
           ${modalMode === "group" ? groupForm : modalMode === "direct" ? directForm : spaceForm}
-        </div>
-      </div>`
+      </dialog>`
     : "";
   return `<div class="rooms-page">
     <div class="rooms-header">

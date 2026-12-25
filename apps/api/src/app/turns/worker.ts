@@ -2591,6 +2591,15 @@ export class TurnWorker {
         continue;
       }
       if (decision === "require_approval") {
+        const automationRun = this.store.getAutomationRunForTurn(turn.id, turn.tenantId);
+        const granted =
+          (turn.conversationId && this.store.hasApprovalGrant({ tenantId: turn.tenantId, userId: turn.userId, scopeType: "conversation", scopeId: turn.conversationId, toolName: tc.name, actionHash: digest })) ||
+          (automationRun?.automation_id && this.store.hasApprovalGrant({ tenantId: turn.tenantId, userId: turn.userId, scopeType: "automation", scopeId: automationRun.automation_id, toolName: tc.name, actionHash: digest }));
+        if (granted) {
+          decision = "allow";
+        }
+      }
+      if (decision === "require_approval") {
         const approval = this.store.createApproval({
           tenantId: turn.tenantId,
           userId: turn.userId,

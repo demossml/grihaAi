@@ -675,6 +675,8 @@ export interface AppApproval {
   createdAt: string;
   decidedAt?: string;
   decidedBy?: string;
+  scope?: "once" | "conversation" | "automation";
+  scopeId?: string;
 }
 
 export interface ResourceGrantRecord {

@@ -4,14 +4,17 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs && node scripts/build-runtime.mjs",
+    "build": "tsc -p tsconfig.json && npm run build:css && node scripts/copy-assets.mjs && node scripts/build-runtime.mjs",
+    "build:css": "tailwindcss -i ./src/styles.css -o ./dist/styles.css --minify",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsx --test \"src/**/*.test.ts\""
   },
   "devDependencies": {
     "@griha/client-runtime": "*",
+    "@tailwindcss/cli": "^4.3.5",
     "@types/node": "^26.4.1",
     "esbuild": "^0.28.2",
+    "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2"
   },
   "dependencies": {

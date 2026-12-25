@@ -1161,6 +1161,8 @@ function rowToApproval(row: Record<string, unknown>): AppApproval {
     createdAt: String(row.created_at),
     ...(row.decided_at ? { decidedAt: String(row.decided_at) } : {}),
     ...(row.decided_by ? { decidedBy: String(row.decided_by) } : {}),
+    ...(row.scope === "once" || row.scope === "conversation" || row.scope === "automation" ? { scope: row.scope } : {}),
+    ...(row.scope_id ? { scopeId: String(row.scope_id) } : {}),
   };
 }
 
@@ -1993,6 +1995,23 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.ensureColumn("subagent_runs", "prompt", "TEXT");
     this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_remote_executor_jobs_idempotency ON remote_executor_jobs(executor_id, idempotency_key) WHERE idempotency_key IS NOT NULL`);
     this.db.prepare(`INSERT OR IGNORE INTO schema_meta (key, value, updated_at) VALUES ('migration.audit_remote_jobs_v2', 'done', ?)`).run(this.nowIso);
+    this.ensureColumn("app_approvals", "scope", "TEXT");
+    this.ensureColumn("app_approvals", "scope_id", "TEXT");
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS approval_grants (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        scope_type TEXT NOT NULL,
+        scope_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        action_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT,
+        UNIQUE(tenant_id, user_id, scope_type, scope_id, tool_name, action_hash)
+      );
+      CREATE INDEX IF NOT EXISTS idx_approval_grants_lookup ON approval_grants(tenant_id, user_id, action_hash);
+    `);
   }
 
   private migrateW8WorkspaceToolsV1(): void {
@@ -7654,12 +7673,14 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     argsRedacted?: Record<string, unknown>;
     risk: "low" | "medium" | "high";
     expiresAt?: string;
+    scope?: "once" | "conversation" | "automation";
+    scopeId?: string;
   }): AppApproval {
     const id = shortId("ap");
     this.db
       .prepare(
-        `INSERT INTO app_approvals (id, tenant_id, user_id, conversation_id, turn_id, tool_call_id, tool_name, action_hash, args_redacted_json, risk, status, expires_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+        `INSERT INTO app_approvals (id, tenant_id, user_id, conversation_id, turn_id, tool_call_id, tool_name, action_hash, args_redacted_json, risk, status, expires_at, created_at, scope, scope_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -7674,6 +7695,8 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         input.risk,
         input.expiresAt ?? null,
         this.nowIso,
+        input.scope ?? "once",
+        input.scopeId ?? input.conversationId ?? null,
       );
     return this.getApproval(id)!;
   }
@@ -7709,6 +7732,20 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     });
     tx();
     return rows.length;
+  }
+
+  hasApprovalGrant(input: { tenantId: string; userId: string; scopeType: "conversation" | "automation"; scopeId: string; toolName: string; actionHash: string }): boolean {
+    const row = this.db.prepare(`SELECT id, expires_at FROM approval_grants WHERE tenant_id = ? AND user_id = ? AND scope_type = ? AND scope_id = ? AND tool_name = ? AND action_hash = ?`).get(input.tenantId, input.userId, input.scopeType, input.scopeId, input.toolName, input.actionHash) as { id?: string; expires_at?: string | null } | undefined;
+    if (!row?.id) return false;
+    if (row.expires_at && row.expires_at <= this.nowIso) {
+      this.db.prepare(`DELETE FROM approval_grants WHERE id = ?`).run(row.id);
+      return false;
+    }
+    return true;
+  }
+
+  createApprovalGrant(input: { tenantId: string; userId: string; scopeType: "conversation" | "automation"; scopeId: string; toolName: string; actionHash: string; expiresAt?: string }): void {
+    this.db.prepare(`INSERT OR REPLACE INTO approval_grants (id, tenant_id, user_id, scope_type, scope_id, tool_name, action_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(shortId("apg"), input.tenantId, input.userId, input.scopeType, input.scopeId, input.toolName, input.actionHash, this.nowIso, input.expiresAt ?? null);
   }
 
   decideApproval(id: string, tenantId: string, userId: string, decision: "approve" | "reject", reason?: string, decidedBy?: string): AppApproval | null {
