@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { roomAgentModalHtml, roomThreadScreenHtml, threadComposerScreenHtml, type ThreadAttachment } from "./thread.js";
+import { roomAgentModalHtml, roomThreadScreenHtml, threadComposerScreenHtml, threadTimelineScreenHtml, type ThreadAttachment } from "./thread.js";
 
 function renderAttachments(attachments: ThreadAttachment[]): string {
   return roomThreadScreenHtml({
@@ -28,6 +28,34 @@ describe("thread image rendering", () => {
     assert.match(html, /attachment-chip[^>]*>icon\.svg/);
     assert.match(html, /attachment-chip[^>]*>photo\.heic/);
     assert.equal(html.includes("/api/app/attachments/2?variant=thumb"), false);
+  });
+
+  it("hides auto-generated reply quotes on assistant replies but keeps explicit user replies", () => {
+    const html = threadTimelineScreenHtml({
+      active: { id: "c1", title: "Chat", kind: "direct" } as never,
+      isRoom: false,
+      messages: [
+        { id: "u1", role: "user", content: "Вопрос", createdAt: "2026-01-01T00:00:00.000Z", authorId: "u1" },
+        { id: "a1", role: "assistant", content: "Ответ", replyToMessageId: "u1", createdAt: "2026-01-01T00:00:01.000Z" },
+        { id: "u2", role: "user", content: "Уточнение", replyToMessageId: "a1", createdAt: "2026-01-01T00:00:02.000Z", authorId: "u1" },
+      ],
+      sending: false,
+      streamingText: "",
+      activity: null,
+      approvals: [],
+      turnFeedback: {},
+      currentUserId: "u1",
+      currentUserDisplayName: "User",
+      roomHasMore: false,
+      roomBefore: null,
+      error: null,
+      onboardingDismissed: true,
+      canDeleteAnyMessage: false,
+    });
+    const replyQuotes = html.match(/<div class="reply-quote">.*?<\/div>/g) ?? [];
+    assert.equal(replyQuotes.length, 1);
+    assert.match(replyQuotes[0]!, /Ответ/);
+    assert.doesNotMatch(replyQuotes[0]!, /Вопрос/);
   });
 
   it("renders room agent rules modal in edit and read-only modes", () => {

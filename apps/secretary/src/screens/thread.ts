@@ -314,8 +314,10 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
       const attachments = isDeleted ? "" : attachmentsHtml(m.attachments);
       const hasPhoto = !isDeleted && (m.attachments ?? []).some(isImageAttachment);
       const authorLabel = role === "user" && (isRoom || (m.authorName && m.authorId !== input.currentUserId)) ? `<div class="tiny" style="margin-bottom:4px;color:var(--muted-foreground)">${esc(m.authorName || (m.authorId === input.currentUserId ? input.currentUserDisplayName || "Вы" : "Сотрудник"))}</div>` : "";
-      const quoted = m.replyToMessageId ? input.messages.find((candidate) => candidate.id === m.replyToMessageId) : undefined;
-      const quote = m.replyToMessageId
+      // Assistant replies are automatically linked to the user message in storage for
+      // threading/evidence; that auto-link must not render as a huge reply banner in chat.
+      const quoted = role !== "assistant" && m.replyToMessageId ? input.messages.find((candidate) => candidate.id === m.replyToMessageId) : undefined;
+      const quote = role !== "assistant" && m.replyToMessageId
         ? `<div class="reply-quote">${icon("reply")}<span>${esc(quoted ? quoted.content.slice(0, 120) : "сообщение")}</span></div>`
         : "";
       const widget = m.ui ? `<div class="griha-ui-mount" data-griha-ui="${esc(JSON.stringify(m.ui))}"></div>` : "";
