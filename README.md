@@ -465,6 +465,7 @@ npx playwright test e2e/mobile.spec.ts
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Общая архитектура и принципы |
 | [docs/SECRETARY-PWA.md](docs/SECRETARY-PWA.md) | PWA/API, память, инструменты, системный промпт |
+| [docs/TOKEN-EFFICIENCY.md](docs/TOKEN-EFFICIENCY.md) | Prompt cache, компакция контекста, tool packs и экономия токенов |
 | [docs/CLI-TOOLS.md](docs/CLI-TOOLS.md) | Установка CLI, манифест действий, executor и безопасность |
 | [docs/GENERATIVE-UI.md](docs/GENERATIVE-UI.md) | `render_ui`, json-render каталог, ECharts |
 | [docs/TGCLI.md](docs/TGCLI.md) | Telegram CLI: setup через чат и инструменты |

@@ -368,6 +368,23 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     }
   });
 
+  routes.get("/usage/efficiency", (c) => {
+    try {
+      const user = appUser(c);
+      const since = c.req.query("since")?.trim() || undefined;
+      return c.json({
+        ok: true,
+        efficiency: store.getTokenEfficiencyReport({
+          tenantId: user.tenantId,
+          userId: user.id,
+          ...(since ? { since } : {}),
+        }),
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
   routes.get("/audit", (c) => {
     try {
       const user = appUser(c);

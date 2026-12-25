@@ -525,6 +525,21 @@ CREATE TABLE IF NOT EXISTS dialogue_state (
   decision_plan_json TEXT,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS conversation_tool_packs (
+  conversation_id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  packs_json TEXT NOT NULL DEFAULT '[]',
+  tools_json TEXT NOT NULL DEFAULT '[]',
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS turn_prompt_contexts (
+  turn_id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_turn_prompt_contexts_conversation ON turn_prompt_contexts(conversation_id, created_at);
 CREATE TABLE IF NOT EXISTS turn_pending_tools (
   turn_id TEXT PRIMARY KEY,
   messages_json TEXT NOT NULL,
@@ -1059,7 +1074,7 @@ export interface VoiceSettingsRecord {
 
 export interface ObservabilitySummary {
   turns: { total: number; completed: number; failed: number; cancelled: number };
-  usage: { calls: number; inputTokens: number; outputTokens: number; totalTokens: number; costUsd: number; avgLatencyMs: number | null; p95LatencyMs: number | null; avgTtftMs: number | null };
+  usage: { calls: number; inputTokens: number; outputTokens: number; totalTokens: number; cacheHitTokens: number; uncachedInputTokens: number; cacheHitRate: number; costUsd: number; avgLatencyMs: number | null; p95LatencyMs: number | null; avgTtftMs: number | null };
   tools: { events: number; errors: number };
   feedback: { count: number; positive: number; negative: number; mean: number | null };
 }
@@ -1796,6 +1811,14 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.ensureColumn("provider_usage", "tool_schema_tokens", "INTEGER");
     this.ensureColumn("provider_usage", "latency_ms", "INTEGER");
     this.ensureColumn("provider_usage", "ttft_ms", "INTEGER");
+    this.ensureColumn("provider_usage", "cache_miss_tokens", "INTEGER");
+    this.ensureColumn("provider_usage", "system_hash", "TEXT");
+    this.ensureColumn("provider_usage", "tools_hash", "TEXT");
+    this.ensureColumn("provider_usage", "history_hash", "TEXT");
+    this.ensureColumn("provider_usage", "volatile_hash", "TEXT");
+    this.ensureColumn("provider_usage", "tool_calls", "INTEGER");
+    this.ensureColumn("provider_usage", "tool_result_bytes", "INTEGER");
+    this.ensureColumn("provider_usage", "retry_count", "INTEGER");
     this.ensureColumn("audit_events", "prev_hash", "TEXT");
     this.ensureColumn("audit_events", "row_hash", "TEXT");
     this.ensureColumn("user_settings", "daily_token_budget", "INTEGER");
@@ -7105,11 +7128,22 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     estimateMethod?: string;
     latencyMs?: number;
     ttftMs?: number;
+    cacheMissTokens?: number;
+    systemHash?: string;
+    toolsHash?: string;
+    historyHash?: string;
+    volatileHash?: string;
+    toolCalls?: number;
+    toolResultBytes?: number;
+    retryCount?: number;
   }): void {
+    const inputTokens = input.inputTokens ?? 0;
+    const cacheHitTokens = Math.max(0, Math.min(inputTokens, input.cacheHitTokens ?? 0));
+    const cacheMissTokens = input.cacheMissTokens ?? Math.max(0, inputTokens - cacheHitTokens);
     this.db
       .prepare(
-        `INSERT INTO provider_usage (tenant_id, user_id, provider_config_id, model, turn_id, input_tokens, output_tokens, cost_usd, mode, cache_hit_tokens, context_tokens, summary_tokens, memory_tokens, tool_schema_tokens, conversation_id, billing_user_id, job_id, estimated, estimate_method, latency_ms, ttft_ms, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO provider_usage (tenant_id, user_id, provider_config_id, model, turn_id, input_tokens, output_tokens, cost_usd, mode, cache_hit_tokens, context_tokens, summary_tokens, memory_tokens, tool_schema_tokens, conversation_id, billing_user_id, job_id, estimated, estimate_method, latency_ms, ttft_ms, created_at, cache_miss_tokens, system_hash, tools_hash, history_hash, volatile_hash, tool_calls, tool_result_bytes, retry_count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.tenantId,
@@ -7117,11 +7151,11 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         input.providerConfigId ?? null,
         input.model ?? null,
         input.turnId ?? null,
-        input.inputTokens ?? 0,
+        inputTokens,
         input.outputTokens ?? 0,
         input.costUsd ?? 0,
         input.mode ?? null,
-        input.cacheHitTokens ?? 0,
+        cacheHitTokens,
         input.contextTokens ?? 0,
         input.summaryTokens ?? 0,
         input.memoryTokens ?? 0,
@@ -7134,7 +7168,109 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         input.latencyMs ?? null,
         input.ttftMs ?? null,
         this.nowIso,
+        cacheMissTokens,
+        input.systemHash ?? null,
+        input.toolsHash ?? null,
+        input.historyHash ?? null,
+        input.volatileHash ?? null,
+        input.toolCalls ?? 0,
+        input.toolResultBytes ?? 0,
+        input.retryCount ?? 0,
       );
+  }
+
+  getTokenEfficiencyReport(input: {
+    tenantId: string;
+    userId?: string;
+    since?: string;
+  }): {
+    calls: number;
+    inputTokens: number;
+    cacheHitTokens: number;
+    uncachedInputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    costUsd: number;
+    cacheHitRate: number;
+    avgInputTokens: number;
+    avgUncachedInputTokens: number;
+    avgOutputTokens: number;
+    toolCalls: number;
+    toolResultBytes: number;
+    retries: number;
+    byModel: Array<{ model: string; calls: number; inputTokens: number; uncachedInputTokens: number; outputTokens: number; costUsd: number; cacheHitRate: number }>;
+  } {
+    const where = ["tenant_id = ?"];
+    const params: unknown[] = [input.tenantId];
+    if (input.userId) {
+      where.push("user_id = ?");
+      params.push(input.userId);
+    }
+    if (input.since) {
+      where.push("created_at >= ?");
+      params.push(input.since);
+    }
+    const clause = where.join(" AND ");
+    const totals = this.db
+      .prepare(
+        `SELECT COUNT(*) AS calls,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(cache_hit_tokens), 0) AS cache_hit_tokens,
+                COALESCE(SUM(cache_miss_tokens), 0) AS cache_miss_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(cost_usd), 0) AS cost_usd,
+                COALESCE(SUM(tool_calls), 0) AS tool_calls,
+                COALESCE(SUM(tool_result_bytes), 0) AS tool_result_bytes,
+                COALESCE(SUM(retry_count), 0) AS retry_count
+         FROM provider_usage WHERE ${clause}`,
+      )
+      .get(...params) as Record<string, unknown>;
+    const modelRows = this.db
+      .prepare(
+        `SELECT COALESCE(model, 'unknown') AS model, COUNT(*) AS calls,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(cache_hit_tokens), 0) AS cache_hit_tokens,
+                COALESCE(SUM(cache_miss_tokens), 0) AS cache_miss_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(cost_usd), 0) AS cost_usd
+         FROM provider_usage WHERE ${clause}
+         GROUP BY COALESCE(model, 'unknown') ORDER BY cost_usd DESC`,
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+    const calls = Number(totals.calls ?? 0);
+    const inputTokens = Number(totals.input_tokens ?? 0);
+    const cacheHitTokens = Number(totals.cache_hit_tokens ?? 0);
+    const uncachedInputTokens = Number(totals.cache_miss_tokens ?? 0) || Math.max(0, inputTokens - cacheHitTokens);
+    const outputTokens = Number(totals.output_tokens ?? 0);
+    return {
+      calls,
+      inputTokens,
+      cacheHitTokens,
+      uncachedInputTokens,
+      outputTokens,
+      totalTokens: inputTokens + outputTokens,
+      costUsd: Number(totals.cost_usd ?? 0),
+      cacheHitRate: inputTokens > 0 ? cacheHitTokens / inputTokens : 0,
+      avgInputTokens: calls > 0 ? Math.round(inputTokens / calls) : 0,
+      avgUncachedInputTokens: calls > 0 ? Math.round(uncachedInputTokens / calls) : 0,
+      avgOutputTokens: calls > 0 ? Math.round(outputTokens / calls) : 0,
+      toolCalls: Number(totals.tool_calls ?? 0),
+      toolResultBytes: Number(totals.tool_result_bytes ?? 0),
+      retries: Number(totals.retry_count ?? 0),
+      byModel: modelRows.map((row) => {
+        const modelInput = Number(row.input_tokens ?? 0);
+        const modelHit = Number(row.cache_hit_tokens ?? 0);
+        return {
+          model: String(row.model),
+          calls: Number(row.calls ?? 0),
+          inputTokens: modelInput,
+          uncachedInputTokens: Number(row.cache_miss_tokens ?? 0) || Math.max(0, modelInput - modelHit),
+          outputTokens: Number(row.output_tokens ?? 0),
+          costUsd: Number(row.cost_usd ?? 0),
+          cacheHitRate: modelInput > 0 ? modelHit / modelInput : 0,
+        };
+      }),
+    };
   }
 
   getVoiceSettings(userId: string): VoiceSettingsRecord {
@@ -7295,6 +7431,8 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         `SELECT COUNT(*) AS calls,
                 COALESCE(SUM(input_tokens), 0) AS input_tokens,
                 COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(cache_hit_tokens), 0) AS cache_hit_tokens,
+                COALESCE(SUM(cache_miss_tokens), 0) AS cache_miss_tokens,
                 COALESCE(SUM(cost_usd), 0) AS cost_usd,
                 COALESCE(AVG(latency_ms), 0) AS avg_latency,
                 COALESCE(AVG(ttft_ms), 0) AS avg_ttft
@@ -7328,6 +7466,8 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const inputTokens = Number(usage.input_tokens ?? 0);
     const outputTokens = Number(usage.output_tokens ?? 0);
     const calls = Number(usage.calls ?? 0);
+    const cacheHitTokens = Number(usage.cache_hit_tokens ?? 0);
+    const cacheMissTokens = Number(usage.cache_miss_tokens ?? 0) || Math.max(0, inputTokens - cacheHitTokens);
     return {
       turns: {
         total: Number(turns.total ?? 0),
@@ -7340,6 +7480,9 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         inputTokens,
         outputTokens,
         totalTokens: inputTokens + outputTokens,
+        cacheHitTokens,
+        uncachedInputTokens: cacheMissTokens,
+        cacheHitRate: inputTokens > 0 ? cacheHitTokens / inputTokens : 0,
         costUsd: Number(usage.cost_usd ?? 0),
         avgLatencyMs: calls > 0 && Number(usage.avg_latency ?? 0) > 0 ? Math.round(Number(usage.avg_latency)) : null,
         p95LatencyMs: p95 !== null ? Math.round(p95) : null,
@@ -7547,6 +7690,49 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       breakdown: breakdownSince(dayStart.toISOString()),
       breakdownMonth: breakdownSince(monthStart.toISOString()),
     };
+  }
+
+  getConversationToolPack(conversationId: string, tenantId: string): { packs: string[]; tools: string[] } | null {
+    const row = this.db
+      .prepare(`SELECT packs_json, tools_json FROM conversation_tool_packs WHERE conversation_id = ? AND tenant_id = ?`)
+      .get(conversationId, tenantId) as { packs_json?: string | null; tools_json?: string | null } | undefined;
+    if (!row) return null;
+    const packs = parseJson<unknown>(row.packs_json ?? null, []);
+    const tools = parseJson<unknown>(row.tools_json ?? null, []);
+    return {
+      packs: Array.isArray(packs) ? packs.filter((item): item is string => typeof item === "string") : [],
+      tools: Array.isArray(tools) ? tools.filter((item): item is string => typeof item === "string") : [],
+    };
+  }
+
+  setConversationToolPack(input: { conversationId: string; tenantId: string; packs: string[]; tools: string[] }): void {
+    this.db
+      .prepare(
+        `INSERT INTO conversation_tool_packs (conversation_id, tenant_id, packs_json, tools_json, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(conversation_id) DO UPDATE SET
+           packs_json = excluded.packs_json,
+           tools_json = excluded.tools_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(input.conversationId, input.tenantId, JSON.stringify(input.packs), JSON.stringify(input.tools), this.nowIso);
+  }
+
+  setTurnPromptContext(input: { turnId: string; tenantId: string; conversationId: string; content: string }): void {
+    this.db
+      .prepare(
+        `INSERT INTO turn_prompt_contexts (turn_id, tenant_id, conversation_id, content, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(turn_id) DO UPDATE SET content = excluded.content, created_at = excluded.created_at`,
+      )
+      .run(input.turnId, input.tenantId, input.conversationId, input.content, this.nowIso);
+  }
+
+  getTurnPromptContext(turnId: string, tenantId: string): string | null {
+    const row = this.db
+      .prepare(`SELECT content FROM turn_prompt_contexts WHERE turn_id = ? AND tenant_id = ?`)
+      .get(turnId, tenantId) as { content?: string | null } | undefined;
+    return row?.content ?? null;
   }
 
   getDialogueState(conversationId: string): { conversationId: string; summary: string; summaryTokens: number; lastSummarizedMessageId?: string; updatedAt: string } | null {

@@ -186,6 +186,33 @@ describe("OpenJarvis adoption features", () => {
     assert.equal(body.summary.feedback.positive, 1);
   });
 
+  it("exposes token efficiency cache metrics for the current user", async () => {
+    const owner = store.getUserByTelegramId(OWNER)!;
+    store.recordUsage({
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      model: "deepseek-v4-pro",
+      inputTokens: 10_000,
+      cacheHitTokens: 8_000,
+      cacheMissTokens: 2_000,
+      outputTokens: 500,
+      costUsd: 0.01,
+      mode: "agent",
+      toolCalls: 1,
+      toolResultBytes: 1200,
+    });
+    const res = await authed("/api/app/usage/efficiency");
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      efficiency: { inputTokens: number; cacheHitTokens: number; uncachedInputTokens: number; cacheHitRate: number; toolCalls: number };
+    };
+    assert.ok(body.efficiency.inputTokens >= 10_000);
+    assert.ok(body.efficiency.cacheHitTokens >= 8_000);
+    assert.ok(body.efficiency.uncachedInputTokens >= 2_000);
+    assert.ok(body.efficiency.cacheHitRate > 0);
+    assert.ok(body.efficiency.toolCalls >= 1);
+  });
+
   it("scopes skill enablement to a space", async () => {
     const owner = store.getUserByTelegramId(OWNER)!;
     const space = store.ensureDefaultSpaceForTenant(owner.tenantId)!;

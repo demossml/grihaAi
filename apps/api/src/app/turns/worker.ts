@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { getConfigDir } from "@griha/config";
 import { BoundaryGuard } from "@griha/core";
-import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, toolApprovalDecision, type BackgroundJob, type Conversation, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
+import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, capToolResultContent, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, pruneToolMessages, resolveToolOutputPolicy, toolApprovalDecision, type BackgroundJob, type Conversation, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, buildFeedbackCandidates, type SecretaryStore, type TurnFeedbackCandidateRecord } from "@griha/secretary-data";
 import {
   ProviderError,
@@ -28,6 +28,7 @@ import { validateUiSpec } from "@griha/generative-ui";
 import { getWorkflowDefinition, isSafeWorkflowTool, resolveWorkflowSteps, WORKFLOW_DEFINITIONS } from "@griha/workflows";
 
 import { buildDialogueContext, maybeSummarizeDialogue, type DialogueContext } from "./context-builder.js";
+import { TOKEN_EFFICIENCY_FLAGS, resolveProviderRoleForTurn, tokenEfficiencyFlag } from "./token-efficiency.js";
 import { estimateInputTokens, runProviderCall, ProviderLimitError } from "./provider-call.js";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection } from "../security/prompt-guard.js";
 import { executeWebFetch, executeWebSearch } from "../tools/web-tools.js";
@@ -735,9 +736,9 @@ export class TurnWorker {
       requestedMode: turn.mode ?? "auto",
     });
     if (!this.store.getHttpSkillEnabled(turn.userId)) {
-      context.selectedToolNames = context.selectedToolNames.filter(
-        (name) => name !== "http_request" && name !== "web_fetch" && name !== "web_search",
-      );
+      const blockedHttp = (name: string): boolean => name === "http_request" || name === "web_fetch" || name === "web_search";
+      context.selectedToolNames = context.selectedToolNames.filter((name) => !blockedHttp(name));
+      context.advertisedToolNames = context.advertisedToolNames.filter((name) => !blockedHttp(name));
     }
     return context;
   }
@@ -2112,6 +2113,11 @@ export class TurnWorker {
   ): Promise<"continue" | "waiting"> {
     const mode = this.store.getPermissionMode(turn.userId);
     const turnTools = this.toolRegistryForTurn(turn);
+    const toolOutputPolicy = resolveToolOutputPolicy();
+    const pushToolResult = (toolCallId: string, name: string, result: unknown): void => {
+      const capped = capToolResultContent(JSON.stringify(result), toolOutputPolicy);
+      messages.push({ role: "tool", tool_call_id: toolCallId, name, content: capped.content });
+    };
     const dynamicManifests = dynamicManifestEntries(loadCliToolDescriptors(this.store, turn.tenantId, turn.userId));
     const lookupManifest = (name: string) => toolManifestFor(name) ?? dynamicManifests.find((entry) => entry.name === name || entry.aliases?.includes(name));
     const user = this.store.getUser(turn.userId);
@@ -2134,7 +2140,7 @@ export class TurnWorker {
           hint: "Передай аргументы инструмента как валидный JSON-объект.",
         };
         this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digestBeforeBoundary, error: "invalid_tool_arguments" });
-        messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
+        pushToolResult(tc.id, tc.name, result);
         continue;
       }
       const boundaryScan = new BoundaryGuard().scanOutbound(JSON.stringify(args), tc.name);
@@ -2142,7 +2148,7 @@ export class TurnWorker {
         const result = { ok: false, error: "boundary_blocked", message: "Secrets or PII detected in tool arguments." };
         this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digestBeforeBoundary, error: "boundary_blocked" });
         this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "security.boundary", targetType: "turn", targetId: turn.id, meta: { tool: tc.name, direction: "tool_args", labels: boundaryScan.findings.map((f) => f.label), action: "block" } });
-        messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
+        pushToolResult(tc.id, tc.name, result);
         continue;
       }
       if (boundaryScan.redacted) {
@@ -2166,7 +2172,7 @@ export class TurnWorker {
           targetId: turn.id,
           meta: { tool: tc.name, toolCallId: tc.id, reason: "not_in_assignment_allowlist" },
         });
-        messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify({ ok: false, error: "permission_denied" }) });
+        pushToolResult(tc.id, tc.name, { ok: false, error: "permission_denied" });
         if (approvalId) {
           this.store.clearPendingTool(turn.id);
           approvalId = undefined;
@@ -2187,7 +2193,7 @@ export class TurnWorker {
           : planPolicy.reason ?? "tool_not_allowed_by_plan";
         this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error });
         this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "tool.blocked", targetType: "turn", targetId: turn.id, meta: { tool: tc.name, toolCallId: tc.id, reason: error } });
-        messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify({ ok: false, error }) });
+        pushToolResult(tc.id, tc.name, { ok: false, error });
         continue;
       }
       if (approvalId) {
@@ -2206,7 +2212,7 @@ export class TurnWorker {
           result = { ok: false, error };
           this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error });
         }
-        messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
+        pushToolResult(tc.id, tc.name, result);
         approvalId = undefined;
         continue;
       }
@@ -2217,14 +2223,14 @@ export class TurnWorker {
           hint: `Доступные инструменты: ${[...(allowedToolNames ?? turnTools.names())].join(", ")}`,
         };
         this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "unknown_tool" });
-        messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
+        pushToolResult(tc.id, tc.name, result);
         continue;
       }
       const decision = toolApprovalDecision(mode, meta.risk, meta.requiresApproval === true, meta.write);
       if (decision === "deny") {
         result = { ok: false, error: "permission_denied" };
         this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "permission_denied" });
-        messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
+        pushToolResult(tc.id, tc.name, result);
         continue;
       }
       if (decision === "require_approval") {
@@ -2258,7 +2264,7 @@ export class TurnWorker {
       }
       const run = await this.runToolOnce(turn, tc, args, digest, undefined, signal);
       result = run.result;
-      messages.push({ role: "tool", tool_call_id: tc.id, name: tc.name, content: JSON.stringify(result) });
+      pushToolResult(tc.id, tc.name, result);
     }
     return "continue";
   }
@@ -2629,11 +2635,14 @@ export class TurnWorker {
     }
     let messages: ChatMessage[];
     let selectedToolNames = [...context.selectedToolNames];
+    let advertisedToolNames = [...context.advertisedToolNames];
     if (pending) {
       messages = pending.messages as ChatMessage[];
-      selectedToolNames = [...new Set([...selectedToolNames, ...pending.remaining.map((tc) => tc.name)])];
+      const pendingNames = pending.remaining.map((tc) => tc.name);
+      selectedToolNames = [...new Set([...selectedToolNames, ...pendingNames])];
+      advertisedToolNames = [...new Set([...advertisedToolNames, ...pendingNames])];
       this.store.appendEvent(turn.id, "turn.resumed", { approvalId: pending.approvalId });
-      const outcome = await this.processToolBatch(turn, messages, pending.remaining, pending.approvalId, new Set(selectedToolNames), controller.signal);
+      const outcome = await this.processToolBatch(turn, messages, pending.remaining, pending.approvalId, new Set(advertisedToolNames), controller.signal);
       if (outcome === "waiting") {
         clearInterval(cancelWatch);
         clearInterval(leaseWatch);
@@ -2647,7 +2656,7 @@ export class TurnWorker {
         provider: runtime.config.kind,
         mode: context.mode,
         requestedMode: context.requestedMode,
-        selectedTools: selectedToolNames,
+        selectedTools: advertisedToolNames,
         contextTokens: context.breakdown.totalEstimatedTokens,
         ...(context.decisionPlan ? {
           decisionDomain: context.decisionPlan.intent.domain,
@@ -2668,10 +2677,16 @@ export class TurnWorker {
         metadata: { requested_mode: context.requestedMode, selected_tools: selectedToolNames },
       });
     }
-    const selectedTools = this.toolRegistryForTurn(turn, context.cliToolDescriptors).definitionsFor(selectedToolNames);
+    const selectedTools = this.toolRegistryForTurn(turn, context.cliToolDescriptors).definitionsFor(advertisedToolNames);
     const toolSchemaTokens = selectedTools.length ? Math.max(context.breakdown.toolSchemaTokens, Math.ceil(JSON.stringify(selectedTools).length / 4)) : 0;
     const hasImages = context.messages.some((message) => Boolean(message.images?.length));
-    const providerRole: "fast" | "main" | "vision" = hasImages ? "vision" : context.mode === "chat" ? "fast" : "main";
+    const providerRole: "fast" | "main" | "vision" = resolveProviderRoleForTurn({
+      mode: context.mode,
+      hasImages,
+      ...(runtime.config.models.vision ? { visionModel: runtime.config.models.vision } : {}),
+      kind: runtime.config.kind,
+      auxiliaryRouting: tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.auxModelRouting),
+    });
     const visionModelOverride = hasImages && runtime.config.kind === "deepseek" && !runtime.config.models.vision ? "deepseek-flash" : undefined;
     let finalText = "";
     let iterationsRun = 0;
@@ -2683,7 +2698,8 @@ export class TurnWorker {
     const budgetSpec = this.turnBudget(turn, user, conversation);
     let budgetStopped = false;
     let memoryToolCalled = false;
-    const selectedToolSet = new Set(selectedToolNames);
+    const selectedToolSet = new Set(advertisedToolNames);
+    const toolOutputPolicy = resolveToolOutputPolicy();
     let pendingDelta = "";
     let lastFlushAt = Date.now();
     let lastCancelCheck = 0;
@@ -2722,6 +2738,9 @@ export class TurnWorker {
         },
         callProvider: async ({ messages: currentMessages }) => {
           const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
+          const modelMessages = tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.contextCompactionV2)
+            ? pruneToolMessages(currentMessages, toolOutputPolicy).messages
+            : currentMessages;
           const call = await runProviderCall({
             providers: this.providers,
             store: this.store,
@@ -2730,7 +2749,7 @@ export class TurnWorker {
             user: billingUser,
             role: providerRole,
             ...(visionModelOverride ? { model: visionModelOverride } : {}),
-            messages: currentMessages,
+            messages: modelMessages,
             ...(selectedTools.length ? { tools: selectedTools } : {}),
             temperature: context.mode === "chat" ? 0.5 : 0.2,
             maxTokens: context.maxOutputTokens,
@@ -2779,14 +2798,14 @@ export class TurnWorker {
           this.processToolBatch(turn, currentMessages, toolCalls, undefined, selectedToolSet, controller.signal),
         shouldRetryWithoutToolCall: (assistantText) =>
           context.mode === "agent" &&
-          selectedToolNames.length > 0 &&
+          advertisedToolNames.length > 0 &&
           PROMISE_ACTION_RE.test(assistantText) &&
           !NEGATION_RE.test(assistantText),
         tryMemoryAutoSave: async (assistantText) => {
           if (
             !memoryToolCalled &&
             context.decisionPlan?.intent.action === "memory.write" &&
-            selectedToolNames.includes("memory_save") &&
+            advertisedToolNames.includes("memory_save") &&
             turnUserMessage?.content
           ) {
             const candidate = extractMemoryCandidates({

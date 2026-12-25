@@ -10,6 +10,8 @@ import { readFileSync } from "node:fs";
 import type { CliToolDescriptor } from "@griha/cli-tools";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection, wrapExternalContent } from "../security/prompt-guard.js";
 import { CLI_META_TOOL_NAMES, dynamicManifestEntries, loadCliToolDescriptors } from "../tools/cli-tools.js";
+import { TOKEN_EFFICIENCY_FLAGS, tokenEfficiencyFlag } from "./token-efficiency.js";
+import { resolveStableToolPack } from "./tool-packs.js";
 
 export interface DialogueContextBudget {
   staticPrefix: number;
@@ -40,6 +42,7 @@ export interface DialogueContext {
   requestedMode: DialogueMode;
   messages: ChatMessage[];
   selectedToolNames: string[];
+  advertisedToolNames: string[];
   maxOutputTokens: number;
   breakdown: DialogueContextBreakdown;
   decisionPlan?: DecisionPlan;
@@ -178,13 +181,15 @@ Telegram CLI (tgcli) настраивается только через диал
 Часовой пояс пользователя: ${user.timezone ?? "Europe/Moscow"}. Канал: ${turn.channel}.`;
 }
 
-function historyMessages(store: SecretaryStore, turn: Turn, userMessage: string, budget: DialogueContextBudget): { messages: Message[]; tokens: number } {
+function historyMessages(store: SecretaryStore, turn: Turn, userMessage: string, budget: DialogueContextBudget, dialogueState?: { lastSummarizedMessageId?: string } | null): { messages: Message[]; tokens: number } {
+  const compactionV2 = tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.contextCompactionV2);
+  const fetchLimit = compactionV2 ? 200 : Math.max(budget.maxRecentMessages + 4, 16);
   const all = turn.threadRootId
     ? [
         ...(store.getMessage(turn.threadRootId) ? [store.getMessage(turn.threadRootId)!] : []),
-        ...store.listThreadReplies(turn.threadRootId, Math.max(budget.maxRecentMessages + 4, 16)),
+        ...store.listThreadReplies(turn.threadRootId, fetchLimit),
       ]
-    : store.listMessages(turn.conversationId, { limit: Math.max(budget.maxRecentMessages + 4, 16) });
+    : store.listMessages(turn.conversationId, { limit: fetchLimit });
   // R-21: exclude the current turn's user message by turnId (the old string comparison
   // broke as soon as attachments appended a "[Вложение…]" marker and duplicated the message).
   const withoutCurrent = all.filter((m) => {
@@ -193,7 +198,19 @@ function historyMessages(store: SecretaryStore, turn: Turn, userMessage: string,
     if (!m.turnId && (m.content === userMessage || detectGrishaAddress(m.content).cleaned === userMessage)) return false;
     return true;
   });
-  const candidates = withoutCurrent.filter((m) => m.role === "user" || m.role === "assistant").slice(-budget.maxRecentMessages);
+  let chronological = withoutCurrent.filter((m) => m.role === "user" || m.role === "assistant");
+  if (compactionV2) {
+    const boundaryId = dialogueState?.lastSummarizedMessageId;
+    if (boundaryId) {
+      const boundaryIndex = chronological.findIndex((message) => message.id === boundaryId);
+      if (boundaryIndex >= 0) chronological = chronological.slice(boundaryIndex + 1);
+    }
+    const maxHistoryMessages = numberEnv("GRIHA_CONTEXT_MAX_HISTORY_MESSAGES", 120);
+    if (chronological.length > maxHistoryMessages) chronological = chronological.slice(-maxHistoryMessages);
+  } else {
+    chronological = chronological.slice(-budget.maxRecentMessages);
+  }
+  const candidates = chronological;
   const picked: Message[] = [];
   let tokens = 0;
   for (let i = candidates.length - 1; i >= 0; i--) {
@@ -264,7 +281,7 @@ export function buildDialogueContext(input: {
       ];
   // R-09: group chats use the same bounded context budget as personal chats (600 tokens / 8 messages),
   // so a busy group does not inflate every turn by ~50% of context.
-  const history = historyMessages(store, turn, userMessage, budget);
+  const history = historyMessages(store, turn, userMessage, budget, state);
   const cliToolDescriptors = user.role === "owner" ? loadCliToolDescriptors(store, turn.tenantId, turn.userId) : [];
   const cliDynamicManifest = dynamicManifestEntries(cliToolDescriptors);
   const cliToolNames = cliToolDescriptors.map((descriptor) => descriptor.toolName);
@@ -314,6 +331,7 @@ export function buildDialogueContext(input: {
   }
   const mode = decisionPlan.mode;
   const system = [staticSystemPrompt(mode, user, turn), roomAgentSystemPrompt(roomAgent)].filter(Boolean).join("\n\n");
+  const cacheFriendlyLayout = tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.promptCacheLayout);
   const summaryRaw = state?.summary?.trim() ?? "";
   const summary = summaryRaw ? clampText(summaryRaw, budget.summary * 4) : "";
   // R-36: passiveContext=false means the group's ambient messages are not fed to the model.
@@ -474,13 +492,49 @@ export function buildDialogueContext(input: {
     .filter((name) => !allowedToolNames || allowedToolNames.has(name))
     .filter((name) => !skillToolAllowlist || skillToolAllowlist.has(name))
     .slice(0, budget.maxToolSchemas);
+  let advertisedToolNames = selectedToolNames;
+  if (tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.stableToolPacks)) {
+    const previousPack = store.getConversationToolPack(turn.conversationId, turn.tenantId);
+    const resolvedPack = resolveStableToolPack({
+      conversationId: turn.conversationId,
+      tenantId: turn.tenantId,
+      mode,
+      selectedToolNames,
+      previous: previousPack,
+      allowedToolNames,
+      skillToolAllowlist,
+      domain: decisionPlan.intent.domain,
+    });
+    if (resolvedPack.changed) {
+      store.setConversationToolPack({
+        conversationId: turn.conversationId,
+        tenantId: turn.tenantId,
+        packs: resolvedPack.packs,
+        tools: resolvedPack.tools,
+      });
+    }
+    advertisedToolNames = resolvedPack.tools;
+  }
   const messages: ChatMessage[] = [{ role: "system", content: system }];
-  if (dynamic) messages.push({ role: "system", content: dynamic });
+  if (!cacheFriendlyLayout && dynamic) messages.push({ role: "system", content: dynamic });
   for (const m of history.messages) {
     const clipped = clampText(m.content, 900);
     // R-30: in a group chat other participants' messages are untrusted input.
     const content = isGroupChat ? wrapExternalContent("group-history", clipped) : escapeExternalTags(clipped);
+    if (cacheFriendlyLayout && m.role === "user" && m.turnId) {
+      const previousContext = store.getTurnPromptContext(m.turnId, turn.tenantId);
+      if (previousContext) messages.push({ role: "system", content: previousContext });
+    }
     messages.push({ role: m.role === "assistant" ? "assistant" : "user", content });
+  }
+  if (cacheFriendlyLayout) {
+    if (dynamic) messages.push({ role: "system", content: dynamic });
+    store.setTurnPromptContext({
+      turnId: turn.id,
+      tenantId: turn.tenantId,
+      conversationId: turn.conversationId,
+      content: dynamic,
+    });
   }
   // R-30: the user's own message is trusted unless it carries injection markers —
   // then it is wrapped and neutralised so it cannot act as instructions.
@@ -497,7 +551,7 @@ export function buildDialogueContext(input: {
   const summaryTokens = summary ? estimateTokens(summary) : 0;
   const memoryTokens = memoryText ? estimateTokens(memoryText) : 0;
   const userMessageTokens = estimateTokens(userText);
-  const toolSchemaTokens = selectedToolNames.length * 180;
+  const toolSchemaTokens = advertisedToolNames.length * 180;
   const breakdown: DialogueContextBreakdown = {
     staticPrefixTokens,
     recentMessagesTokens: history.tokens,
@@ -509,7 +563,7 @@ export function buildDialogueContext(input: {
     ...(assignmentText ? { assignmentTokens: estimateTokens(assignmentText) } : {}),
   };
   const hasGenerativeUi =
-    selectedToolNames.includes("render_ui") &&
+    advertisedToolNames.includes("render_ui") &&
     /(график|таблиц|дашборд|виджет|покажи|сравни|результат|отч[её]т|kpi|chart|table|dashboard|report)/i.test(userText);
   const requestedMaxOutput = mode === "chat"
     ? budget.maxOutputChat
@@ -521,6 +575,7 @@ export function buildDialogueContext(input: {
     requestedMode,
     messages,
     selectedToolNames,
+    advertisedToolNames,
     maxOutputTokens: Math.min(requestedMaxOutput, maxTurnOutputTokens(mode, { generativeUi: hasGenerativeUi })),
     breakdown,
     decisionPlan,

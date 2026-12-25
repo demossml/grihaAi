@@ -1,0 +1,109 @@
+/**
+ * Stable tool packs for prompt caching.
+ *
+ * Tools advertised to the model are chosen once per conversation/domain and only
+ * grow when a new domain is requested; the per-turn decision plan remains the
+ * execution gate. With GRIHA_STABLE_TOOL_PACKS=0 callers fall back to JIT tools.
+ */
+export const TOOL_PACKS: Record<string, readonly string[]> = {
+  core: [
+    "task_create",
+    "task_list",
+    "reminder_create",
+    "reminder_list",
+    "memory_save",
+    "memory_search",
+    "calendar_list",
+    "email_summary",
+    "render_ui",
+  ],
+  web: ["http_request", "web_fetch", "web_search"],
+  coffee: ["coffee_sales_sellers", "coffee_timesheet_get", "coffee_timesheet_periods", "coffee_timesheet_status"],
+  tgcli: [
+    "tgcli_status",
+    "tgcli_auth_start",
+    "tgcli_auth_code",
+    "tgcli_auth_password",
+    "tgcli_logout",
+    "tgcli_chats",
+    "tgcli_messages",
+    "tgcli_search",
+    "tgcli_send",
+  ],
+  knowledge: ["knowledge_import", "knowledge_save", "knowledge_list", "knowledge_search", "knowledge_read", "knowledge_delete"],
+  finance: ["expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status"],
+  cron: ["cron_create", "cron_list", "reminder_cancel"],
+};
+
+const ALL_PACK_ORDER = ["core", "web", "coffee", "tgcli", "knowledge", "finance", "cron"] as const;
+
+function packLimit(): number {
+  const raw = Number(process.env.GRIHA_STABLE_TOOL_PACK_MAX ?? "24");
+  return Number.isFinite(raw) && raw > 0 ? Math.max(8, Math.floor(raw)) : 24;
+}
+
+function packsForTools(tools: readonly string[]): string[] {
+  const packs: string[] = [];
+  for (const pack of ALL_PACK_ORDER) {
+    if (TOOL_PACKS[pack]?.some((name) => tools.includes(name)) && !packs.includes(pack)) packs.push(pack);
+  }
+  return packs;
+}
+
+export interface StableToolPackInput {
+  conversationId: string;
+  tenantId: string;
+  mode: "chat" | "agent";
+  selectedToolNames: readonly string[];
+  previous: { packs: string[]; tools: string[] } | null;
+  allowedToolNames: ReadonlySet<string> | null;
+  skillToolAllowlist: ReadonlySet<string> | null;
+  domain?: string;
+}
+
+export interface StableToolPackResult {
+  packs: string[];
+  tools: string[];
+  changed: boolean;
+}
+
+/**
+ * Resolve the advertised stable tool list. Packs are monotonically unioned across
+ * turns in the conversation, so changing volatile context does not change toolsHash.
+ */
+export function resolveStableToolPack(input: StableToolPackInput): StableToolPackResult {
+  if (input.mode === "chat") {
+    return { packs: [], tools: [], changed: input.previous !== null };
+  }
+  const selected = input.selectedToolNames;
+  if (selected.length === 0) {
+    return { packs: [], tools: [], changed: input.previous !== null };
+  }
+  const neededPacks = new Set<string>(["core"]);
+  for (const pack of packsForTools(selected)) neededPacks.add(pack);
+  if (input.domain && TOOL_PACKS[input.domain]) neededPacks.add(input.domain);
+
+  const previousPacks = input.previous?.packs ?? [];
+  const previousTools = input.previous?.tools ?? [];
+  const packs = ALL_PACK_ORDER.filter((pack) => neededPacks.has(pack) || previousPacks.includes(pack));
+  const order: string[] = [];
+  const add = (name: string): void => {
+    if (order.includes(name)) return;
+    if (input.allowedToolNames && !input.allowedToolNames.has(name)) return;
+    if (input.skillToolAllowlist && !input.skillToolAllowlist.has(name)) return;
+    order.push(name);
+  };
+  for (const pack of packs) for (const name of TOOL_PACKS[pack] ?? []) add(name);
+  // Owner/domain tools not covered by named packs (cli, evolution, host, workflow) stay stable once selected.
+  for (const name of selected) add(name);
+  for (const name of previousTools) add(name);
+
+  const limit = packLimit();
+  const tools = order.slice(0, limit);
+  const changed =
+    packs.length !== previousPacks.length ||
+    packs.some((pack, index) => previousPacks[index] !== pack) ||
+    tools.length !== previousTools.length ||
+    tools.some((tool, index) => previousTools[index] !== tool);
+  return { packs, tools, changed };
+}

@@ -25,6 +25,7 @@
     "@griha/config": "*",
     "@griha/observability": "*",
     "@griha/providers": "*",
+    "@griha/secretary-core": "*",
     "@griha/render-contracts": "*",
     "@griha/render-tools": "*",
     "@griha/report-data": "*",

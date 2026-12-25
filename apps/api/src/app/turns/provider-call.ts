@@ -12,6 +12,7 @@ import {
 import type { ProviderService } from "../providers/service.js";
 import { BoundaryGuard } from "@griha/core";
 import { estimateTokens } from "./context-builder.js";
+import { computePromptMetrics } from "./token-efficiency.js";
 
 export interface ProviderCallUsage {
   inputTokens: number;
@@ -155,9 +156,11 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
   let text = "";
   let attempted = false;
   let finished = false;
+  let retryCount = 0;
   const callStartedAt = Date.now();
   let firstTokenAt: number | null = null;
   let recorded: { usage: ProviderCallUsage; costUsd: number; estimated: boolean } | null = null;
+  const promptMetrics = computePromptMetrics(outboundMessages, options.tools);
   try {
     attempted = true;
     const maxRetries = providerRetries();
@@ -221,6 +224,7 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
           throw error;
         }
         attempt++;
+        retryCount++;
         const delayMs = 250 * 2 ** (attempt - 1) + Math.floor(Math.random() * 100);
         store.appendAudit({
           tenantId: attribution.tenantId,
@@ -253,7 +257,8 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
     if (attempted && hasAnything) {
       const inputTokens = usageReported ? reported.inputTokens : estimateInputTokens(options.messages, options.tools);
       const outputTokens = usageReported ? reported.outputTokens : estimateTokens(text || JSON.stringify(toolCalls));
-      const cacheHitTokens = usageReported ? reported.cacheHitTokens : 0;
+      const cacheHitTokens = Math.max(0, Math.min(inputTokens, usageReported ? reported.cacheHitTokens : 0));
+      const cacheMissTokens = Math.max(0, inputTokens - cacheHitTokens);
       const costUsd = estimateCostUsd(model, { inputTokens, outputTokens, cacheHitTokens });
       const estimated = !usageReported || !isModelPriced(model);
       const estimateMethod = usageReported ? "provider_usage" : "payload_estimate";
@@ -272,6 +277,14 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
           costUsd,
           ...(attribution.mode ? { mode: attribution.mode } : {}),
           cacheHitTokens,
+          cacheMissTokens,
+          systemHash: promptMetrics.systemHash,
+          toolsHash: promptMetrics.toolsHash,
+          historyHash: promptMetrics.historyHash,
+          volatileHash: promptMetrics.volatileHash,
+          toolCalls: promptMetrics.toolCalls,
+          toolResultBytes: promptMetrics.toolResultBytes,
+          retryCount,
           ...(attribution.contextTokens !== undefined ? { contextTokens: attribution.contextTokens } : {}),
           ...(attribution.summaryTokens !== undefined ? { summaryTokens: attribution.summaryTokens } : {}),
           ...(attribution.memoryTokens !== undefined ? { memoryTokens: attribution.memoryTokens } : {}),
