@@ -739,6 +739,30 @@ test("room AI replies do not leak into personal chat after closing the room", as
 });
 
 
+test("room AI mode cycles with updated state and toast", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await openRooms(page);
+  const title = `E2E AI Mode ${Date.now()}`;
+  await page.locator('[data-action="open-create-room"]').click();
+  await page.locator("#room-title").fill(title);
+  await page.locator('[data-action="create-room"]').click();
+  await expect(page.locator(".thread-mode")).toBeVisible({ timeout: 5_000 });
+  const trigger = page.locator('[data-action="cycle-chat-ai-mode"]');
+  await trigger.click();
+  await expect(page.locator(".toast")).toContainText("Гриша отвечает на всё");
+  await expect(page.locator(".thread-subtitle")).toContainText("Гриша: всегда");
+  await trigger.click();
+  await expect(page.locator(".toast")).toContainText("Гриша выключен");
+  await expect(page.locator(".thread-subtitle")).toContainText("Гриша: выкл");
+  await trigger.click();
+  await expect(page.locator(".toast")).toContainText("Гриша отвечает по имени");
+  await expect(page.locator(".thread-subtitle")).toContainText("Гриша: по имени");
+  expect(pageErrors).toEqual([]);
+});
+
+
 test("rooms tab shows only the list and plus, with create sheet and outside-click popovers", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));

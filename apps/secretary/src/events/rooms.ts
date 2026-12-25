@@ -457,6 +457,12 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
         const res = await apiFetch<{ conversation: Conversation }>(`/chat/${encodeURIComponent(state.conversationId)}/settings`, { method: "PATCH", body: JSON.stringify({ aiMode: next }) });
         const idx = state.conversations.findIndex((c) => c.id === res.conversation.id);
         if (idx >= 0) state.conversations[idx] = res.conversation;
+        const roomAiMode = res.conversation.aiMode === "silent" ? "off" : res.conversation.aiMode === "always" ? "always" : "mention_only";
+        if (state.activeRoom && state.activeRoom.id === res.conversation.id) {
+          state.activeRoom = { ...state.activeRoom, aiMode: roomAiMode };
+        }
+        const roomIdx = state.rooms.findIndex((room) => room.id === res.conversation.id);
+        if (roomIdx >= 0) state.rooms[roomIdx] = { ...state.rooms[roomIdx]!, aiMode: roomAiMode };
         toast(next === "always" ? "Гриша отвечает на всё" : next === "silent" ? "Гриша выключен" : "Гриша отвечает по имени");
         render();
       } catch (error) {
