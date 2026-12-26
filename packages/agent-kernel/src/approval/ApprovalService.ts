@@ -25,6 +25,7 @@ export interface ApprovalPersistence {
   get(approvalId: string): KernelApprovalRecord | null | Promise<KernelApprovalRecord | null>;
   list(tenantId: string | undefined, status?: KernelApprovalStatus): KernelApprovalRecord[] | Promise<KernelApprovalRecord[]>;
   update(approvalId: string, patch: Partial<KernelApprovalRecord>): KernelApprovalRecord | null | Promise<KernelApprovalRecord | null>;
+  updateIfStatus?(approvalId: string, expectedStatus: KernelApprovalStatus, patch: Partial<KernelApprovalRecord>): boolean | Promise<boolean>;
 }
 
 export class MemoryApprovalPersistence implements ApprovalPersistence {
@@ -50,6 +51,13 @@ export class MemoryApprovalPersistence implements ApprovalPersistence {
     const next = { ...current, ...patch } as KernelApprovalRecord;
     this.records.set(approvalId, next);
     return next;
+  }
+
+  updateIfStatus(approvalId: string, expectedStatus: KernelApprovalStatus, patch: Partial<KernelApprovalRecord>): boolean {
+    const current = this.records.get(approvalId);
+    if (!current || current.status !== expectedStatus) return false;
+    this.records.set(approvalId, { ...current, ...patch } as KernelApprovalRecord);
+    return true;
   }
 }
 
@@ -111,6 +119,7 @@ export class ApprovalService {
     readonly actorId: string;
     readonly decision: "approve" | "reject";
     readonly actionHash?: string;
+    readonly allowAdmin?: boolean;
   }): Promise<ApprovalDecisionResult> {
     const current = await this.persistence.get(approvalId);
     if (!current || current.tenantId !== input.tenantId) return { ok: false, code: "approval_not_found", message: "approval not found" };
@@ -119,14 +128,22 @@ export class ApprovalService {
       await this.persistence.update(approvalId, { status: "expired" });
       return { ok: false, code: "approval_expired", message: "approval expired" };
     }
-    if (input.actorId !== current.actorId) return { ok: false, code: "approval_actor_mismatch", message: "approval owner mismatch" };
+    if (input.actorId !== current.actorId && !input.allowAdmin) return { ok: false, code: "approval_actor_mismatch", message: "approval owner mismatch" };
     if (input.actionHash && input.actionHash !== current.actionHash) {
       return { ok: false, code: "approval_action_mismatch", message: "approval action hash changed" };
     }
-    const updated = await this.persistence.update(approvalId, {
+    const patch: Partial<KernelApprovalRecord> = {
       status: input.decision === "approve" ? "approved" : "rejected",
       decidedBy: input.actorId,
-    });
+    };
+    if (this.persistence.updateIfStatus) {
+      const updated = await this.persistence.updateIfStatus(approvalId, "pending", patch);
+      if (!updated) return { ok: false, code: "approval_not_pending", message: "approval was decided concurrently" };
+      const latest = await this.persistence.get(approvalId);
+      if (!latest) return { ok: false, code: "approval_not_found", message: "approval not found" };
+      return { ok: true, approval: latest };
+    }
+    const updated = await this.persistence.update(approvalId, patch);
     if (!updated) return { ok: false, code: "approval_not_found", message: "approval not found" };
     return { ok: true, approval: updated };
   }
@@ -141,7 +158,15 @@ export class ApprovalService {
       return { ok: false, code: "approval_expired", message: "approval expired" };
     }
     if (current.actionHash !== input.actionHash) return { ok: false, code: "approval_action_mismatch", message: "approval action hash changed" };
-    const updated = await this.persistence.update(approvalId, { status: "consumed", consumedAt: this.now().toISOString() });
+    const patch: Partial<KernelApprovalRecord> = { status: "consumed", consumedAt: this.now().toISOString() };
+    if (this.persistence.updateIfStatus) {
+      const updated = await this.persistence.updateIfStatus(approvalId, "approved", patch);
+      if (!updated) return { ok: false, code: "approval_already_consumed", message: "approval was consumed concurrently" };
+      const latest = await this.persistence.get(approvalId);
+      if (!latest) return { ok: false, code: "approval_not_found", message: "approval not found" };
+      return { ok: true, approval: latest };
+    }
+    const updated = await this.persistence.update(approvalId, patch);
     if (!updated) return { ok: false, code: "approval_not_found", message: "approval not found" };
     return { ok: true, approval: updated };
   }

@@ -66,6 +66,7 @@ describe("browser worker", () => {
       driverFactory: async () => driver(log),
       artifacts,
       policy: { allowedDomains: ["example.com"], requireApprovalForMutations: true, redactScreenshots: true },
+      redactScreenshotHook: async (png) => Buffer.concat([Buffer.from("masked:"), png]),
       now: () => NOW,
     });
     const sessionId = await worker.open(actor);
@@ -88,8 +89,25 @@ describe("browser worker", () => {
     assert.equal(download.name, "report.pdf");
     const shot = await worker.screenshot(actor, sessionId);
     assert.equal(shot.artifactRef.kind, "screenshot");
+    assert.equal(shot.redacted, true);
     assert.equal(await worker.close(actor, sessionId), true);
     assert.equal(worker.activeSessionCount(), 0);
+    const noRedaction = new BrowserWorker({
+      driverFactory: async () => driver(log),
+      artifacts: new ArtifactStore({ now: () => NOW }),
+      policy: { allowedDomains: ["example.com"], redactScreenshots: true },
+      now: () => NOW,
+    });
+    const strictSession = await noRedaction.open(actor);
+    await assert.rejects(() => noRedaction.screenshot(actor, strictSession), (error: unknown) => error instanceof BrowserPolicyError && error.code === "browser_screenshot_redaction_unavailable");
+    const noAllowlist = new BrowserWorker({
+      driverFactory: async () => driver(log),
+      artifacts: new ArtifactStore({ now: () => NOW }),
+      policy: {},
+      now: () => NOW,
+    });
+    const closedSession = await noAllowlist.open(actor);
+    await assert.rejects(() => noAllowlist.navigate(actor, closedSession, "https://example.com"), (error: unknown) => error instanceof BrowserPolicyError && error.code === "browser_domain_denied");
   });
 
   it("caps downloads and truncates/redacts text", async () => {

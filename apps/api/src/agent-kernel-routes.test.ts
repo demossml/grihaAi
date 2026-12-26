@@ -6,6 +6,8 @@ import path from "node:path";
 import type { Hono } from "hono";
 import { createAppWithRuntime } from "./index.js";
 import type { SecretaryRuntime } from "./app/index.js";
+import { createKernelStoreAdapters } from "@griha/secretary-data";
+import { BudgetService } from "@griha/agent-kernel";
 
 const OWNER = "777000333";
 const MASTER = Buffer.alloc(32, 7);
@@ -55,7 +57,7 @@ before(async () => {
         voiceDir: path.join(home, "voice"),
         attachmentsDir: path.join(home, "attachments"),
         kernelMode: "shadow",
-        runGraphMode: "shadow",
+        runGraphMode: "enforce",
         actionCenter: true,
       },
     },
@@ -157,12 +159,48 @@ describe("agent kernel API surfaces", () => {
     assert.equal(second.status, 409);
   });
 
+  it("persists budget units in SQLite and blocks daily overspend", async () => {
+    const adapters = createKernelStoreAdapters(runtime!.store);
+    const budgets = new BudgetService({ persistence: adapters.budgets, now: () => new Date("2026-12-26T12:00:00.000Z"), limits: { maxUnitsPerDay: 1 } });
+    const tenantId = "budget-test-tenant";
+    const first = await budgets.reserve({ runId: "budget-sqlite-1", tenantId, userId: "u1", units: 1 });
+    assert.equal(first.allowed, true);
+    if (!first.allowed) return;
+    const stored = await budgets.get(first.reservation.reservationId);
+    assert.equal(stored?.units, 1);
+    const second = await budgets.reserve({ runId: "budget-sqlite-2", tenantId, userId: "u1", units: 1 });
+    assert.equal(second.allowed, false);
+    await budgets.settle(first.reservation.reservationId, { units: 1, amountUsd: 0 });
+    const third = await budgets.reserve({ runId: "budget-sqlite-3", tenantId, userId: "u1", units: 1 });
+    assert.equal(third.allowed, false);
+  });
+
+  it("keeps a paused run paused across worker ticks and resumes it explicitly", async () => {
+    const create = await authed("/api/app/runs", {
+      method: "POST",
+      body: JSON.stringify({ workflowName: "pause-test", nodes: [{ id: "step", kind: "tool", toolName: "task_list", input: {} }] }),
+    });
+    assert.equal(create.status, 201);
+    const created = (await create.json()) as { run: { runId: string } };
+    const pause = await authed(`/api/app/runs/${created.run.runId}/pause`, { method: "POST" });
+    assert.equal(pause.status, 200);
+    await runtime!.worker.tick();
+    await runtime!.worker.tick();
+    const whilePaused = await authed(`/api/app/runs/${created.run.runId}`);
+    const pausedBody = (await whilePaused.json()) as { run: { status: string } };
+    assert.equal(pausedBody.run.status, "paused");
+    const resume = await authed(`/api/app/runs/${created.run.runId}/resume`, { method: "POST" });
+    assert.equal(resume.status, 200);
+    const finished = await pollRun(created.run.runId, (run) => run.status === "succeeded");
+    assert.equal(finished.status, "succeeded");
+  });
+
   it("returns kernel flags in /meta", async () => {
     const meta = await app.request("/api/app/meta");
     const body = (await meta.json()) as { features: { actionCenter?: boolean; agentKernel?: boolean; kernelMode?: string; runGraphMode?: string } };
     assert.equal(body.features.actionCenter, true);
     assert.equal(body.features.agentKernel, true);
     assert.equal(body.features.kernelMode, "shadow");
-    assert.equal(body.features.runGraphMode, "shadow");
+    assert.equal(body.features.runGraphMode, "enforce");
   });
 });

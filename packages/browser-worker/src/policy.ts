@@ -3,6 +3,7 @@ export interface BrowserPolicy {
   readonly blockedDomains: readonly string[];
   readonly allowPrivateHosts: boolean;
   readonly maxPages: number;
+  readonly maxSessionsPerTenant: number;
   readonly maxDownloadsBytes: number;
   readonly maxOutputBytes: number;
   readonly requireApprovalForMutations: boolean;
@@ -15,6 +16,7 @@ export const DEFAULT_BROWSER_POLICY: BrowserPolicy = {
   blockedDomains: [],
   allowPrivateHosts: false,
   maxPages: 20,
+  maxSessionsPerTenant: 8,
   maxDownloadsBytes: 5 * 1024 * 1024,
   maxOutputBytes: 64 * 1024,
   requireApprovalForMutations: true,
@@ -31,7 +33,9 @@ export type BrowserPolicyErrorCode =
   | "browser_download_too_large"
   | "browser_mutation_approval_required"
   | "browser_capability_denied"
-  | "browser_path_traversal";
+  | "browser_path_traversal"
+  | "browser_screenshot_redaction_unavailable"
+  | "browser_session_limit";
 
 export class BrowserPolicyError extends Error {
   constructor(readonly code: BrowserPolicyErrorCode, message: string) {
@@ -81,7 +85,7 @@ export function validateBrowserUrl(raw: string, policy: BrowserPolicy): URL {
   if (!policy.allowPrivateHosts && isPrivateHost(host)) {
     throw new BrowserPolicyError("browser_private_host_denied", `private host ${host} is denied`);
   }
-  if (policy.allowedDomains.length > 0 && !policy.allowedDomains.some((pattern) => domainMatches(host, pattern))) {
+  if (policy.allowedDomains.length === 0 || !policy.allowedDomains.some((pattern) => domainMatches(host, pattern))) {
     throw new BrowserPolicyError("browser_domain_denied", `domain ${host} is not in allowlist`);
   }
   return url;

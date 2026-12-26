@@ -10368,6 +10368,20 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return this.db.prepare(`UPDATE run_approvals SET ${columns.join(", ")} WHERE approval_id = ?`).run(...values).changes > 0;
   }
 
+  updateKernelApprovalIfStatus(approvalId: string, expectedStatus: string, patch: Record<string, unknown>): boolean {
+    const columns: string[] = [];
+    const values: unknown[] = [];
+    for (const [key, column] of Object.entries({ status: "status", decidedBy: "decided_by", consumedAt: "consumed_at" })) {
+      if (key in patch) {
+        columns.push(`${column} = ?`);
+        values.push(patch[key] ?? null);
+      }
+    }
+    if (columns.length === 0) return false;
+    values.push(approvalId, expectedStatus);
+    return this.db.prepare(`UPDATE run_approvals SET ${columns.join(", ")} WHERE approval_id = ? AND status = ?`).run(...values).changes > 0;
+  }
+
   saveKernelArtifact(record: Record<string, unknown>): boolean {
     return this.db.prepare(`
       INSERT OR REPLACE INTO kernel_artifacts (id, tenant_id, kind, mime, size_bytes, sha256, summary, content, metadata_json, created_at, expires_at)
@@ -10399,10 +10413,11 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }
 
   createKernelBudgetReservation(record: Record<string, unknown>): boolean {
+    const units = Number(record.units ?? record.tokens ?? 0);
     const result = this.db.prepare(`
       INSERT OR IGNORE INTO budget_reservations (id, tenant_id, user_id, conversation_id, scope, tokens, created_at, expires_at, run_id, amount_usd, status, reservation_id)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(String(record.reservationId), String(record.tenantId), String(record.userId ?? ""), record.conversationId ?? null, String(record.scope ?? "run"), 0, String(record.createdAt), String(record.expiresAt), String(record.runId), Number(record.amountUsd ?? 0), String(record.status ?? "reserved"), String(record.reservationId));
+    `).run(String(record.reservationId), String(record.tenantId), String(record.userId ?? ""), record.conversationId ?? null, String(record.scope ?? "run"), Number.isFinite(units) ? Math.max(0, Math.ceil(units)) : 0, String(record.createdAt), String(record.expiresAt), String(record.runId), Number(record.amountUsd ?? 0), String(record.status ?? "reserved"), String(record.reservationId));
     return result.changes > 0;
   }
 
@@ -10425,7 +10440,56 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }
 
   listActiveKernelBudgetReservations(nowIso: string): Array<Record<string, unknown>> {
-    return this.db.prepare(`SELECT * FROM budget_reservations WHERE (status = 'reserved' OR status IS NULL) AND expires_at > ?`).all(nowIso) as Array<Record<string, unknown>>;
+    return this.db.prepare(`SELECT * FROM budget_reservations WHERE reservation_id IS NOT NULL AND (status = 'reserved' OR status IS NULL) AND expires_at > ?`).all(nowIso) as Array<Record<string, unknown>>;
+  }
+
+  listKernelBudgetReservationsForPeriod(dayStartIso: string, nowIso: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`
+      SELECT * FROM budget_reservations
+      WHERE reservation_id IS NOT NULL
+        AND created_at >= ?
+        AND (status = 'settled' OR (status = 'reserved' AND expires_at > ?))
+      ORDER BY created_at ASC
+    `).all(dayStartIso, nowIso) as Array<Record<string, unknown>>;
+  }
+
+  reserveKernelBudgetAtomic(input: {
+    reservation: Record<string, unknown>;
+    maxUnitsPerRun?: number;
+    maxCostUsdPerRun?: number;
+    maxUnitsPerDay?: number;
+    maxCostUsdPerDay?: number;
+    nowIso: string;
+    dayStartIso: string;
+  }): Record<string, unknown> {
+    const execute = this.db.transaction(() => {
+      const reservationId = String(input.reservation.reservationId);
+      const existing = this.db.prepare(`SELECT 1 AS present FROM budget_reservations WHERE id = ? OR reservation_id = ?`).get(reservationId, reservationId) as { present?: number } | undefined;
+      if (existing) return { ok: false, code: "duplicate", message: "duplicate reservation" };
+      const rows = this.listKernelBudgetReservationsForPeriod(input.dayStartIso, input.nowIso).filter((row) => String(row.tenant_id) === String(input.reservation.tenantId));
+      const units = Number(input.reservation.units ?? 0);
+      const amountUsd = Number(input.reservation.amountUsd ?? 0);
+      const runId = String(input.reservation.runId ?? "");
+      const usedUnits = rows.reduce((sum, row) => sum + Number(row.tokens ?? 0), 0);
+      const usedCost = rows.reduce((sum, row) => sum + Number(row.amount_usd ?? 0), 0);
+      const runRows = rows.filter((row) => String(row.run_id ?? "") === runId);
+      const runUnits = runRows.reduce((sum, row) => sum + Number(row.tokens ?? 0), 0);
+      const runCost = runRows.reduce((sum, row) => sum + Number(row.amount_usd ?? 0), 0);
+      const maxUnitsPerRun = input.maxUnitsPerRun ?? Number.POSITIVE_INFINITY;
+      const maxCostPerRun = input.maxCostUsdPerRun ?? Number.POSITIVE_INFINITY;
+      const maxUnitsPerDay = input.maxUnitsPerDay ?? Number.POSITIVE_INFINITY;
+      const maxCostPerDay = input.maxCostUsdPerDay ?? Number.POSITIVE_INFINITY;
+      if (runUnits + units > maxUnitsPerRun || runCost + amountUsd > maxCostPerRun) {
+        return { ok: false, code: "budget_exceeded", message: "run budget exceeded", remainingUnits: Math.max(0, maxUnitsPerRun - runUnits), remainingCostUsd: Math.max(0, maxCostPerRun - runCost) };
+      }
+      if (usedUnits + units > maxUnitsPerDay || usedCost + amountUsd > maxCostPerDay) {
+        return { ok: false, code: "budget_exceeded", message: "daily budget exceeded", remainingUnits: Math.max(0, maxUnitsPerDay - usedUnits), remainingCostUsd: Math.max(0, maxCostPerDay - usedCost) };
+      }
+      const created = this.createKernelBudgetReservation(input.reservation);
+      if (!created) return { ok: false, code: "duplicate", message: "duplicate reservation" };
+      return { ok: true, reservation: this.getKernelBudgetReservation(reservationId) };
+    });
+    return execute.immediate() as Record<string, unknown>;
   }
 
   createKernelMemoryRecord(record: Record<string, unknown>): boolean {

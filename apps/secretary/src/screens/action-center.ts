@@ -21,7 +21,7 @@ function itemRow(item: ActionCenterItem): string {
   const actions = item.type === "run"
     ? `<div class="row-actions">
         <button class="btn small" data-action="run-open" data-id="${esc(item.id)}">Открыть</button>
-        ${item.status === "waiting" || item.status === "queued" ? `<button class="btn small sec" data-action="run-resume" data-id="${esc(item.id)}">Продолжить</button>` : ""}
+        ${item.status === "paused" || item.status === "waiting" || item.status === "queued" || item.status === "dead_letter" ? `<button class="btn small sec" data-action="run-resume" data-id="${esc(item.id)}">Продолжить</button>` : ""}
         ${item.status === "running" || item.status === "waiting" || item.status === "queued" ? `<button class="btn small sec" data-action="run-pause" data-id="${esc(item.id)}">Пауза</button><button class="btn small sec" data-action="run-cancel" data-id="${esc(item.id)}">Отменить</button>` : ""}
       </div>`
     : item.type === "approval" && item.status === "pending"
@@ -94,8 +94,9 @@ export function actionCenterScreenHtml(input: ActionCenterScreenInput): string {
   `;
 }
 
-export function artifactPreviewHtml(input: { artifact: ActionCenterArtifact | null; text?: string; contentBase64?: string; onList?: boolean }): string {
+export function artifactPreviewHtml(input: { artifact: ActionCenterArtifact | null; text?: string; contentBase64?: string; onList?: boolean; apiBase?: string }): string {
   if (input.onList) {
+    const apiBase = input.apiBase ?? "/api/app";
     const artifact = input.artifact;
     if (!artifact) return `<div class="empty"><div class="tiny">Артефакт не найден</div></div>`;
     return `<div class="card">
@@ -103,7 +104,7 @@ export function artifactPreviewHtml(input: { artifact: ActionCenterArtifact | nu
       <div class="tiny">${esc(artifact.id)} · ${esc(artifact.sizeBytes)} Б · ${esc(fmtDate(artifact.createdAt))}</div>
       ${artifact.summary ? `<div class="tiny">${esc(artifact.summary)}</div>` : ""}
       <div class="row-actions">
-        <a class="btn small" href="/api/app/artifacts/${encodeURIComponent(artifact.id)}?raw=1" target="_blank" rel="noopener">Скачать</a>
+        <a class="btn small" href="${apiBase}/artifacts/${encodeURIComponent(artifact.id)}?raw=1" target="_blank" rel="noopener">Скачать</a>
         <button class="btn small sec" data-action="artifact-delete" data-id="${esc(artifact.id)}">Удалить</button>
         <button class="btn small sec" data-action="action-center-refresh">К списку</button>
       </div>

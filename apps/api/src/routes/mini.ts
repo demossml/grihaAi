@@ -399,8 +399,24 @@ export function createMiniRoutes(options: MiniRoutesOptions): Hono {
       const run = await access.kernel.runPersistence.getRun(c.req.param("id"));
       if (!run || run.tenantId !== user.tenantId || (user.role !== "owner" && user.role !== "admin" && run.userId !== user.id)) throw new MiniAppError(404, "run_not_found");
       const nowIso = now().toISOString();
-      const status = action === "pause" ? "waiting" : action === "resume" ? "queued" : "cancelled";
-      const updated = await access.kernel.runPersistence.updateRun(run.runId, { status, updatedAt: nowIso, ...(action === "cancel" ? { completedAt: nowIso } : {}), ...(action === "pause" ? { error: "paused_by_user" } : {}) });
+      if (run.status === "succeeded" || run.status === "failed" || run.status === "cancelled") throw new MiniAppError(409, "run_not_active");
+      if (action === "pause" && (run.status === "dead_letter" || run.status === "paused")) throw new MiniAppError(409, "run_not_active");
+      if (action === "resume" && run.status !== "paused" && run.status !== "waiting" && run.status !== "queued" && run.status !== "dead_letter") throw new MiniAppError(409, "run_not_paused");
+      if (action === "resume" && run.status === "dead_letter") {
+        for (const node of await access.kernel.runPersistence.listNodes(run.runId)) {
+          if (node.status === "failed" || node.status === "running" || node.status === "waiting") {
+            await access.kernel.runPersistence.upsertNode({ ...node, status: "pending", attempt: 0, error: undefined, updatedAt: nowIso });
+          }
+        }
+      }
+      const status = action === "pause" ? "paused" : action === "resume" ? "queued" : "cancelled";
+      const updated = await access.kernel.runPersistence.updateRun(run.runId, {
+        status,
+        updatedAt: nowIso,
+        ...(action === "cancel" ? { completedAt: nowIso } : {}),
+        ...(action === "pause" ? { error: "paused_by_user", leaseOwner: undefined, leaseUntil: undefined } : {}),
+        ...(action === "resume" ? { error: undefined, leaseOwner: undefined, leaseUntil: undefined, ...(run.status === "dead_letter" ? { attempt: 0, output: undefined } : {}) } : {}),
+      });
       if (action === "cancel") {
         for (const node of await access.kernel.runPersistence.listNodes(run.runId)) {
           if (node.status === "pending" || node.status === "running" || node.status === "waiting") {
@@ -428,7 +444,7 @@ export function createMiniRoutes(options: MiniRoutesOptions): Hono {
           if (!user) throw new MiniAppError(403, "not_owner");
           if (kernelApproval.tenantId !== user.tenantId) throw new MiniAppError(404, "approval_not_found");
           if (kernelApproval.actorId !== user.id && user.role !== "owner" && user.role !== "admin") throw new MiniAppError(403, "not_owner");
-          const result = await access.kernel.approvals.decide(kernelApproval.approvalId, { tenantId: user.tenantId, actorId: kernelApproval.actorId, decision: decision === "approve" ? "approve" : "reject" });
+          const result = await access.kernel.approvals.decide(kernelApproval.approvalId, { tenantId: user.tenantId, actorId: user.id, allowAdmin: user.role === "owner" || user.role === "admin", decision: decision === "approve" ? "approve" : "reject" });
           if (!result.ok) throw new MiniAppError(409, result.code);
           return c.json({ ok: true, status: result.approval.status });
         }

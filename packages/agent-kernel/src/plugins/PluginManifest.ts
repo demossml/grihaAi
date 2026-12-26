@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { z } from "zod";
 
 export type PluginSideEffect = "none" | "local" | "external" | "financial" | "communication";
@@ -58,9 +58,11 @@ export interface PluginRecord {
 export class PluginBoundary {
   private readonly records = new Map<string, PluginRecord>();
   private readonly now: () => Date;
+  private readonly trustedPublicKey?: string;
 
-  constructor(options: { readonly now?: () => Date } = {}) {
+  constructor(options: { readonly now?: () => Date; readonly trustedPublicKey?: string } = {}) {
     this.now = options.now ?? (() => new Date());
+    this.trustedPublicKey = options.trustedPublicKey?.trim() || undefined;
   }
 
   parseManifest(value: unknown): PluginManifest {
@@ -75,6 +77,20 @@ export class PluginBoundary {
     if (manifest.checksum !== digest && manifest.checksum !== `sha256:${digest}`) errors.push("checksum_mismatch");
     if (manifest.sideEffect !== "none" && manifest.networkDestinations.length === 0 && manifest.sideEffect === "external") {
       errors.push("external_plugin_requires_network_destinations");
+    }
+    if (manifest.signature) {
+      if (!this.trustedPublicKey) {
+        errors.push("signature_verification_key_missing");
+      } else {
+        try {
+          const key = createPublicKey(this.trustedPublicKey);
+          if (!verify(null, packageBytes, key, Buffer.from(manifest.signature, "base64"))) errors.push("signature_invalid");
+        } catch {
+          errors.push("signature_verification_key_invalid");
+        }
+      }
+    } else if (this.trustedPublicKey) {
+      errors.push("signature_required");
     }
     return { ok: errors.length === 0, errors };
   }

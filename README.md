@@ -413,9 +413,9 @@ Scopes проверяются HTTP-middleware и при выполнении `ho
 ### 6.7.1. Agent Kernel, durable RunGraph и Action Center
 
 - `packages/agent-kernel` — единые контракты `ActorContext`, `ToolSpec`, подписанный `DecisionPlan`, `RunGraph`, `EffectLedger`, `BudgetService`, `ApprovalService`, `VerificationService`, Memory 2.0 и subagent API.
-- `packages/browser-worker` — браузерный worker с domain allowlist, запретом приватных хостов, redaction, лимитами загрузок и approval для mutations (`GRIHA_BROWSER_WORKER=off|shadow|enforce`).
+- `packages/browser-worker` — браузерный worker с fail-closed domain allowlist, проверкой redirect/request/download, запретом приватных хостов, text redaction, лимитами сессий/загрузок и approval для mutations (`GRIHA_BROWSER_WORKER=off|shadow|enforce`); screenshot без redaction hook отклоняется.
 - `POST/GET /api/app/runs`, `/api/app/runs/:id`, `/api/app/runs/:id/{pause,resume,cancel}`, `/api/app/artifacts`, `/api/app/action-center` (+ SSE `/action-center/stream`) — durable запуски на `run_graph_runs`/`run_graph_nodes`, эффекты в `run_effects`, approval в `run_approvals`, артефакты в `kernel_artifacts`; PWA «Ещё → Центр действий» и Telegram `/runs`, `/run`, `/pause`, `/resume`, `/cancel`, `/approve`, `/reject`.
-- Feature flags по умолчанию безопасные: `GRIHA_KERNEL_MODE=shadow`, `GRIHA_TOOL_REGISTRY_MODE=dual`, `GRIHA_RUN_GRAPH_MODE=shadow`, `GRIHA_MEMORY_V2_MODE=shadow`, `GRIHA_SUBAGENT_KERNEL_MODE=dual`, `GRIHA_BROWSER_WORKER=off`; legacy-путь остаётся рабочим при `off/legacy`.
+- Feature flags по умолчанию безопасные: `GRIHA_KERNEL_MODE=shadow`, `GRIHA_TOOL_REGISTRY_MODE=dual`, `GRIHA_RUN_GRAPH_MODE=enforce` (явные kernel runs исполняются; legacy workflows не меняются), `GRIHA_MEMORY_V2_MODE=shadow`, `GRIHA_SUBAGENT_KERNEL_MODE=dual`, `GRIHA_BROWSER_WORKER=off`; legacy-путь остаётся рабочим при `off/legacy`.
 - Гейты: `scripts/agent-baseline.ts` (20 сценариев, p95/tokens/quality), `eval-run-graph.ts`, `eval-memory.ts`, `eval-cost.ts`, `agent-chaos.ts`, `chaos-runner.ts`; ADR — `docs/adr/ADR-002-agent-kernel.md`, `ADR-003-run-graph.md`, SLO — `docs/SLO-AGENT-KERNEL.md`.
 
 ### 6.8. Telegram CLI (`tgcli`)
@@ -819,7 +819,7 @@ systemctl --user is-active griha-api.service griha-ai.service grisha-evolution.s
 | `GRIHA_STT_*`, `GRIHA_TTS_*`, `GRIHA_PIPER_*` | Серверный голос (local/OpenAI-compatible/mock) |
 | `GRIHA_LIVE_*`, `GRIHA_VOICE_TRANSPORT=webrtc`, `GRIHA_WEBRTC_*` | Live voice v2, лимиты сессий, WebRTC DataChannel |
 | `GRIHA_VOICE_NOTES`, `GRIHA_VIDEO_NOTES`, `GRIHA_FFMPEG_PATH`, `GRIHA_FFPROBE_PATH`, `GRIHA_MEDIA_TMP_DIR`, `GRIHA_MEDIA_WORKER_CONCURRENCY`, `GRIHA_VOICE_NOTE_MAX_SEC`, `GRIHA_VIDEO_NOTE_MAX_SEC`, `GRIHA_VOICE_NOTE_MAX_BYTES`, `GRIHA_VIDEO_NOTE_MAX_BYTES`, `GRIHA_VOICE_NOTE_TRANSCRIBE`, `GRIHA_ROOM_VOICE_AUTOTRANSCRIBE`, `GRIHA_MEDIA_TRANSCODE_TIMEOUT_MS` | Медиа-заметки: голосовые сообщения и видео-кружки (кружки выключены по умолчанию, `GRIHA_VIDEO_NOTES=1` — включить), лимиты, ffmpeg-пайплайн и правила транскрипции |
-| `GRIHA_KERNEL_MODE`, `GRIHA_TOOL_REGISTRY_MODE`, `GRIHA_RUN_GRAPH_MODE`, `GRIHA_MEMORY_V2_MODE`, `GRIHA_SUBAGENT_KERNEL_MODE`, `GRIHA_BROWSER_WORKER`, `GRIHA_ACTION_CENTER` | Agent Kernel: режимы shadow/canonical, durable RunGraph, Memory 2.0, browser worker, Action Center (по умолчанию безопасные shadow/dual/off) |
+| `GRIHA_KERNEL_MODE`, `GRIHA_TOOL_REGISTRY_MODE`, `GRIHA_RUN_GRAPH_MODE`, `GRIHA_MEMORY_V2_MODE`, `GRIHA_SUBAGENT_KERNEL_MODE`, `GRIHA_BROWSER_WORKER`, `GRIHA_ACTION_CENTER`, `GRIHA_PLUGIN_PUBLIC_KEY` | Agent Kernel: режимы shadow/canonical/enforce, durable RunGraph, Memory 2.0, browser worker, Action Center и подпись plugin manifests |
 | `GRIHA_BROWSER_ALLOWED_DOMAINS`, `GRIHA_BROWSER_BLOCKED_DOMAINS`, `GRIHA_BROWSER_HEADLESS`, `GRIHA_BROWSER_EXECUTABLE_PATH`, `GRIHA_BROWSER_CHANNEL` | Политика browser worker: allow/block домены, headless, путь к Chrome |
 | `GRIHA_TZ`, `GRIHA_TELEGRAM_DAILY_TOKEN_BUDGET`, `GRIHA_DEFAULT_EMPLOYEE_DAILY_TOKENS`, `GRIHA_TTS_DAILY_CHARS` | Часовой пояс и лимиты |
 | `GRIHA_RETENTION_*`, `GRIHA_MAX_ATTACHMENT_BYTES`, `GRIHA_ATTACHMENT_USER_QUOTA_BYTES` | Ретенция и квоты |

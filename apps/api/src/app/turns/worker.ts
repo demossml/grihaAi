@@ -196,6 +196,8 @@ export class TurnWorker {
   private readonly pendingUi = new Map<string, unknown>();
   private readonly liveTurnTools = new Map<string, { tools: ToolDefinition[]; names: Set<string>; advertised: string[]; gate: Set<string>; toolPolicy?: EffectiveToolPolicy }>();
   private readonly traceWriter = new TraceWriter();
+  private kernelExecutor: RunExecutor | null = null;
+  private kernelRecovery: RunRecovery | null = null;
 
   constructor(
     private readonly store: SecretaryStore,
@@ -495,8 +497,8 @@ export class TurnWorker {
     return processed;
   }
 
-  private async processKernelRuns(): Promise<boolean> {
-    if (this.kernel.config.runGraphMode === "legacy") return false;
+  private kernelExecution(): { executor: RunExecutor; recovery: RunRecovery } {
+    if (this.kernelExecutor && this.kernelRecovery) return { executor: this.kernelExecutor, recovery: this.kernelRecovery };
     const registry = buildKernelRegistry(async (name, args, actor) => {
       const user = this.store.getUser(actor.userId);
       if (!user) return { ok: false, error: { code: "policy_denied", message: "kernel run actor not found" } };
@@ -519,23 +521,34 @@ export class TurnWorker {
         return { ok: false, error: { code: "execution_failed", message: error instanceof Error ? error.message : String(error) } };
       }
     }, this.kernel.browser ? createBrowserTools(this.kernel.browser) : []);
-    const executor = new RunExecutor({
+    this.kernelExecutor = new RunExecutor({
       persistence: this.kernel.runPersistence,
       registry,
       effects: this.kernel.effects,
       budgets: this.kernel.budgets,
       approvals: this.kernel.approvals,
       artifacts: this.kernel.artifacts,
+      hooks: {
+        verify: async ({ run, state, output }) => this.kernel.verification.verify({ tenantId: run.tenantId, userId: run.userId, output: output ?? state }).ok,
+        artifact: async ({ run, state, node }) => this.kernel.artifacts.put({ tenantId: run.tenantId, kind: `node_${node.id}`, mime: "application/json", data: state, summary: `run ${run.runId} node ${node.id}` }),
+      },
       now: this.now,
       workerId: this.workerId,
     });
+    this.kernelRecovery = new RunRecovery(this.kernel.runPersistence);
+    return { executor: this.kernelExecutor, recovery: this.kernelRecovery };
+  }
+
+  private async processKernelRuns(): Promise<boolean> {
+    if (this.kernel.config.runGraphMode !== "enforce") return false;
+    const { executor, recovery } = this.kernelExecution();
     const actorForRun = (run: { tenantId: string; userId: string; runId: string }) => {
       const user = this.store.getUser(run.userId);
       if (!user || user.tenantId !== run.tenantId) return null;
       return actorFromUser(user, "pwa", { traceId: run.runId });
     };
     try {
-      await new RunRecovery(this.kernel.runPersistence).recoverExpired({ nowIso: this.now().toISOString() });
+      await recovery.recoverExpired({ nowIso: this.now().toISOString() });
       const results = await executor.claimAndExecute({ actor: actorForRun, limit: 3, leaseMs: 60_000 });
       return results.length > 0;
     } catch (error) {
@@ -2323,7 +2336,6 @@ export class TurnWorker {
     }
     const kernelConfig = this.kernel.config;
     const kernelEffectsEnabled = kernelConfig.kernelMode !== "off";
-    const canonicalEffectsEnforced = kernelConfig.kernelMode === "enforce" || kernelConfig.runGraphMode === "enforce";
     let kernelEffectId: string | undefined;
     if (kernelEffectsEnabled) {
       const catalogEntry = getToolCatalogEntry(tc.name);
@@ -2340,12 +2352,12 @@ export class TurnWorker {
         });
         if (claim.outcome === "claimed") {
           kernelEffectId = claim.record.effectId;
-        } else if (canonicalEffectsEnforced && claim.outcome === "replay") {
+        } else if (claim.outcome === "replay") {
           const replayResult = claim.record.result;
           this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: true, argsDigest: digest, replayed: true, kernelEffect: true });
           return { result: replayResult, ok: true, replayed: true };
-        } else if (canonicalEffectsEnforced && (claim.outcome === "manual_review" || claim.outcome === "in_progress" || claim.outcome === "conflict")) {
-          const blocked = { ok: false, error: claim.outcome === "conflict" ? "side_effect_conflict" : "side_effect_manual_review", effectId: claim.record.effectId };
+        } else if (claim.outcome === "manual_review" || claim.outcome === "in_progress" || claim.outcome === "conflict") {
+          const blocked = { ok: false, error: claim.outcome === "conflict" ? "side_effect_conflict" : claim.outcome === "manual_review" ? "side_effect_manual_review" : "side_effect_in_progress", effectId: claim.record.effectId };
           this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "side_effect_conflict" });
           return { result: blocked, ok: false, replayed: false };
         }

@@ -121,11 +121,13 @@ export class EffectLedger {
   private readonly persistence: EffectPersistence;
   private readonly now: () => Date;
   private readonly newId: () => string;
+  private readonly staleRunningMs: number;
 
-  constructor(options: { readonly persistence?: EffectPersistence; readonly now?: () => Date; readonly newId?: () => string } = {}) {
+  constructor(options: { readonly persistence?: EffectPersistence; readonly now?: () => Date; readonly newId?: () => string; readonly staleRunningMs?: number } = {}) {
     this.persistence = options.persistence ?? new MemoryEffectPersistence();
     this.now = options.now ?? (() => new Date());
     this.newId = options.newId ?? (() => `eff_${randomUUID()}`);
+    this.staleRunningMs = Math.max(0, options.staleRunningMs ?? 30_000);
   }
 
   async claim(input: EffectClaimInput): Promise<EffectClaimResult> {
@@ -142,16 +144,26 @@ export class EffectLedger {
     return this.classifyExisting(raced, input);
   }
 
-  private classifyExisting(record: EffectRecord, input: EffectClaimInput): EffectClaimResult {
+  private async classifyExisting(record: EffectRecord, input: EffectClaimInput): Promise<EffectClaimResult> {
     if (record.argsHash !== input.argsHash || record.toolName !== input.toolName) {
       return { outcome: "conflict", record, reason: "idempotency_key_reused_with_different_args" };
     }
     if (record.status === "committed") return { outcome: "replay", record };
+    const policy = recoveryPolicyForToolName(record.toolName, record.sideEffect);
     if (record.status === "manual_review") return { outcome: "manual_review", record };
+    if (policy === "manual_review" || policy === "query_then_reconcile" || policy === "fail") {
+      return { outcome: record.status === "failed" ? "manual_review" : "manual_review", record };
+    }
+    if (record.status === "failed") {
+      const recovered = await this.persistence.update(record.effectId, { status: "running", error: undefined });
+      return recovered ? { outcome: "claimed", record: recovered } : { outcome: "in_progress", record };
+    }
     if (record.status === "running") {
-      const policy = recoveryPolicyForToolName(record.toolName, record.sideEffect);
-      if (policy === "manual_review") return { outcome: "manual_review", record };
-      if (policy === "query_then_reconcile") return { outcome: "manual_review", record };
+      const ageMs = this.now().getTime() - Date.parse(record.createdAt);
+      if (Number.isFinite(ageMs) && ageMs >= this.staleRunningMs) {
+        const recovered = await this.persistence.update(record.effectId, { status: "running", error: undefined });
+        return recovered ? { outcome: "claimed", record: recovered } : { outcome: "in_progress", record };
+      }
       return { outcome: "in_progress", record };
     }
     return { outcome: "in_progress", record };

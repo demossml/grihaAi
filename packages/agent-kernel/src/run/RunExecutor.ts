@@ -126,7 +126,7 @@ export class RunExecutor {
   async execute(input: ExecuteRunInput): Promise<ExecuteRunResult> {
     const run = await this.options.persistence.getRun(input.runId);
     if (!run) throw new Error(`run_not_found:${input.runId}`);
-    if (run.status === "succeeded" || run.status === "failed" || run.status === "cancelled" || run.status === "dead_letter") {
+    if (run.status === "succeeded" || run.status === "failed" || run.status === "cancelled" || run.status === "dead_letter" || run.status === "paused") {
       return this.resultOf(run);
     }
     if (run.tenantId !== input.actor.tenantId || run.userId !== input.actor.userId) {
@@ -154,6 +154,7 @@ export class RunExecutor {
       }
       const current = await this.options.persistence.getRun(run.runId);
       if (!current) throw new Error(`run_not_found:${input.runId}`);
+      if (current.status === "cancelled" || current.status === "paused") return this.resultOf(current);
       state = cloneState(current.state);
       const nodeRecords = await this.options.persistence.listNodes(run.runId);
       const statuses = new Map(nodeRecords.map((record) => [record.nodeId, record.status]));
@@ -177,6 +178,8 @@ export class RunExecutor {
       }
       const batch = ready.slice(0, Math.max(1, current.graph.maxParallelism));
       const outcomes = await Promise.all(batch.map((node) => this.executeNode(current, node, input.actor, state, input.plan, input.signal)));
+      const afterBatch = await this.options.persistence.getRun(run.runId);
+      if (afterBatch && (afterBatch.status === "cancelled" || afterBatch.status === "paused")) return this.resultOf(afterBatch);
       let needsWait = false;
       for (const outcome of outcomes) {
         if (outcome.waiting) needsWait = true;
@@ -246,13 +249,23 @@ export class RunExecutor {
     if (existing && (existing.status === "succeeded" || existing.status === "failed")) {
       return { waiting: false };
     }
-    const attempt = (existing?.attempt ?? 0) + 1;
+    const attempt = existing?.status === "waiting" ? Math.max(1, existing.attempt) : (existing?.attempt ?? 0) + 1;
     await this.options.persistence.upsertNode({ runId: run.runId, nodeId: node.id, status: "running", attempt, input: node.input, updatedAt: this.now().toISOString() });
     emitKernelEvent({ component: "agent-kernel", event: `node.started`, runId: run.runId, nodeId: node.id, data: { kind: node.kind, attempt } });
     try {
       let result: ToolResult;
       if (node.kind === "tool") {
         if (!this.options.registry || !node.toolName) throw new Error("tool_node_requires_registry");
+        if (node.capabilityScopes && node.capabilityScopes.length > 0) {
+          const actorScopes = actor.scopes;
+          const allowed = actorScopes.includes("*") || node.capabilityScopes.every((scope) => actorScopes.includes(scope));
+          if (!allowed) {
+            const message = `node requires scopes: ${node.capabilityScopes.join(",")}`;
+            await this.options.persistence.upsertNode({ runId: run.runId, nodeId: node.id, status: "failed", attempt, input: node.input, error: message, updatedAt: this.now().toISOString() });
+            return { waiting: false };
+          }
+        }
+        const approvalId = await this.findApprovalForNode(run, node);
         result = await this.options.registry.invoke(actor, plan, node.toolName, asRecord(resolveInput(node.input, state)), {
           version: node.toolVersion,
           callId: `${run.runId}:${node.id}`,
@@ -263,6 +276,8 @@ export class RunExecutor {
           ...(this.options.effects ? { effects: this.options.effects } : {}),
           ...(this.options.artifacts ? { artifacts: this.options.artifacts } : {}),
           ...(this.options.budgets ? { budgets: this.options.budgets, budgetUnits: 1 } : {}),
+          ...(this.options.approvals ? { approvals: this.options.approvals } : {}),
+          ...(approvalId ? { approvalId } : {}),
         });
       } else if (node.kind === "approval") {
         const storedApprovalId = existing?.output && typeof existing.output === "object" && !Array.isArray(existing.output) && "approvalId" in existing.output && typeof existing.output.approvalId === "string"
@@ -294,9 +309,28 @@ export class RunExecutor {
         const value = asRecord(resolveInput(node.input, state));
         const condition = await (hook?.({ node, run, state }) ?? Promise.resolve(Boolean(value["value"])));
         result = { ok: true, value: { condition } };
+        if (!condition) {
+          for (const candidate of run.graph.nodes) {
+            const edge = run.graph.edges.find((item) => item.from === node.id && item.to === candidate.id);
+            const depends = (candidate.dependsOn ?? []).includes(node.id);
+            if (!depends && !edge) continue;
+            if ((edge?.condition ?? "on_success") === "on_success") {
+              const record = await this.options.persistence.getNode(run.runId, candidate.id);
+              if (!record || record.status === "pending" || record.status === "waiting") {
+                await this.options.persistence.upsertNode({ runId: run.runId, nodeId: candidate.id, status: "cancelled", attempt: record?.attempt ?? 0, input: candidate.input, updatedAt: this.now().toISOString() });
+              }
+            }
+          }
+        }
       } else if (node.kind === "model") {
         if (!this.options.hooks?.model) throw new Error("model_hook_not_configured");
-        result = await this.options.hooks.model({ node, run, ...(signal ? { signal } : {}) } as { node: RunNode; run: RunRecord; actor: ActorContext; signal?: AbortSignal });
+        if (run.graph.maxModelCalls > 0) {
+          const records = await this.options.persistence.listNodes(run.runId);
+          const modelIds = new Set(run.graph.nodes.filter((item) => item.kind === "model").map((item) => item.id));
+          const used = records.filter((record) => modelIds.has(record.nodeId)).reduce((sum, record) => sum + Math.max(1, record.attempt), 0);
+          if (used > run.graph.maxModelCalls) throw new Error("model_call_limit_exceeded");
+        }
+        result = await this.options.hooks.model({ node, run, actor, ...(signal ? { signal } : {}) });
       } else if (node.kind === "subagent") {
         if (!this.options.hooks?.subagent) throw new Error("subagent_hook_not_configured");
         result = await this.options.hooks.subagent({ node, run, actor, ...(signal ? { signal } : {}) });
@@ -371,6 +405,11 @@ export class RunExecutor {
     const approval = await approvals.get(approvalId);
     if (!approval || approval.status === "pending" || approval.status === "approved") {
       if (approval?.status === "approved") {
+        const hasDownstreamTool = run.graph.nodes.some((candidate) => candidate.kind === "tool" && (
+          (candidate.dependsOn ?? []).includes(node.id) ||
+          run.graph.edges.some((edge) => edge.from === node.id && edge.to === candidate.id)
+        ));
+        if (hasDownstreamTool) return { ok: true, value: { approvalId, status: "approved" } };
         const consumed = await approvals.consume(approvalId, { tenantId: run.tenantId, actionHash: approval.actionHash });
         if (!consumed.ok) return { ok: false, error: { code: consumed.code, message: consumed.message } };
         return { ok: true, value: { approvalId, status: "consumed" } };
@@ -396,6 +435,22 @@ export class RunExecutor {
     return { ok: true, value: { waitedUntil: until } };
   }
 
+  private async findApprovalForNode(run: RunRecord, node: RunNode): Promise<string | undefined> {
+    const records = await this.options.persistence.listNodes(run.runId);
+    const approvalNodes = new Set(run.graph.nodes.filter((item) => item.kind === "approval").map((item) => item.id));
+    const incoming = new Set<string>([
+      ...(node.dependsOn ?? []).filter((dep) => approvalNodes.has(dep)),
+      ...run.graph.edges.filter((edge) => edge.to === node.id && approvalNodes.has(edge.from)).map((edge) => edge.from),
+    ]);
+    if (incoming.size === 0) return undefined;
+    for (const record of records) {
+      if (!incoming.has(record.nodeId) || record.status !== "succeeded") continue;
+      const output = record.output;
+      if (output && typeof output === "object" && !Array.isArray(output) && "approvalId" in output && typeof output.approvalId === "string") return output.approvalId;
+    }
+    return undefined;
+  }
+
   private outputValue(run: RunRecord, state: Record<string, unknown>): unknown {
     if (Object.keys(state).length === 0) return run.output ?? {};
     const declared = asRecord(run.graph.outputSchema);
@@ -404,10 +459,12 @@ export class RunExecutor {
     if (keys.length > 0) {
       return Object.fromEntries(keys.map((key) => [key, state[key] ?? null]));
     }
-    return state;
+    return Object.fromEntries(Object.entries(state).filter(([key]) => !key.startsWith("_")));
   }
 
   private async finishRun(runId: string, status: RunStatus, error?: string, output?: unknown, state?: Record<string, unknown>): Promise<RunRecord> {
+    const existing = await this.options.persistence.getRun(runId);
+    if (existing && (existing.status === "cancelled" || existing.status === "paused") && status !== "cancelled" && status !== "paused") return existing;
     const now = this.now().toISOString();
     const updated = await this.options.persistence.updateRun(runId, {
       status,

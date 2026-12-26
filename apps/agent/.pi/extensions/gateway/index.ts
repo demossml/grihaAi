@@ -12,6 +12,8 @@ import { getSessionContext } from "../user-rules/context.js";
 import { dynamicManifestForTelegramUser } from "../cli-tools/loader.js";
 import { PolicyEngine, type ActorContext, type ToolSpec } from "@griha/agent-kernel";
 import { getToolCatalogEntry, toToolDescriptor } from "@griha/tool-catalog";
+import { loadConfig } from "@griha/config";
+import { resolveOwnerId } from "../../../src/services/UsersService.js";
 
 /**
  * Gateway layer — the single chokepoint for side-effect tool calls.
@@ -61,17 +63,18 @@ export default function gateway(pi: ExtensionAPI): void {
             aliases: entry.aliases ?? [],
             execute: async () => ({ ok: true, value: {} }),
           };
-          const telegramUserId = getSessionContext(sessionId)?.userId;
-          const role = scopes.some((scope) => String(scope) === "*") ? "owner" : "employee";
-          const actor: ActorContext = {
-            tenantId: "telegram",
-            userId: telegramUserId ?? "telegram",
-            channel: "telegram",
-            role,
-            scopes: scopes.map(String),
-            timezone: "UTC",
-            traceId: sessionId,
-          };
+        const telegramUserId = getSessionContext(sessionId)?.userId;
+        const ownerId = resolveOwnerId(loadConfig());
+        const isOwner = Boolean(telegramUserId && (telegramUserId === ownerId || telegramUserId === "owner"));
+        const actor: ActorContext = {
+          tenantId: "telegram",
+          userId: telegramUserId ?? "telegram",
+          channel: "telegram",
+          role: isOwner ? "owner" : "employee",
+          scopes: isOwner ? ["*"] : scopes.map(String),
+          timezone: "UTC",
+          traceId: sessionId,
+        };
           const decision = new PolicyEngine().evaluate(spec, actor, { channel: "telegram" });
           if (!decision.allowed) {
             return { block: true, reason: `kernel policy: ${decision.message}` };

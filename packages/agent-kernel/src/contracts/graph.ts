@@ -138,10 +138,10 @@ export function validateRunGraph(graph: RunGraph): string[] {
     edgesByNode.set(edge.from, list);
   }
   for (const node of graph.nodes) {
-    if (node.dependsOn?.length) {
-      const list = edgesByNode.get(node.id) ?? [];
-      // dependencies are tracked via node.dependsOn, cycle check handles both.
-      void list;
+    for (const dep of node.dependsOn ?? []) {
+      const list = edgesByNode.get(dep) ?? [];
+      list.push(node.id);
+      edgesByNode.set(dep, list);
     }
   }
   const dfs = (id: string): boolean => {
@@ -151,9 +151,6 @@ export function validateRunGraph(graph: RunGraph): string[] {
     visit.set(id, 1);
     for (const next of edgesByNode.get(id) ?? []) {
       if (dfs(next)) return true;
-    }
-    for (const dep of graph.nodes.find((node) => node.id === id)?.dependsOn ?? []) {
-      if (dfs(dep)) return true;
     }
     visit.set(id, 2);
     return false;

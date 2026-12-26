@@ -117,11 +117,11 @@ export function createActionCenterRoutes(kernel: ApiKernel, store: SecretaryStor
             let last = "";
             while (!closed) {
               const runs = await kernel.runPersistence.listRuns(user.tenantId, { limit: 50 });
-              const approvals = await kernel.approvals.list(user.tenantId);
-              const snapshot = JSON.stringify({
-                at: new Date().toISOString(),
-                runs: runs.filter((run) => isAdmin(user.role) || run.userId === user.id).map((run) => ({ runId: run.runId, status: run.status, updatedAt: run.updatedAt })),
-                approvals: approvals.map((approval) => ({ approvalId: approval.approvalId, status: approval.status })),
+          const approvals = (await kernel.approvals.list(user.tenantId)).filter((approval) => isAdmin(user.role) || approval.actorId === user.id);
+          const snapshot = JSON.stringify({
+            at: new Date().toISOString(),
+            runs: runs.filter((run) => isAdmin(user.role) || run.userId === user.id).map((run) => ({ runId: run.runId, status: run.status, updatedAt: run.updatedAt })),
+            approvals: approvals.map((approval) => ({ approvalId: approval.approvalId, status: approval.status })),
               });
               if (snapshot !== last) {
                 last = snapshot;

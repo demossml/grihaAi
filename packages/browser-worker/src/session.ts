@@ -31,6 +31,7 @@ export interface BrowserDriver {
   click(selector: string): Promise<void>;
   fill(selector: string, value: string): Promise<void>;
   download(name: string): Promise<{ name: string; size: number; content?: Buffer }>;
+  configurePolicy?(validator: (url: string) => void): void;
   close(): Promise<void>;
 }
 
@@ -76,8 +77,11 @@ export class BrowserWorker {
 
   async open(actor: BrowserActor): Promise<string> {
     assertBrowserCapability(actor.scopes, "browser:read");
+    const activeForTenant = [...this.sessions.values()].filter((session) => session.tenantId === actor.tenantId).length;
+    if (activeForTenant >= this.policy.maxSessionsPerTenant) throw new BrowserPolicyError("browser_session_limit", "browser session limit reached for tenant");
     const sessionId = `bs_${randomUUID()}`;
     const driver = await this.options.driverFactory({ tenantId: actor.tenantId, userId: actor.userId, sessionId });
+    driver.configurePolicy?.((url) => validateBrowserUrl(url, this.policy));
     this.sessions.set(sessionId, {
       sessionId,
       tenantId: actor.tenantId,
@@ -119,6 +123,9 @@ export class BrowserWorker {
 
   async screenshot(actor: BrowserActor, sessionId: string): Promise<{ artifactRef: ArtifactRef; redacted: boolean }> {
     assertBrowserCapability(actor.scopes, "browser:read");
+    if (this.policy.redactScreenshots && !this.options.redactScreenshotHook) {
+      throw new BrowserPolicyError("browser_screenshot_redaction_unavailable", "screenshot redaction hook is required by policy");
+    }
     const session = this.getSession(sessionId, actor);
     const raw = await session.driver.screenshot();
     const png = this.options.redactScreenshotHook ? await this.options.redactScreenshotHook(raw) : raw;
@@ -142,6 +149,7 @@ export class BrowserWorker {
     const result = await session.driver.download(safeName);
     assertDownloadSize(result.size, this.policy);
     const content = result.content ?? Buffer.alloc(0);
+    assertDownloadSize(Math.max(result.size, content.byteLength), this.policy);
     const artifactRef = await this.options.artifacts.put({
       tenantId: actor.tenantId,
       kind: "browser_download",

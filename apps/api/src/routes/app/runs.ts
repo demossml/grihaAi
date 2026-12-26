@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import { z } from "zod";
-import { runGraphSchema, type RunGraph, type RunStatus } from "@griha/agent-kernel";
+import { runGraphSchema, validateRunGraph, type RunGraph, type RunStatus } from "@griha/agent-kernel";
 import type { SecretaryStore } from "@griha/secretary-data";
 import type { ApiKernel } from "../../app/kernel.js";
 import { AppError, appErrorResponse } from "../../app/errors.js";
@@ -39,6 +39,7 @@ export function createRunRoutes(kernel: ApiKernel, store: SecretaryStore): Hono 
     try {
       const user = appUser(c);
       if (!kernel.config.actionCenter) throw new AppError(404, "action_center_disabled");
+      if (!isAdmin(user.role)) throw new AppError(403, "run_create_forbidden");
       const parsed = CreateRunSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
       const body = parsed.data;
@@ -68,12 +69,20 @@ export function createRunRoutes(kernel: ApiKernel, store: SecretaryStore): Hono 
         maxParallelism: 2,
       };
       if (graph.nodes.length === 0) throw new AppError(400, "graph_nodes_required");
+      const normalizedGraph = { ...graph, runId, planId };
+      const graphErrors = validateRunGraph(normalizedGraph);
+      if (graphErrors.length > 0) throw new AppError(400, `graph_invalid:${graphErrors.join(",")}`);
+      for (const node of normalizedGraph.nodes) {
+        if (node.kind !== "tool" || !node.toolName) continue;
+        const resolved = kernel.registry.resolve(node.toolName, node.toolVersion);
+        if (!resolved.ok) throw new AppError(400, `tool_not_found:${node.toolName}`);
+      }
       const created = await kernel.executor.create({
         tenantId: user.tenantId,
         userId: user.id,
         planId,
         ...(body.workflowName ? { workflowName: body.workflowName } : {}),
-        graph: { ...graph, runId, planId },
+        graph: normalizedGraph,
         runId,
       });
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "kernel.run_created", targetType: "run", targetId: created.runId, meta: { planId, nodes: graph.nodes.length } });
@@ -100,8 +109,8 @@ export function createRunRoutes(kernel: ApiKernel, store: SecretaryStore): Hono 
     try {
       const user = appUser(c);
       const run = await loadOwnedRun(kernel, user, c.req.param("runId"));
-      if (run.status === "succeeded" || run.status === "failed" || run.status === "cancelled" || run.status === "dead_letter") throw new AppError(409, "run_not_active");
-      const updated = await kernel.runPersistence.updateRun(run.runId, { status: "waiting", leaseOwner: undefined, leaseUntil: undefined, error: "paused_by_user", updatedAt: new Date().toISOString() });
+      if (run.status === "succeeded" || run.status === "failed" || run.status === "cancelled" || run.status === "dead_letter" || run.status === "paused") throw new AppError(409, "run_not_active");
+      const updated = await kernel.runPersistence.updateRun(run.runId, { status: "paused", leaseOwner: undefined, leaseUntil: undefined, error: "paused_by_user", updatedAt: new Date().toISOString() });
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "kernel.run_paused", targetType: "run", targetId: run.runId });
       return c.json({ ok: true, run: { ...updated, graph: undefined } });
     } catch (error) {
@@ -113,8 +122,15 @@ export function createRunRoutes(kernel: ApiKernel, store: SecretaryStore): Hono 
     try {
       const user = appUser(c);
       const run = await loadOwnedRun(kernel, user, c.req.param("runId"));
-      if (run.status !== "waiting" && run.status !== "queued") throw new AppError(409, "run_not_paused");
-      const updated = await kernel.runPersistence.updateRun(run.runId, { status: "queued", error: undefined, updatedAt: new Date().toISOString() });
+      if (run.status !== "paused" && run.status !== "waiting" && run.status !== "queued" && run.status !== "dead_letter") throw new AppError(409, "run_not_paused");
+      if (run.status === "dead_letter") {
+        for (const node of await kernel.runPersistence.listNodes(run.runId)) {
+          if (node.status === "failed" || node.status === "running" || node.status === "waiting") {
+            await kernel.runPersistence.upsertNode({ ...node, status: "pending", attempt: 0, error: undefined, updatedAt: new Date().toISOString() });
+          }
+        }
+      }
+      const updated = await kernel.runPersistence.updateRun(run.runId, { status: "queued", error: undefined, ...(run.status === "dead_letter" ? { attempt: 0, output: undefined } : {}), leaseOwner: undefined, leaseUntil: undefined, updatedAt: new Date().toISOString() });
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "kernel.run_resumed", targetType: "run", targetId: run.runId });
       return c.json({ ok: true, run: { ...updated, graph: undefined } });
     } catch (error) {

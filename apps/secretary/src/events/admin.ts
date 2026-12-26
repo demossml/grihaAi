@@ -287,6 +287,7 @@ export async function handleAdminAction(action: string, el: HTMLElement, ctx: Ad
     case "approval-approve": {
       await apiFetch(`/approvals/${encodeURIComponent(el.dataset.id ?? "")}/decide`, { method: "POST", body: JSON.stringify({ decision: "approve" }) });
       await loadApprovals();
+      if (state.screen === "action-center") await loadActionCenter();
       render();
       toast("Подтверждено");
       return true;
@@ -294,6 +295,7 @@ export async function handleAdminAction(action: string, el: HTMLElement, ctx: Ad
     case "approval-approve-chat": {
       await apiFetch(`/approvals/${encodeURIComponent(el.dataset.id ?? "")}/decide`, { method: "POST", body: JSON.stringify({ decision: "approve", scope: "conversation" }) });
       await loadApprovals();
+      if (state.screen === "action-center") await loadActionCenter();
       render();
       toast("Разрешено в этом чате");
       return true;

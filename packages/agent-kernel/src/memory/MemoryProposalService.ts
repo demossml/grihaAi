@@ -45,8 +45,9 @@ export class MemoryProposalService {
     private readonly policy: MemoryActivationPolicy = DEFAULT_ACTIVATION_POLICY,
     private readonly now: () => Date = () => new Date(),
     private readonly newId: () => string = () => `mem_${randomUUID()}`,
+    private readonly onChange?: () => void,
   ) {
-    this.versioning = new MemoryVersioning(persistence);
+    this.versioning = new MemoryVersioning(persistence, onChange);
   }
 
   activationDecision(record: Pick<MemoryRecord, "scope" | "kind" | "source" | "confidence">, fromReflection: boolean): MemoryActivationDecision {
@@ -122,6 +123,7 @@ export class MemoryProposalService {
         await this.persistence.update(previous.id, { status: "superseded", updatedAt: now.toISOString() });
       }
     }
+    this.onChange?.();
     return created;
   }
 
@@ -132,7 +134,10 @@ export class MemoryProposalService {
     if (!confirmation) return null;
     const status: MemoryStatus = confirmation.action === "confirm" ? "active" : "rejected";
     const updated = await this.persistence.update(memoryId, { status, updatedAt: this.now().toISOString() });
-    if (updated) await this.versioning.recordVersion(updated);
+    if (updated) {
+      await this.versioning.recordVersion(updated);
+      this.onChange?.();
+    }
     return updated;
   }
 
@@ -144,7 +149,10 @@ export class MemoryProposalService {
     const decision = this.activationDecision(current, false);
     if (decision.activate || approvalAction === "approved") {
       const updated = await this.persistence.update(memoryId, { status: "active", updatedAt: this.now().toISOString() });
-      if (updated) await this.versioning.recordVersion(updated);
+      if (updated) {
+        await this.versioning.recordVersion(updated);
+        this.onChange?.();
+      }
       return updated;
     }
     return null;

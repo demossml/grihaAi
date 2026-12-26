@@ -20,6 +20,7 @@ export interface BrowserServiceOptions {
   readonly headless?: boolean;
   readonly executablePath?: string;
   readonly channel?: string;
+  readonly redactScreenshotHook?: (png: Buffer) => Promise<Buffer>;
 }
 
 function envList(name: string): string[] {
@@ -49,7 +50,7 @@ export class BrowserService {
       });
       return driver satisfies BrowserDriver;
     });
-    this.worker = new BrowserWorker({ driverFactory: factory, artifacts: options.artifacts, policy });
+    this.worker = new BrowserWorker({ driverFactory: factory, artifacts: options.artifacts, policy, ...(options.redactScreenshotHook ? { redactScreenshotHook: options.redactScreenshotHook } : {}) });
   }
 
   get enabled(): boolean {

@@ -65,9 +65,8 @@ export class PlanBuilder {
       ...(input.availableTools ? { availableTools: input.availableTools } : {}),
       enabledDeferred: input.enabledDeferredPacks ?? [],
     });
-    const effectiveAllowed = input.corePlan.allowedTools.length === 0
-      ? []
-      : input.corePlan.allowedTools.filter((tool) => resolved.tools.length === 0 || resolved.tools.includes(tool));
+    void resolved;
+    const effectiveAllowed = [...input.corePlan.allowedTools];
     const created = now();
     const ttlMs = Math.max(1_000, input.planTtlMs ?? 5 * 60 * 1000);
     const planId = input.planId ?? `plan_${randomUUID()}`;

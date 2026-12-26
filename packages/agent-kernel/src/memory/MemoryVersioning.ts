@@ -81,7 +81,10 @@ export const MEMORY_SCOPE_ORDER: readonly MemoryScope[] = [
 ];
 
 export class MemoryVersioning {
-  constructor(private readonly persistence: MemoryPersistence) {}
+  constructor(
+    private readonly persistence: MemoryPersistence,
+    private readonly onChange?: () => void,
+  ) {}
 
   async recordVersion(record: MemoryRecord): Promise<MemoryVersionRecord> {
     const version: MemoryVersionRecord = {
@@ -123,7 +126,10 @@ export class MemoryVersioning {
       version: current.version + 1,
       updatedAt: now,
     });
-    if (updated) await this.recordVersion(updated);
+    if (updated) {
+      await this.recordVersion(updated);
+      this.onChange?.();
+    }
     return updated;
   }
 }
@@ -148,11 +154,16 @@ export function scopeMatches(record: MemoryRecord, filter: {
   if (record.tenantId !== filter.tenantId) return false;
   if (filter.scope && record.scope !== filter.scope) return false;
   if (filter.status && record.status !== filter.status) return false;
-  if (filter.userId && record.scope === "user" && record.userId && record.userId !== filter.userId) return false;
-  if (filter.conversationId && record.scope === "conversation" && record.conversationId && record.conversationId !== filter.conversationId) return false;
-  if (filter.roomId && record.scope === "room" && record.roomId && record.roomId !== filter.roomId) return false;
-  if (filter.spaceId && record.scope === "space" && record.spaceId && record.spaceId !== filter.spaceId) return false;
-  if (filter.projectId && record.scope === "project" && record.projectId && record.projectId !== filter.projectId) return false;
+  if (record.scope === "user" && !record.userId) return false;
+  if (record.scope === "conversation" && !record.conversationId) return false;
+  if (record.scope === "room" && !record.roomId) return false;
+  if (record.scope === "space" && !record.spaceId) return false;
+  if (record.scope === "project" && !record.projectId) return false;
+  if (filter.userId && record.scope === "user" && record.userId !== filter.userId) return false;
+  if (filter.conversationId && record.scope === "conversation" && record.conversationId !== filter.conversationId) return false;
+  if (filter.roomId && record.scope === "room" && record.roomId !== filter.roomId) return false;
+  if (filter.spaceId && record.scope === "space" && record.spaceId !== filter.spaceId) return false;
+  if (filter.projectId && record.scope === "project" && record.projectId !== filter.projectId) return false;
   return true;
 }
 

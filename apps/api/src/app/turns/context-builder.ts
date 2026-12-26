@@ -648,11 +648,14 @@ export function buildDialogueContext(input: {
     }
   }
   selectedToolNames = filterToolsByPolicy(selectedToolNames, toolPolicy);
-  if (kernelPlan && kernel && kernel.config.toolRegistryMode === "canonical") {
-    const actor = actorFromTurn(store, turn);
-    const canonical = new Set(kernel.registry.advertise(actor, kernelPlan.trace.toolPacks, kernelPlan).map((descriptor) => descriptor.name));
-    selectedToolNames = selectedToolNames.filter((name) => canonical.has(name) || name === "skill_read" || name === "enable_tools" || name === "plan_submit");
-  }
+    if (kernelPlan && kernel && kernel.config.toolRegistryMode === "canonical") {
+      const actor = actorFromTurn(store, turn);
+      const canonical = new Set(kernel.registry.advertise(actor, kernelPlan.trace.toolPacks, kernelPlan).map((descriptor) => descriptor.name));
+      selectedToolNames = selectedToolNames.filter((name) => {
+        if (canonical.has(name) || name === "skill_read" || name === "enable_tools" || name === "plan_submit") return true;
+        return !kernel.registry.resolve(name).ok;
+      });
+    }
   let advertisedToolNames = selectedToolNames;
   if (tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.stableToolPacks)) {
     const previousPack = store.getConversationToolPack(turn.conversationId, turn.tenantId);

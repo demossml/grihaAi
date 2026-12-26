@@ -57,13 +57,14 @@ describe("action center screens", () => {
     assert.match(html, /data-action="action-center-open"/);
   });
 
-  it("renders artifacts list and preview", () => {
-    const html = artifactsScreenHtml({ artifacts: snapshot.artifacts });
+  it("renders artifacts list and preview with the configured API base", () => {
+    const html = artifactsScreenHtml({ artifacts: snapshot.artifacts, apiBase: "/pult/api/app" });
     assert.match(html, /Артефакты/);
     assert.match(html, /data-action="artifact-open"/);
     assert.match(html, /data-action="artifact-delete"/);
-    const preview = artifactPreviewHtml({ artifact: snapshot.artifacts[0]!, text: "hello", onList: true });
+    assert.match(html, /href="\/pult\/api\/app\/artifacts\/art_1\?raw=1"/);
+    const preview = artifactPreviewHtml({ artifact: snapshot.artifacts[0]!, text: "hello", onList: true, apiBase: "/pult/api/app" });
     assert.match(preview, /hello/);
-    assert.match(preview, /\?raw=1/);
+    assert.match(preview, /\/pult\/api\/app\/artifacts\/art_1\?raw=1/);
   });
 });

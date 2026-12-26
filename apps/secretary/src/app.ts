@@ -585,6 +585,24 @@ function resetRoomAgentState(): void {
   state.roomAgentUpdatedAt = null;
 }
 
+let actionCenterUnsub: (() => void) | null = null;
+function syncActionCenterSubscription(): void {
+  if (state.screen === "action-center" && state.meta?.features.actionCenter !== false) {
+    if (!actionCenterUnsub) {
+      actionCenterUnsub = getActionCenterClient().subscribe(() => {
+        void loadActionCenter()
+          .then(() => {
+            if (state.screen === "action-center") render();
+          })
+          .catch(() => undefined);
+      });
+    }
+    return;
+  }
+  actionCenterUnsub?.();
+  actionCenterUnsub = null;
+}
+
 async function openScreen(screen: Screen): Promise<void> {
   const navItem = NAV.find((item) => item.screen === screen);
   if (navItem && !canUse(navItem.capability)) {
@@ -629,6 +647,7 @@ async function openScreen(screen: Screen): Promise<void> {
   }
   state.screen = screen;
   state.error = null;
+  syncActionCenterSubscription();
   // Chat/More are navigation shells used by existing back/nav flows; render them
   // immediately so back navigation is never blocked on data loading. Data-heavy
   // screens render once after load to avoid wiping user input.
@@ -2685,6 +2704,7 @@ async function showArtifact(id: string): Promise<void> {
       artifact: res.artifact,
       ...(res.text !== undefined ? { text: res.text } : {}),
       onList: true,
+      apiBase: API_BASE,
     }),
   });
 }
@@ -3920,7 +3940,7 @@ function screenBodyHtml(): string {
     case "run-detail":
       return runDetailScreenHtml({ detail: state.selectedRun, loading: state.selectedRunLoading });
     case "artifacts":
-      return artifactsScreenHtml({ artifacts: state.artifacts });
+      return artifactsScreenHtml({ artifacts: state.artifacts, apiBase: API_BASE });
     case "jobs":
       return jobsScreenHtml({ jobs: state.jobs });
     case "connectors":

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { JsonValue } from "../contracts/json.js";
 import type { RunGraph, RunNode, RunNodeStatus } from "../contracts/graph.js";
 
-export type RunStatus = "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "dead_letter";
+export type RunStatus = "queued" | "running" | "waiting" | "paused" | "succeeded" | "failed" | "cancelled" | "dead_letter";
 
 export interface RunRecord {
   readonly runId: string;

@@ -103,7 +103,8 @@ import { shouldUseCleaningMode } from "../../../src/services/cleaning/mode.js";
 import { isAutoRemindersEnabled } from "../user-rules/auto-reminders.js";
 import { getGroupParticipantService } from "../../../src/services/secretary/participants.js";
 import { getChatRegistryService } from "../../../src/services/telegram/ChatRegistryService.js";
-import { openSecretaryStore } from "@griha/secretary-data";
+import { openSecretaryStore, createKernelStoreAdapters } from "@griha/secretary-data";
+import { ApprovalService } from "@griha/agent-kernel";
 import { GroupDiscoveryService } from "../../../src/services/telegram/GroupDiscoveryService.js";
 import { OnboardingService } from "../../../src/services/telegram/OnboardingService.js";
 import { migrateChatIdInLegacyStores } from "../../../src/services/telegram/migrations.js";
@@ -1168,22 +1169,48 @@ function getController(): TelegramBotController {
             return [`Запуск ${arg}: ${String(run.status)}`, ...nodes.map((node) => `- ${String(node.node_id)}: ${String(node.status)}${node.error ? ` (${String(node.error)})` : ""}`)].join("\n");
           }
           if (command === "pause" || command === "resume" || command === "cancel") {
-            if (!arg) return `Формат: /${command} <id>`;
+            if (!arg) return command === "cancel" ? null : `Формат: /${command} <id>`;
             const run = store.getKernelRun(arg);
             if (!run || run.tenant_id !== user.tenantId) return "Запуск не найден.";
             if (user.role !== "owner" && user.role !== "admin" && String(run.user_id) !== user.id) return "Нет доступа.";
-            const status = command === "pause" ? "waiting" : command === "resume" ? "queued" : "cancelled";
-            store.updateKernelRun(arg, { status, updatedAt: new Date().toISOString(), ...(command === "cancel" ? { completedAt: new Date().toISOString() } : {}), ...(command === "pause" ? { error: "paused_by_user" } : {}) });
+            const currentStatus = String(run.status ?? "");
+            if (currentStatus === "succeeded" || currentStatus === "failed" || currentStatus === "cancelled") return `Запуск уже завершён: ${currentStatus}.`;
+            if (command === "pause" && (currentStatus === "paused" || currentStatus === "dead_letter")) return `Нельзя поставить на паузу из статуса ${currentStatus}.`;
+            if (command === "resume" && currentStatus !== "paused" && currentStatus !== "waiting" && currentStatus !== "queued" && currentStatus !== "dead_letter") return `Нельзя продолжить из статуса ${currentStatus}.`;
+            const nowIso = new Date().toISOString();
+            if (command === "cancel") {
+              for (const node of store.listKernelRunNodes(arg)) {
+                if (String(node.status) === "pending" || String(node.status) === "running" || String(node.status) === "waiting") {
+                  store.upsertKernelRunNode({ runId: arg, nodeId: String(node.node_id), status: "cancelled", attempt: Number(node.attempt ?? 0), input: node.input_json, updatedAt: nowIso });
+                }
+              }
+            }
+            if (command === "resume" && currentStatus === "dead_letter") {
+              for (const node of store.listKernelRunNodes(arg)) {
+                const nodeStatus = String(node.status);
+                if (nodeStatus === "failed" || nodeStatus === "running" || nodeStatus === "waiting") {
+                  store.upsertKernelRunNode({ runId: arg, nodeId: String(node.node_id), status: "pending", attempt: 0, input: node.input_json, updatedAt: nowIso });
+                }
+              }
+            }
+            const status = command === "pause" ? "paused" : command === "resume" ? "queued" : "cancelled";
+            store.updateKernelRun(arg, { status, updatedAt: nowIso, ...(command === "cancel" ? { completedAt: nowIso } : {}), ...(command === "pause" ? { error: "paused_by_user", leaseOwner: undefined, leaseUntil: undefined } : {}), ...(command === "resume" ? { error: undefined, leaseOwner: undefined, leaseUntil: undefined, ...(currentStatus === "dead_letter" ? { attempt: 0, output: undefined } : {}) } : {}) });
             return `Запуск ${arg}: ${status}.`;
           }
           if (command === "approve" || command === "reject") {
             if (!arg) return null;
-            const approval = store.getKernelApproval(arg);
-            if (!approval) return null;
-            if (approval.tenant_id !== user.tenantId) return "Подтверждение не найдено.";
-            if (approval.actor_id !== user.id && user.role !== "owner" && user.role !== "admin") return "Нет доступа.";
-            if (approval.status !== "pending") return `Подтверждение уже в статусе ${String(approval.status)}.`;
-            store.updateKernelApproval(arg, { status: command === "approve" ? "approved" : "rejected", decidedBy: user.id });
+            const approvalService = new ApprovalService({ persistence: createKernelStoreAdapters(store).approvals });
+            const current = await approvalService.get(arg);
+            if (!current) return null;
+            if (current.tenantId !== user.tenantId) return "Подтверждение не найдено.";
+            if (current.actorId !== user.id && user.role !== "owner" && user.role !== "admin") return "Нет доступа.";
+            const decided = await approvalService.decide(arg, {
+              tenantId: user.tenantId,
+              actorId: user.id,
+              allowAdmin: user.role === "owner" || user.role === "admin",
+              decision: command === "approve" ? "approve" : "reject",
+            });
+            if (!decided.ok) return `Не удалось: ${decided.message}`;
             return command === "approve" ? `Подтверждено: ${arg}` : `Отклонено: ${arg}`;
           }
           return null;

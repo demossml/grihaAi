@@ -4,6 +4,10 @@ import type { ApiKernel } from "../../app/kernel.js";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 
+function isAdminRole(role: string): boolean {
+  return role === "owner" || role === "admin";
+}
+
 export function createArtifactRoutes(kernel: ApiKernel, store: SecretaryStore): Hono {
   const app = new Hono();
 
@@ -61,6 +65,7 @@ export function createArtifactRoutes(kernel: ApiKernel, store: SecretaryStore): 
   app.delete("/:id", async (c) => {
     try {
       const user = appUser(c);
+      if (!isAdminRole(user.role)) throw new AppError(403, "capability_denied");
       const deleted = await kernel.artifacts.delete(c.req.param("id"), user.tenantId);
       if (!deleted) throw new AppError(404, "artifact_not_found");
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "kernel.artifact_deleted", targetType: "artifact", targetId: c.req.param("id") });

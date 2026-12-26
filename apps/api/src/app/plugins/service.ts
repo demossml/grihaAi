@@ -24,9 +24,9 @@ export interface PluginManifest {
   networkDestinations?: string[];
   sideEffect?: "none" | "local" | "external" | "financial" | "communication";
   resourceLimits?: { maxMemoryMb: number; maxCpuMs: number; maxOutputBytes: number };
-  healthCheck?: { command: string; args: string[] };
-  uninstall?: { command: string; args: string[] };
-  rollback?: { command: string; args: string[] };
+  healthCheck?: { command: string; args: readonly string[] };
+  uninstall?: { command: string; args: readonly string[] };
+  rollback?: { command: string; args: readonly string[] };
   deferEnable?: boolean;
 }
 
@@ -74,9 +74,10 @@ export function installLocalPlugin(store: SecretaryStore, input: { tenantId: str
   };
   const entryBytes = fs.readFileSync(entryPath);
   const checksum = createHash("sha256").update(entryBytes).digest("hex");
+  let kernelManifest: KernelPluginManifest | undefined;
   if (parsed.id) {
-    const boundary = new PluginBoundary();
-    const kernelManifest: KernelPluginManifest = boundary.parseManifest({
+    const boundary = new PluginBoundary({ ...(process.env.GRIHA_PLUGIN_PUBLIC_KEY ? { trustedPublicKey: process.env.GRIHA_PLUGIN_PUBLIC_KEY } : {}) });
+    kernelManifest = boundary.parseManifest({
       id: parsed.id,
       version: parsed.version,
       checksum: parsed.checksum ?? checksum,
@@ -94,6 +95,19 @@ export function installLocalPlugin(store: SecretaryStore, input: { tenantId: str
     });
     const validation = boundary.validateManifest(kernelManifest, entryBytes);
     if (!validation.ok) throw new Error(`plugin_manifest_invalid:${validation.errors.join(",")}`);
+    manifest.id = kernelManifest.id;
+    manifest.checksum = kernelManifest.checksum;
+    manifest.tools = [...kernelManifest.tools];
+    manifest.scopes = [...kernelManifest.scopes];
+    manifest.envRefs = [...kernelManifest.envRefs];
+    manifest.secretRefs = [...kernelManifest.secretRefs];
+    manifest.networkDestinations = [...kernelManifest.networkDestinations];
+    manifest.sideEffect = kernelManifest.sideEffect;
+    manifest.resourceLimits = kernelManifest.resourceLimits;
+    manifest.uninstall = kernelManifest.uninstall;
+    if (kernelManifest.signature) manifest.signature = kernelManifest.signature;
+    if (kernelManifest.healthCheck) manifest.healthCheck = kernelManifest.healthCheck;
+    if (kernelManifest.rollback) manifest.rollback = kernelManifest.rollback;
   }
   const plugin = store.upsertPlugin({
     tenantId: input.tenantId,

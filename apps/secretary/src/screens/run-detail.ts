@@ -17,7 +17,7 @@ export function runDetailScreenHtml(input: { detail: RunDetail | null; loading: 
   if (!run) return `<div class="empty"><div class="tiny">Запуск не найден</div></div>`;
   const actions = [
     `<button class="btn small sec" data-action="action-center-open">← Центр действий</button>`,
-    run.status === "waiting" || run.status === "queued" ? `<button class="btn small" data-action="run-resume" data-id="${esc(run.runId)}">Продолжить</button>` : "",
+    run.status === "paused" || run.status === "waiting" || run.status === "queued" || run.status === "dead_letter" ? `<button class="btn small" data-action="run-resume" data-id="${esc(run.runId)}">Продолжить</button>` : "",
     run.status === "running" || run.status === "waiting" || run.status === "queued" ? `<button class="btn small sec" data-action="run-pause" data-id="${esc(run.runId)}">Пауза</button><button class="btn small sec" data-action="run-cancel" data-id="${esc(run.runId)}">Отменить</button>` : "",
     `<button class="btn small sec" data-action="run-refresh" data-id="${esc(run.runId)}">Обновить</button>`,
   ].join("");

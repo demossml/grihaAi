@@ -73,7 +73,20 @@ export class MemoryRetriever {
         ...(query.projectId ? { projectId: query.projectId } : {}),
       }),
     );
-    const queryHash = `${query.tenantId}:${scopes.join(",")}:${query.query}:${lane}:${limit}:${maxChars}`;
+    const queryHash = JSON.stringify({
+      tenantId: query.tenantId,
+      userId: query.userId ?? "",
+      conversationId: query.conversationId ?? "",
+      roomId: query.roomId ?? "",
+      spaceId: query.spaceId ?? "",
+      projectId: query.projectId ?? "",
+      query: query.query,
+      key: query.key ?? "",
+      scopes,
+      lane,
+      limit,
+      maxChars,
+    });
     const cached = this.cache.get(queryHash);
     if (cached) return cached;
 

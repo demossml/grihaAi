@@ -38,7 +38,7 @@ export function createApprovalRoutes(store: SecretaryStore, repositories: Reposi
             actionHash: item.actionHash,
             argsRedacted: { runId: item.runId, nodeId: item.nodeId, planHash: item.planHash },
             risk: "high" as const,
-            status: item.status === "approved" || item.status === "consumed" ? "approved" as const : item.status === "rejected" ? "rejected" as const : item.status === "expired" ? "expired" as const : "pending" as const,
+            status: item.status,
             reason: item.reason,
             createdAt: item.createdAt,
             expiresAt: item.expiresAt,
@@ -64,7 +64,8 @@ export function createApprovalRoutes(store: SecretaryStore, repositories: Reposi
             if (kernelApproval.actorId !== user.id && user.role !== "owner" && user.role !== "admin") throw new AppError(403, "capability_denied");
             const decided = await kernel.approvals.decide(kernelApproval.approvalId, {
               tenantId: user.tenantId,
-              actorId: kernelApproval.actorId,
+              actorId: user.id,
+              allowAdmin: user.role === "owner" || user.role === "admin",
               decision: parsed.data.decision === "approve" ? "approve" : "reject",
             });
             if (!decided.ok) throw new AppError(409, decided.code);

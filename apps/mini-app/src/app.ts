@@ -340,7 +340,7 @@ function parseHash(): { screen: string; chatId: string | null; chatTab: string }
   if (first === "chat" && parts[1]) {
     return { screen: "chat", chatId: parts[1], chatTab: parts[2] ?? "overview" };
   }
-  const known = ["home", "chats", "assistant", "inbox", "more", "rules", "memory", "insights", "widgets", "integrations", "settings"];
+  const known = ["home", "chats", "assistant", "inbox", "more", "rules", "memory", "runs", "insights", "widgets", "integrations", "settings"];
   if (known.includes(first)) return { screen: first, chatId: null, chatTab: "overview" };
   const fromStart = tg?.initDataUnsafe?.start_param;
   if (fromStart && known.includes(fromStart)) return { screen: fromStart, chatId: null, chatTab: "overview" };
@@ -1296,7 +1296,7 @@ function screenRuns(): string {
         <div class="tiny" style="margin-top:4px">${esc(run.runId)} · узлов: ${run.nodeCount} · ${esc(run.updatedAt)}</div>
         ${run.error ? `<div class="tiny" style="margin-top:4px">Ошибка: ${esc(run.error)}</div>` : ""}
         <div class="btn-row" style="margin-top:8px">
-          ${run.status === "waiting" || run.status === "queued" ? `<button class="btn small sec" data-action="kernel-run-action" data-id="${esc(run.runId)}" data-run-action="resume">Продолжить</button>` : ""}
+          ${run.status === "paused" || run.status === "waiting" || run.status === "queued" || run.status === "dead_letter" ? `<button class="btn small sec" data-action="kernel-run-action" data-id="${esc(run.runId)}" data-run-action="resume">Продолжить</button>` : ""}
           ${run.status === "running" || run.status === "waiting" || run.status === "queued" ? `<button class="btn small sec" data-action="kernel-run-action" data-id="${esc(run.runId)}" data-run-action="pause">Пауза</button><button class="btn small sec" data-action="kernel-run-action" data-id="${esc(run.runId)}" data-run-action="cancel">Отменить</button>` : ""}
         </div>
       </div>`).join("")

@@ -94,7 +94,18 @@ export class ToolRegistry {
 
   advertise(actor: ActorContext, packNames: readonly string[], plan?: DecisionPlan, explicitNames?: readonly string[]): readonly ToolDescriptor[] {
     const selected = explicitNames ? this.specsForNames(explicitNames) : this.allSpecs();
-    const cacheKey = `${actor.channel}|${actor.role}|${packHash(packNames)}|${explicitNames ? packHash(explicitNames) : "all"}|${plan ? packHash(plan.allowedTools) : "noplan"}`;
+    const cacheKey = JSON.stringify({
+      channel: actor.channel,
+      role: actor.role,
+      tenantId: actor.tenantId,
+      userId: actor.userId,
+      scopes: [...actor.scopes].sort(),
+      packs: packHash(packNames),
+      explicit: explicitNames ? packHash(explicitNames) : "all",
+      planHash: plan?.planHash ?? "",
+      planAllowed: plan ? packHash(plan.allowedTools) : "noplan",
+      planApproval: plan?.approval.required ?? false,
+    });
     const cached = this.descriptorCache.get(cacheKey);
     if (cached) return cached;
     const policy = new ToolPolicy(this.options.policy ?? new PolicyEngine());
@@ -102,7 +113,8 @@ export class ToolRegistry {
       .filter((spec) => policy.evaluate(spec, actor, plan).allowed)
       .map((spec) => descriptorOf(spec))
       .sort((a, b) => a.name.localeCompare(b.name));
-    const capped = visible.slice(0, 24);
+    const cap = plan?.lane === "fast" ? 8 : 24;
+    const capped = visible.slice(0, cap);
     this.descriptorCache.set(cacheKey, capped);
     return capped;
   }

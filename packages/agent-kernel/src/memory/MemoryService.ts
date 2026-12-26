@@ -17,9 +17,10 @@ export class MemoryService {
   readonly versioning: MemoryVersioning;
 
   constructor(private readonly options: MemoryServiceOptions) {
+    const invalidate = (): void => this.retriever.clearCache();
     this.retriever = new MemoryRetriever(options.persistence, options.semantic ? { semantic: options.semantic } : {});
-    this.proposals = new MemoryProposalService(options.persistence, options.activationPolicy ?? undefined, options.now, options.newId);
-    this.versioning = new MemoryVersioning(options.persistence);
+    this.proposals = new MemoryProposalService(options.persistence, options.activationPolicy ?? undefined, options.now, options.newId, invalidate);
+    this.versioning = new MemoryVersioning(options.persistence, invalidate);
   }
 
   async recall(query: MemoryQuery): Promise<MemoryRecallResult> {
@@ -38,7 +39,10 @@ export class MemoryService {
     const current = await this.options.persistence.get(memoryId);
     if (!current || current.tenantId !== tenantId) return null;
     const updated = await this.options.persistence.update(memoryId, { status: "rejected", updatedAt: new Date().toISOString() });
-    if (updated) await this.versioning.recordVersion(updated);
+    if (updated) {
+      await this.versioning.recordVersion(updated);
+      this.retriever.clearCache();
+    }
     return updated;
   }
 

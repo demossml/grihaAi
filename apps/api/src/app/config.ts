@@ -151,7 +151,7 @@ export function resolveSecretaryConfig(overrides: SecretaryConfigOverrides = {})
     roomVoiceAutotranscribe: overrides.roomVoiceAutotranscribe ?? process.env.GRIHA_ROOM_VOICE_AUTOTRANSCRIBE === "1",
     kernelMode: overrides.kernelMode ?? parseMode(process.env.GRIHA_KERNEL_MODE, ["off", "shadow", "enforce"], "shadow"),
     toolRegistryMode: overrides.toolRegistryMode ?? parseMode(process.env.GRIHA_TOOL_REGISTRY_MODE, ["legacy", "dual", "canonical"], "dual"),
-    runGraphMode: overrides.runGraphMode ?? parseMode(process.env.GRIHA_RUN_GRAPH_MODE, ["legacy", "shadow", "enforce"], "shadow"),
+    runGraphMode: overrides.runGraphMode ?? parseMode(process.env.GRIHA_RUN_GRAPH_MODE, ["legacy", "shadow", "enforce"], "enforce"),
     memoryV2Mode: overrides.memoryV2Mode ?? parseMode(process.env.GRIHA_MEMORY_V2_MODE, ["off", "shadow", "enforce"], "shadow"),
     subagentKernelMode: overrides.subagentKernelMode ?? parseMode(process.env.GRIHA_SUBAGENT_KERNEL_MODE, ["legacy", "dual", "canonical"], "dual"),
     browserWorker: overrides.browserWorker ?? parseMode(process.env.GRIHA_BROWSER_WORKER, ["off", "shadow", "enforce"], "off"),

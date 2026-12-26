@@ -9,11 +9,26 @@ export interface PlaywrightDriverOptions {
 }
 
 export class PlaywrightBrowserDriver implements BrowserDriver {
+  private policyGuard?: (url: string) => void;
+
   private constructor(
     private readonly browser: Browser,
     private readonly context: BrowserContext,
     private readonly page: Page,
   ) {}
+
+  configurePolicy(validator: (url: string) => void): void {
+    this.policyGuard = validator;
+    void this.context.route("**/*", async (route) => {
+      try {
+        const requestUrl = route.request().url();
+        if (!requestUrl.startsWith("data:") && !requestUrl.startsWith("blob:")) this.policyGuard?.(requestUrl);
+        await route.continue();
+      } catch {
+        await route.abort("blockedbyclient");
+      }
+    });
+  }
 
   static async launch(input: PlaywrightDriverOptions = {}): Promise<BrowserDriver> {
     const browser = await chromium.launch({
@@ -32,7 +47,9 @@ export class PlaywrightBrowserDriver implements BrowserDriver {
   }
 
   async goto(url: string, timeoutMs: number): Promise<void> {
+    this.policyGuard?.(url);
     await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+    this.policyGuard?.(this.page.url());
   }
 
   async readText(maxChars: number): Promise<string> {
@@ -59,7 +76,9 @@ export class PlaywrightBrowserDriver implements BrowserDriver {
       return link ? { href: link.href, name: link.download || fileName } : null;
     }, name);
     if (!metadata) return { name, size: 0 };
-    const response = await this.page.request.get(metadata.href, { timeout: 15_000 });
+    this.policyGuard?.(metadata.href);
+    const response = await this.page.request.get(metadata.href, { timeout: 15_000, maxRedirects: 0 });
+    if (response.status() >= 300 && response.status() < 400) throw new Error("browser_download_redirect_denied");
     const buffer = await response.body();
     return { name: metadata.name, size: buffer.byteLength, content: buffer };
   }

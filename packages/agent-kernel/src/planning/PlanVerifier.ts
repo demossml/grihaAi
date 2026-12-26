@@ -8,6 +8,7 @@ import type { ToolRegistry } from "../tools/ToolRegistry.js";
 export interface PlanVerificationResult {
   readonly ok: boolean;
   readonly errors: readonly string[];
+  readonly warnings?: readonly string[];
 }
 
 export class PlanVerifier {
@@ -21,6 +22,7 @@ export class PlanVerifier {
 
   verify(plan: DecisionPlan, actor?: ActorContext): PlanVerificationResult {
     const errors: string[] = [];
+    const warnings: string[] = [];
     const validation: PlanValidationResult = (this.options.signer ?? new PlanSigner()).validate(plan, actor);
     if (!validation.ok) errors.push(`${validation.error.code}:${validation.error.message}`);
     const graphErrors = validateRunGraph(plan.graph);
@@ -34,7 +36,7 @@ export class PlanVerifier {
       if (this.options.registry) {
         const resolved = this.options.registry.resolve(name);
         if (!resolved.ok) {
-          errors.push(`unknown_tool:${name}`);
+          warnings.push(`unknown_tool:${name}`);
           continue;
         }
         const decision = policy.evaluate(resolved.spec, plan.actor, { plan });
@@ -42,7 +44,7 @@ export class PlanVerifier {
       }
     }
     if (plan.budget.maxCostUsd <= 0) errors.push("invalid_budget");
-    return { ok: errors.length === 0, errors };
+    return { ok: errors.length === 0, errors, ...(warnings.length > 0 ? { warnings } : {}) };
   }
 
   verifyOutput(plan: DecisionPlan, output: unknown): PlanVerificationResult {

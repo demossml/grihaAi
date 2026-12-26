@@ -2,6 +2,8 @@ import type {
   ApprovalPersistence,
   ArtifactPersistence,
   ArtifactRecord,
+  BudgetAtomicReserveInput,
+  BudgetAtomicReserveResult,
   BudgetPersistence,
   BudgetReservation,
   EffectClaimInput,
@@ -206,6 +208,10 @@ export class SqliteKernelApprovalPersistence implements ApprovalPersistence {
     this.store.updateKernelApproval(approvalId, patch as Record<string, unknown>);
     return this.get(approvalId);
   }
+
+  async updateIfStatus(approvalId: string, expectedStatus: KernelApprovalStatus, patch: Partial<KernelApprovalRecord>): Promise<boolean> {
+    return this.store.updateKernelApprovalIfStatus(approvalId, expectedStatus, patch as Record<string, unknown>);
+  }
 }
 
 export class SqliteKernelBudgetPersistence implements BudgetPersistence {
@@ -228,6 +234,32 @@ export class SqliteKernelBudgetPersistence implements BudgetPersistence {
 
   async listActive(nowIso: string): Promise<BudgetReservation[]> {
     return this.store.listActiveKernelBudgetReservations(nowIso).map((row) => this.rowToReservation(row));
+  }
+
+  async listForPeriod(dayStartIso: string, nowIso: string): Promise<BudgetReservation[]> {
+    return this.store.listKernelBudgetReservationsForPeriod(dayStartIso, nowIso).map((row) => this.rowToReservation(row));
+  }
+
+  async reserveAtomic(input: BudgetAtomicReserveInput): Promise<BudgetAtomicReserveResult> {
+    const result = this.store.reserveKernelBudgetAtomic({
+      reservation: input.reservation as unknown as Record<string, unknown>,
+      ...(input.limits.maxUnitsPerRun !== undefined ? { maxUnitsPerRun: input.limits.maxUnitsPerRun } : {}),
+      ...(input.limits.maxCostUsdPerRun !== undefined ? { maxCostUsdPerRun: input.limits.maxCostUsdPerRun } : {}),
+      ...(input.limits.maxUnitsPerDay !== undefined ? { maxUnitsPerDay: input.limits.maxUnitsPerDay } : {}),
+      ...(input.limits.maxCostUsdPerDay !== undefined ? { maxCostUsdPerDay: input.limits.maxCostUsdPerDay } : {}),
+      nowIso: input.nowIso,
+      dayStartIso: input.dayStartIso,
+    });
+    if (result.ok === true && result.reservation && typeof result.reservation === "object") {
+      return { ok: true, reservation: this.rowToReservation(result.reservation as Record<string, unknown>) };
+    }
+    return {
+      ok: false,
+      code: result.code === "duplicate" ? "duplicate" : "budget_exceeded",
+      message: String(result.message ?? "budget_exceeded"),
+      ...(typeof result.remainingUnits === "number" ? { remainingUnits: result.remainingUnits } : {}),
+      ...(typeof result.remainingCostUsd === "number" ? { remainingCostUsd: result.remainingCostUsd } : {}),
+    };
   }
 
   private rowToReservation(row: Record<string, unknown>): BudgetReservation {

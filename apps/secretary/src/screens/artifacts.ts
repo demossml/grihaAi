@@ -2,7 +2,8 @@
 import { esc, fmtDate } from "../lib/html.js";
 import type { ActionCenterArtifact } from "../lib/run-stream.js";
 
-export function artifactsScreenHtml(input: { artifacts: ActionCenterArtifact[] }): string {
+export function artifactsScreenHtml(input: { artifacts: ActionCenterArtifact[]; apiBase?: string }): string {
+  const apiBase = input.apiBase ?? "/api/app";
   const list = input.artifacts.length
     ? input.artifacts.map((artifact) => `<div class="provider-item">
         <div class="row between"><b>${esc(artifact.kind)}</b><span class="chip">${esc(artifact.mime)}</span></div>
@@ -10,7 +11,7 @@ export function artifactsScreenHtml(input: { artifacts: ActionCenterArtifact[] }
         ${artifact.summary ? `<div class="tiny">${esc(artifact.summary)}</div>` : ""}
         <div class="row-actions">
           <button class="btn small sec" data-action="artifact-open" data-id="${esc(artifact.id)}">Просмотр</button>
-          <a class="btn small" href="/api/app/artifacts/${encodeURIComponent(artifact.id)}?raw=1" target="_blank" rel="noopener">Скачать</a>
+          <a class="btn small" href="${apiBase}/artifacts/${encodeURIComponent(artifact.id)}?raw=1" target="_blank" rel="noopener">Скачать</a>
           <button class="btn small sec" data-action="artifact-delete" data-id="${esc(artifact.id)}">Удалить</button>
         </div>
       </div>`).join("")
