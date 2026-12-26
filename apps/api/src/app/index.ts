@@ -199,6 +199,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         toolRegistryMode: config.toolRegistryMode,
         runGraphMode: config.runGraphMode,
         memoryV2Mode: config.memoryV2Mode,
+        subagentKernelMode: config.subagentKernelMode,
         browserWorker: config.browserWorker,
       },
       devLogin: config.devMode,

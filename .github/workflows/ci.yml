@@ -75,6 +75,8 @@ jobs:
       - name: Documentation consistency
         run: bash scripts/doc-check.sh
 
+      - name: All-on acceptance gate (all kernel flags enabled)
+        run: npm run test:all-on
       - name: Eval gates (golden, security, skills, voice, mcp, tool-selection)
         run: npm run eval:all
 
