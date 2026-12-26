@@ -84,6 +84,59 @@ export interface RoomInviteItem { id: string; role: string; expiresAt: string; m
 export interface RoomTelegramBindingItem { chatId: string; mode: "inbound" | "outbound" | "both"; updatedAt?: string }
 export interface RoomTelegramState { enabled: boolean; binding: RoomTelegramBindingItem | null }
 
+export type PeopleFilter = "all" | "admins" | "members" | "viewers" | "no_rooms";
+export interface PersonRoomItem {
+  id: string;
+  title: string;
+  icon?: string;
+  visibility: "members" | "space";
+  explicitRole?: string;
+}
+export interface PeopleRoomItem {
+  id: string;
+  title: string;
+  icon?: string;
+  visibility: "members" | "space";
+  canManageMembers: boolean;
+}
+export interface PersonItem {
+  userId: string;
+  displayName: string;
+  role: string;
+  tenantRole: string;
+  joinedAt: string;
+  hasTelegram: boolean;
+  rooms: PersonRoomItem[];
+}
+export interface PendingInviteItem {
+  id: string;
+  role: string;
+  expiresAt: string;
+  createdAt: string;
+  roomIds: string[];
+}
+export interface PeopleData {
+  space: { id: string; name: string; icon?: string };
+  rooms: PeopleRoomItem[];
+  members: PersonItem[];
+  pendingInvites: PendingInviteItem[];
+  canInvite: boolean;
+}
+export interface PeopleCandidate {
+  userId: string;
+  displayName: string;
+  role: string;
+  hasTelegram: boolean;
+}
+export interface PeopleInviteResult {
+  code: string;
+  url: string;
+  expiresAt: string;
+  role: string;
+  spaceName: string;
+  roomCount: number;
+}
+
 export interface AttachmentMeta { id: string; name: string; mime?: string; kind?: string; sizeBytes?: number; width?: number; height?: number; pageCount?: number; url?: string; }
 export interface ChatMessage {
   id: string;
@@ -271,4 +324,13 @@ export interface AppState {
   roomBefore: string | null;
   spacesLoading: boolean;
   roomsLoading: boolean;
+  roomsTab: "rooms" | "people";
+  peopleData: PeopleData | null;
+  peopleLoading: boolean;
+  peopleSearch: string;
+  peopleFilter: PeopleFilter;
+  peopleModal: "add" | "invite" | "invite-result" | "person" | null;
+  selectedPersonId: string | null;
+  peopleCandidates: PeopleCandidate[];
+  peopleInviteResult: PeopleInviteResult | null;
 }

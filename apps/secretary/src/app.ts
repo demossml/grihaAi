@@ -25,6 +25,8 @@ import type {
   MemberSummary,
   MemoryItem,
   MetaInfo,
+  PeopleCandidate,
+  PeopleData,
   PermissionMode,
   ProviderPublic,
   ReminderItem,
@@ -61,6 +63,7 @@ import { state } from "./state.js";
 import { draftKey, readDraft, writeDraft } from "./pwa/drafts.js";
 import { handleAdminAction } from "./events/admin.js";
 import { handleControlAction } from "./events/control.js";
+import { handlePeopleAction } from "./events/people.js";
 import { handleRoomsAction } from "./events/rooms.js";
 import { handleWorkspaceAction } from "./events/workspace.js";
 import { handleChangeElement, handleInputElement, handleKeydownEvent } from "./events/input.js";
@@ -78,6 +81,7 @@ import { connectorsScreenHtml, environmentsScreenHtml } from "./screens/connecto
 import { assignmentsScreenHtml, membersScreenHtml } from "./screens/members.js";
 import { settingsScreenHtml } from "./screens/settings.js";
 import { roomsScreenHtml } from "./screens/rooms.js";
+import type { PeopleScreenModel } from "./screens/people.js";
 import { automationsScreenHtml, governanceScreenHtml, plansScreenHtml, workspaceOpsScreenHtml } from "./screens/control.js";
 import {
   roomAgentModalHtml,
@@ -349,6 +353,15 @@ function errorText(error: unknown): string {
       capability_denied: "Недостаточно прав для этого действия",
       conversation_read_only: "Чат доступен только для чтения",
       conversation_manage_forbidden: "Управлять чатом может только владелец или администратор",
+      space_manage_forbidden: "Недостаточно прав для управления пространством",
+      room_manage_forbidden: "Недостаточно прав для управления комнатой",
+      space_not_found: "Пространство не найдено",
+      invalid_room: "Комната недоступна",
+      last_space_owner: "Нельзя удалить последнего владельца пространства",
+      space_member_owns_rooms: "Сначала передайте комнаты, которыми владеет участник",
+      last_room_owner: "Нельзя удалить последнего владельца комнаты",
+      invite_not_found: "Приглашение не найдено",
+      user_not_in_space: "Пользователь не состоит в пространстве",
       conversation_share_forbidden: "Поделиться чатом может только владелец или администратор",
       conversation_not_found: "Чат или комната не найдены",
       room_announcements_only: "В этой комнате новые сообщения могут публиковать только владелец и админы. Ответы в ветках доступны.",
@@ -512,6 +525,10 @@ async function openScreen(screen: Screen): Promise<void> {
   state.chatMenuOpen = false;
   state.roomPanel = null;
   state.createRoomOpen = false;
+  state.peopleModal = null;
+  state.selectedPersonId = null;
+  if (screen !== "rooms") state.peopleInviteResult = null;
+  if (screen === "rooms" && state.me?.user.role !== "owner" && state.me?.user.role !== "admin") state.roomsTab = "rooms";
   resetRoomAgentState();
   if (screen === "chat" && state.screen !== "chat") state.chatReturnScreen = state.screen;
   if (state.screen === "chat" && screen !== "chat") cleanupVoice();
@@ -608,6 +625,40 @@ async function loadRooms(): Promise<void> {
   } finally {
     state.spacesLoading = false;
   }
+  if (state.roomsTab === "people" && (state.me?.user.role === "owner" || state.me?.user.role === "admin")) {
+    await loadPeople();
+  }
+}
+
+async function loadPeople(): Promise<void> {
+  const isAdmin = state.me?.user.role === "owner" || state.me?.user.role === "admin";
+  const spaceId = state.activeSpaceId;
+  if (!isAdmin || !spaceId) {
+    state.peopleData = null;
+    return;
+  }
+  state.peopleLoading = true;
+  try {
+    const data = await apiFetch<PeopleData>(`/spaces/${encodeURIComponent(spaceId)}/people`);
+    state.peopleData = data;
+    if (state.selectedPersonId && !data.members.some((member) => member.userId === state.selectedPersonId)) {
+      state.selectedPersonId = null;
+      if (state.peopleModal === "person") state.peopleModal = null;
+    }
+  } finally {
+    state.peopleLoading = false;
+  }
+}
+
+async function loadPeopleCandidates(): Promise<void> {
+  const isAdmin = state.me?.user.role === "owner" || state.me?.user.role === "admin";
+  const spaceId = state.activeSpaceId;
+  if (!isAdmin || !spaceId) {
+    state.peopleCandidates = [];
+    return;
+  }
+  const res = await apiFetch<{ candidates: PeopleCandidate[] }>(`/spaces/${encodeURIComponent(spaceId)}/people/candidates`);
+  state.peopleCandidates = res.candidates;
 }
 
 async function selectSpace(spaceId: string): Promise<void> {
@@ -622,6 +673,13 @@ async function selectSpace(spaceId: string): Promise<void> {
   ]);
   state.rooms = roomsResult.rooms;
   state.spaceMembers = membersResult.members;
+  state.peopleData = null;
+  state.peopleSearch = "";
+  state.peopleFilter = "all";
+  state.peopleModal = null;
+  state.selectedPersonId = null;
+  state.peopleInviteResult = null;
+  if (state.roomsTab === "people" && isAdmin) await loadPeople();
   render();
 }
 
@@ -692,6 +750,8 @@ async function openRoom(roomId: string): Promise<void> {
   state.chatMenuOpen = false;
   state.roomPanel = null;
   state.createRoomOpen = false;
+  state.peopleModal = null;
+  state.selectedPersonId = null;
   resetRoomAgentState();
   state.activeRoomId = roomId;
   state.roomThread = null;
@@ -2798,6 +2858,21 @@ function threadComposerModel(): ThreadComposerModel {
   };
 }
 
+function peopleModel(): PeopleScreenModel | null {
+  if (!state.peopleData) return null;
+  return {
+    data: state.peopleData,
+    loading: state.peopleLoading,
+    search: state.peopleSearch,
+    filter: state.peopleFilter,
+    currentUserId: state.me?.user.id ?? "",
+    modal: state.peopleModal,
+    selectedPersonId: state.selectedPersonId,
+    candidates: state.peopleCandidates,
+    inviteResult: state.peopleInviteResult,
+  };
+}
+
 function roomPanelModel(): RoomPanelModel {
   const isAdmin = state.me?.user.role === "owner" || state.me?.user.role === "admin";
   return {
@@ -3334,6 +3409,8 @@ function screenBodyHtml(): string {
         createRoomOpen: state.createRoomOpen,
         createRoomMode: state.createRoomMode,
         canManage: state.me?.user.role === "owner" || state.me?.user.role === "admin",
+        activeTab: state.roomsTab,
+        people: peopleModel(),
       });
     case "tasks":
       return tasksScreenHtml({ tasks: state.tasks, reminders: state.reminders });
@@ -3447,6 +3524,12 @@ function screenBodyHtml(): string {
   }
 }
 
+function backdropCloseAction(backdrop: string | undefined): string {
+  if (backdrop === "room-agent") return "close-room-agent";
+  if (backdrop === "person" || backdrop === "people-add" || backdrop === "people-invite" || backdrop === "people-invite-result") return "people-close-modal";
+  return "close-create-room";
+}
+
 function syncNativeDialogs(): void {
   document.querySelectorAll<HTMLDialogElement>("dialog[data-native-dialog]").forEach((dialog) => {
     if (dialog.open) return;
@@ -3461,8 +3544,7 @@ function syncNativeDialogs(): void {
     }
     dialog.addEventListener("cancel", (event) => {
       event.preventDefault();
-      const action = dialog.dataset.backdrop === "room-agent" ? "close-room-agent" : "close-create-room";
-      void handleAction(action, dialog);
+      void handleAction(backdropCloseAction(dialog.dataset.backdrop), dialog);
     }, { once: true });
   });
 }
@@ -3557,6 +3639,17 @@ function roomsActionContext() {
   };
 }
 
+function peopleActionContext() {
+  return {
+    apiFetch,
+    render,
+    toast,
+    loadPeople,
+    loadPeopleCandidates,
+    openRoom,
+  };
+}
+
 function workspaceActionContext() {
   return {
     apiFetch,
@@ -3597,6 +3690,7 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
     if (await handleControlAction(action, el, { apiFetch, render, toast, readValue, loadCurrent })) return;
     if (await handleAdminAction(action, el, adminActionContext())) return;
     if (await handleRoomsAction(action, el, roomsActionContext())) return;
+    if (await handlePeopleAction(action, el, peopleActionContext())) return;
     if (await handleWorkspaceAction(action, el, workspaceActionContext())) return;
     switch (action) {
       case "open-command-palette": {
@@ -3721,6 +3815,17 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
 
 function inputEventContext() {
   return {
+    updatePersonRooms: async (userId: string, roomIds: string[]) => {
+      const spaceId = state.peopleData?.space.id ?? state.activeSpaceId;
+      if (!spaceId) return;
+      await apiFetch(`/spaces/${encodeURIComponent(spaceId)}/people/${encodeURIComponent(userId)}/rooms`, {
+        method: "PUT",
+        body: JSON.stringify({ roomIds }),
+      });
+      await loadPeople();
+      render();
+      toast("Комнаты обновлены");
+    },
     render,
     handleError,
     selectSpace,
@@ -3744,7 +3849,7 @@ document.addEventListener("click", (event) => {
   if (!clicked) return;
   const backdrop = clicked.closest<HTMLElement>("[data-backdrop]");
 if (backdrop && clicked === backdrop) {
-  void handleAction(backdrop.dataset.backdrop === "room-agent" ? "close-room-agent" : "close-create-room", backdrop);
+  void handleAction(backdropCloseAction(backdrop.dataset.backdrop), backdrop);
   return;
 }
   const target = clicked.closest<HTMLElement>("[data-action]");

@@ -126,4 +126,13 @@ export const state: AppState = {
   roomBefore: null,
   spacesLoading: false,
   roomsLoading: false,
+  roomsTab: "rooms",
+  peopleData: null,
+  peopleLoading: false,
+  peopleSearch: "",
+  peopleFilter: "all",
+  peopleModal: null,
+  selectedPersonId: null,
+  peopleCandidates: [],
+  peopleInviteResult: null,
 };

@@ -1,5 +1,6 @@
 /** Spaces and rooms listing screen with create sheet (pure renderer). */
 import { esc, fmtDate, icon } from "../lib/html.js";
+import { peopleContentHtml, type PeopleScreenModel } from "./people.js";
 
 export interface RoomsSpaceRow {
   id: string;
@@ -38,6 +39,8 @@ export interface RoomsScreenModel {
   createRoomMode: "group" | "direct" | "space";
   /** Только администраторы видят участников пространства и управляют комнатами. */
   canManage: boolean;
+  activeTab?: "rooms" | "people";
+  people?: PeopleScreenModel | null;
 }
 
 export function roomsScreenHtml(input: RoomsScreenModel): string {
@@ -98,6 +101,7 @@ export function roomsScreenHtml(input: RoomsScreenModel): string {
       <button class="btn small" type="button" data-action="create-space">Создать пространство</button>
     </div>
   </div>`;
+  const isPeopleTab = input.canManage && input.activeTab === "people" && Boolean(input.people);
   const modalMode = activeSpace ? input.createRoomMode : "space";
   const createSheet = input.createRoomOpen && input.canManage
     ? `<dialog class="ui-sheet modal-card" data-native-dialog data-backdrop="create-room" data-modal="create-room" aria-label="Создать">
@@ -110,16 +114,24 @@ export function roomsScreenHtml(input: RoomsScreenModel): string {
           ${modalMode === "group" ? groupForm : modalMode === "direct" ? directForm : spaceForm}
       </dialog>`
     : "";
+  const peopleActions = isPeopleTab
+    ? `${input.people?.data?.canInvite ? `<button class="btn small" type="button" data-action="people-invite-open">${icon("userPlus")} Пригласить</button>` : ""}<button class="btn small sec" type="button" data-action="people-add-open">${icon("plus")} Добавить</button>`
+    : input.canManage
+      ? `<button class="icon-btn" type="button" data-action="open-create-room" aria-label="Создать комнату" title="Создать">${icon("plus")}</button>`
+      : "";
   return `<div class="rooms-page">
     <div class="rooms-header">
-      <div class="rooms-header-title">Комнаты</div>
+      <div class="rooms-header-title">${isPeopleTab ? "Люди" : "Комнаты"}</div>
       <div class="rooms-header-actions">
         ${spaces.length > 1 ? `<select id="space-select" data-change="select-space" aria-label="Пространство" ${spaces.length ? "" : "disabled"}>${spaceOptions || `<option value="">Нет пространств</option>`}</select>` : ""}
-        ${input.canManage ? `<button class="icon-btn" type="button" data-action="open-create-room" aria-label="Создать комнату" title="Создать">${icon("plus")}</button>` : ""}
+        ${peopleActions}
       </div>
     </div>
+    ${input.canManage ? `<div class="screen-tabs room-module-tabs" role="tablist" aria-label="Разделы пространства">
+      <button class="${!isPeopleTab ? "active" : ""}" type="button" role="tab" aria-selected="${!isPeopleTab}" data-action="switch-rooms-tab" data-tab="rooms">Комнаты</button>
+      <button class="${isPeopleTab ? "active" : ""}" type="button" role="tab" aria-selected="${isPeopleTab}" data-action="switch-rooms-tab" data-tab="people">Люди</button>
+    </div>` : ""}
     ${input.spacesLoading ? `<div class="skeleton short"></div>` : ""}
-    <div class="rooms-grid">${cards}</div>
-    ${createSheet}
+    ${isPeopleTab && input.people ? peopleContentHtml(input.people) : `<div class="rooms-grid">${cards}</div>${createSheet}`}
   </div>`;
 }

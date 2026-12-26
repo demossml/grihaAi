@@ -37,6 +37,7 @@ const RULES: CapabilityRule[] = [
   { method: "PATCH", pattern: /^\/members\/[^/]+$/, capability: "remote.control" },
   { method: "GET", pattern: /^\/invites(?:\/|$)/, capability: "remote.control" },
   { method: "POST", pattern: /^\/invites$/, capability: "invites.manage" },
+  { method: "DELETE", pattern: /^\/invites\/[^/]+$/, capability: "invites.manage" },
   { method: "GET", pattern: /^\/environments(?:\/|$)/, capability: "remote.control" },
   { method: "POST", pattern: /^\/environments(?:\/|$)/, capability: "remote.control" },
   { method: "DELETE", pattern: /^\/environments(?:\/|$)/, capability: "remote.control" },

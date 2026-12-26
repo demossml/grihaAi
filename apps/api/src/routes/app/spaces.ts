@@ -4,7 +4,7 @@ import type { SpaceKind, SpaceRole } from "@griha/secretary-core";
 import { createSqliteRepositories, type Repositories, type SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
-import { assertSpaceAccess, getSpaceMembership, isTenantAdmin } from "../../app/room-access.js";
+import { assertSpaceAccess, getRoomAccess, getSpaceMembership, isTenantAdmin } from "../../app/room-access.js";
 
 const CreateSpaceSchema = z.object({
   name: z.string().trim().min(1).max(80),
@@ -21,6 +21,12 @@ const UpdateSpaceSchema = z.object({
 
 const MemberSchema = z.object({ userId: z.string().min(1), role: z.enum(["space_owner", "space_admin", "member", "viewer", "guest"]).optional() });
 const UpdateMemberSchema = z.object({ role: z.enum(["space_owner", "space_admin", "member", "viewer", "guest"]) });
+const AddPeopleSchema = z.object({
+  userIds: z.array(z.string().min(1)).min(1).max(200),
+  role: z.enum(["member", "viewer"]).optional(),
+  roomIds: z.array(z.string().min(1)).max(200).optional(),
+});
+const PersonRoomsSchema = z.object({ roomIds: z.array(z.string().min(1)).max(200) });
 
 export function createSpaceRoutes(
   store: SecretaryStore,
@@ -114,6 +120,191 @@ export function createSpaceRoutes(
         return rest;
       });
       return c.json({ ok: true, members });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/:id/people", (c) => {
+    try {
+      const user = appUser(c);
+      const spaceId = c.req.param("id");
+      assertSpaceAccess(store, user, spaceId, "read");
+      if (!isTenantAdmin(user)) throw new AppError(403, "space_manage_forbidden");
+      const space = store.getSpace(spaceId, user.tenantId);
+      if (!space || space.archivedAt) throw new AppError(404, "space_not_found");
+      const rooms = store
+        .listRoomsForUser({ tenantId: user.tenantId, spaceId, userId: user.id, includeArchived: false })
+        .filter((room) => room.type === "group")
+        .map((room) => ({
+          id: room.id,
+          title: room.title,
+          ...(room.icon ? { icon: room.icon } : {}),
+          visibility: room.visibility,
+          canManageMembers: getRoomAccess(store, user, room.id)?.canManageMembers === true,
+        }));
+      const members = store.listSpaceMembers(spaceId).map((member) => {
+        const tenantUser = store.getUser(member.userId);
+        const memberRooms = rooms
+          .map((room) => {
+            const explicit = store.getRoomMember(room.id, member.userId);
+            if (!explicit && !(room.visibility === "space" && member.role !== "guest")) return null;
+            return {
+              id: room.id,
+              title: room.title,
+              ...(room.icon ? { icon: room.icon } : {}),
+              visibility: room.visibility,
+              ...(explicit ? { explicitRole: explicit.role } : {}),
+            };
+          })
+          .filter((room): room is NonNullable<typeof room> => room !== null);
+        return {
+          userId: member.userId,
+          displayName: member.displayName ?? tenantUser?.displayName ?? "Пользователь",
+          role: member.role,
+          tenantRole: tenantUser?.role ?? "member",
+          joinedAt: member.createdAt,
+          hasTelegram: Boolean(member.telegramId ?? tenantUser?.telegramId),
+          rooms: memberRooms,
+        };
+      });
+      const pendingInvites = store
+        .listInvites(user.tenantId, spaceId)
+        .filter((invite) => !invite.usedAt && !invite.revokedAt && invite.expiresAt > new Date().toISOString())
+        .map((invite) => ({
+          id: invite.id,
+          role: invite.role,
+          expiresAt: invite.expiresAt,
+          createdAt: invite.createdAt,
+          roomIds: invite.roomIds ?? [],
+        }));
+      return c.json({
+        ok: true,
+        space: { id: space.id, name: space.name, ...(space.icon ? { icon: space.icon } : {}) },
+        rooms,
+        members,
+        pendingInvites,
+        canInvite: user.role === "owner",
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/:id/people/candidates", (c) => {
+    try {
+      const user = appUser(c);
+      const spaceId = c.req.param("id");
+      assertSpaceAccess(store, user, spaceId, "read");
+      if (!isTenantAdmin(user)) throw new AppError(403, "space_manage_forbidden");
+      const memberIds = new Set(store.listSpaceMembers(spaceId).map((member) => member.userId));
+      const candidates = store
+        .listUsers(user.tenantId)
+        .filter((candidate) => !memberIds.has(candidate.id))
+        .map((candidate) => ({
+          userId: candidate.id,
+          displayName: candidate.displayName ?? "Пользователь",
+          role: candidate.role,
+          hasTelegram: Boolean(candidate.telegramId),
+        }));
+      return c.json({ ok: true, candidates });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/:id/people", async (c) => {
+    try {
+      const user = appUser(c);
+      const spaceId = c.req.param("id");
+      assertSpaceAccess(store, user, spaceId, "read");
+      if (!isTenantAdmin(user)) throw new AppError(403, "space_manage_forbidden");
+      const space = store.getSpace(spaceId, user.tenantId);
+      if (!space || space.archivedAt) throw new AppError(404, "space_not_found");
+      const parsed = AddPeopleSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const roomIds = parsed.data.roomIds ?? [];
+      for (const roomId of roomIds) {
+        const room = store.getRoom(roomId, user.tenantId);
+        if (!room || room.archivedAt || room.spaceId !== spaceId || room.type !== "group" || room.visibility !== "members") {
+          throw new AppError(400, "invalid_room");
+        }
+        if (getRoomAccess(store, user, room.id)?.canManageMembers !== true) throw new AppError(403, "room_manage_forbidden");
+      }
+      const targets = parsed.data.userIds.map((userId) => {
+        const target = store.getUser(userId);
+        if (!target || target.tenantId !== user.tenantId) throw new AppError(404, "user_not_found");
+        return target;
+      });
+      store.runInTransaction(() => {
+        for (const target of targets) {
+          if (!store.getSpaceMembership(spaceId, target.id)) {
+            store.addSpaceMember({ spaceId, tenantId: user.tenantId, userId: target.id, role: parsed.data.role ?? "member", addedBy: user.id });
+          }
+          for (const roomId of roomIds) {
+            if (store.getRoomMember(roomId, target.id)) continue;
+            store.addRoomMember({
+              roomId,
+              tenantId: user.tenantId,
+              userId: target.id,
+              role: (parsed.data.role ?? "member") === "viewer" ? "viewer" : "editor",
+              addedBy: user.id,
+            });
+          }
+        }
+      });
+      return c.json({ ok: true, added: targets.map((target) => target.id) }, 201);
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.put("/:id/people/:userId/rooms", async (c) => {
+    try {
+      const user = appUser(c);
+      const spaceId = c.req.param("id");
+      const targetId = c.req.param("userId");
+      assertSpaceAccess(store, user, spaceId, "read");
+      if (!isTenantAdmin(user)) throw new AppError(403, "space_manage_forbidden");
+      const targetMembership = store.getSpaceMembership(spaceId, targetId);
+      if (!targetMembership || targetMembership.tenantId !== user.tenantId) throw new AppError(404, "member_not_found");
+      const parsed = PersonRoomsSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const desired = new Set(parsed.data.roomIds);
+      const rooms = store
+        .listRoomsForUser({ tenantId: user.tenantId, spaceId, userId: user.id, includeArchived: false })
+        .filter((room) => room.type === "group" && room.visibility === "members" && getRoomAccess(store, user, room.id)?.canManageMembers === true);
+      store.runInTransaction(() => {
+        for (const room of rooms) {
+          const existing = store.getRoomMember(room.id, targetId);
+          const shouldHave = desired.has(room.id);
+          if (shouldHave && !existing) {
+            store.addRoomMember({
+              roomId: room.id,
+              tenantId: user.tenantId,
+              userId: targetId,
+              role: targetMembership.role === "viewer" ? "viewer" : "editor",
+              addedBy: user.id,
+            });
+          } else if (!shouldHave && existing && existing.role !== "owner") {
+            const removed = store.removeRoomMember({ roomId: room.id, tenantId: user.tenantId, actorId: user.id, userId: targetId });
+            if (!removed.ok && removed.reason !== "not_found") throw new AppError(409, removed.reason === "last_owner" ? "last_room_owner" : "room_manage_forbidden");
+          }
+        }
+      });
+      return c.json({ ok: true });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/:id/invites", (c) => {
+    try {
+      const user = appUser(c);
+      const spaceId = c.req.param("id");
+      assertSpaceAccess(store, user, spaceId, "read");
+      if (!isTenantAdmin(user)) throw new AppError(403, "space_manage_forbidden");
+      return c.json({ ok: true, invites: store.listInvites(user.tenantId, spaceId) });
     } catch (error) {
       return appErrorResponse(error);
     }

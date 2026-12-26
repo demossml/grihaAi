@@ -1,6 +1,7 @@
 /** DOM change/input/keydown event handling for the Secretary PWA. */
 import { state } from "../state.js";
 import { draftKey, readDraft, writeDraft } from "../pwa/drafts.js";
+import { filterPeopleCandidates, filterPeopleRows } from "../screens/people.js";
 import type { Screen } from "../types.js";
 
 export interface InputEventContext {
@@ -19,6 +20,7 @@ export interface InputEventContext {
   loadMemory: () => Promise<void>;
   loadSearch: () => Promise<void>;
   openScreen: (screen: Screen) => Promise<void>;
+  updatePersonRooms: (userId: string, roomIds: string[]) => Promise<void>;
 }
 
 export function handleChangeElement(
@@ -31,6 +33,17 @@ export function handleChangeElement(
     return;
   }
   const kind = el.dataset.change;
+  if (kind === "person-room-toggle" && el instanceof HTMLInputElement) {
+    const userId = el.dataset.userId ?? "";
+    const sheet = el.closest<HTMLElement>(".people-sheet");
+    const roomIds = sheet
+      ? [...sheet.querySelectorAll<HTMLInputElement>('input[data-change="person-room-toggle"]:checked')]
+        .map((input) => input.dataset.roomId ?? "")
+        .filter(Boolean)
+      : [];
+    if (userId) void ctx.updatePersonRooms(userId, roomIds).catch(ctx.handleError);
+    return;
+  }
   if (kind === "select-space" && el instanceof HTMLSelectElement) {
     if (el.value) void ctx.selectSpace(el.value).catch(ctx.handleError);
     return;
@@ -91,6 +104,11 @@ export function handleInputElement(
     state.memoryQuery = el.value;
   } else if (kind === "search-query") {
     state.searchQuery = el.value;
+  } else if (kind === "people-search") {
+    state.peopleSearch = el.value;
+    filterPeopleRows();
+  } else if (kind === "people-add-search") {
+    filterPeopleCandidates();
   } else if (kind === "room-agent-instructions") {
     state.roomAgentInstructions = el.value;
   } else if (kind === "room-agent-example-when" || kind === "room-agent-example-answer") {
@@ -109,6 +127,13 @@ export function handleKeydownEvent(event: KeyboardEvent, ctx: InputEventContext)
   if (event.key === "Escape" && (state.imagePreview || state.pdfPreview)) {
     state.imagePreview = null;
     state.pdfPreview = null;
+    ctx.render();
+    return;
+  }
+  if (event.key === "Escape" && state.peopleModal) {
+    if (state.peopleModal === "invite-result") state.peopleInviteResult = null;
+    state.peopleModal = null;
+    state.selectedPersonId = null;
     ctx.render();
     return;
   }

@@ -102,9 +102,12 @@ CREATE TABLE IF NOT EXISTS invites (
  created_by TEXT NOT NULL,
  code_hash TEXT NOT NULL UNIQUE,
  role TEXT NOT NULL DEFAULT 'member',
+ space_id TEXT,
+ room_ids_json TEXT,
  expires_at TEXT NOT NULL,
  used_at TEXT,
  used_by TEXT,
+ revoked_at TEXT,
  created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_invites_tenant ON invites(tenant_id, created_at DESC);
@@ -1897,6 +1900,9 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.ensureColumn("reminders", "created_by", "TEXT");
     this.ensureColumn("invites", "conversation_id", "TEXT");
     this.ensureColumn("invites", "conversation_role", "TEXT");
+    this.ensureColumn("invites", "space_id", "TEXT");
+    this.ensureColumn("invites", "room_ids_json", "TEXT");
+    this.ensureColumn("invites", "revoked_at", "TEXT");
     this.ensureColumn("provider_usage", "conversation_id", "TEXT");
     this.ensureColumn("provider_usage", "billing_user_id", "TEXT");
     this.ensureColumn("provider_usage", "job_id", "TEXT");
@@ -3048,7 +3054,16 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return this.getUser(id)!;
   }
 
-  createInvite(input: { tenantId: string; createdBy: string; role?: User["role"]; conversationId?: string; conversationRole?: ConversationMemberRole; ttlMs?: number }): { id: string; code: string; expiresAt: string } {
+  createInvite(input: {
+    tenantId: string;
+    createdBy: string;
+    role?: User["role"];
+    conversationId?: string;
+    conversationRole?: ConversationMemberRole;
+    spaceId?: string;
+    roomIds?: string[];
+    ttlMs?: number;
+  }): { id: string; code: string; expiresAt: string } {
     const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     const bytes = randomBytes(8);
     let code = "";
@@ -3056,9 +3071,21 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const id = shortId("inv");
     const expiresAt = new Date(this.now().getTime() + (input.ttlMs ?? 24 * 3_600_000)).toISOString();
     this.db.prepare(
-      `INSERT INTO invites (id, tenant_id, created_by, code_hash, role, conversation_id, conversation_role, expires_at, used_at, used_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
-    ).run(id, input.tenantId, input.createdBy, hash(code), input.role ?? "member", input.conversationId ?? null, input.conversationRole ?? null, expiresAt, this.nowIso);
+      `INSERT INTO invites (id, tenant_id, created_by, code_hash, role, conversation_id, conversation_role, space_id, room_ids_json, expires_at, used_at, used_by, revoked_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)`,
+    ).run(
+      id,
+      input.tenantId,
+      input.createdBy,
+      hash(code),
+      input.role ?? "member",
+      input.conversationId ?? null,
+      input.conversationRole ?? null,
+      input.spaceId ?? null,
+      input.roomIds?.length ? JSON.stringify(input.roomIds) : null,
+      expiresAt,
+      this.nowIso,
+    );
     return { id, code, expiresAt };
   }
 
@@ -3066,7 +3093,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const existing = telegramId ? this.getUserByTelegramId(telegramId) : null;
     if (existing) return existing;
     const row = this.db
-      .prepare(`SELECT * FROM invites WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?`)
+      .prepare(`SELECT * FROM invites WHERE code_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?`)
       .get(hash(code.trim().toUpperCase()), this.nowIso) as Record<string, unknown> | undefined;
     if (!row) return null;
     const ts = this.nowIso;
@@ -3074,7 +3101,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     let claimed = false;
     const tx = this.db.transaction(() => {
       // Atomic single-use claim: only one caller can flip used_at from NULL.
-      const claim = this.db.prepare(`UPDATE invites SET used_at = ?, used_by = ? WHERE id = ? AND used_at IS NULL`).run(ts, id, String(row.id));
+      const claim = this.db.prepare(`UPDATE invites SET used_at = ?, used_by = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL`).run(ts, id, String(row.id));
       if (claim.changes === 0) return;
       this.db.prepare(
         `INSERT INTO users (id, tenant_id, telegram_id, display_name, role, timezone, created_at, updated_at)
@@ -3083,6 +3110,28 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       if (row.conversation_id) {
         const convRole = row.conversation_role === "viewer" ? "viewer" : "editor";
         this.addConversationMember({ conversationId: String(row.conversation_id), tenantId: String(row.tenant_id), userId: id, role: convRole });
+      }
+      const targetSpaceId = row.space_id ? String(row.space_id) : null;
+      const targetSpace = targetSpaceId ? this.getSpace(targetSpaceId, String(row.tenant_id)) : null;
+      if (targetSpaceId && targetSpace && !targetSpace.archivedAt) {
+        const spaceRole = this.mapSpaceRole(String(row.role));
+        this.db
+          .prepare(
+            `INSERT INTO space_members (space_id, tenant_id, user_id, role, added_by, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(space_id, user_id) DO NOTHING`,
+          )
+          .run(targetSpaceId, String(row.tenant_id), id, spaceRole, String(row.created_by ?? ""), ts);
+        const roomIds = parseJson<unknown>(row.room_ids_json as string | undefined, []);
+        const roomRole = String(row.role) === "viewer" ? "viewer" : "editor";
+        if (Array.isArray(roomIds)) {
+          for (const roomId of roomIds) {
+            if (typeof roomId !== "string" || roomId.length === 0) continue;
+            const room = this.getRoom(roomId, String(row.tenant_id));
+            if (!room || room.archivedAt || room.spaceId !== targetSpaceId || room.type === "direct") continue;
+            this.addConversationMember({ conversationId: room.id, tenantId: String(row.tenant_id), userId: id, role: roomRole, addedBy: String(row.created_by ?? "") });
+          }
+        }
       }
       this.applyDefaultEmployeeBudget(id, String(row.role));
       claimed = true;
@@ -3093,18 +3142,56 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return this.getUser(id);
   }
 
-  listInvites(tenantId: string): Array<{ id: string; role: string; conversationId?: string; conversationRole?: string; expiresAt: string; usedAt?: string; usedBy?: string; createdAt: string }> {
-    const rows = this.db.prepare(`SELECT * FROM invites WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 100`).all(tenantId) as Array<Record<string, unknown>>;
-    return rows.map((row) => ({
-      id: String(row.id),
-      role: String(row.role),
-      ...(row.conversation_id ? { conversationId: String(row.conversation_id) } : {}),
-      ...(row.conversation_role ? { conversationRole: String(row.conversation_role) } : {}),
-      expiresAt: String(row.expires_at),
-      ...(row.used_at ? { usedAt: String(row.used_at) } : {}),
-      ...(row.used_by ? { usedBy: String(row.used_by) } : {}),
-      createdAt: String(row.created_at),
-    }));
+  listInvites(tenantId: string, spaceId?: string): Array<{
+    id: string;
+    role: string;
+    conversationId?: string;
+    conversationRole?: string;
+    spaceId?: string;
+    roomIds?: string[];
+    expiresAt: string;
+    usedAt?: string;
+    usedBy?: string;
+    revokedAt?: string;
+    createdAt: string;
+  }> {
+    const rows = (spaceId
+      ? this.db.prepare(`SELECT * FROM invites WHERE tenant_id = ? AND space_id = ? ORDER BY created_at DESC LIMIT 200`).all(tenantId, spaceId)
+      : this.db.prepare(`SELECT * FROM invites WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 100`).all(tenantId)) as Array<Record<string, unknown>>;
+    return rows.map((row) => {
+      const parsedRoomIds = parseJson<unknown>(row.room_ids_json as string, []);
+      const roomIds = Array.isArray(parsedRoomIds) ? parsedRoomIds.filter((id): id is string => typeof id === "string") : [];
+      return {
+        id: String(row.id),
+        role: String(row.role),
+        ...(row.conversation_id ? { conversationId: String(row.conversation_id) } : {}),
+        ...(row.conversation_role ? { conversationRole: String(row.conversation_role) } : {}),
+        ...(row.space_id ? { spaceId: String(row.space_id) } : {}),
+        ...(roomIds.length ? { roomIds } : {}),
+        expiresAt: String(row.expires_at),
+        ...(row.used_at ? { usedAt: String(row.used_at) } : {}),
+        ...(row.used_by ? { usedBy: String(row.used_by) } : {}),
+        ...(row.revoked_at ? { revokedAt: String(row.revoked_at) } : {}),
+        createdAt: String(row.created_at),
+      };
+    });
+  }
+
+  revokeInvite(input: { inviteId: string; tenantId: string; actorId: string }): boolean {
+    const row = this.db
+      .prepare(`SELECT id, tenant_id, role, space_id FROM invites WHERE id = ? AND tenant_id = ? AND used_at IS NULL AND revoked_at IS NULL`)
+      .get(input.inviteId, input.tenantId) as Record<string, unknown> | undefined;
+    if (!row) return false;
+    this.db.prepare(`UPDATE invites SET revoked_at = ? WHERE id = ? AND tenant_id = ? AND used_at IS NULL AND revoked_at IS NULL`).run(this.nowIso, input.inviteId, input.tenantId);
+    this.appendAudit({
+      tenantId: input.tenantId,
+      userId: input.actorId,
+      action: "invite.revoke",
+      targetType: "invite",
+      targetId: input.inviteId,
+      meta: { role: String(row.role), ...(row.space_id ? { spaceId: String(row.space_id) } : {}) },
+    });
+    return true;
   }
 
   getUser(id: string): User | null {
@@ -3125,10 +3212,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   /** R-45: inspect an invite without consuming it (quota checks before redeem). */
   peekInvite(code: string): { id: string; tenantId: string; role: string; valid: boolean } | null {
     const row = this.db
-      .prepare(`SELECT id, tenant_id, role, used_at, expires_at FROM invites WHERE code_hash = ?`)
-      .get(hash(code.trim().toUpperCase())) as { id?: string; tenant_id?: string; role?: string; used_at?: string | null; expires_at?: string } | undefined;
+      .prepare(`SELECT id, tenant_id, role, used_at, revoked_at, expires_at FROM invites WHERE code_hash = ?`)
+      .get(hash(code.trim().toUpperCase())) as { id?: string; tenant_id?: string; role?: string; used_at?: string | null; revoked_at?: string | null; expires_at?: string } | undefined;
     if (!row) return null;
-    const valid = !row.used_at && (!row.expires_at || String(row.expires_at) > this.nowIso);
+    const valid = !row.used_at && !row.revoked_at && (!row.expires_at || String(row.expires_at) > this.nowIso);
     return { id: String(row.id), tenantId: String(row.tenant_id), role: String(row.role), valid };
   }
 

@@ -1,0 +1,213 @@
+/** Space people directory actions: add existing users, invite/revoke, person profile edits. */
+import { state } from "../state.js";
+import type { PeopleFilter, PeopleInviteResult } from "../types.js";
+
+export interface PeopleActionContext {
+  apiFetch: <T>(path: string, options?: RequestInit) => Promise<T>;
+  render: () => void;
+  toast: (text: string, kind?: "ok" | "error") => void;
+  loadPeople: () => Promise<void>;
+  loadPeopleCandidates: () => Promise<void>;
+  openRoom: (id: string) => Promise<void>;
+}
+
+function currentSpaceId(): string {
+  return state.peopleData?.space.id ?? state.activeSpaceId ?? "";
+}
+
+function pwaInviteUrl(code: string): string {
+  const base = state.meta?.appBaseUrl?.trim().replace(/\/+$/, "");
+  if (base) {
+    if (/\/app$/i.test(base)) return `${base}/?invite=${encodeURIComponent(code)}`;
+    try {
+      const parsed = new URL(base);
+      if (parsed.pathname === "" || parsed.pathname === "/") return `${parsed.origin}/app/?invite=${encodeURIComponent(code)}`;
+    } catch {
+      /* fall through to current origin */
+    }
+    return `${base}/?invite=${encodeURIComponent(code)}`;
+  }
+  const prefix = location.pathname.startsWith("/pult/app") ? "/pult/app/" : "/app/";
+  return `${location.origin}${prefix}?invite=${encodeURIComponent(code)}`;
+}
+
+function selectedValues(selector: string): string[] {
+  return [...document.querySelectorAll<HTMLInputElement>(selector)]
+    .filter((input) => input.checked && !input.disabled)
+    .map((input) => input.value)
+    .filter(Boolean);
+}
+
+export async function handlePeopleAction(action: string, el: HTMLElement, ctx: PeopleActionContext): Promise<boolean> {
+  const isAdmin = state.me?.user.role === "owner" || state.me?.user.role === "admin";
+  const spaceId = currentSpaceId();
+  switch (action) {
+    case "switch-rooms-tab": {
+      if (!isAdmin) return true;
+      const tab = el.dataset.tab === "people" ? "people" : "rooms";
+      state.roomsTab = tab;
+      if (tab === "people") await ctx.loadPeople();
+      ctx.render();
+      return true;
+    }
+    case "people-refresh": {
+      await ctx.loadPeople();
+      ctx.render();
+      return true;
+    }
+    case "people-filter": {
+      const filter = el.dataset.filter as PeopleFilter | undefined;
+      if (filter === "all" || filter === "admins" || filter === "members" || filter === "viewers" || filter === "no_rooms") {
+        state.peopleFilter = filter;
+        state.peopleModal = null;
+        state.selectedPersonId = null;
+        ctx.render();
+      }
+      return true;
+    }
+    case "people-close-modal": {
+      if (state.peopleModal === "invite-result") state.peopleInviteResult = null;
+      state.peopleModal = null;
+      state.selectedPersonId = null;
+      ctx.render();
+      return true;
+    }
+    case "people-add-open": {
+      if (!isAdmin || !spaceId) return true;
+      await ctx.loadPeopleCandidates();
+      state.peopleModal = "add";
+      state.selectedPersonId = null;
+      ctx.render();
+      return true;
+    }
+    case "people-add-submit": {
+      if (!isAdmin || !spaceId) return true;
+      const userIds = selectedValues('input[name="people-candidate"]:checked');
+      if (userIds.length === 0) {
+        ctx.toast("Выберите хотя бы одного человека", "error");
+        return true;
+      }
+      const roleSelect = document.getElementById("people-add-role") as HTMLSelectElement | null;
+      const role = roleSelect?.value === "viewer" ? "viewer" : "member";
+      const roomIds = selectedValues('input[name="people-add-room"]:checked');
+      const res = await ctx.apiFetch<{ ok: true; added: string[] }>(`/spaces/${encodeURIComponent(spaceId)}/people`, {
+        method: "POST",
+        body: JSON.stringify({ userIds, role, ...(roomIds.length ? { roomIds } : {}) }),
+      });
+      state.peopleModal = null;
+      await ctx.loadPeople();
+      ctx.render();
+      ctx.toast(`Добавлено: ${res.added.length}`);
+      return true;
+    }
+    case "people-invite-open": {
+      if (!state.peopleData?.canInvite || !spaceId) {
+        ctx.toast("Коды приглашения создаёт суперадмин", "error");
+        return true;
+      }
+      state.peopleModal = "invite";
+      state.selectedPersonId = null;
+      ctx.render();
+      return true;
+    }
+    case "people-invite-create": {
+      if (!isAdmin || !state.peopleData?.canInvite || !spaceId) return true;
+      const roleSelect = document.getElementById("people-invite-role") as HTMLSelectElement | null;
+      const ttlSelect = document.getElementById("people-invite-ttl") as HTMLSelectElement | null;
+      const role = roleSelect?.value === "admin" ? "admin" : "member";
+      const ttlHours = Number(ttlSelect?.value ?? "24") || 24;
+      const roomIds = selectedValues('input[name="people-invite-room"]:checked');
+      const res = await ctx.apiFetch<{ ok: true; invite: { id: string; code: string; expiresAt: string } }>("/invites", {
+        method: "POST",
+        body: JSON.stringify({ role, spaceId, ttlHours, ...(roomIds.length ? { roomIds } : {}) }),
+      });
+      const result: PeopleInviteResult = {
+        code: res.invite.code,
+        url: pwaInviteUrl(res.invite.code),
+        expiresAt: res.invite.expiresAt,
+        role,
+        spaceName: state.peopleData?.space.name ?? "пространство",
+        roomCount: roomIds.length,
+      };
+      state.peopleInviteResult = result;
+      state.peopleModal = "invite-result";
+      await ctx.loadPeople();
+      ctx.render();
+      return true;
+    }
+    case "people-copy": {
+      const result = state.peopleInviteResult;
+      if (!result) return true;
+      const text = el.dataset.kind === "code" ? result.code : result.url;
+      try {
+        await navigator.clipboard.writeText(text);
+        ctx.toast(el.dataset.kind === "code" ? "Код скопирован" : "Ссылка скопирована");
+      } catch {
+        ctx.toast("Не удалось скопировать", "error");
+      }
+      return true;
+    }
+    case "people-invite-revoke": {
+      if (!isAdmin || !spaceId) return true;
+      const inviteId = el.dataset.id ?? "";
+      if (!inviteId) return true;
+      if (!window.confirm("Отозвать это приглашение? Код перестанет работать.")) return true;
+      await ctx.apiFetch(`/invites/${encodeURIComponent(inviteId)}`, { method: "DELETE" });
+      await ctx.loadPeople();
+      ctx.render();
+      ctx.toast("Приглашение отозвано");
+      return true;
+    }
+    case "person-open": {
+      const userId = el.dataset.id ?? "";
+      if (!userId || !isAdmin) return true;
+      state.selectedPersonId = userId;
+      state.peopleModal = "person";
+      ctx.render();
+      return true;
+    }
+    case "person-role-save": {
+      if (!isAdmin || !spaceId) return true;
+      const userId = el.dataset.id ?? "";
+      const roleSelect = document.getElementById("person-role") as HTMLSelectElement | null;
+      const role = roleSelect?.value === "viewer" ? "viewer" : "member";
+      if (!userId) return true;
+      await ctx.apiFetch(`/spaces/${encodeURIComponent(spaceId)}/members/${encodeURIComponent(userId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ role }),
+      });
+      await ctx.loadPeople();
+      ctx.render();
+      ctx.toast("Роль обновлена");
+      return true;
+    }
+    case "person-remove": {
+      if (!isAdmin || !spaceId) return true;
+      const userId = el.dataset.id ?? "";
+      if (!userId) return true;
+      if (!window.confirm("Удалить человека из пространства? Он потеряет доступ к его комнатам.")) return true;
+      await ctx.apiFetch(`/spaces/${encodeURIComponent(spaceId)}/members/${encodeURIComponent(userId)}`, { method: "DELETE" });
+      state.peopleModal = null;
+      state.selectedPersonId = null;
+      await ctx.loadPeople();
+      ctx.render();
+      ctx.toast("Человек удалён из пространства");
+      return true;
+    }
+    case "person-direct": {
+      if (!isAdmin || !spaceId) return true;
+      const userId = el.dataset.id ?? "";
+      if (!userId) return true;
+      const res = await ctx.apiFetch<{ ok: true; room: { id: string } }>(`/spaces/${encodeURIComponent(spaceId)}/direct`, {
+        method: "POST",
+        body: JSON.stringify({ userId }),
+      });
+      state.peopleModal = null;
+      state.selectedPersonId = null;
+      await ctx.openRoom(res.room.id);
+      return true;
+    }
+    default:
+      return false;
+  }
+}
