@@ -1,4 +1,4 @@
-const CACHE = "griha-secretary-v32";
+const CACHE = "griha-secretary-v33";
 const SHELL = [
   "./",
   "./index.html",
@@ -6,6 +6,7 @@ const SHELL = [
   "./live-pcm-worklet.js",
   "./lib/html.js",
   "./lib/helpers.js",
+  "./lib/qr.js",
   "./voice/frames.js",
   "./voice/playback.js",
   "./pwa/lifecycle.js",
@@ -32,6 +33,7 @@ const SHELL = [
   "./events/admin.js",
   "./events/input.js",
   "./events/rooms.js",
+  "./events/people.js",
   "./events/workspace.js",
   "./events/control.js",
   "./screens/traces.js",
@@ -49,6 +51,7 @@ const SHELL = [
   "./screens/settings.js",
   "./screens/thread.js",
   "./screens/rooms.js",
+  "./screens/people.js",
   "./screens/control.js",
   "./styles.css",
   "./manifest.webmanifest",

@@ -1,4 +1,5 @@
 import { esc } from "../lib/html.js";
+import type { Screen } from "../types.js";
 
 export interface PaletteCommand {
   id: string;
@@ -7,13 +8,14 @@ export interface PaletteCommand {
   group: "navigate" | "action" | "recent" | "ai";
   keywords?: string[];
   capability?: string;
-  screen?: string;
+  screen?: Screen;
 }
 
-export function navigationPaletteCommands(canUse: (capability?: string) => boolean): PaletteCommand[] {
+export function navigationPaletteCommands(canUse: (capability?: string) => boolean, options: { people?: boolean } = {}): PaletteCommand[] {
   const entries: Array<[string, string, string | undefined, string[]]> = [
     ["chat", "Чат", "chat", []],
     ["rooms", "Комнаты", "rooms", []],
+    ...(options.people ? [["people", "Люди", "rooms", ["контакты", "участники", "пригласить"]] as [string, string, string, string[]]] : []),
     ["tasks", "Задачи и напоминания", "tasks", ["напоминания"]],
     ["memory", "Память", "memory.read", ["факты"]],
     ["approvals", "Подтверждения", "approvals.read", ["approval", "guardian"]],
@@ -36,7 +38,7 @@ export function navigationPaletteCommands(canUse: (capability?: string) => boole
       hint: "Перейти",
       group: "navigate" as const,
       keywords,
-      ...(id === "control" ? { screen: "governance" } : { screen: id }),
+      ...(id === "control" ? { screen: "governance" as Screen } : id === "people" ? { screen: "rooms" as Screen } : { screen: id as Screen }),
     }));
 }
 

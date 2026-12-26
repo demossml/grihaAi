@@ -101,7 +101,7 @@ export function roomsScreenHtml(input: RoomsScreenModel): string {
       <button class="btn small" type="button" data-action="create-space">Создать пространство</button>
     </div>
   </div>`;
-  const isPeopleTab = input.canManage && input.activeTab === "people" && Boolean(input.people);
+  const isPeopleTab = input.canManage && input.activeTab === "people";
   const modalMode = activeSpace ? input.createRoomMode : "space";
   const createSheet = input.createRoomOpen && input.canManage
     ? `<dialog class="ui-sheet modal-card" data-native-dialog data-backdrop="create-room" data-modal="create-room" aria-label="Создать">
@@ -115,13 +115,16 @@ export function roomsScreenHtml(input: RoomsScreenModel): string {
       </dialog>`
     : "";
   const peopleActions = isPeopleTab
-    ? `${input.people?.data?.canInvite ? `<button class="btn small" type="button" data-action="people-invite-open">${icon("userPlus")} Пригласить</button>` : ""}<button class="btn small sec" type="button" data-action="people-add-open">${icon("plus")} Добавить</button>`
+    ? `${input.people?.data?.canInvite ? `<button class="btn small people-invite-cta" type="button" data-action="people-invite-open" aria-label="Пригласить" title="Пригласить">${icon("userPlus")}<span>Пригласить</span></button>` : ""}<button class="btn small sec people-add-cta" type="button" data-action="people-add-open" aria-label="Добавить" title="Добавить">${icon("plus")}<span>Добавить</span></button>`
     : input.canManage
       ? `<button class="icon-btn" type="button" data-action="open-create-room" aria-label="Создать комнату" title="Создать">${icon("plus")}</button>`
       : "";
+  const headerSubtitle = activeSpace
+    ? `${esc(activeSpace.icon || "🏠")} ${esc(activeSpace.name)}`
+    : "Пространство";
   return `<div class="rooms-page">
     <div class="rooms-header">
-      <div class="rooms-header-title">${isPeopleTab ? "Люди" : "Комнаты"}</div>
+      <div class="rooms-header-title">${isPeopleTab ? "Люди" : "Комнаты"}<small>${headerSubtitle}</small></div>
       <div class="rooms-header-actions">
         ${spaces.length > 1 ? `<select id="space-select" data-change="select-space" aria-label="Пространство" ${spaces.length ? "" : "disabled"}>${spaceOptions || `<option value="">Нет пространств</option>`}</select>` : ""}
         ${peopleActions}

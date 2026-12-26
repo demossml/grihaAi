@@ -161,3 +161,83 @@ test("admin sees People and can add existing users, but has no invite-code butto
   await expect(adminPage.locator('[data-action="people-invite-open"]')).toHaveCount(0);
   await adminContext.close();
 });
+
+test("desktop sidebar People, invite QR/share and replace pending code", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await loginOwner(page);
+  const sidebarPeople = page.locator('.app-sidebar [data-action="nav-people"]');
+  await expect(sidebarPeople).toBeVisible();
+  await sidebarPeople.click();
+  await expect(page.locator(".people-page")).toBeVisible();
+  await expect(page.locator(".app-sidebar [data-action='nav-people']")).toHaveClass(/active/);
+
+  await page.locator('[data-action="people-invite-open"]').click();
+  const inviteModal = page.locator('[data-modal="people-invite"]');
+  await expect(inviteModal).toBeVisible();
+  await inviteModal.locator('[data-action="people-invite-create"]').click();
+
+  const result = page.locator('[data-modal="people-invite-result"]');
+  await expect(result).toBeVisible();
+  await expect(result.locator(".invite-qr-svg")).toBeVisible();
+  await expect(result.locator('[data-action="people-share"]')).toBeVisible();
+  const firstCode = (await result.locator(".invite-code").innerText()).trim();
+  expect(firstCode).toMatch(/^[A-Z2-9]{8}$/);
+  await result.getByRole("button", { name: "Готово" }).click();
+  await expect(result).toHaveCount(0);
+  await expect(page.locator("[data-pending-invite]")).toHaveCount(1);
+
+  await page.locator('[data-action="people-invite-replace"]').click();
+  const replaced = page.locator('[data-modal="people-invite-result"]');
+  await expect(replaced).toBeVisible();
+  const secondCode = (await replaced.locator(".invite-code").innerText()).trim();
+  expect(secondCode).not.toBe(firstCode);
+  const oldStatus = await page.evaluate(async (code) => {
+    const res = await fetch("/api/app/auth/invite/claim", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, displayName: "Old code" }),
+    });
+    return res.status;
+  }, firstCode);
+  expect(oldStatus).toBe(400);
+  await replaced.getByRole("button", { name: "Готово" }).click();
+  await expect(page.locator("[data-modal='people-invite-result']")).toHaveCount(0);
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.locator('[data-action="people-invite-revoke"]').click();
+  await expect(page.locator("[data-pending-invite]")).toHaveCount(0);
+});
+
+test("command palette keyboard Enter opens People", async ({ page }) => {
+  await loginOwner(page);
+  await page.keyboard.press("Control+k");
+  const input = page.locator("#command-palette-input");
+  await expect(input).toBeVisible();
+  await input.fill("Люди");
+  await input.press("Enter");
+  await expect(page.locator(".people-page")).toBeVisible();
+  await expect(page.locator(".topbar .title")).toContainText("Люди");
+});
+
+test("people palette click, deep link and manifest shortcut open People", async ({ page }) => {
+  await loginOwner(page);
+  await page.keyboard.press("Control+k");
+  const input = page.locator("#command-palette-input");
+  await input.fill("Люди");
+  await page.locator('.ui-palette-item[data-id="nav:people"]').click();
+  await expect(page.locator(".people-page")).toBeVisible();
+
+  const spaceId = await page.evaluate(async () => {
+    const res = await fetch("/api/app/spaces", { credentials: "include" });
+    const body = (await res.json()) as { spaces: Array<{ id: string }> };
+    return body.spaces[0]?.id ?? "";
+  });
+  expect(spaceId).not.toBe("");
+  await page.goto(`/app/?tab=people&space=${encodeURIComponent(spaceId)}`);
+  await expect(page.locator(".people-page")).toBeVisible();
+  await page.goto("/app/?shortcut=people");
+  await expect(page.locator(".people-page")).toBeVisible();
+  await page.goto("/app/?tab=people&space=missing-space");
+  await expect(page.locator(".people-page, .rooms-page").first()).toBeVisible();
+  await expect(page.locator('[data-action="dev-login"]')).toHaveCount(0);
+});

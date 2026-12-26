@@ -9,6 +9,7 @@ export interface PeopleActionContext {
   loadPeople: () => Promise<void>;
   loadPeopleCandidates: () => Promise<void>;
   openRoom: (id: string) => Promise<void>;
+  openScreen: (screen: "rooms") => Promise<void>;
 }
 
 function currentSpaceId(): string {
@@ -31,6 +32,8 @@ function pwaInviteUrl(code: string): string {
   return `${location.origin}${prefix}?invite=${encodeURIComponent(code)}`;
 }
 
+let inviteReplaceInFlight = false;
+
 function selectedValues(selector: string): string[] {
   return [...document.querySelectorAll<HTMLInputElement>(selector)]
     .filter((input) => input.checked && !input.disabled)
@@ -42,6 +45,17 @@ export async function handlePeopleAction(action: string, el: HTMLElement, ctx: P
   const isAdmin = state.me?.user.role === "owner" || state.me?.user.role === "admin";
   const spaceId = currentSpaceId();
   switch (action) {
+    case "nav-people": {
+      if (!isAdmin) {
+        ctx.toast("Недоступно для вашей роли", "error");
+        return true;
+      }
+      state.roomsTab = "people";
+      state.peopleModal = null;
+      state.selectedPersonId = null;
+      await ctx.openScreen("rooms");
+      return true;
+    }
     case "switch-rooms-tab": {
       if (!isAdmin) return true;
       const tab = el.dataset.tab === "people" ? "people" : "rooms";
@@ -147,6 +161,89 @@ export async function handlePeopleAction(action: string, el: HTMLElement, ctx: P
       }
       return true;
     }
+    case "people-share": {
+      const result = state.peopleInviteResult;
+      if (!result) return true;
+      const share = (navigator as Navigator & { share?: (data: { title?: string; text?: string; url?: string }) => Promise<void> }).share;
+      if (typeof share === "function") {
+        try {
+          await share.call(navigator, {
+            title: "Приглашение в Гришу",
+            text: `Код приглашения: ${result.code}. Откройте ссылку и укажите имя:`,
+            url: result.url,
+          });
+          ctx.toast("Приглашение отправлено");
+          return true;
+        } catch (error) {
+          if (error instanceof DOMException && error.name === "AbortError") return true;
+        }
+      }
+      try {
+        await navigator.clipboard.writeText(`${result.url}\nКод: ${result.code}`);
+        ctx.toast("Ссылка и код скопированы — можно вставить в чат");
+      } catch {
+        ctx.toast("Не удалось поделиться", "error");
+      }
+      return true;
+    }
+    case "people-invite-replace": {
+      if (!isAdmin || !spaceId || !state.peopleData?.canInvite) return true;
+      if (inviteReplaceInFlight) return true;
+      const inviteId = el.dataset.id ?? "";
+      const pending = state.peopleData.pendingInvites.find((item) => item.id === inviteId);
+      if (!pending) return true;
+      const spaceName = state.peopleData.space.name;
+      inviteReplaceInFlight = true;
+      try {
+        const res = await ctx.apiFetch<{ ok: true; invite: { id: string; code: string; expiresAt: string } }>("/invites", {
+          method: "POST",
+          body: JSON.stringify({ role: pending.role, spaceId, ttlHours: 24, ...(pending.roomIds.length ? { roomIds: pending.roomIds } : {}) }),
+        });
+        let revoked = true;
+        try {
+          await ctx.apiFetch(`/invites/${encodeURIComponent(inviteId)}`, { method: "DELETE" });
+        } catch {
+          revoked = false;
+        }
+        const result: PeopleInviteResult = {
+          code: res.invite.code,
+          url: pwaInviteUrl(res.invite.code),
+          expiresAt: res.invite.expiresAt,
+          role: pending.role,
+          spaceName,
+          roomCount: pending.roomIds.length,
+        };
+        const sameSpace =
+          state.screen === "rooms" &&
+          state.roomsTab === "people" &&
+          state.activeSpaceId === spaceId &&
+          state.peopleData?.space.id === spaceId;
+        if (!sameSpace) {
+          ctx.toast(`Новый код создан: ${res.invite.code}. Ссылка: ${result.url}`, "error");
+          return true;
+        }
+        state.peopleInviteResult = result;
+        state.peopleModal = "invite-result";
+        ctx.render();
+        await ctx.loadPeople();
+        const stillActive =
+          state.screen === "rooms" &&
+          state.roomsTab === "people" &&
+          state.activeSpaceId === spaceId &&
+          state.peopleData?.space.id === spaceId &&
+          state.peopleModal === "invite-result" &&
+          state.peopleInviteResult?.code === res.invite.code;
+        if (!stillActive) {
+          ctx.toast(`Новый код создан: ${res.invite.code}. Ссылка: ${result.url}`, "error");
+          return true;
+        }
+        ctx.render();
+        ctx.toast(revoked ? "Старый код отозван, создан новый" : "Новый код создан, но старый не удалось отозвать");
+        return true;
+      } finally {
+        inviteReplaceInFlight = false;
+      }
+    }
     case "people-invite-revoke": {
       if (!isAdmin || !spaceId) return true;
       const inviteId = el.dataset.id ?? "";
@@ -156,6 +253,13 @@ export async function handlePeopleAction(action: string, el: HTMLElement, ctx: P
       await ctx.loadPeople();
       ctx.render();
       ctx.toast("Приглашение отозвано");
+      return true;
+    }
+    case "person-rooms-focus": {
+      const rooms = document.querySelector<HTMLElement>(".people-sheet .person-rooms");
+      rooms?.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      const first = rooms?.querySelector<HTMLInputElement>('input[data-change="person-room-toggle"]:not([disabled])');
+      first?.focus({ preventScroll: true });
       return true;
     }
     case "person-open": {

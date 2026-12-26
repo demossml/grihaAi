@@ -105,6 +105,18 @@ export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConf
       const session = store.createSession(user.id);
       setSessionCookie(c, session.token, session.expiresAt);
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "auth.invite.claim" });
+      try {
+        store.notifyInviteClaimed({
+          tenantId: user.tenantId,
+          userId: user.id,
+          ...(user.displayName ? { displayName: user.displayName } : {}),
+          ...(invite?.id ? { inviteId: invite.id } : {}),
+          ...(invite?.spaceId ? { spaceId: invite.spaceId } : {}),
+          appBaseUrl: config.appBaseUrl,
+        });
+      } catch {
+        // Notification is best effort: registration already succeeded.
+      }
       return c.json({ ok: true, user, expiresAt: session.expiresAt });
     } catch (error) {
       return appErrorResponse(error);

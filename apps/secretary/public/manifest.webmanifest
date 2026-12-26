@@ -12,7 +12,9 @@
     { "name": "Новый чат", "short_name": "Чат", "url": "./?shortcut=chat", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
     { "name": "Живой голос", "short_name": "Голос", "url": "./?shortcut=voice", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
     { "name": "Задачи", "short_name": "Задачи", "url": "./?shortcut=tasks", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
-    { "name": "Подтверждения", "short_name": "Approvals", "url": "./?shortcut=approvals", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] }
+    { "name": "Подтверждения", "short_name": "Approvals", "url": "./?shortcut=approvals", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Люди", "short_name": "Люди", "url": "./?shortcut=people", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Пригласить", "short_name": "Пригласить", "url": "./?shortcut=invite", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] }
   ],
   "share_target": {
     "action": "./?share=1",

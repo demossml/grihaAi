@@ -139,13 +139,18 @@ let swUpdates: ServiceWorkerUpdateHandle | null = null;
 let swUpdateAvailable = false;
 let paletteCommands: PaletteCommand[] = [];
 let paletteQuery = "";
+let pendingInviteShortcut = false;
 
 function applyTheme(): void {
   state.theme = applyDocumentTheme(readThemePreference());
 }
 
+function isTenantAdminUser(): boolean {
+  return state.me?.user.role === "owner" || state.me?.user.role === "admin";
+}
+
 function openCommandPalette(): void {
-  paletteCommands = navigationPaletteCommands(canUse);
+  paletteCommands = navigationPaletteCommands(canUse, { people: isTenantAdminUser() });
   paletteQuery = "";
   openOverlay({ id: "command-palette", title: "Команды и поиск", kind: "dialog", content: paletteContentHtml(filterPaletteCommands(paletteCommands, ""), "") });
   const input = document.getElementById("command-palette-input") as HTMLInputElement | null;
@@ -165,7 +170,15 @@ function openCommandPalette(): void {
     if (!query) return;
     const first = filterPaletteCommands(paletteCommands, query)[0];
     closeOverlay("command-palette");
-    if (first?.screen) void openScreen(first.screen as Screen);
+    if (first?.id === "nav:people") {
+      state.roomsTab = "people";
+      void openScreen("rooms").then(() => {
+        if (!isTenantAdminUser()) toast("Недоступно для вашей роли", "error");
+      });
+    } else if (first?.id === "nav:rooms") {
+      state.roomsTab = "rooms";
+      void openScreen("rooms");
+    } else if (first?.screen) void openScreen(first.screen);
     else void openScreen("chat").then(() => {
       state.composerText = query;
       setComposerText(query);
@@ -469,6 +482,7 @@ async function boot(): Promise<void> {
     const deepSpace = params.get("space");
     const deepRoom = params.get("room");
     const deepThread = params.get("thread");
+    const deepTab = params.get("tab");
     if (deepSpace) state.activeSpaceId = deepSpace;
     if (deepRoom) {
       state.screen = "rooms";
@@ -479,6 +493,32 @@ async function boot(): Promise<void> {
         try { await loadRoomThread(deepThread); } catch { /* ignore */ }
       }
       render();
+      return;
+    }
+    if (deepTab === "people" && isTenantAdminUser() && canUse("rooms")) {
+      state.screen = "rooms";
+      state.roomsTab = "people";
+      try {
+        await loadRooms();
+        if (deepSpace && state.spaces.some((space) => space.id === deepSpace) && state.activeSpaceId !== deepSpace) {
+          const fallbackSpaceId = state.activeSpaceId;
+          const fallbackSaved = localStorage.getItem("griha_active_space");
+          try {
+            await selectSpace(deepSpace);
+          } catch (error) {
+            state.activeSpaceId = fallbackSpaceId;
+            if (fallbackSpaceId) localStorage.setItem("griha_active_space", fallbackSpaceId);
+            else if (fallbackSaved) localStorage.setItem("griha_active_space", fallbackSaved);
+            else localStorage.removeItem("griha_active_space");
+            throw error;
+          }
+        }
+        render();
+      } catch (error) {
+        state.error = errorText(error);
+        state.roomsTab = "rooms";
+        render();
+      }
       return;
     }
     const shared = parseShareTarget(location.search);
@@ -494,9 +534,26 @@ async function boot(): Promise<void> {
       else if (shortcut === "approvals") state.screen = "approvals";
       else if (shortcut === "voice") state.screen = "chat";
       else if (shortcut === "chat") state.screen = "chat";
+      else if (shortcut === "people" && isTenantAdminUser() && canUse("rooms")) {
+        state.screen = "rooms";
+        state.roomsTab = "people";
+      } else if (shortcut === "invite" && isTenantAdminUser() && canUse("rooms")) {
+        state.screen = "rooms";
+        state.roomsTab = "people";
+        pendingInviteShortcut = true;
+      }
     }
     ensureAllowedScreen();
     await loadCurrent();
+    if (pendingInviteShortcut) {
+      pendingInviteShortcut = false;
+      if (state.peopleData?.canInvite) {
+        state.peopleModal = "invite";
+        state.selectedPersonId = null;
+      } else {
+        toast("Коды приглашения создаёт суперадмин", "error");
+      }
+    }
     render();
   } catch (error) {
     state.me = null;
@@ -630,23 +687,31 @@ async function loadRooms(): Promise<void> {
   }
 }
 
+let peopleLoadSeq = 0;
+let spaceLoadSeq = 0;
+let peopleDataChanged = false;
+
 async function loadPeople(): Promise<void> {
   const isAdmin = state.me?.user.role === "owner" || state.me?.user.role === "admin";
   const spaceId = state.activeSpaceId;
   if (!isAdmin || !spaceId) {
     state.peopleData = null;
+    state.peopleLoading = false;
     return;
   }
+  const requestId = ++peopleLoadSeq;
   state.peopleLoading = true;
   try {
     const data = await apiFetch<PeopleData>(`/spaces/${encodeURIComponent(spaceId)}/people`);
+    if (requestId !== peopleLoadSeq || state.activeSpaceId !== spaceId) return;
+    peopleDataChanged = JSON.stringify(data) !== JSON.stringify(state.peopleData);
     state.peopleData = data;
     if (state.selectedPersonId && !data.members.some((member) => member.userId === state.selectedPersonId)) {
       state.selectedPersonId = null;
       if (state.peopleModal === "person") state.peopleModal = null;
     }
   } finally {
-    state.peopleLoading = false;
+    if (requestId === peopleLoadSeq) state.peopleLoading = false;
   }
 }
 
@@ -662,25 +727,56 @@ async function loadPeopleCandidates(): Promise<void> {
 }
 
 async function selectSpace(spaceId: string): Promise<void> {
-  state.activeSpaceId = spaceId;
-  localStorage.setItem("griha_active_space", spaceId);
+  const requestId = ++spaceLoadSeq;
   const isAdmin = state.me?.user.role === "owner" || state.me?.user.role === "admin";
-  const [roomsResult, membersResult] = await Promise.all([
-    apiFetch<{ rooms: RoomItem[] }>(`/spaces/${encodeURIComponent(spaceId)}/rooms`),
-    isAdmin
-      ? apiFetch<{ members: SpaceMemberItem[] }>(`/spaces/${encodeURIComponent(spaceId)}/members`).catch(() => ({ members: [] as SpaceMemberItem[] }))
-      : Promise.resolve({ members: [] as SpaceMemberItem[] }),
-  ]);
-  state.rooms = roomsResult.rooms;
-  state.spaceMembers = membersResult.members;
-  state.peopleData = null;
-  state.peopleSearch = "";
-  state.peopleFilter = "all";
-  state.peopleModal = null;
-  state.selectedPersonId = null;
-  state.peopleInviteResult = null;
-  if (state.roomsTab === "people" && isAdmin) await loadPeople();
-  render();
+  const previous = {
+    activeSpaceId: state.activeSpaceId,
+    saved: localStorage.getItem("griha_active_space"),
+    rooms: state.rooms,
+    spaceMembers: state.spaceMembers,
+    peopleData: state.peopleData,
+    peopleSearch: state.peopleSearch,
+    peopleFilter: state.peopleFilter,
+    peopleModal: state.peopleModal,
+    selectedPersonId: state.selectedPersonId,
+    peopleInviteResult: state.peopleInviteResult,
+  };
+  try {
+    const [roomsResult, membersResult] = await Promise.all([
+      apiFetch<{ rooms: RoomItem[] }>(`/spaces/${encodeURIComponent(spaceId)}/rooms`),
+      isAdmin
+        ? apiFetch<{ members: SpaceMemberItem[] }>(`/spaces/${encodeURIComponent(spaceId)}/members`).catch(() => ({ members: [] as SpaceMemberItem[] }))
+        : Promise.resolve({ members: [] as SpaceMemberItem[] }),
+    ]);
+    if (requestId !== spaceLoadSeq) return;
+    state.activeSpaceId = spaceId;
+    localStorage.setItem("griha_active_space", spaceId);
+    state.rooms = roomsResult.rooms;
+    state.spaceMembers = membersResult.members;
+    state.peopleData = null;
+    state.peopleSearch = "";
+    state.peopleFilter = "all";
+    state.peopleModal = null;
+    state.selectedPersonId = null;
+    state.peopleInviteResult = null;
+    if (state.roomsTab === "people" && isAdmin) await loadPeople();
+    if (requestId !== spaceLoadSeq) return;
+    render();
+  } catch (error) {
+    if (requestId !== spaceLoadSeq) return;
+    state.activeSpaceId = previous.activeSpaceId;
+    if (previous.saved) localStorage.setItem("griha_active_space", previous.saved);
+    else localStorage.removeItem("griha_active_space");
+    state.rooms = previous.rooms;
+    state.spaceMembers = previous.spaceMembers;
+    state.peopleData = previous.peopleData;
+    state.peopleSearch = previous.peopleSearch;
+    state.peopleFilter = previous.peopleFilter;
+    state.peopleModal = previous.peopleModal;
+    state.selectedPersonId = previous.selectedPersonId;
+    state.peopleInviteResult = previous.peopleInviteResult;
+    throw error;
+  }
 }
 
 async function createSpace(input: { name: string; kind: string; icon?: string; withDefaultRooms?: boolean }): Promise<void> {
@@ -2645,16 +2741,23 @@ function ensureAllowedScreen(): void {
   state.screen = fallback?.screen ?? "settings";
 }
 
-function navButtonsHtml(): string {
-  return NAV.filter((item) => canUse(item.capability))
-    .map((item) => {
-      const active =
-        state.screen === item.screen ||
-        (item.screen === "more" &&
-          ["providers", "widgets", "approvals", "jobs", "connectors", "environments", "skills", "finance", "members", "assignments", "search", "digest", "traces", "automations", "plans", "governance", "workspace-ops", "devices", "host", "workflows"].includes(state.screen));
-      return `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
-    })
-    .join("");
+function navButtonsHtml(placement: "bottom" | "sidebar" = "bottom"): string {
+  const items = NAV.filter((item) => canUse(item.capability));
+  const buttons: Array<{ screen: string; html: string }> = items.map((item) => {
+    const peopleActive = item.screen === "rooms" && state.roomsTab === "people" && isTenantAdminUser();
+    const active =
+      (state.screen === item.screen && !(placement === "sidebar" && peopleActive)) ||
+      (item.screen === "more" &&
+        ["providers", "widgets", "approvals", "jobs", "connectors", "environments", "skills", "finance", "members", "assignments", "search", "digest", "traces", "automations", "plans", "governance", "workspace-ops", "devices", "host", "workflows"].includes(state.screen));
+    return { screen: item.screen, html: `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>` };
+  });
+  if (placement === "sidebar" && isTenantAdminUser() && canUse("rooms")) {
+    const people = `<button class="${state.screen === "rooms" && state.roomsTab === "people" ? "active" : ""}" data-action="nav-people">${icon("users")}<span>Люди</span></button>`;
+    const roomsIndex = buttons.findIndex((button) => button.screen === "rooms");
+    if (roomsIndex >= 0) buttons.splice(roomsIndex + 1, 0, { screen: "people", html: people });
+    else buttons.push({ screen: "people", html: people });
+  }
+  return buttons.map((button) => button.html).join("");
 }
 
 function inspectorHtml(): string {
@@ -2682,12 +2785,13 @@ function sidebarHtml(): string {
   return `<aside class="app-sidebar" aria-label="Навигация">
     <div class="sidebar-brand"><span class="sidebar-mark">✦</span><div><b>Гриша</b><small>${esc(state.meta?.version ?? "secretary")} · workspace</small></div></div>
     <div class="sidebar-section-label">Рабочее пространство</div>
-    <nav class="side-nav">${navButtonsHtml()}</nav>
+    <nav class="side-nav">${navButtonsHtml("sidebar")}</nav>
     <div class="sidebar-foot"><span class="connection-dot"></span><span>${esc(state.meta?.name ?? "griha-secretary")}</span></div>
   </aside>`;
 }
 
 function screenSubtitle(): string {
+  if (state.screen === "rooms" && state.roomsTab === "people" && isTenantAdminUser()) return "Люди пространства · контакты и приглашения";
   const map: Partial<Record<Screen, string>> = {
     chat: "AI workspace · чат, голос и агент",
     rooms: "Пространства, комнаты и ветки",
@@ -2706,6 +2810,7 @@ function screenSubtitle(): string {
 }
 
 function screenTitle(): string {
+  if (state.screen === "rooms" && state.roomsTab === "people" && isTenantAdminUser()) return "Люди";
   const map: Record<Screen, string> = {
     chat: "Гриша-Секретарь",
     rooms: "Комнаты",
@@ -2859,7 +2964,7 @@ function threadComposerModel(): ThreadComposerModel {
 }
 
 function peopleModel(): PeopleScreenModel | null {
-  if (!state.peopleData) return null;
+  if (!isTenantAdminUser()) return null;
   return {
     data: state.peopleData,
     loading: state.peopleLoading,
@@ -3647,6 +3752,7 @@ function peopleActionContext() {
     loadPeople,
     loadPeopleCandidates,
     openRoom,
+    openScreen: (screen: "rooms") => openScreen(screen),
   };
 }
 
@@ -3718,8 +3824,20 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         const id = el.dataset.id ?? "";
         const query = paletteQuery.trim();
         closeOverlay("command-palette");
+        if (id === "nav:people") {
+          if (!isTenantAdminUser()) {
+            toast("Недоступно для вашей роли", "error");
+            return;
+          }
+          state.roomsTab = "people";
+          state.peopleModal = null;
+          state.selectedPersonId = null;
+          await openScreen("rooms");
+          return;
+        }
         if (id.startsWith("nav:")) {
           const screen = el.dataset.screen as Screen | undefined;
+          if (screen === "rooms") state.roomsTab = "rooms";
           if (screen) await openScreen(screen);
           return;
         }
@@ -3786,6 +3904,7 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       }
       case "nav": {
         const screen = el.dataset.screen as Screen | undefined;
+        if (screen === "rooms") state.roomsTab = "rooms";
         if (screen) await openScreen(screen);
         return;
       }
@@ -3897,7 +4016,27 @@ document.addEventListener("submit", (event) => {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && state.recording) toggleVoice();
+  if (!document.hidden) refreshPeopleIfVisible();
 });
+
+function refreshPeopleIfVisible(): void {
+  if (document.hidden || state.screen !== "rooms" || state.roomsTab !== "people" || !isTenantAdminUser() || !state.activeSpaceId) return;
+  if (state.peopleLoading || state.peopleModal) return;
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && active.matches("input, textarea, select, [contenteditable='true']")) return;
+  void loadPeople()
+    .then(() => {
+      if (!peopleDataChanged || state.screen !== "rooms" || state.roomsTab !== "people" || state.peopleModal) return;
+      const content = document.getElementById("content");
+      const scrollTop = content?.scrollTop ?? 0;
+      render();
+      const nextContent = document.getElementById("content");
+      if (nextContent) nextContent.scrollTop = scrollTop;
+    })
+    .catch(() => undefined);
+}
+
+window.setInterval(refreshPeopleIfVisible, 15_000);
 
 installPrompt = createInstallPromptController({
   onChange: () => render(),

@@ -58,6 +58,7 @@ describe("space people screen", () => {
     assert.match(html, /Администратор/);
     assert.match(html, /Ожидают входа/);
     assert.match(html, /data-action="people-invite-revoke"/);
+    assert.match(html, /data-action="people-invite-replace"/);
     assert.match(html, /data-people-page/);
   });
 
@@ -112,6 +113,8 @@ describe("space people screen", () => {
     assert.match(result, /A7K2M9QX/);
     assert.match(result, /data-action="people-copy" data-kind="link"/);
     assert.match(result, /data-action="people-copy" data-kind="code"/);
+    assert.match(result, /data-action="people-share"/);
+    assert.match(result, /class="invite-qr-svg"/);
 
     const base = model();
     const nonOwner = peopleContentHtml({ ...base, modal: "invite", data: { ...base.data!, canInvite: false } });

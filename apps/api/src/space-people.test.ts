@@ -246,7 +246,7 @@ describe("space people directory", () => {
       body: JSON.stringify({ role: "member", spaceId, roomIds: [privateRoomId], ttlHours: 1 }),
     });
     assert.equal(second.status, 201);
-    const secondBody = (await second.json()) as { invite: { code: string } };
+    const secondBody = (await second.json()) as { invite: { id: string; code: string } };
     const claimRes = await app.request("/api/app/auth/invite/claim", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -257,6 +257,10 @@ describe("space people directory", () => {
     assert.equal(claimBody.user.role, "member");
     assert.equal(store.getSpaceMembership(spaceId, claimBody.user.id)?.role, "member");
     assert.equal(store.getRoomMember(privateRoomId, claimBody.user.id)?.role, "editor");
+    const ownerNotice = store.listNotifications(claimBody.user.tenantId, ownerId).find((item) => item.idempotencyKey === `invite-claim:${secondBody.invite.id}:${ownerId}`);
+    assert.equal(ownerNotice?.kind, "system");
+    assert.equal(ownerNotice?.payload.url, `/app/?tab=people&space=${spaceId}`);
+    assert.equal(ownerNotice?.payload.data?.spaceId, spaceId);
     const newCookie = claimRes.headers.get("set-cookie")?.split(";")[0] ?? "";
     assert.equal((await request(`/api/app/rooms/${privateRoomId}/messages`, newCookie)).status, 200);
 

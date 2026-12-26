@@ -103,6 +103,7 @@ body.dark {
   --owner: oklch(0.696 0.17 162.48);
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
 html, body { margin: 0; padding: 0; width: 100%; max-width: 100%; height: 100%; overflow-x: hidden; overflow: hidden; overscroll-behavior: none; }
 body {
   font-family: ui-sans-serif, system-ui, -apple-system, "Geist", "Inter", "Segoe UI", sans-serif;
@@ -1124,7 +1125,7 @@ body.dark .person-avatar { color: hsl(var(--avatar-hue, 220) 75% 88%); backgroun
 .people-empty-icon { width: 52px; height: 52px; border-radius: 18px; display: inline-flex; align-items: center; justify-content: center; margin-bottom: 4px; color: var(--primary); background: color-mix(in oklab, var(--primary) 10%, var(--muted)); }
 .people-empty-icon svg { width: 24px; height: 24px; }
 .people-sheet, .people-modal { width: min(560px, 100%); }
-.people-sheet .person-avatar { width: 44px; height: 44px; }
+.people-sheet .person-avatar:not(.person-avatar-lg) { width: 44px; height: 44px; }
 .people-modal .field-label { margin-top: 12px; }
 .people-modal-search { margin: 8px 0; }
 .people-modal-search input { width: 100%; }
@@ -1157,3 +1158,147 @@ body.dark .person-avatar { color: hsl(var(--avatar-hue, 220) 75% 88%); backgroun
   .topbar .title { font-size: 16px; }
   .topbar .title small { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
+
+/* ---------- People: contacts-style directory (2026) ---------- */
+.rooms-header-title { display: flex; flex-direction: column; gap: 2px; }
+.rooms-header-title small { font-size: 11px; font-weight: 500; letter-spacing: 0; color: var(--muted-foreground); }
+.room-module-tabs { display: inline-flex; align-self: flex-start; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 999px; background: color-mix(in oklab, var(--muted) 64%, var(--card)); margin-bottom: 2px; }
+.room-module-tabs button { border: 0; background: transparent; color: var(--muted-foreground); border-radius: 999px; padding: 6px 16px; font-size: 12.5px; font-weight: 650; }
+.room-module-tabs button.active { background: var(--card); color: var(--foreground); box-shadow: 0 1px 3px oklch(0.1 0.02 260 / 0.12), inset 0 0 0 1px color-mix(in oklab, var(--primary) 14%, var(--border)); }
+.room-module-tabs button:hover { color: var(--foreground); }
+.people-invite-cta, .people-add-cta { gap: 5px; }
+.people-invite-cta svg, .people-add-cta svg { width: 15px; height: 15px; }
+.people-page { display: flex; flex-direction: column; gap: 12px; padding-bottom: 6px; }
+.people-toolbar { display: flex; flex-direction: column; gap: 8px; }
+.people-search { position: relative; display: flex; align-items: center; }
+.people-search input { width: 100%; padding-left: 38px; border-radius: 14px; background: color-mix(in oklab, var(--muted) 55%, var(--card)); min-height: 42px; }
+.people-search-icon { position: absolute; left: 12px; display: inline-flex; color: var(--muted-foreground); pointer-events: none; }
+.people-search-icon svg { width: 17px; height: 17px; }
+.people-filters { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+.people-filters::-webkit-scrollbar { display: none; }
+button.people-filter-chip { border: 1px solid var(--border); background: var(--card); color: var(--foreground); font-family: inherit; cursor: pointer; white-space: nowrap; min-height: 30px; padding: 3px 11px; border-radius: 999px; font-size: 11.5px; }
+button.people-filter-chip span { opacity: .55; margin-left: 2px; }
+button.people-filter-chip.active { background: var(--primary); border-color: var(--primary); color: var(--primary-foreground); }
+.people-count { font-size: 11px; color: var(--muted-foreground); padding: 0 2px; }
+.people-pending { border: 1px solid color-mix(in oklab, var(--primary) 18%, var(--border)); background: color-mix(in oklab, var(--primary) 4%, var(--card)); border-radius: 18px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+.people-section-title { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 750; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-foreground); padding: 4px 2px 2px; }
+.people-section-title .chip { min-height: 18px; padding: 0 6px; font-size: 10px; }
+.pending-invite-row { display: flex; align-items: center; gap: 10px; padding: 7px 0; }
+.pending-invite-row + .pending-invite-row { border-top: 1px solid color-mix(in oklab, var(--border) 70%, transparent); }
+.pending-invite-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+.pending-invite-main b { font-size: 13px; font-weight: 650; }
+.people-invite-revoke { min-height: 30px; padding: 0 9px; font-size: 11px; }
+.people-loading { color: var(--muted-foreground); }
+.people-list { display: flex; flex-direction: column; gap: 14px; }
+.people-group { display: flex; flex-direction: column; gap: 6px; }
+.people-group[hidden] { display: none; }
+.people-group-rows { background: var(--card); border: 1px solid var(--border); border-radius: 18px; overflow: hidden; box-shadow: 0 1px 2px oklch(0.1 0.02 260 / 0.03); }
+.person-card { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; border: 0; border-radius: 0; padding: 11px 13px; background: var(--card); color: var(--card-foreground); cursor: pointer; transition: background .14s ease; }
+.person-card + .person-card { border-top: 1px solid color-mix(in oklab, var(--border) 72%, transparent); }
+.person-card:hover { background: color-mix(in oklab, var(--accent) 74%, var(--card)); }
+.person-card[hidden] { display: none; }
+.person-avatar { width: 44px; height: 44px; border-radius: 50%; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; font-weight: 750; font-size: 13px; letter-spacing: -.02em; color: hsl(var(--avatar-hue, 220) 55% 28%); background: linear-gradient(135deg, hsl(var(--avatar-hue, 220) 80% 92%), hsl(calc(var(--avatar-hue, 220) + 35) 70% 84%)); border: 1px solid hsl(var(--avatar-hue, 220) 45% 82% / .7); }
+body.dark .person-avatar { color: hsl(var(--avatar-hue, 220) 75% 88%); background: linear-gradient(135deg, hsl(var(--avatar-hue, 220) 42% 30%), hsl(calc(var(--avatar-hue, 220) + 35) 38% 24%)); border-color: hsl(var(--avatar-hue, 220) 40% 42% / .65); }
+.person-avatar-pending { background: transparent; border: 1.5px dashed color-mix(in oklab, var(--primary) 40%, var(--border)); color: var(--primary); }
+.person-avatar-pending svg { width: 18px; height: 18px; }
+.person-avatar-lg { width: 64px; height: 64px; font-size: 19px; }
+.person-card-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.person-card-title { font-weight: 650; font-size: 14.5px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; letter-spacing: -.01em; }
+.person-card-meta { font-size: 12px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.person-role { color: var(--muted-foreground); font-weight: 600; }
+.person-role.admin { color: var(--success); }
+.person-card-side { display: flex; align-items: center; gap: 6px; flex-shrink: 0; color: var(--muted-foreground); }
+.person-tg { font-size: 13px; opacity: .7; }
+.person-card-chevron { display: inline-flex; color: color-mix(in oklab, var(--muted-foreground) 55%, transparent); }
+.person-card-chevron svg { width: 17px; height: 17px; }
+.people-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 30px 16px; text-align: center; }
+.people-empty-icon { width: 56px; height: 56px; border-radius: 20px; display: inline-flex; align-items: center; justify-content: center; margin-bottom: 4px; color: var(--primary); background: color-mix(in oklab, var(--primary) 10%, var(--muted)); }
+.people-empty-icon svg { width: 26px; height: 26px; }
+.people-empty b { font-size: 15px; }
+.people-hint { font-size: 12px; color: var(--muted-foreground); text-align: center; padding: 0 8px 6px; }
+.people-sheet, .people-modal { width: min(560px, 100%); border-radius: 22px; padding: 16px; }
+.people-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.people-modal-head b { font-size: 16px; letter-spacing: -.02em; }
+.people-modal-search { position: relative; display: flex; align-items: center; margin: 4px 0 8px; }
+.people-modal-search input { width: 100%; padding-left: 36px; border-radius: 13px; }
+.people-invite-note { display: flex; gap: 8px; align-items: flex-start; padding: 10px 11px; border-radius: 13px; background: color-mix(in oklab, var(--primary) 6%, var(--muted)); color: var(--muted-foreground); font-size: 12px; line-height: 1.45; }
+.people-invite-note svg { width: 17px; height: 17px; flex: 0 0 auto; color: var(--primary); margin-top: 1px; }
+.people-form-grid { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.people-form-grid .search { margin: 0 0 4px; }
+.people-modal-footer { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.people-modal-actions { margin-top: 12px; }
+.people-modal-empty { min-height: 140px; }
+.people-candidate-list, .people-room-options, .person-rooms { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.people-candidate-list { max-height: 250px; overflow-y: auto; padding-right: 2px; }
+.people-candidate-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); cursor: pointer; }
+.people-candidate-row:has(input:checked) { border-color: color-mix(in oklab, var(--primary) 48%, var(--border)); background: color-mix(in oklab, var(--primary) 6%, var(--card)); }
+.people-candidate-row[hidden] { display: none; }
+.people-candidate-row .person-avatar { width: 36px; height: 36px; font-size: 11px; }
+.people-candidate-row input { width: 18px; height: 18px; flex: 0 0 auto; margin-left: auto; accent-color: var(--primary); }
+.people-candidate-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.people-room-options { flex-direction: row; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+.people-room-option { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--card); cursor: pointer; font-size: 12px; }
+.people-room-option:has(input:checked) { border-color: color-mix(in oklab, var(--primary) 48%, var(--border)); background: color-mix(in oklab, var(--primary) 9%, var(--card)); color: var(--primary); }
+.people-room-option input { width: 15px; height: 15px; accent-color: var(--primary); }
+.person-room-row { display: flex; align-items: center; gap: 9px; padding: 9px 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); cursor: pointer; }
+.person-room-row input { width: 17px; height: 17px; flex: 0 0 auto; accent-color: var(--primary); }
+.person-room-icon { width: 22px; text-align: center; flex: 0 0 auto; }
+.person-room-name { flex: 1; min-width: 0; font-size: 13px; }
+.person-room-row .tiny { margin-left: auto; white-space: nowrap; }
+.person-room-row.muted { opacity: .72; cursor: default; }
+.people-sheet-top { display: flex; align-items: center; gap: 12px; }
+.people-sheet-identity { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.people-sheet-name { font-size: 17px; font-weight: 750; letter-spacing: -.025em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.people-sheet-summary { margin-top: 10px; font-size: 12px; color: var(--muted-foreground); line-height: 1.45; }
+.people-sheet-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.people-sheet-actions .btn { flex: 1 1 auto; min-width: 120px; }
+.people-sheet-actions svg { width: 16px; height: 16px; }
+.people-sheet-section { margin-top: 16px; }
+.people-sheet-section .field-label { margin-top: 0; }
+.person-role-row { display: flex; align-items: center; gap: 8px; }
+.person-role-row .search { margin: 0; flex: 1; }
+.person-role-static { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 12px; background: color-mix(in oklab, var(--muted) 55%, var(--card)); }
+.people-sheet-danger { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+.people-sheet-danger .btn { width: 100%; }
+.btn.ghost.danger { color: var(--destructive); border-color: color-mix(in oklab, var(--destructive) 28%, var(--border)); }
+.invite-result-box { margin-top: 12px; padding: 14px; border-radius: 16px; border: 1px dashed color-mix(in oklab, var(--primary) 35%, var(--border)); background: color-mix(in oklab, var(--primary) 5%, var(--card)); }
+.invite-result-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.invite-qr { width: 108px; height: 108px; padding: 4px; border-radius: 12px; background: #fff; border: 1px solid var(--border); flex: 0 0 auto; }
+.invite-qr-svg { width: 100%; height: 100%; display: block; border-radius: 6px; }
+.invite-code { display: block; margin-top: 2px; font-size: 25px; font-weight: 800; letter-spacing: .16em; }
+.invite-link { display: block; margin: 2px 0 10px; font-size: 11.5px; word-break: break-all; color: var(--muted-foreground); }
+.invite-result-meta { margin-top: 10px; }
+.people-sheet .icon-btn { width: 36px; height: 36px; }
+
+@media (min-width: 900px) {
+  .people-sheet[open] {
+    position: fixed; inset: 0 0 0 auto; width: min(420px, 36vw); height: 100dvh; max-height: 100dvh; margin: 0;
+    border-radius: 20px 0 0 20px; border-top: 0; border-right: 0; border-bottom: 0;
+    box-shadow: -12px 0 42px oklch(0.1 0.02 260 / 0.16);
+  }
+}
+
+@media (max-width: 699px) {
+  .rooms-header { flex-wrap: wrap; gap: 8px; }
+  .rooms-header-title { font-size: 20px; }
+  .rooms-header-actions { margin-left: auto; }
+  .rooms-header-actions select { max-width: 126px; }
+  .room-module-tabs { width: 100%; justify-content: center; }
+  .room-module-tabs button { flex: 1; }
+  .people-sheet, .people-modal { border-radius: 22px 22px 0 0; padding: 14px; }
+  .people-invite-cta span, .people-add-cta span { display: none; }
+  .people-invite-cta, .people-add-cta { min-width: 34px; padding: 0 9px; }
+  .person-card { padding: 10px 11px; }
+  .person-avatar { width: 42px; height: 42px; }
+  .people-filters { margin: 0 -2px; padding: 0 2px 2px; }
+  .people-candidate-list { max-height: 210px; }
+  .invite-qr { width: 92px; height: 92px; }
+  .invite-code { font-size: 22px; }
+}
+.pending-invite-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
+.pending-invite-actions .people-invite-revoke { min-height: 36px; padding: 0 10px; font-size: 12px; }
+@media (max-width: 699px) {
+  .pending-invite-actions .people-invite-revoke { min-height: 44px; padding: 0 12px; }
+}
+.btn svg { width: 16px; height: 16px; flex: 0 0 auto; }
+.people-sheet .btn svg, .people-modal .btn svg { width: 16px; height: 16px; flex: 0 0 auto; }

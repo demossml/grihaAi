@@ -179,6 +179,7 @@ export async function handleTelegramJoinCommand(
     store = deps.openStore();
     let user = store.getUserByTelegramId(telegramId);
     let joinedNow = false;
+    let claimedInvite: { id: string; tenantId: string; role: string; valid: boolean; spaceId?: string } | null = null;
     if (!user) {
       if (!code) {
         return [
@@ -186,11 +187,23 @@ export async function handleTelegramJoinCommand(
           "Отправьте: /register КОД — или откройте ссылку-приглашение в браузере.",
         ].join("\n");
       }
-      const peeked = store.peekInvite(code);
-      if (!peeked?.valid) return INVALID_INVITE_REPLY;
+      claimedInvite = store.peekInvite(code);
+      if (!claimedInvite?.valid) return INVALID_INVITE_REPLY;
       user = store.redeemInvite(code, telegramId, displayName);
       if (!user) return INVALID_INVITE_REPLY;
       joinedNow = true;
+      try {
+        store.notifyInviteClaimed({
+          tenantId: user.tenantId,
+          userId: user.id,
+          ...(user.displayName ? { displayName: user.displayName } : {}),
+          ...(claimedInvite.id ? { inviteId: claimedInvite.id } : {}),
+          ...(claimedInvite.spaceId ? { spaceId: claimedInvite.spaceId } : {}),
+          ...(deps.appBaseUrl ? { appBaseUrl: deps.appBaseUrl } : {}),
+        });
+      } catch {
+        // Notification is best effort: the member already joined.
+      }
     }
 
     if (!existingBotUser) {

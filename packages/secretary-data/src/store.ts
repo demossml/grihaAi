@@ -3210,13 +3210,19 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }
 
   /** R-45: inspect an invite without consuming it (quota checks before redeem). */
-  peekInvite(code: string): { id: string; tenantId: string; role: string; valid: boolean } | null {
+  peekInvite(code: string): { id: string; tenantId: string; role: string; valid: boolean; spaceId?: string } | null {
     const row = this.db
-      .prepare(`SELECT id, tenant_id, role, used_at, revoked_at, expires_at FROM invites WHERE code_hash = ?`)
-      .get(hash(code.trim().toUpperCase())) as { id?: string; tenant_id?: string; role?: string; used_at?: string | null; revoked_at?: string | null; expires_at?: string } | undefined;
+      .prepare(`SELECT id, tenant_id, role, space_id, used_at, revoked_at, expires_at FROM invites WHERE code_hash = ?`)
+      .get(hash(code.trim().toUpperCase())) as { id?: string; tenant_id?: string; role?: string; space_id?: string | null; used_at?: string | null; revoked_at?: string | null; expires_at?: string } | undefined;
     if (!row) return null;
     const valid = !row.used_at && !row.revoked_at && (!row.expires_at || String(row.expires_at) > this.nowIso);
-    return { id: String(row.id), tenantId: String(row.tenant_id), role: String(row.role), valid };
+    return {
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      role: String(row.role),
+      valid,
+      ...(row.space_id ? { spaceId: String(row.space_id) } : {}),
+    };
   }
 
   listUsers(tenantId?: string): User[] {
@@ -6365,6 +6371,55 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }
 
   // ---------- notifications/push ----------
+  /** Notify every owner (except the new member) that an invite was claimed. */
+  notifyInviteClaimed(input: {
+    tenantId: string;
+    userId: string;
+    displayName?: string;
+    inviteId?: string;
+    spaceId?: string;
+    appBaseUrl?: string;
+  }): number {
+    const owners = this.listUsers(input.tenantId).filter((member) => member.role === "owner" && member.id !== input.userId);
+    if (owners.length === 0) return 0;
+    const base = (input.appBaseUrl ?? "").trim().replace(/\/+$/, "");
+    let url = "/app/?tab=people";
+    if (base) {
+      if (/\/app$/i.test(base)) url = `${base}/?tab=people`;
+      else {
+        try {
+          const parsed = new URL(base);
+          url = parsed.pathname === "" || parsed.pathname === "/" ? `${parsed.origin}/app/?tab=people` : `${base}/?tab=people`;
+        } catch {
+          url = "/app/?tab=people";
+        }
+      }
+    }
+    const requestedSpace = input.spaceId ? this.getSpace(input.spaceId, input.tenantId) : null;
+    const defaultSpace = requestedSpace && !requestedSpace.archivedAt
+      ? requestedSpace
+      : this.ensureDefaultSpaceForTenant(input.tenantId);
+    const targetSpaceId = defaultSpace && !defaultSpace.archivedAt ? defaultSpace.id : undefined;
+    if (targetSpaceId) url += `&space=${encodeURIComponent(targetSpaceId)}`;
+    const memberName = input.displayName?.trim() || "Участник";
+    return this.createNotifications(
+      owners.map((owner) => ({
+        tenantId: input.tenantId,
+        userId: owner.id,
+        kind: "system" as const,
+        channels: ["webpush"] as Array<"webpush">,
+        payload: {
+          title: "Новый человек в Грише",
+          body: `${memberName} присоединился по приглашению`,
+          url,
+          tag: `invite-claim:${input.inviteId ?? input.userId}`,
+          data: { userId: input.userId, ...(input.inviteId ? { inviteId: input.inviteId } : {}), ...(targetSpaceId ? { spaceId: targetSpaceId } : {}) },
+        },
+        idempotencyKey: `invite-claim:${input.inviteId ?? input.userId}:${owner.id}`,
+      })),
+    );
+  }
+
   createNotification(input: {
     tenantId: string;
     userId: string;

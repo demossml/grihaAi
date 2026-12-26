@@ -44,6 +44,15 @@ export function handleChangeElement(
     if (userId) void ctx.updatePersonRooms(userId, roomIds).catch(ctx.handleError);
     return;
   }
+  if (el instanceof HTMLInputElement && el.name === "people-candidate") {
+    const count = document.querySelectorAll<HTMLInputElement>('input[name="people-candidate"]:checked').length;
+    const submit = document.getElementById("people-add-submit") as HTMLButtonElement | null;
+    if (submit) {
+      submit.textContent = count > 0 ? `Добавить ${count}` : "Добавить выбранных";
+      submit.disabled = count === 0;
+    }
+    return;
+  }
   if (kind === "select-space" && el instanceof HTMLSelectElement) {
     if (el.value) void ctx.selectSpace(el.value).catch(ctx.handleError);
     return;

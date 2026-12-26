@@ -15,6 +15,10 @@ describe("UI 2026 platform contracts", () => {
     assert.equal(owner.some((item) => item.id === "nav:providers"), false);
     assert.equal(filterPaletteCommands(owner, "approval").some((item) => item.id === "nav:approvals"), true);
     assert.match(paletteRowsHtml(owner.slice(0, 1)), /data-action="palette-run"/);
+    const admin = navigationPaletteCommands((capability) => !capability || capability === "rooms", { people: true });
+    const people = admin.find((item) => item.id === "nav:people");
+    assert.equal(people?.screen, "rooms");
+    assert.equal(navigationPaletteCommands((capability) => !capability || capability === "rooms").some((item) => item.id === "nav:people"), false);
   });
 
   it("parses share target payloads and shortcuts without losing URL", () => {

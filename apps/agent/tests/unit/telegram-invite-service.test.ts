@@ -112,9 +112,13 @@ describe("Telegram-native invite flow", () => {
     assert.equal(await users.isAllowed("1001", "private"), true);
     inspect((store) => {
       const user = store.getUserByTelegramId("1001");
+      const owner = store.getUserByTelegramId("900");
       assert.equal(user?.role, "member");
       assert.equal(user?.displayName, "Anna");
       assert.equal(store.peekInvite(code)?.valid, false);
+      const notice = owner ? store.listNotifications(owner.tenantId, owner.id).find((item) => item.idempotencyKey.startsWith("invite-claim:")) : undefined;
+      assert.equal(notice?.payload.title, "Новый человек в Грише");
+      assert.match(notice?.payload.url ?? "", /tab=people/);
     });
   });
 
