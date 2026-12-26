@@ -1987,6 +1987,138 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.migrateW7ConnectorsMemoryV1();
     this.migrateW8WorkspaceToolsV1();
     this.migrateAuditFixesV1();
+    this.migrateAgentKernelV1();
+  }
+
+  private migrateAgentKernelV1(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS run_graph_runs (
+        run_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        plan_id TEXT NOT NULL,
+        plan_hash TEXT,
+        workflow_name TEXT,
+        graph_json TEXT NOT NULL,
+        status TEXT NOT NULL,
+        attempt INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 3,
+        lease_owner TEXT,
+        lease_until TEXT,
+        state_json TEXT NOT NULL DEFAULT '{}',
+        output_json TEXT,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        completed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_run_graph_runs_tenant ON run_graph_runs(tenant_id, status, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_run_graph_runs_lease ON run_graph_runs(status, lease_until);
+      CREATE TABLE IF NOT EXISTS run_graph_nodes (
+        run_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        attempt INTEGER NOT NULL DEFAULT 0,
+        input_json TEXT,
+        output_json TEXT,
+        error TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (run_id, node_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_run_graph_nodes_status ON run_graph_nodes(status, updated_at);
+      CREATE TABLE IF NOT EXISTS run_effects (
+        effect_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        args_hash TEXT NOT NULL,
+        side_effect TEXT NOT NULL,
+        status TEXT NOT NULL,
+        result_json TEXT,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        committed_at TEXT,
+        UNIQUE(tenant_id, idempotency_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_run_effects_run ON run_effects(run_id, node_id);
+      CREATE TABLE IF NOT EXISTS run_approvals (
+        approval_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        plan_hash TEXT NOT NULL,
+        action_hash TEXT NOT NULL,
+        actor_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        decided_by TEXT,
+        consumed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_run_approvals_tenant ON run_approvals(tenant_id, status, expires_at);
+      CREATE TABLE IF NOT EXISTS kernel_artifacts (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        mime TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        summary TEXT,
+        content BLOB NOT NULL,
+        metadata_json TEXT,
+        created_at TEXT NOT NULL,
+        expires_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_kernel_artifacts_tenant ON kernel_artifacts(tenant_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS memory_versions (
+        id TEXT PRIMARY KEY,
+        memory_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        content TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        source TEXT NOT NULL,
+        status TEXT NOT NULL,
+        evidence_json TEXT NOT NULL DEFAULT '[]',
+        confidence REAL NOT NULL DEFAULT 0.7,
+        created_at TEXT NOT NULL,
+        UNIQUE(memory_id, version)
+      );
+      CREATE INDEX IF NOT EXISTS idx_memory_versions_memory ON memory_versions(memory_id, version);
+      CREATE TABLE IF NOT EXISTS kernel_memory_records (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT,
+        conversation_id TEXT,
+        room_id TEXT,
+        space_id TEXT,
+        project_id TEXT,
+        scope TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        content TEXT NOT NULL,
+        source TEXT NOT NULL,
+        evidence_json TEXT NOT NULL DEFAULT '[]',
+        confidence REAL NOT NULL DEFAULT 0.7,
+        status TEXT NOT NULL DEFAULT 'candidate',
+        version INTEGER NOT NULL DEFAULT 1,
+        supersedes TEXT,
+        expires_at TEXT,
+        memory_key TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_kernel_memory_tenant ON kernel_memory_records(tenant_id, scope, status, updated_at DESC);
+    `);
+    this.ensureColumn("budget_reservations", "run_id", "TEXT");
+    this.ensureColumn("budget_reservations", "amount_usd", "REAL NOT NULL DEFAULT 0");
+    this.ensureColumn("budget_reservations", "status", "TEXT NOT NULL DEFAULT 'reserved'");
+    this.ensureColumn("budget_reservations", "reservation_id", "TEXT");
+    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_budget_reservations_run ON budget_reservations(tenant_id, run_id, status, expires_at)`);
   }
 
   private migrateAuditFixesV1(): void {
@@ -10040,6 +10172,311 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const ts = this.nowIso;
     this.db.prepare(`INSERT INTO provider_cache_policies (id, tenant_id, provider_kind, model_pattern, policy_json, version, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, input.tenantId, input.providerKind, modelPattern, JSON.stringify(input.policy), version, input.enabled === false ? 0 : 1, ts, ts);
     return { id, version };
+  }
+
+  createKernelRun(record: Record<string, unknown>): boolean {
+    const result = this.db.prepare(`
+      INSERT OR IGNORE INTO run_graph_runs
+        (run_id, tenant_id, user_id, plan_id, plan_hash, workflow_name, graph_json, status, attempt, max_attempts, lease_owner, lease_until, state_json, output_json, error, created_at, updated_at, completed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      String(record.runId ?? record.run_id),
+      String(record.tenantId ?? record.tenant_id),
+      String(record.userId ?? record.user_id),
+      String(record.planId ?? record.plan_id),
+      record.planHash ?? record.plan_hash ?? null,
+      record.workflowName ?? record.workflow_name ?? null,
+      JSON.stringify(record.graph ?? {}),
+      String(record.status ?? "queued"),
+      Number(record.attempt ?? 0),
+      Number(record.maxAttempts ?? record.max_attempts ?? 3),
+      record.leaseOwner ?? record.lease_owner ?? null,
+      record.leaseUntil ?? record.lease_until ?? null,
+      JSON.stringify(record.state ?? {}),
+      record.output !== undefined ? JSON.stringify(record.output) : null,
+      record.error ?? null,
+      String(record.createdAt ?? record.created_at ?? this.nowIso),
+      String(record.updatedAt ?? record.updated_at ?? this.nowIso),
+      record.completedAt ?? record.completed_at ?? null,
+    );
+    return result.changes > 0;
+  }
+
+  getKernelRun(runId: string): Record<string, unknown> | null {
+    const row = this.db.prepare(`SELECT * FROM run_graph_runs WHERE run_id = ?`).get(runId) as Record<string, unknown> | undefined;
+    return row ?? null;
+  }
+
+  updateKernelRun(runId: string, patch: Record<string, unknown>): boolean {
+    const columns: string[] = [];
+    const values: unknown[] = [];
+    const map: Record<string, string> = {
+      status: "status",
+      attempt: "attempt",
+      maxAttempts: "max_attempts",
+      leaseOwner: "lease_owner",
+      leaseUntil: "lease_until",
+      state: "state_json",
+      output: "output_json",
+      error: "error",
+      updatedAt: "updated_at",
+      completedAt: "completed_at",
+    };
+    for (const [key, column] of Object.entries(map)) {
+      if (key in patch) {
+        columns.push(`${column} = ?`);
+        const value = patch[key];
+        values.push(key === "state" || key === "output" ? (value === undefined ? null : JSON.stringify(value)) : value === undefined ? null : value);
+      }
+    }
+    if (columns.length === 0) return false;
+    values.push(runId);
+    return this.db.prepare(`UPDATE run_graph_runs SET ${columns.join(", ")} WHERE run_id = ?`).run(...values).changes > 0;
+  }
+
+  listKernelRuns(tenantId: string, options: { status?: string; limit?: number } = {}): Array<Record<string, unknown>> {
+    const rows = options.status
+      ? this.db.prepare(`SELECT * FROM run_graph_runs WHERE tenant_id = ? AND status = ? ORDER BY created_at DESC LIMIT ?`).all(tenantId, options.status, Math.min(500, Math.max(1, options.limit ?? 100)))
+      : this.db.prepare(`SELECT * FROM run_graph_runs WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?`).all(tenantId, Math.min(500, Math.max(1, options.limit ?? 100)));
+    return rows as Array<Record<string, unknown>>;
+  }
+
+  claimKernelRuns(workerId: string, nowIso: string, leaseMs: number, limit = 5): Array<Record<string, unknown>> {
+    const now = Date.parse(nowIso);
+    const leaseUntil = new Date(now + leaseMs).toISOString();
+    const claim = this.db.transaction(() => {
+      const rows = this.db.prepare(`
+        SELECT * FROM run_graph_runs
+        WHERE status = 'queued'
+           OR (status = 'waiting' AND (lease_until IS NULL OR lease_until <= ?))
+           OR (status = 'running' AND lease_until IS NOT NULL AND lease_until <= ?)
+        ORDER BY created_at ASC LIMIT ?
+      `).all(nowIso, nowIso, limit) as Array<Record<string, unknown>>;
+      const claimed: Array<Record<string, unknown>> = [];
+      for (const row of rows) {
+        const changes = this.db.prepare(`UPDATE run_graph_runs SET status = 'running', lease_owner = ?, lease_until = ?, attempt = attempt + 1, updated_at = ? WHERE run_id = ? AND (status = 'queued' OR (status IN ('waiting','running') AND (lease_until IS NULL OR lease_until <= ?)))`).run(workerId, leaseUntil, nowIso, String(row.run_id), nowIso).changes;
+        if (changes > 0) {
+          const updated = this.db.prepare(`SELECT * FROM run_graph_runs WHERE run_id = ?`).get(String(row.run_id)) as Record<string, unknown> | undefined;
+          if (updated) claimed.push(updated);
+        }
+      }
+      return claimed;
+    });
+    return claim();
+  }
+
+  releaseExpiredKernelLeases(nowIso: string): Array<Record<string, unknown>> {
+    const rows = this.db.prepare(`SELECT * FROM run_graph_runs WHERE status = 'running' AND lease_until IS NOT NULL AND lease_until <= ?`).all(nowIso) as Array<Record<string, unknown>>;
+    if (rows.length === 0) return [];
+    this.db.prepare(`UPDATE run_graph_runs SET status = 'queued', lease_owner = NULL, lease_until = NULL, updated_at = ? WHERE status = 'running' AND lease_until IS NOT NULL AND lease_until <= ?`).run(nowIso, nowIso);
+    return rows;
+  }
+
+  getKernelRunNode(runId: string, nodeId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM run_graph_nodes WHERE run_id = ? AND node_id = ?`).get(runId, nodeId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  upsertKernelRunNode(record: Record<string, unknown>): void {
+    this.db.prepare(`
+      INSERT INTO run_graph_nodes (run_id, node_id, status, attempt, input_json, output_json, error, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(run_id, node_id) DO UPDATE SET status = excluded.status, attempt = excluded.attempt, input_json = excluded.input_json, output_json = excluded.output_json, error = excluded.error, updated_at = excluded.updated_at
+    `).run(
+      String(record.runId ?? record.run_id),
+      String(record.nodeId ?? record.node_id),
+      String(record.status ?? "pending"),
+      Number(record.attempt ?? 0),
+      record.input !== undefined ? JSON.stringify(record.input) : null,
+      record.output !== undefined ? JSON.stringify(record.output) : null,
+      record.error ?? null,
+      String(record.updatedAt ?? record.updated_at ?? this.nowIso),
+    );
+  }
+
+  listKernelRunNodes(runId: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM run_graph_nodes WHERE run_id = ? ORDER BY node_id`).all(runId) as Array<Record<string, unknown>>;
+  }
+
+  claimKernelEffect(input: Record<string, unknown>): Record<string, unknown> | "exists" {
+    const existing = this.db.prepare(`SELECT * FROM run_effects WHERE tenant_id = ? AND idempotency_key = ?`).get(String(input.tenantId), String(input.idempotencyKey)) as Record<string, unknown> | undefined;
+    if (existing) return "exists";
+    const result = this.db.prepare(`
+      INSERT OR IGNORE INTO run_effects (effect_id, tenant_id, run_id, node_id, idempotency_key, tool_name, args_hash, side_effect, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)
+    `).run(String(input.effectId), String(input.tenantId), String(input.runId), String(input.nodeId), String(input.idempotencyKey), String(input.toolName), String(input.argsHash), String(input.sideEffect), String(input.createdAt));
+    if (result.changes === 0) return "exists";
+    return this.getKernelEffectById(String(input.effectId))!;
+  }
+
+  getKernelEffect(tenantId: string, idempotencyKey: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM run_effects WHERE tenant_id = ? AND idempotency_key = ?`).get(tenantId, idempotencyKey) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  getKernelEffectById(effectId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM run_effects WHERE effect_id = ?`).get(effectId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  updateKernelEffect(effectId: string, patch: Record<string, unknown>): boolean {
+    const columns: string[] = [];
+    const values: unknown[] = [];
+    for (const [key, column] of Object.entries({ status: "status", result: "result_json", error: "error", committedAt: "committed_at" })) {
+      if (key in patch) {
+        columns.push(`${column} = ?`);
+        const value = patch[key];
+        values.push(key === "result" ? (value === undefined ? null : JSON.stringify(value)) : value === undefined ? null : value);
+      }
+    }
+    if (columns.length === 0) return false;
+    values.push(effectId);
+    return this.db.prepare(`UPDATE run_effects SET ${columns.join(", ")} WHERE effect_id = ?`).run(...values).changes > 0;
+  }
+
+  listKernelEffectsByRun(runId: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM run_effects WHERE run_id = ? ORDER BY created_at`).all(runId) as Array<Record<string, unknown>>;
+  }
+
+  createKernelApproval(record: Record<string, unknown>): boolean {
+    const result = this.db.prepare(`
+      INSERT OR IGNORE INTO run_approvals (approval_id, tenant_id, run_id, node_id, plan_hash, action_hash, actor_id, action, reason, status, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(String(record.approvalId), String(record.tenantId), String(record.runId), String(record.nodeId), String(record.planHash), String(record.actionHash), String(record.actorId), String(record.action), String(record.reason), String(record.status ?? "pending"), String(record.createdAt), String(record.expiresAt));
+    return result.changes > 0;
+  }
+
+  getKernelApproval(approvalId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM run_approvals WHERE approval_id = ?`).get(approvalId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  listKernelApprovals(tenantId?: string, status?: string): Array<Record<string, unknown>> {
+    if (tenantId && status) return this.db.prepare(`SELECT * FROM run_approvals WHERE tenant_id = ? AND status = ? ORDER BY created_at DESC`).all(tenantId, status) as Array<Record<string, unknown>>;
+    if (tenantId) return this.db.prepare(`SELECT * FROM run_approvals WHERE tenant_id = ? ORDER BY created_at DESC`).all(tenantId) as Array<Record<string, unknown>>;
+    if (status) return this.db.prepare(`SELECT * FROM run_approvals WHERE status = ? ORDER BY created_at DESC`).all(status) as Array<Record<string, unknown>>;
+    return this.db.prepare(`SELECT * FROM run_approvals ORDER BY created_at DESC`).all() as Array<Record<string, unknown>>;
+  }
+
+  updateKernelApproval(approvalId: string, patch: Record<string, unknown>): boolean {
+    const columns: string[] = [];
+    const values: unknown[] = [];
+    for (const [key, column] of Object.entries({ status: "status", decidedBy: "decided_by", consumedAt: "consumed_at" })) {
+      if (key in patch) {
+        columns.push(`${column} = ?`);
+        values.push(patch[key] ?? null);
+      }
+    }
+    if (columns.length === 0) return false;
+    values.push(approvalId);
+    return this.db.prepare(`UPDATE run_approvals SET ${columns.join(", ")} WHERE approval_id = ?`).run(...values).changes > 0;
+  }
+
+  saveKernelArtifact(record: Record<string, unknown>): boolean {
+    return this.db.prepare(`
+      INSERT OR REPLACE INTO kernel_artifacts (id, tenant_id, kind, mime, size_bytes, sha256, summary, content, metadata_json, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(String(record.id), String(record.tenantId), String(record.kind), String(record.mime), Number(record.sizeBytes), String(record.sha256), record.summary ?? null, record.content, record.metadata ? JSON.stringify(record.metadata) : null, String(record.createdAt), record.expiresAt ?? null).changes > 0;
+  }
+
+  getKernelArtifact(id: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM kernel_artifacts WHERE id = ?`).get(id) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  listKernelArtifacts(tenantId: string, limit = 50): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT id, tenant_id, kind, mime, size_bytes, sha256, summary, metadata_json, created_at, expires_at FROM kernel_artifacts WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?`).all(tenantId, Math.min(500, Math.max(1, limit))) as Array<Record<string, unknown>>;
+  }
+
+  deleteKernelArtifact(id: string): boolean {
+    return this.db.prepare(`DELETE FROM kernel_artifacts WHERE id = ?`).run(id).changes > 0;
+  }
+
+  saveMemoryVersion(record: Record<string, unknown>): void {
+    this.db.prepare(`
+      INSERT OR IGNORE INTO memory_versions (id, memory_id, tenant_id, version, content, kind, scope, source, status, evidence_json, confidence, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(String(record.id ?? `${record.memoryId}:${record.version}`), String(record.memoryId), String(record.tenantId), Number(record.version), String(record.content), String(record.kind), String(record.scope), String(record.source), String(record.status), JSON.stringify(record.evidenceRefs ?? []), Number(record.confidence ?? 0.7), String(record.createdAt));
+  }
+
+  listMemoryVersions(memoryId: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM memory_versions WHERE memory_id = ? ORDER BY version ASC`).all(memoryId) as Array<Record<string, unknown>>;
+  }
+
+  createKernelBudgetReservation(record: Record<string, unknown>): boolean {
+    const result = this.db.prepare(`
+      INSERT OR IGNORE INTO budget_reservations (id, tenant_id, user_id, conversation_id, scope, tokens, created_at, expires_at, run_id, amount_usd, status, reservation_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(String(record.reservationId), String(record.tenantId), String(record.userId ?? ""), record.conversationId ?? null, String(record.scope ?? "run"), 0, String(record.createdAt), String(record.expiresAt), String(record.runId), Number(record.amountUsd ?? 0), String(record.status ?? "reserved"), String(record.reservationId));
+    return result.changes > 0;
+  }
+
+  getKernelBudgetReservation(reservationId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM budget_reservations WHERE reservation_id = ? OR id = ?`).get(reservationId, reservationId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  updateKernelBudgetReservation(reservationId: string, patch: Record<string, unknown>): boolean {
+    const columns: string[] = [];
+    const values: unknown[] = [];
+    for (const [key, column] of Object.entries({ status: "status", units: "tokens", amountUsd: "amount_usd" })) {
+      if (key in patch) {
+        columns.push(`${column} = ?`);
+        values.push(patch[key]);
+      }
+    }
+    if (columns.length === 0) return false;
+    values.push(reservationId, reservationId);
+    return this.db.prepare(`UPDATE budget_reservations SET ${columns.join(", ")} WHERE reservation_id = ? OR id = ?`).run(...values).changes > 0;
+  }
+
+  listActiveKernelBudgetReservations(nowIso: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM budget_reservations WHERE (status = 'reserved' OR status IS NULL) AND expires_at > ?`).all(nowIso) as Array<Record<string, unknown>>;
+  }
+
+  createKernelMemoryRecord(record: Record<string, unknown>): boolean {
+    return this.db.prepare(`
+      INSERT OR IGNORE INTO kernel_memory_records
+        (id, tenant_id, user_id, conversation_id, room_id, space_id, project_id, scope, kind, content, source, evidence_json, confidence, status, version, supersedes, expires_at, memory_key, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      String(record.id), String(record.tenantId), record.userId ?? null, record.conversationId ?? null,
+      record.roomId ?? null, record.spaceId ?? null, record.projectId ?? null, String(record.scope), String(record.kind),
+      String(record.content), String(record.source), JSON.stringify(record.evidenceRefs ?? []), Number(record.confidence ?? 0.7),
+      String(record.status ?? "candidate"), Number(record.version ?? 1), record.supersedes ?? null, record.expiresAt ?? null,
+      record.key ?? null, String(record.createdAt), String(record.updatedAt),
+    ).changes > 0;
+  }
+
+  getKernelMemoryRecord(id: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM kernel_memory_records WHERE id = ?`).get(id) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  updateKernelMemoryRecord(id: string, patch: Record<string, unknown>): boolean {
+    const columns: string[] = [];
+    const values: unknown[] = [];
+    for (const [key, column] of Object.entries({
+      content: "content", kind: "kind", scope: "scope", source: "source", status: "status", version: "version",
+      confidence: "confidence", evidenceRefs: "evidence_json", expiresAt: "expires_at", supersedes: "supersedes",
+      key: "memory_key", updatedAt: "updated_at",
+    })) {
+      if (key in patch) {
+        columns.push(`${column} = ?`);
+        const value = patch[key];
+        values.push(key === "evidenceRefs" ? JSON.stringify(value ?? []) : value === undefined ? null : value);
+      }
+    }
+    if (columns.length === 0) return false;
+    values.push(id);
+    return this.db.prepare(`UPDATE kernel_memory_records SET ${columns.join(", ")} WHERE id = ?`).run(...values).changes > 0;
+  }
+
+  listKernelMemoryRecords(filter: { tenantId: string; scope?: string; userId?: string; conversationId?: string; roomId?: string; spaceId?: string; projectId?: string; status?: string; kind?: string; limit?: number }): Array<Record<string, unknown>> {
+    const where: string[] = ["tenant_id = ?"];
+    const values: unknown[] = [filter.tenantId];
+    for (const [key, column] of Object.entries({ scope: "scope", userId: "user_id", conversationId: "conversation_id", roomId: "room_id", spaceId: "space_id", projectId: "project_id", status: "status", kind: "kind" })) {
+      const value = filter[key as keyof typeof filter];
+      if (typeof value === "string" && value.length > 0) {
+        where.push(`${column} = ?`);
+        values.push(value);
+      }
+    }
+    values.push(Math.min(1000, Math.max(1, filter.limit ?? 200)));
+    return this.db.prepare(`SELECT * FROM kernel_memory_records WHERE ${where.join(" AND ")} ORDER BY updated_at DESC LIMIT ?`).all(...values) as Array<Record<string, unknown>>;
   }
 }
 

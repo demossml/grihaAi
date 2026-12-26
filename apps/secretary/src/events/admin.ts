@@ -25,6 +25,13 @@ export interface AdminActionContext {
   loadMembers: () => Promise<void>;
   loadAssignments: () => Promise<void>;
   loadWidgets: () => Promise<void>;
+  loadActionCenter: () => Promise<void>;
+  loadRunDetail: (runId: string) => Promise<void>;
+  openRunDetail: (runId: string) => Promise<void>;
+  loadArtifactsList: () => Promise<void>;
+  showArtifact: (id: string) => Promise<void>;
+  deleteArtifact: (id: string) => Promise<void>;
+  createKernelRun: (toolName: string) => Promise<void>;
 }
 
 export async function handleAdminAction(action: string, el: HTMLElement, ctx: AdminActionContext): Promise<boolean> {
@@ -51,6 +58,13 @@ export async function handleAdminAction(action: string, el: HTMLElement, ctx: Ad
     loadMembers,
     loadAssignments,
     loadWidgets,
+    loadActionCenter,
+    loadRunDetail,
+    openRunDetail,
+    loadArtifactsList,
+    showArtifact,
+    deleteArtifact,
+    createKernelRun,
   } = ctx;
   switch (action) {
     case "job-create": {
@@ -287,8 +301,83 @@ export async function handleAdminAction(action: string, el: HTMLElement, ctx: Ad
     case "approval-reject": {
       await apiFetch(`/approvals/${encodeURIComponent(el.dataset.id ?? "")}/decide`, { method: "POST", body: JSON.stringify({ decision: "reject" }) });
       await loadApprovals();
+      if (state.screen === "action-center") await loadActionCenter();
       render();
       toast("Отклонено");
+      return true;
+    }
+    case "action-center-refresh": {
+      await loadActionCenter();
+      render();
+      return true;
+    }
+    case "action-center-tab": {
+      const tab = el.dataset.tab;
+      if (tab === "all" || tab === "runs" || tab === "approvals" || tab === "artifacts") state.actionCenterTab = tab;
+      render();
+      return true;
+    }
+    case "action-center-open": {
+      await openScreen("action-center");
+      return true;
+    }
+    case "run-open": {
+      const id = el.dataset.id;
+      if (id) await openRunDetail(id);
+      return true;
+    }
+    case "run-refresh": {
+      const id = el.dataset.id ?? state.selectedRunId;
+      if (id) await loadRunDetail(id);
+      render();
+      return true;
+    }
+    case "run-pause": {
+      const id = el.dataset.id;
+      if (!id) return true;
+      await apiFetch(`/runs/${encodeURIComponent(id)}/pause`, { method: "POST" });
+      if (state.screen === "action-center") await loadActionCenter();
+      else await loadRunDetail(id);
+      render();
+      toast("Запуск на паузе");
+      return true;
+    }
+    case "run-resume": {
+      const id = el.dataset.id;
+      if (!id) return true;
+      await apiFetch(`/runs/${encodeURIComponent(id)}/resume`, { method: "POST" });
+      if (state.screen === "action-center") await loadActionCenter();
+      else await loadRunDetail(id);
+      render();
+      toast("Запуск продолжен");
+      return true;
+    }
+    case "run-cancel": {
+      const id = el.dataset.id;
+      if (!id) return true;
+      await apiFetch(`/runs/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+      if (state.screen === "action-center") await loadActionCenter();
+      else await loadRunDetail(id);
+      render();
+      toast("Запуск отменён");
+      return true;
+    }
+    case "run-create": {
+      await createKernelRun(readValue("run-create-tool") || "task_list");
+      return true;
+    }
+    case "artifact-open": {
+      const id = el.dataset.id;
+      if (id) await showArtifact(id);
+      return true;
+    }
+    case "artifact-delete": {
+      const id = el.dataset.id;
+      if (!id) return true;
+      await deleteArtifact(id);
+      if (state.screen === "artifacts") await loadArtifactsList();
+      else if (state.screen === "action-center") await loadActionCenter();
+      render();
       return true;
     }
     case "save-budget": {

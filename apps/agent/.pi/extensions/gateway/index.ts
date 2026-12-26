@@ -10,6 +10,8 @@ import { enforceDecisionRouter, isForbiddenModelTool, toolManifestFor } from "@g
 import { evaluateToolPolicy } from "@griha/core";
 import { getSessionContext } from "../user-rules/context.js";
 import { dynamicManifestForTelegramUser } from "../cli-tools/loader.js";
+import { PolicyEngine, type ActorContext, type ToolSpec } from "@griha/agent-kernel";
+import { getToolCatalogEntry, toToolDescriptor } from "@griha/tool-catalog";
 
 /**
  * Gateway layer — the single chokepoint for side-effect tool calls.
@@ -48,6 +50,33 @@ export default function gateway(pi: ExtensionAPI): void {
       const capDecision = evaluateToolCapability(event.toolName, scopes);
       if (!capDecision.allow) {
         return { block: true, reason: capDecision.reason };
+      }
+      if ((process.env.GRIHA_KERNEL_MODE ?? "shadow").trim().toLowerCase() === "enforce") {
+        const entry = getToolCatalogEntry(event.toolName);
+        if (entry) {
+          const descriptor = toToolDescriptor(entry);
+          const spec: ToolSpec = {
+            ...descriptor,
+            channels: [...descriptor.channels, "mini_app", "api", "system"],
+            aliases: entry.aliases ?? [],
+            execute: async () => ({ ok: true, value: {} }),
+          };
+          const telegramUserId = getSessionContext(sessionId)?.userId;
+          const role = scopes.some((scope) => String(scope) === "*") ? "owner" : "employee";
+          const actor: ActorContext = {
+            tenantId: "telegram",
+            userId: telegramUserId ?? "telegram",
+            channel: "telegram",
+            role,
+            scopes: scopes.map(String),
+            timezone: "UTC",
+            traceId: sessionId,
+          };
+          const decision = new PolicyEngine().evaluate(spec, actor, { channel: "telegram" });
+          if (!decision.allowed) {
+            return { block: true, reason: `kernel policy: ${decision.message}` };
+          }
+        }
       }
     }
     const trust = getSessionTrust(sessionId);

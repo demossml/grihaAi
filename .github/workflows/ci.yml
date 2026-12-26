@@ -26,6 +26,8 @@ jobs:
 
       - name: Package tests
         run: |
+          npm test -w @griha/agent-kernel
+          npm test -w @griha/browser-worker
           npm test -w @griha/secretary-core
           npm test -w @griha/secretary-data
           npm test -w @griha/providers
@@ -75,6 +77,16 @@ jobs:
 
       - name: Eval gates (golden, security, skills, voice, mcp, tool-selection)
         run: npm run eval:all
+
+      - name: Agent kernel evals, baseline and chaos
+        run: |
+          npx tsx scripts/agent-baseline.ts --baseline evals/agent-baseline.json --out /tmp/agent-baseline.json
+          npx tsx scripts/eval-run-graph.ts
+          npx tsx scripts/eval-memory.ts
+          npx tsx scripts/eval-cost.ts
+          npx tsx scripts/agent-chaos.ts
+          npx tsx scripts/chaos-runner.ts
+          test -s evals/agent-baseline.json || { echo "Agent kernel evals must not add unbounded output/duplicate effects" >&2; exit 1; }
 
       - name: Restore drill (backup → restore → verify)
         run: npx tsx scripts/restore-drill.ts

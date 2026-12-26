@@ -33,6 +33,13 @@ export interface SecretaryAppConfig {
   videoNoteMaxBytes: number;
   voiceNoteTranscribe: boolean;
   roomVoiceAutotranscribe: boolean;
+  kernelMode: "off" | "shadow" | "enforce";
+  toolRegistryMode: "legacy" | "dual" | "canonical";
+  runGraphMode: "legacy" | "shadow" | "enforce";
+  memoryV2Mode: "off" | "shadow" | "enforce";
+  subagentKernelMode: "legacy" | "dual" | "canonical";
+  browserWorker: "off" | "shadow" | "enforce";
+  actionCenter: boolean;
 }
 
 export interface SecretaryConfigOverrides {
@@ -65,6 +72,18 @@ export interface SecretaryConfigOverrides {
   videoNoteMaxBytes?: number;
   voiceNoteTranscribe?: boolean;
   roomVoiceAutotranscribe?: boolean;
+  kernelMode?: "off" | "shadow" | "enforce";
+  toolRegistryMode?: "legacy" | "dual" | "canonical";
+  runGraphMode?: "legacy" | "shadow" | "enforce";
+  memoryV2Mode?: "off" | "shadow" | "enforce";
+  subagentKernelMode?: "legacy" | "dual" | "canonical";
+  browserWorker?: "off" | "shadow" | "enforce";
+  actionCenter?: boolean;
+}
+
+function parseMode<T extends string>(raw: string | undefined, allowed: readonly T[], fallback: T): T {
+  const normalized = (raw ?? "").trim().toLowerCase();
+  return (allowed as readonly string[]).includes(normalized) ? (normalized as T) : fallback;
 }
 
 function resolveOwner(): string | undefined {
@@ -130,6 +149,13 @@ export function resolveSecretaryConfig(overrides: SecretaryConfigOverrides = {})
     videoNoteMaxBytes: Math.max(1024, Math.floor(overrides.videoNoteMaxBytes ?? (Number(process.env.GRIHA_VIDEO_NOTE_MAX_BYTES ?? "") > 0 ? Number(process.env.GRIHA_VIDEO_NOTE_MAX_BYTES) : 20 * 1024 * 1024))),
     voiceNoteTranscribe: overrides.voiceNoteTranscribe ?? process.env.GRIHA_VOICE_NOTE_TRANSCRIBE !== "0",
     roomVoiceAutotranscribe: overrides.roomVoiceAutotranscribe ?? process.env.GRIHA_ROOM_VOICE_AUTOTRANSCRIBE === "1",
+    kernelMode: overrides.kernelMode ?? parseMode(process.env.GRIHA_KERNEL_MODE, ["off", "shadow", "enforce"], "shadow"),
+    toolRegistryMode: overrides.toolRegistryMode ?? parseMode(process.env.GRIHA_TOOL_REGISTRY_MODE, ["legacy", "dual", "canonical"], "dual"),
+    runGraphMode: overrides.runGraphMode ?? parseMode(process.env.GRIHA_RUN_GRAPH_MODE, ["legacy", "shadow", "enforce"], "shadow"),
+    memoryV2Mode: overrides.memoryV2Mode ?? parseMode(process.env.GRIHA_MEMORY_V2_MODE, ["off", "shadow", "enforce"], "shadow"),
+    subagentKernelMode: overrides.subagentKernelMode ?? parseMode(process.env.GRIHA_SUBAGENT_KERNEL_MODE, ["legacy", "dual", "canonical"], "dual"),
+    browserWorker: overrides.browserWorker ?? parseMode(process.env.GRIHA_BROWSER_WORKER, ["off", "shadow", "enforce"], "off"),
+    actionCenter: overrides.actionCenter ?? process.env.GRIHA_ACTION_CENTER !== "0",
     ...(overrides.devToken ?? process.env.GRIHA_SECRETARY_DEV_TOKEN ? { devToken: overrides.devToken ?? process.env.GRIHA_SECRETARY_DEV_TOKEN } : {}),
   };
 }

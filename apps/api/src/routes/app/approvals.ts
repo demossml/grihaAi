@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppApproval } from "@griha/secretary-core";
+import type { ApiKernel } from "../../app/kernel.js";
 import { createSqliteRepositories, type Repositories, type SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
@@ -12,19 +13,39 @@ const DecisionSchema = z.object({
   scopeId: z.string().min(1).max(120).optional(),
 });
 
-export function createApprovalRoutes(store: SecretaryStore, repositories: Repositories = createSqliteRepositories(store)): Hono {
+export function createApprovalRoutes(store: SecretaryStore, repositories: Repositories = createSqliteRepositories(store), kernel?: ApiKernel): Hono {
   // R-42: approvals + turn events go through repository interfaces.
   const { approvals, turns } = repositories;
   const app = new Hono();
 
-  app.get("/", (c) => {
+  app.get("/", async (c) => {
     try {
       const user = appUser(c);
       approvals.expire();
       const status = c.req.query("status");
       const allowed: AppApproval["status"][] = ["pending", "approved", "rejected", "expired", "consumed"];
       const filter = allowed.includes(status as AppApproval["status"]) ? (status as AppApproval["status"]) : undefined;
-      return c.json({ ok: true, approvals: approvals.list(user.tenantId, user.id, filter) });
+      const legacy = approvals.list(user.tenantId, user.id, filter);
+      const kernelFilter = filter && filter !== "cancelled" ? filter : undefined;
+      const kernelApprovals = kernel
+        ? (await kernel.approvals.list(user.tenantId, kernelFilter)).filter((item) => item.actorId === user.id || user.role === "owner" || user.role === "admin").map((item) => ({
+            id: item.approvalId,
+            tenantId: item.tenantId,
+            userId: item.actorId,
+            ...(item.runId ? { conversationId: undefined } : {}),
+            turnId: item.runId,
+            toolName: item.action,
+            actionHash: item.actionHash,
+            argsRedacted: { runId: item.runId, nodeId: item.nodeId, planHash: item.planHash },
+            risk: "high" as const,
+            status: item.status === "approved" || item.status === "consumed" ? "approved" as const : item.status === "rejected" ? "rejected" as const : item.status === "expired" ? "expired" as const : "pending" as const,
+            reason: item.reason,
+            createdAt: item.createdAt,
+            expiresAt: item.expiresAt,
+            ...(item.decidedBy ? { decidedBy: item.decidedBy, decidedAt: item.createdAt } : {}),
+          }))
+        : [];
+      return c.json({ ok: true, approvals: [...kernelApprovals, ...legacy] });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -36,7 +57,23 @@ export function createApprovalRoutes(store: SecretaryStore, repositories: Reposi
       const parsed = DecisionSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
       const current = approvals.get(c.req.param("id"));
-      if (!current || current.tenantId !== user.tenantId || current.userId !== user.id) throw new AppError(404, "approval_not_found");
+      if (!current || current.tenantId !== user.tenantId || current.userId !== user.id) {
+        if (kernel) {
+          const kernelApproval = await kernel.approvals.get(c.req.param("id"));
+          if (kernelApproval && kernelApproval.tenantId === user.tenantId) {
+            if (kernelApproval.actorId !== user.id && user.role !== "owner" && user.role !== "admin") throw new AppError(403, "capability_denied");
+            const decided = await kernel.approvals.decide(kernelApproval.approvalId, {
+              tenantId: user.tenantId,
+              actorId: kernelApproval.actorId,
+              decision: parsed.data.decision === "approve" ? "approve" : "reject",
+            });
+            if (!decided.ok) throw new AppError(409, decided.code);
+            store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "approval.decide", targetType: "kernel_approval", targetId: kernelApproval.approvalId, meta: { decision: parsed.data.decision, action: kernelApproval.action, runId: kernelApproval.runId } });
+            return c.json({ ok: true, approval: { id: decided.approval.approvalId, status: decided.approval.status, runId: decided.approval.runId, nodeId: decided.approval.nodeId } });
+          }
+        }
+        throw new AppError(404, "approval_not_found");
+      }
       if (current.status !== "pending") throw new AppError(409, "approval_not_pending");
       const approval = approvals.decide(current.id, user.tenantId, user.id, parsed.data.decision, parsed.data.reason, user.id);
       if (!approval) throw new AppError(404, "approval_not_found");

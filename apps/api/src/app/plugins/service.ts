@@ -4,6 +4,7 @@ import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { pathToFileURL } from "node:url";
 import type { SecretaryStore } from "@griha/secretary-data";
+import { PluginBoundary, type PluginManifest as KernelPluginManifest } from "@griha/agent-kernel";
 
 export interface PluginManifest {
   name: string;
@@ -12,6 +13,21 @@ export interface PluginManifest {
   description?: string;
   capabilities?: string[];
   hooks?: string[];
+  /** PR-11 kernel plugin contract (optional for legacy packages). */
+  id?: string;
+  checksum?: string;
+  signature?: string;
+  tools?: string[];
+  scopes?: string[];
+  envRefs?: string[];
+  secretRefs?: string[];
+  networkDestinations?: string[];
+  sideEffect?: "none" | "local" | "external" | "financial" | "communication";
+  resourceLimits?: { maxMemoryMb: number; maxCpuMs: number; maxOutputBytes: number };
+  healthCheck?: { command: string; args: string[] };
+  uninstall?: { command: string; args: string[] };
+  rollback?: { command: string; args: string[] };
+  deferEnable?: boolean;
 }
 
 const WORKER_CODE = `
@@ -56,7 +72,29 @@ export function installLocalPlugin(store: SecretaryStore, input: { tenantId: str
     capabilities: Array.isArray(parsed.capabilities) ? parsed.capabilities.map(String) : [],
     hooks: Array.isArray(parsed.hooks) ? parsed.hooks.map(String) : [],
   };
-  const checksum = createHash("sha256").update(fs.readFileSync(entryPath)).digest("hex");
+  const entryBytes = fs.readFileSync(entryPath);
+  const checksum = createHash("sha256").update(entryBytes).digest("hex");
+  if (parsed.id) {
+    const boundary = new PluginBoundary();
+    const kernelManifest: KernelPluginManifest = boundary.parseManifest({
+      id: parsed.id,
+      version: parsed.version,
+      checksum: parsed.checksum ?? checksum,
+      ...(parsed.signature ? { signature: parsed.signature } : {}),
+      tools: parsed.tools ?? [],
+      scopes: parsed.scopes ?? parsed.capabilities ?? [],
+      envRefs: parsed.envRefs ?? [],
+      secretRefs: parsed.secretRefs ?? [],
+      networkDestinations: parsed.networkDestinations ?? [],
+      sideEffect: parsed.sideEffect ?? "local",
+      resourceLimits: parsed.resourceLimits ?? { maxMemoryMb: 128, maxCpuMs: 5_000, maxOutputBytes: 64 * 1024 },
+      ...(parsed.healthCheck ? { healthCheck: parsed.healthCheck } : {}),
+      uninstall: parsed.uninstall ?? { command: "rm", args: ["-rf", "."] },
+      ...(parsed.rollback ? { rollback: parsed.rollback } : {}),
+    });
+    const validation = boundary.validateManifest(kernelManifest, entryBytes);
+    if (!validation.ok) throw new Error(`plugin_manifest_invalid:${validation.errors.join(",")}`);
+  }
   const plugin = store.upsertPlugin({
     tenantId: input.tenantId,
     userId: input.userId,
@@ -68,6 +106,7 @@ export function installLocalPlugin(store: SecretaryStore, input: { tenantId: str
     capabilities: manifest.capabilities ?? [],
     checksum,
   });
+  if (parsed.deferEnable === true) store.setPluginStatus(manifest.name, input.tenantId, "installed");
   return { plugin, manifest };
 }
 

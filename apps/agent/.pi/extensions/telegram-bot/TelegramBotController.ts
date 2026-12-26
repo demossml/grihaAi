@@ -259,6 +259,11 @@ export const DEFAULT_TELEGRAM_COMMANDS: Array<{ command: string; description: st
   { command: "setup", description: "Настройка групп (DM)" },
   { command: "approve", description: "Одобрить запрос: /approve <id>" },
   { command: "deny", description: "Отклонить запрос: /deny <id>" },
+  { command: "runs", description: "Запуски агента: /runs" },
+  { command: "run", description: "Детали запуска: /run <id>" },
+  { command: "pause", description: "Пауза запуска: /pause <id>" },
+  { command: "resume", description: "Продолжить запуск: /resume <id>" },
+  { command: "reject", description: "Отклонить подтверждение: /reject <id>" },
 ];
 
 /** Commands that make sense only in private chats and should not be shown in group menus. */
@@ -299,6 +304,8 @@ export interface TelegramBotControllerOptions {
   streamingProgress?: boolean;
   /** Shared approve/deny logic (approval-gate) — used by both /approve|/deny text and callback buttons. */
   approvalHandler?: TelegramApprovalHandler;
+  /** PR-09: canonical run/approval commands; null falls back to legacy handlers. */
+  runCommandHandler?: (text: string, ctx: { userId: string; chatId: string }) => string | null | Promise<string | null>;
   /** Early ACL-проверка (UsersService) — ДО prefilter и агента. */
   aclCheck?: (userId: string, chatId: string) => boolean | Promise<boolean>;
   /** V2: единый command gate (ACL/роль/pending). */
@@ -866,6 +873,7 @@ export class TelegramBotController {
             void this.progressReporter.update(chatId, threadId, text);
           },
           approvalHandler: this.options?.approvalHandler,
+          runCommandHandler: this.options?.runCommandHandler,
           // Индикатор «печатает…» перед тем, как агент начнёт отвечать.
           beforeAgent: (chatId) => {
             void bot.api

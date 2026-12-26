@@ -25,6 +25,7 @@ import {
   type Me,
   type MemoryItem,
   type MetaResponse,
+  type KernelActionCenterResponse,
   type OverviewResponse,
   type SimulationResult,
   type WidgetItem,
@@ -59,7 +60,7 @@ const ICONS = {
   lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
 };
 
-const ROOT_SCREENS = new Set(["home", "chats", "assistant", "inbox", "more"]);
+const ROOT_SCREENS = new Set(["home", "chats", "assistant", "inbox", "more", "runs"]);
 const SCREEN_TITLES: Record<string, string> = {
   home: "Пульт Гриши",
   chats: "Группы",
@@ -73,6 +74,7 @@ const SCREEN_TITLES: Record<string, string> = {
   widgets: "Виджеты и отчёты",
   integrations: "Интеграции",
   settings: "Настройки и диагностика",
+  runs: "Запуски",
 };
 const KIND_LABELS: Record<string, string> = {
   decision: "Решение",
@@ -127,6 +129,7 @@ interface AppState {
   assistantRequiresRestart: boolean;
   inbox: InboxResponse | null;
   inboxFilter: string;
+  actionCenter: KernelActionCenterResponse | null;
   memory: MemoryItem[] | null;
   memoryKind: string;
   insights: InsightResponse | null;
@@ -173,6 +176,7 @@ const state: AppState = {
   assistantRequiresRestart: false,
   inbox: null,
   inboxFilter: "all",
+  actionCenter: null,
   memory: null,
   memoryKind: "all",
   insights: null,
@@ -578,6 +582,7 @@ function hasDataForScreen(): boolean {
     case "chat": return state.chatDetail !== null && state.chatDetail.chat.chatId === state.chatId;
     case "assistant": return state.assistant !== null;
     case "inbox": return state.inbox !== null;
+    case "runs": return state.actionCenter !== null;
     case "more": return true;
     case "rules": return state.meta !== null;
     case "memory": return state.memory !== null;
@@ -631,11 +636,17 @@ async function loadCurrent(): Promise<void> {
         state.assistant = res.assistant;
         break;
       }
-      case "inbox": {
+       case "inbox": {
         const res = await api.inbox();
         if (seq !== routeSeq) return;
         state.inbox = res.inbox;
         applyInboxCounts(res.inbox);
+        break;
+      }
+      case "runs": {
+        const res = await api.actionCenter();
+        if (seq !== routeSeq) return;
+        state.actionCenter = res;
         break;
       }
       case "more":
@@ -1276,10 +1287,48 @@ function screenInbox(): string {
   `;
 }
 
+function screenRuns(): string {
+  const center = state.actionCenter;
+  if (!center) return skeletonHtml();
+  const runs = center.runs.length
+    ? center.runs.map((run) => `<div class="card">
+        <div class="row between"><b>${esc(run.workflowName ?? `Запуск ${run.runId.slice(0, 12)}`)}</b><span class="chip ${run.status === "succeeded" ? "ok" : run.status === "failed" || run.status === "cancelled" ? "danger" : "warn"}">${esc(run.status)}</span></div>
+        <div class="tiny" style="margin-top:4px">${esc(run.runId)} · узлов: ${run.nodeCount} · ${esc(run.updatedAt)}</div>
+        ${run.error ? `<div class="tiny" style="margin-top:4px">Ошибка: ${esc(run.error)}</div>` : ""}
+        <div class="btn-row" style="margin-top:8px">
+          ${run.status === "waiting" || run.status === "queued" ? `<button class="btn small sec" data-action="kernel-run-action" data-id="${esc(run.runId)}" data-run-action="resume">Продолжить</button>` : ""}
+          ${run.status === "running" || run.status === "waiting" || run.status === "queued" ? `<button class="btn small sec" data-action="kernel-run-action" data-id="${esc(run.runId)}" data-run-action="pause">Пауза</button><button class="btn small sec" data-action="kernel-run-action" data-id="${esc(run.runId)}" data-run-action="cancel">Отменить</button>` : ""}
+        </div>
+      </div>`).join("")
+    : `<div class="card flat"><div class="muted">Запусков пока нет.</div></div>`;
+  const approvals = center.approvals.filter((approval) => approval.status === "pending").length
+    ? center.approvals.filter((approval) => approval.status === "pending").map((approval) => `<div class="card">
+        <div class="row between"><b>${esc(approval.action)}</b><span class="chip warn">pending</span></div>
+        <div class="tiny" style="margin-top:4px">${esc(approval.reason)}</div>
+        <div class="btn-row" style="margin-top:8px">
+          <button class="btn small" data-action="kernel-approval" data-id="${esc(approval.id)}" data-decision="approve">Разрешить</button>
+          <button class="btn small sec" data-action="kernel-approval" data-id="${esc(approval.id)}" data-decision="deny">Отклонить</button>
+        </div>
+      </div>`).join("")
+    : `<div class="card flat"><div class="muted">Подтверждений нет.</div></div>`;
+  return `
+    <div class="stat-grid">
+      <div class="stat"><div class="n">${center.counts.active}</div><div class="l">Активные</div></div>
+      <div class="stat"><div class="n">${center.counts.waiting}</div><div class="l">Ждут</div></div>
+      <div class="stat ${center.counts.pendingApprovals ? "attention" : ""}"><div class="n">${center.counts.pendingApprovals}</div><div class="l">Подтверждения</div></div>
+    </div>
+    <div class="section-title">Запуски</div>
+    ${runs}
+    <div class="section-title">Подтверждения</div>
+    ${approvals}
+  `;
+}
+
 function screenMore(): string {
   const links = [
     ["rules", "Правила", "Сценарии и правила по умолчанию"],
     ["memory", "Память", "Решения, вопросы и заметки Гриши"],
+    ["runs", "Запуски", "Центр действий: запуски, артефакты и подтверждения"],
     ["insights", "Аналитика", "Активность, модерация и handoff"],
     ["widgets", "Виджеты и отчёты", "Сохранённые страницы"],
     ["integrations", "Интеграции", "Telegram Business, Guest, MCP и календарь"],
@@ -1783,6 +1832,7 @@ function renderShell(): void {
       case "chat": content = screenChat(); break;
       case "assistant": content = screenAssistant(); break;
       case "inbox": content = screenInbox(); break;
+      case "runs": content = screenRuns(); break;
       case "more": content = screenMore(); break;
       case "rules": content = screenRules(); break;
       case "memory": content = screenMemory(); break;
@@ -2200,6 +2250,26 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         await patchAssistant({ style: { [path.slice("style.".length)]: value } });
       } else {
         await patchAssistant({ [path]: value });
+      }
+      return;
+    }
+    case "kernel-run-action": {
+      const id = el.dataset.id;
+      const runAction = el.dataset.runAction;
+      if (id && (runAction === "pause" || runAction === "resume" || runAction === "cancel")) {
+        await api.kernelRunAction(id, runAction);
+        state.actionCenter = null;
+        await loadCurrent();
+      }
+      return;
+    }
+    case "kernel-approval": {
+      const id = el.dataset.id;
+      const decision = el.dataset.decision === "approve" ? "approve" : "deny";
+      if (id) {
+        await api.approvalDecision(id, decision);
+        state.actionCenter = null;
+        await loadCurrent();
       }
       return;
     }

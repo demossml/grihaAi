@@ -1146,6 +1146,48 @@ function getController(): TelegramBotController {
         },
         approvalHandler: (action, id, actorId) =>
           applyApprovalDecision(action, id, actorId).message,
+        runCommandHandler: async (text, ctx) => {
+          const match = /^\/(runs|run|pause|resume|cancel|approve|reject)(?:@\w+)?(?:\s+(.*))?$/.exec(text.trim());
+          if (!match) return null;
+          const store = openSecretaryStore();
+          const user = store.getUserByTelegramId(ctx.userId);
+          if (!user) return null;
+          const command = match[1];
+          const arg = (match[2] ?? "").trim();
+          if (command === "runs") {
+            const runs = store.listKernelRuns(user.tenantId, { limit: 10 }).filter((run) => user.role === "owner" || user.role === "admin" || String(run.user_id) === user.id);
+            if (runs.length === 0) return "Запусков пока нет.";
+            return ["Запуски:", ...runs.map((run) => `${String(run.run_id)} — ${String(run.status)}${run.workflow_name ? ` (${String(run.workflow_name)})` : ""}`)].join("\n");
+          }
+          if (command === "run") {
+            if (!arg) return "Формат: /run <id>";
+            const run = store.getKernelRun(arg);
+            if (!run || run.tenant_id !== user.tenantId) return "Запуск не найден.";
+            if (user.role !== "owner" && user.role !== "admin" && String(run.user_id) !== user.id) return "Нет доступа.";
+            const nodes = store.listKernelRunNodes(arg);
+            return [`Запуск ${arg}: ${String(run.status)}`, ...nodes.map((node) => `- ${String(node.node_id)}: ${String(node.status)}${node.error ? ` (${String(node.error)})` : ""}`)].join("\n");
+          }
+          if (command === "pause" || command === "resume" || command === "cancel") {
+            if (!arg) return `Формат: /${command} <id>`;
+            const run = store.getKernelRun(arg);
+            if (!run || run.tenant_id !== user.tenantId) return "Запуск не найден.";
+            if (user.role !== "owner" && user.role !== "admin" && String(run.user_id) !== user.id) return "Нет доступа.";
+            const status = command === "pause" ? "waiting" : command === "resume" ? "queued" : "cancelled";
+            store.updateKernelRun(arg, { status, updatedAt: new Date().toISOString(), ...(command === "cancel" ? { completedAt: new Date().toISOString() } : {}), ...(command === "pause" ? { error: "paused_by_user" } : {}) });
+            return `Запуск ${arg}: ${status}.`;
+          }
+          if (command === "approve" || command === "reject") {
+            if (!arg) return null;
+            const approval = store.getKernelApproval(arg);
+            if (!approval) return null;
+            if (approval.tenant_id !== user.tenantId) return "Подтверждение не найдено.";
+            if (approval.actor_id !== user.id && user.role !== "owner" && user.role !== "admin") return "Нет доступа.";
+            if (approval.status !== "pending") return `Подтверждение уже в статусе ${String(approval.status)}.`;
+            store.updateKernelApproval(arg, { status: command === "approve" ? "approved" : "rejected", decidedBy: user.id });
+            return command === "approve" ? `Подтверждено: ${arg}` : `Отклонено: ${arg}`;
+          }
+          return null;
+        },
         aclCheck: (userId, chatId) => users.isAllowed(userId, chatId),
         // PROMPT 6: claim-and-lease idempotency (TELEGRAM_UPDATE_DEDUP=0 — bypass).
         updateGate: createUpdateDedup(),

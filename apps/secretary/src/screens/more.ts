@@ -32,6 +32,7 @@ export function moreScreenHtml(input: { canUse: (capability?: string) => boolean
         button("integrations", 'data-action="go-screen" data-screen="connectors"', "Календарь и почта", "⇄"),
         button("finance.read", 'data-action="go-screen" data-screen="finance"', "Финансы", "₽"),
         button("tasks", 'data-action="go-screen" data-screen="digest"', "Сводка дня", "☀"),
+        button("chat", 'data-action="go-screen" data-screen="action-center"', "Центр действий", "◉"),
         button("chat", 'data-action="open-search"', "Поиск по всему", "⌕"),
         button("chat", 'data-action="new-shared-chat"', "Создать общий чат", "＋"),
       ])}

@@ -410,6 +410,14 @@ Scopes проверяются HTTP-middleware и при выполнении `ho
 - **Границы:** DeepSeek не предоставляет STT/TTS — нужен отдельный провайдер; браузерный `SpeechRecognition`/`speechSynthesis` — только fallback. PWA не имеет фонового аудио/локскрина; нативная оболочка — следующий этап.
 - **Голосовые сообщения и видео-кружки:** `POST /api/app/attachments/notes` принимает raw-поток (лимиты `GRIHA_VOICE_NOTE_*`/`GRIHA_VIDEO_NOTE_*`), `NoteMediaService` ставит обработку в очередь (`ffmpeg`/`ffprobe`, временный каталог `GRIHA_MEDIA_TMP_DIR`), обновляет `attachments.processing_status`/`duration_ms`/`waveform_json`/`transcript` и шлёт SSE `attachment.updated`. `GET /api/app/attachments/:id` поддерживает `Range` и `?variant=thumb`; `POST /api/app/attachments/:id/transcribe` даёт ручное распознавание для пассивных комнат. Видео-кружки по умолчанию отключены (`features.videoNotes=false`, загрузка возвращает `video_notes_unavailable`), пока не включён `GRIHA_VIDEO_NOTES=1`. В PWA — отдельные кнопки записи, круглый видео-плеер, waveform/скорость/перемотка и транскрипт.
 
+### 6.7.1. Agent Kernel, durable RunGraph и Action Center
+
+- `packages/agent-kernel` — единые контракты `ActorContext`, `ToolSpec`, подписанный `DecisionPlan`, `RunGraph`, `EffectLedger`, `BudgetService`, `ApprovalService`, `VerificationService`, Memory 2.0 и subagent API.
+- `packages/browser-worker` — браузерный worker с domain allowlist, запретом приватных хостов, redaction, лимитами загрузок и approval для mutations (`GRIHA_BROWSER_WORKER=off|shadow|enforce`).
+- `POST/GET /api/app/runs`, `/api/app/runs/:id`, `/api/app/runs/:id/{pause,resume,cancel}`, `/api/app/artifacts`, `/api/app/action-center` (+ SSE `/action-center/stream`) — durable запуски на `run_graph_runs`/`run_graph_nodes`, эффекты в `run_effects`, approval в `run_approvals`, артефакты в `kernel_artifacts`; PWA «Ещё → Центр действий» и Telegram `/runs`, `/run`, `/pause`, `/resume`, `/cancel`, `/approve`, `/reject`.
+- Feature flags по умолчанию безопасные: `GRIHA_KERNEL_MODE=shadow`, `GRIHA_TOOL_REGISTRY_MODE=dual`, `GRIHA_RUN_GRAPH_MODE=shadow`, `GRIHA_MEMORY_V2_MODE=shadow`, `GRIHA_SUBAGENT_KERNEL_MODE=dual`, `GRIHA_BROWSER_WORKER=off`; legacy-путь остаётся рабочим при `off/legacy`.
+- Гейты: `scripts/agent-baseline.ts` (20 сценариев, p95/tokens/quality), `eval-run-graph.ts`, `eval-memory.ts`, `eval-cost.ts`, `agent-chaos.ts`, `chaos-runner.ts`; ADR — `docs/adr/ADR-002-agent-kernel.md`, `ADR-003-run-graph.md`, SLO — `docs/SLO-AGENT-KERNEL.md`.
+
 ### 6.8. Telegram CLI (`tgcli`)
 
 Интеграция пользовательского Telegram-аккаунта через GramJS (`packages/tgcli`). Подключение и управление — только через диалог с Гришей:
@@ -811,6 +819,8 @@ systemctl --user is-active griha-api.service griha-ai.service grisha-evolution.s
 | `GRIHA_STT_*`, `GRIHA_TTS_*`, `GRIHA_PIPER_*` | Серверный голос (local/OpenAI-compatible/mock) |
 | `GRIHA_LIVE_*`, `GRIHA_VOICE_TRANSPORT=webrtc`, `GRIHA_WEBRTC_*` | Live voice v2, лимиты сессий, WebRTC DataChannel |
 | `GRIHA_VOICE_NOTES`, `GRIHA_VIDEO_NOTES`, `GRIHA_FFMPEG_PATH`, `GRIHA_FFPROBE_PATH`, `GRIHA_MEDIA_TMP_DIR`, `GRIHA_MEDIA_WORKER_CONCURRENCY`, `GRIHA_VOICE_NOTE_MAX_SEC`, `GRIHA_VIDEO_NOTE_MAX_SEC`, `GRIHA_VOICE_NOTE_MAX_BYTES`, `GRIHA_VIDEO_NOTE_MAX_BYTES`, `GRIHA_VOICE_NOTE_TRANSCRIBE`, `GRIHA_ROOM_VOICE_AUTOTRANSCRIBE`, `GRIHA_MEDIA_TRANSCODE_TIMEOUT_MS` | Медиа-заметки: голосовые сообщения и видео-кружки (кружки выключены по умолчанию, `GRIHA_VIDEO_NOTES=1` — включить), лимиты, ffmpeg-пайплайн и правила транскрипции |
+| `GRIHA_KERNEL_MODE`, `GRIHA_TOOL_REGISTRY_MODE`, `GRIHA_RUN_GRAPH_MODE`, `GRIHA_MEMORY_V2_MODE`, `GRIHA_SUBAGENT_KERNEL_MODE`, `GRIHA_BROWSER_WORKER`, `GRIHA_ACTION_CENTER` | Agent Kernel: режимы shadow/canonical, durable RunGraph, Memory 2.0, browser worker, Action Center (по умолчанию безопасные shadow/dual/off) |
+| `GRIHA_BROWSER_ALLOWED_DOMAINS`, `GRIHA_BROWSER_BLOCKED_DOMAINS`, `GRIHA_BROWSER_HEADLESS`, `GRIHA_BROWSER_EXECUTABLE_PATH`, `GRIHA_BROWSER_CHANNEL` | Политика browser worker: allow/block домены, headless, путь к Chrome |
 | `GRIHA_TZ`, `GRIHA_TELEGRAM_DAILY_TOKEN_BUDGET`, `GRIHA_DEFAULT_EMPLOYEE_DAILY_TOKENS`, `GRIHA_TTS_DAILY_CHARS` | Часовой пояс и лимиты |
 | `GRIHA_RETENTION_*`, `GRIHA_MAX_ATTACHMENT_BYTES`, `GRIHA_ATTACHMENT_USER_QUOTA_BYTES` | Ретенция и квоты |
 | `GRIHA_MINI_APP_URL`, `GRIHA_BOT_USERNAME`, `GRIHA_MINI_APP_SHORT_NAME` | Mini App и ссылки бота |

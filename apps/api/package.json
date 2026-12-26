@@ -12,6 +12,8 @@
   },
   "dependencies": {
     "@griha/cli-tools": "*",
+    "@griha/browser-worker": "*",
+    "@griha/agent-kernel": "*",
     "@griha/config": "*",
     "@griha/core": "*",
     "@griha/decision-core": "*",

@@ -56,6 +56,10 @@ import { createFinanceRoutes } from "../routes/app/finance.js";
 import { createAppWidgetRoutes } from "../routes/app/widgets.js";
 import { createPushRoutes } from "../routes/app/push.js";
 import { createApprovalRoutes } from "../routes/app/approvals.js";
+import { createRunRoutes } from "../routes/app/runs.js";
+import { createArtifactRoutes } from "../routes/app/artifacts.js";
+import { createActionCenterRoutes } from "../routes/app/action-center.js";
+import { ensureApiKernel, type ApiKernel } from "./kernel.js";
 import { createJobRoutes } from "../routes/app/jobs.js";
 import { createRateLimiter } from "./rate-limit.js";
 import { ConnectorService } from "./connectors/service.js";
@@ -110,6 +114,7 @@ export interface SecretaryRuntime {
   repositories: Repositories;
   secretVault: AppSecretVault;
   noteMedia: NoteMediaService;
+  kernel: ApiKernel;
 }
 
 export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): SecretaryRuntime {
@@ -117,6 +122,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   const store = options.store ?? openSecretaryStore(undefined, now);
   const repositories = withRepositoryOverrides(createSqliteRepositories(store), options.repositories);
   const config = resolveSecretaryConfig(options.config);
+  const kernel = ensureApiKernel(store, config);
   const providers = new ProviderService(store, config, options.fetchImpl);
   const stt = options.stt ?? createSttProviderFromEnv(process.env, options.fetchImpl);
   const tts = options.tts ?? createTtsProviderFromEnv(process.env, options.fetchImpl);
@@ -142,6 +148,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     options.fetchImpl,
     config.voiceDir,
     options.fetchImpl,
+    kernel,
   );
   const noteMedia = new NoteMediaService({
     store,
@@ -186,6 +193,13 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         environments: true,
         finance: true,
         mcp: true,
+        actionCenter: config.actionCenter,
+        agentKernel: config.kernelMode !== "off",
+        kernelMode: config.kernelMode,
+        toolRegistryMode: config.toolRegistryMode,
+        runGraphMode: config.runGraphMode,
+        memoryV2Mode: config.memoryV2Mode,
+        browserWorker: config.browserWorker,
       },
       devLogin: config.devMode,
       ownerConfigured: Boolean(config.ownerTelegramId),
@@ -397,7 +411,10 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/", createTaskRoutes(store));
   routes.route("/widgets", createAppWidgetRoutes(store, widgetRepo));
   routes.route("/push", createPushRoutes(store));
-  routes.route("/approvals", createApprovalRoutes(store, repositories));
+  routes.route("/approvals", createApprovalRoutes(store, repositories, kernel));
+  routes.route("/runs", createRunRoutes(kernel, store));
+  routes.route("/artifacts", createArtifactRoutes(kernel, store));
+  routes.route("/action-center", createActionCenterRoutes(kernel, store));
   routes.route("/jobs", createJobRoutes(store));
 
   // R-08: service-to-service usage ingest for the Telegram runtime.
@@ -546,7 +563,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   if (config.autoStartWorker) worker.start();
 
   void noteMedia.recover();
-  return { routes, worker, store, config, providers, connectors, repositories, secretVault, noteMedia, ...(streamingStt ? { streamingStt } : {}), ...(stt ? { stt } : {}), ...(tts ? { tts } : {}) };
+  return { routes, worker, store, config, providers, connectors, repositories, secretVault, noteMedia, kernel, ...(streamingStt ? { streamingStt } : {}), ...(stt ? { stt } : {}), ...(tts ? { tts } : {}) };
 }
 
 export type { User };

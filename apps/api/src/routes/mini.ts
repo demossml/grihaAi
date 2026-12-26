@@ -17,6 +17,8 @@ import {
   type MiniAuthUser,
 } from "../mini-app/auth.js";
 import { MiniAppError, type MiniAppProvider } from "../mini-app/provider.js";
+import type { SecretaryStore } from "@griha/secretary-data";
+import type { ApiKernel } from "../app/kernel.js";
 import type { SimulationInput } from "../mini-app/catalog.js";
 import {
   buildWidgetFromTemplate,
@@ -62,6 +64,8 @@ export interface MiniRoutesOptions {
   now?: () => Date;
   widgetRepo?: WidgetRepository;
   widgetSender?: MiniWidgetTelegramSender;
+  /** PR-09: compact Action Center view over canonical kernel runs/approvals. */
+  kernelAccess?: () => { readonly store: SecretaryStore; readonly kernel: ApiKernel } | null;
 }
 
 function jsonResponse(body: unknown, status: number): Response {
@@ -359,12 +363,76 @@ export function createMiniRoutes(options: MiniRoutesOptions): Hono {
     }
   });
 
+  app.get("/action-center", async (c) => {
+    try {
+      const access = options.kernelAccess?.();
+      if (!access) return c.json({ ok: true, runs: [], approvals: [], counts: { active: 0, waiting: 0, pendingApprovals: 0 } });
+      const telegramUserId = c.get("miniMe")?.userId ?? "";
+      const user = access.store.getUserByTelegramId(telegramUserId);
+      if (!user) throw new MiniAppError(403, "not_owner");
+      const runs = (await access.kernel.runPersistence.listRuns(user.tenantId, { limit: 50 })).filter((run) => user.role === "owner" || user.role === "admin" || run.userId === user.id);
+      const approvals = (await access.kernel.approvals.list(user.tenantId)).filter((approval) => approval.actorId === user.id || user.role === "owner" || user.role === "admin");
+      return c.json({
+        ok: true,
+        runs: runs.map((run) => ({ runId: run.runId, workflowName: run.workflowName, status: run.status, updatedAt: run.updatedAt, error: run.error, nodeCount: run.graph.nodes.length })),
+        approvals: approvals.map((approval) => ({ id: approval.approvalId, action: approval.action, status: approval.status, reason: approval.reason, runId: approval.runId })),
+        counts: {
+          active: runs.filter((run) => run.status === "running" || run.status === "queued").length,
+          waiting: runs.filter((run) => run.status === "waiting").length,
+          pendingApprovals: approvals.filter((approval) => approval.status === "pending").length,
+        },
+      });
+    } catch (error) {
+      return errorResponse(c, error);
+    }
+  });
+
+  app.post("/runs/:id/:action", async (c) => {
+    try {
+      const action = c.req.param("action");
+      if (action !== "pause" && action !== "resume" && action !== "cancel") throw new MiniAppError(400, "action_invalid");
+      const access = options.kernelAccess?.();
+      if (!access) throw new MiniAppError(503, "kernel_unavailable");
+      const telegramUserId = c.get("miniMe")?.userId ?? "";
+      const user = access.store.getUserByTelegramId(telegramUserId);
+      if (!user) throw new MiniAppError(403, "not_owner");
+      const run = await access.kernel.runPersistence.getRun(c.req.param("id"));
+      if (!run || run.tenantId !== user.tenantId || (user.role !== "owner" && user.role !== "admin" && run.userId !== user.id)) throw new MiniAppError(404, "run_not_found");
+      const nowIso = now().toISOString();
+      const status = action === "pause" ? "waiting" : action === "resume" ? "queued" : "cancelled";
+      const updated = await access.kernel.runPersistence.updateRun(run.runId, { status, updatedAt: nowIso, ...(action === "cancel" ? { completedAt: nowIso } : {}), ...(action === "pause" ? { error: "paused_by_user" } : {}) });
+      if (action === "cancel") {
+        for (const node of await access.kernel.runPersistence.listNodes(run.runId)) {
+          if (node.status === "pending" || node.status === "running" || node.status === "waiting") {
+            await access.kernel.runPersistence.upsertNode({ ...node, status: "cancelled", updatedAt: nowIso });
+          }
+        }
+      }
+      return c.json({ ok: true, run: updated ? { runId: updated.runId, status: updated.status, updatedAt: updated.updatedAt } : null });
+    } catch (error) {
+      return errorResponse(c, error);
+    }
+  });
+
   app.post("/approvals/:id/decision", async (c) => {
     try {
       const body = await readJsonBody(c);
       const decision = body.decision === "approve" || body.decision === "deny" ? body.decision : null;
       if (!decision) throw new MiniAppError(400, "decision_invalid");
       const actorId = c.get("miniMe")?.userId ?? actorOf(c);
+      const access = options.kernelAccess?.();
+      if (access) {
+        const kernelApproval = await access.kernel.approvals.get(c.req.param("id"));
+        if (kernelApproval) {
+          const user = access.store.getUserByTelegramId(actorId);
+          if (!user) throw new MiniAppError(403, "not_owner");
+          if (kernelApproval.tenantId !== user.tenantId) throw new MiniAppError(404, "approval_not_found");
+          if (kernelApproval.actorId !== user.id && user.role !== "owner" && user.role !== "admin") throw new MiniAppError(403, "not_owner");
+          const result = await access.kernel.approvals.decide(kernelApproval.approvalId, { tenantId: user.tenantId, actorId: kernelApproval.actorId, decision: decision === "approve" ? "approve" : "reject" });
+          if (!result.ok) throw new MiniAppError(409, result.code);
+          return c.json({ ok: true, status: result.approval.status });
+        }
+      }
       const result = await provider.decideApproval(c.req.param("id"), decision, actorId);
       return c.json(result);
     } catch (error) {

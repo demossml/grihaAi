@@ -56,6 +56,7 @@ export function createAppWithRuntime(options: CreateAppOptions = {}): { app: Hon
     provider: miniProvider,
     auth: options.miniApp?.auth,
     widgetRepo,
+    kernelAccess: () => (secretaryRuntime ? { store: secretaryRuntime.store, kernel: secretaryRuntime.kernel } : null),
     ...(options.widgets?.telegramSender ? { widgetSender: options.widgets.telegramSender } : {}),
   };
   const widgetRoutesOptions = {

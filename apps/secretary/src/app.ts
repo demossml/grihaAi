@@ -76,6 +76,10 @@ import { hostScreenHtml, workflowsScreenHtml } from "./screens/host.js";
 import { moreScreenHtml } from "./screens/more.js";
 import { memoryScreenHtml } from "./screens/memory.js";
 import { approvalsScreenHtml, devicesScreenHtml, jobsScreenHtml } from "./screens/ops.js";
+import { actionCenterScreenHtml, artifactPreviewHtml } from "./screens/action-center.js";
+import { runDetailScreenHtml } from "./screens/run-detail.js";
+import { artifactsScreenHtml } from "./screens/artifacts.js";
+import { ActionCenterClient } from "./lib/run-stream.js";
 import { digestScreenHtml, searchScreenHtml } from "./screens/search.js";
 import { providersScreenHtml, widgetsScreenHtml } from "./screens/providers.js";
 import { connectorsScreenHtml, environmentsScreenHtml } from "./screens/connectors.js";
@@ -644,6 +648,9 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "providers") await loadProviders();
     else if (state.screen === "widgets") await loadWidgets();
     else if (state.screen === "approvals") await loadApprovals();
+    else if (state.screen === "action-center") await loadActionCenter();
+    else if (state.screen === "run-detail") { if (state.selectedRunId) await loadRunDetail(state.selectedRunId); }
+    else if (state.screen === "artifacts") await loadArtifactsList();
     else if (state.screen === "jobs") await loadJobs();
     else if (state.screen === "connectors") await loadConnectors();
     else if (state.screen === "environments") await loadEnvironments();
@@ -2630,6 +2637,77 @@ async function loadApprovals(): Promise<void> {
   void setAppBadge(state.approvals.filter((item) => item.status === "pending").length);
 }
 
+let actionCenterClient: ActionCenterClient | null = null;
+function getActionCenterClient(): ActionCenterClient {
+  if (!actionCenterClient) actionCenterClient = new ActionCenterClient(apiFetch);
+  return actionCenterClient;
+}
+
+async function loadActionCenter(): Promise<void> {
+  state.actionCenterLoading = true;
+  try {
+    state.actionCenter = await getActionCenterClient().load();
+    state.artifacts = state.actionCenter.artifacts;
+  } finally {
+    state.actionCenterLoading = false;
+  }
+}
+
+async function loadRunDetail(runId: string): Promise<void> {
+  state.selectedRunLoading = true;
+  try {
+    const res = await getActionCenterClient().getRun(runId);
+    state.selectedRun = { ...res.run, nodes: res.nodes, effects: res.effects };
+    state.selectedRunId = runId;
+  } finally {
+    state.selectedRunLoading = false;
+  }
+}
+
+async function openRunDetail(runId: string): Promise<void> {
+  state.selectedRunId = runId;
+  state.selectedRun = null;
+  await openScreen("run-detail");
+}
+
+async function loadArtifactsList(): Promise<void> {
+  const res = await getActionCenterClient().listArtifacts(100);
+  state.artifacts = res.artifacts;
+}
+
+async function showArtifact(id: string): Promise<void> {
+  const res = await getActionCenterClient().getArtifact(id);
+  openOverlay({
+    id: "artifact-preview",
+    title: "Артефакт",
+    kind: "dialog",
+    content: artifactPreviewHtml({
+      artifact: res.artifact,
+      ...(res.text !== undefined ? { text: res.text } : {}),
+      onList: true,
+    }),
+  });
+}
+
+async function deleteArtifact(id: string): Promise<void> {
+  await getActionCenterClient().deleteArtifact(id);
+  toast("Артефакт удалён");
+}
+
+async function createKernelRun(toolName: string): Promise<void> {
+  try {
+    const res = await getActionCenterClient().createRun({
+      workflowName: `Manual ${toolName}`,
+      nodes: [{ id: "step_1", kind: "tool", toolName, input: {} }],
+    });
+    toast(`Запуск создан: ${res.run.runId.slice(0, 12)}`);
+    await loadActionCenter();
+    render();
+  } catch (error) {
+    toast(errorText(error), "error");
+  }
+}
+
 async function loadWidgets(): Promise<void> {
   const res = await apiFetch<{ widgets: WidgetSummary[] }>("/widgets");
   state.widgets = res.widgets;
@@ -2761,7 +2839,7 @@ function navButtonsHtml(placement: "bottom" | "sidebar" = "bottom"): string {
     const active =
       (state.screen === item.screen && !(placement === "sidebar" && peopleActive)) ||
       (item.screen === "more" &&
-        ["providers", "widgets", "approvals", "jobs", "connectors", "environments", "skills", "finance", "members", "assignments", "search", "digest", "traces", "automations", "plans", "governance", "workspace-ops", "devices", "host", "workflows"].includes(state.screen));
+        ["providers", "widgets", "approvals", "jobs", "connectors", "environments", "skills", "finance", "members", "assignments", "search", "digest", "traces", "automations", "plans", "governance", "workspace-ops", "devices", "host", "workflows", "action-center", "run-detail", "artifacts"].includes(state.screen));
     return { screen: item.screen, html: `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>` };
   });
   if (placement === "sidebar" && isTenantAdminUser() && canUse("rooms")) {
@@ -2832,6 +2910,9 @@ function screenTitle(): string {
     providers: "Провайдеры",
     widgets: "Виджеты",
     approvals: "Подтверждения",
+    "action-center": "Центр действий",
+    "run-detail": "Запуск",
+    artifacts: "Артефакты",
     jobs: "Фоновые задачи",
     connectors: "Коннекторы",
     environments: "Окружения и MCP",
@@ -3834,6 +3915,12 @@ function screenBodyHtml(): string {
       return widgetsScreenHtml({ widgets: state.widgets, widgetDoc: state.widgetDoc });
     case "approvals":
       return approvalsScreenHtml({ approvals: state.approvals });
+    case "action-center":
+      return actionCenterScreenHtml({ snapshot: state.actionCenter, loading: state.actionCenterLoading, tab: state.actionCenterTab });
+    case "run-detail":
+      return runDetailScreenHtml({ detail: state.selectedRun, loading: state.selectedRunLoading });
+    case "artifacts":
+      return artifactsScreenHtml({ artifacts: state.artifacts });
     case "jobs":
       return jobsScreenHtml({ jobs: state.jobs });
     case "connectors":
@@ -4022,6 +4109,13 @@ function adminActionContext() {
     loadMembers,
     loadAssignments,
     loadWidgets,
+    loadActionCenter,
+    loadRunDetail,
+    openRunDetail,
+    loadArtifactsList,
+    showArtifact,
+    deleteArtifact,
+    createKernelRun,
   };
 }
 

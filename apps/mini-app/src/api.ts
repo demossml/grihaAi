@@ -122,6 +122,21 @@ export interface AuditEntry {
   source: string;
 }
 
+export interface KernelRunSummary {
+  runId: string;
+  workflowName?: string;
+  status: string;
+  updatedAt: string;
+  error?: string;
+  nodeCount: number;
+}
+
+export interface KernelActionCenterResponse {
+  runs: KernelRunSummary[];
+  approvals: Array<{ id: string; action: string; status: string; reason: string; runId: string }>;
+  counts: { active: number; waiting: number; pendingApprovals: number };
+}
+
 export interface InboxResponse {
   approvals: Array<{
     id: string; action: string; status: string; target?: string; userId: string; chatId?: string; chatTitle?: string;
@@ -447,6 +462,9 @@ export const api = {
   deleteCustomRule: (chatId: string, ruleId: string) =>
     request<{ ok: true }>(`/chats/${encodeURIComponent(chatId)}/rules/${encodeURIComponent(ruleId)}`, { method: "DELETE" }),
   inbox: () => request<{ ok: true; inbox: InboxResponse }>("/inbox"),
+  actionCenter: () => request<{ ok: true } & KernelActionCenterResponse>("/action-center"),
+  kernelRunAction: (runId: string, action: "pause" | "resume" | "cancel") =>
+    request<{ ok: true; run: KernelRunSummary | null }>(`/runs/${encodeURIComponent(runId)}/${action}`, { method: "POST", body: "{}" }),
   approvalDecision: (id: string, decision: "approve" | "deny") =>
     request<{ ok: true; status: string }>(`/approvals/${encodeURIComponent(id)}/decision`, { method: "POST", body: JSON.stringify({ decision }) }),
   moderationDecision: (id: string, decision: "approve" | "reject") =>

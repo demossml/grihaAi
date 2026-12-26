@@ -447,6 +447,8 @@ export class TelegramBridge {
       rulesGetChatMember?: (chatId: number, userId: number) => Promise<{ status: string }>;
       resetHandler?: TelegramResetHandler;
       approvalHandler?: TelegramApprovalHandler;
+      /** PR-09: `/runs`, `/run <id>`, `/pause <id>`, `/resume <id>`, `/cancel <id>`, `/approve <id>`, `/reject <id>` for kernel runs. Return null to fall back to legacy handlers. */
+      runCommandHandler?: (text: string, ctx: { userId: string; chatId: string }) => string | null | Promise<string | null>;
       /** `/cancel` — abort/close the active turn for the chat session. */
       cancelHandler?: (sessionKey: string, userId: number, chatId: string) => string | Promise<string>;
       /** `/usage` — provider usage summary. */
@@ -1194,6 +1196,14 @@ export class TelegramBridge {
               : undefined,
           },
         );
+        await send(chatId, reply);
+        return { handled: true };
+      }
+    }
+    const runCommandMatch = /^\/(runs|run|pause|resume|cancel|approve|reject)(?:@\w+)?(?:\s|$)/.exec(text);
+    if (runCommandMatch && this.options?.runCommandHandler) {
+      const reply = await this.options.runCommandHandler(text, { userId: String(userId), chatId: String(chatId) });
+      if (reply !== null) {
         await send(chatId, reply);
         return { handled: true };
       }

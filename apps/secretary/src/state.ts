@@ -140,4 +140,13 @@ export const state: AppState = {
   selectedPersonId: null,
   peopleCandidates: [],
   peopleInviteResult: null,
+  actionCenter: null,
+  actionCenterLoading: false,
+  actionCenterTab: "all",
+  selectedRunId: null,
+  selectedRun: null,
+  selectedRunLoading: false,
+  artifacts: [],
+  selectedArtifact: null,
+  selectedArtifactText: undefined,
 };

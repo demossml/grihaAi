@@ -45,7 +45,11 @@ import { evaluateHooksWithPlugins } from "../hooks/service.js";
 import { processDueAutomations } from "../automations/service.js";
 import type { CliToolDescriptor, CliPrepareCommand } from "@griha/cli-tools";
 import { createCliToolService, dynamicManifestEntries, loadCliToolDescriptors, mergedPwaToolCatalog } from "../tools/cli-tools.js";
-import { getToolCatalogEntry } from "@griha/tool-catalog";
+import { getToolCatalogEntry, sideEffectForEntry } from "@griha/tool-catalog";
+import { ensureApiKernel, actorFromTurn, actorFromUser, buildKernelRegistry, type ApiKernel } from "../kernel.js";
+import { createBrowserTools } from "../browser/browser-tools.js";
+import { RunExecutor, RunRecovery, type ToolResult } from "@griha/agent-kernel";
+import { resolveSecretaryConfig } from "../config.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -88,6 +92,16 @@ function normalizeCoffeeStores(payload: unknown): Array<{ uuid: string; name: st
     stores.push({ uuid, name: typeof nameRaw === "string" && nameRaw.trim() ? nameRaw.trim() : uuid });
   }
   return stores;
+}
+
+function normalizeKernelToolResult(raw: unknown): ToolResult {
+  if (raw && typeof raw === "object") {
+    if ("ok" in raw && typeof raw.ok === "boolean") return raw as ToolResult;
+    if ("error" in raw && typeof raw.error === "string") {
+      return { ok: false, error: { code: raw.error, message: raw.error } };
+    }
+  }
+  return { ok: true, value: raw };
 }
 
 function parseToolArgs(raw: string): { args: Record<string, unknown>; error?: "invalid_json" | "not_object" } {
@@ -178,6 +192,7 @@ export class TurnWorker {
   private lastCleanupAt = 0;
   private lastFeedbackCandidatesAt = 0;
   private readonly secretVault: AppSecretVault;
+  private readonly kernel: ApiKernel;
   private readonly pendingUi = new Map<string, unknown>();
   private readonly liveTurnTools = new Map<string, { tools: ToolDefinition[]; names: Set<string>; advertised: string[]; gate: Set<string>; toolPolicy?: EffectiveToolPolicy }>();
   private readonly traceWriter = new TraceWriter();
@@ -193,8 +208,10 @@ export class TurnWorker {
     private readonly cliFetchImpl?: typeof fetch,
     private readonly voiceDir?: string,
     private readonly roomBridgeFetchImpl?: typeof fetch,
+    kernel?: ApiKernel,
   ) {
     this.secretVault = secretVault ?? new AppSecretVault(store);
+    this.kernel = kernel ?? ensureApiKernel(store, resolveSecretaryConfig());
   }
 
   start(intervalMs = 200): void {
@@ -291,6 +308,7 @@ export class TurnWorker {
       const automationsTriggered = processDueAutomations(this.store, this.now());
       const subagentsProcessed = await this.processSubagentRuns();
       const workflowProcessed = await this.processWorkflowRuns();
+      await this.processKernelRuns();
       // R-15: claim first, run up to K turn slots concurrently, then do housekeeping.
       const concurrency = this.concurrency();
       const work: Array<Promise<unknown>> = [];
@@ -475,6 +493,62 @@ export class TurnWorker {
       processed += 1;
     }
     return processed;
+  }
+
+  private async processKernelRuns(): Promise<boolean> {
+    if (this.kernel.config.runGraphMode === "legacy") return false;
+    const registry = buildKernelRegistry(async (name, args, actor) => {
+      const user = this.store.getUser(actor.userId);
+      if (!user) return { ok: false, error: { code: "policy_denied", message: "kernel run actor not found" } };
+      const conversationId = actor.conversationId ?? `kernel:${actor.userId}`;
+      const synthetic: Turn = {
+        id: `kernel_${actor.traceId}`,
+        conversationId,
+        userId: actor.userId,
+        tenantId: actor.tenantId,
+        channel: actor.channel === "telegram" ? "telegram" : "pwa",
+        status: "running",
+        idempotencyKey: `kernel:${actor.traceId}`,
+        attempts: 0,
+        createdAt: this.now().toISOString(),
+      };
+      try {
+        const raw = await this.executeTool(synthetic, name, args);
+        return normalizeKernelToolResult(raw);
+      } catch (error) {
+        return { ok: false, error: { code: "execution_failed", message: error instanceof Error ? error.message : String(error) } };
+      }
+    }, this.kernel.browser ? createBrowserTools(this.kernel.browser) : []);
+    const executor = new RunExecutor({
+      persistence: this.kernel.runPersistence,
+      registry,
+      effects: this.kernel.effects,
+      budgets: this.kernel.budgets,
+      approvals: this.kernel.approvals,
+      artifacts: this.kernel.artifacts,
+      now: this.now,
+      workerId: this.workerId,
+    });
+    const actorForRun = (run: { tenantId: string; userId: string; runId: string }) => {
+      const user = this.store.getUser(run.userId);
+      if (!user || user.tenantId !== run.tenantId) return null;
+      return actorFromUser(user, "pwa", { traceId: run.runId });
+    };
+    try {
+      await new RunRecovery(this.kernel.runPersistence).recoverExpired({ nowIso: this.now().toISOString() });
+      const results = await executor.claimAndExecute({ actor: actorForRun, limit: 3, leaseMs: 60_000 });
+      return results.length > 0;
+    } catch (error) {
+      this.store.appendAudit({
+        tenantId: "system",
+        userId: "system",
+        action: "kernel.run_tick_failed",
+        targetType: "kernel",
+        targetId: "scheduler",
+        meta: { error: error instanceof Error ? error.message : String(error) },
+      });
+      return false;
+    }
   }
 
   private async processWorkflowRuns(): Promise<boolean> {
@@ -831,6 +905,7 @@ export class TurnWorker {
       userMessage,
       ...(images.length ? { images } : {}),
       requestedMode: turn.mode ?? "auto",
+      kernel: this.kernel,
     });
     if (!this.store.getHttpSkillEnabled(turn.userId)) {
       const blockedHttp = (name: string): boolean => name === "http_request" || name === "web_fetch" || name === "web_search";
@@ -1039,6 +1114,43 @@ export class TurnWorker {
     if (hookEvaluation.decision === "prompt" && !options.approvalId) return { ok: false, error: "hook_requires_approval", reasons: hookEvaluation.reasons };
     const conversation = this.store.getConversation(turn.conversationId);
     const user = this.store.getUser(turn.userId);
+    if (name.startsWith("browser_")) {
+      if (!this.kernel.browser || !user) return { ok: false, error: "browser_worker_disabled" };
+      const actor = actorFromUser(user, turn.channel === "telegram" ? "telegram" : "pwa", { conversationId: turn.conversationId, traceId: turn.id });
+      try {
+        if (name === "browser_read") {
+          const url = typeof args.url === "string" ? args.url : "";
+          if (!url) return { ok: false, error: "validation_failed", message: "url is required" };
+          const result = await this.kernel.browser.read(actor, { url, ...(typeof args.sessionId === "string" ? { sessionId: args.sessionId } : {}) });
+          return { ok: true, text: result.text, artifactId: result.artifactRef.id, pages: result.pages };
+        }
+        if (name === "browser_screenshot") {
+          const result = await this.kernel.browser.screenshot(actor, {
+            ...(typeof args.url === "string" ? { url: args.url } : {}),
+            ...(typeof args.sessionId === "string" ? { sessionId: args.sessionId } : {}),
+          });
+          return { ok: true, artifactId: result.artifactRef.id, redacted: result.redacted };
+        }
+        if (name === "browser_mutate") {
+          const kind = args.kind === "click" || args.kind === "fill" ? args.kind : null;
+          const selector = typeof args.selector === "string" ? args.selector : "";
+          if (!kind || !selector) return { ok: false, error: "validation_failed", message: "kind and selector are required" };
+          const approvalId = options.approvalId ?? (typeof args.approvalId === "string" ? args.approvalId : undefined);
+          const result = await this.kernel.browser.mutate(actor, {
+            kind,
+            selector,
+            ...(typeof args.value === "string" ? { value: args.value } : {}),
+            ...(typeof args.url === "string" ? { url: args.url } : {}),
+            ...(typeof args.sessionId === "string" ? { sessionId: args.sessionId } : {}),
+            ...(approvalId ? { approval: { approved: true, approvalId } } : {}),
+          });
+          return { ok: true, kind: result.kind };
+        }
+        return { ok: false, error: "unknown_tool" };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : "browser_failed" };
+      }
+    }
     if (name.startsWith("cli_")) {
       if (user?.role !== "owner") return { ok: false, error: "owner_only" };
       const sessionScopes = turn.sessionId ? this.store.getSessionScopesById(turn.sessionId) : null;
@@ -1242,6 +1354,24 @@ export class TurnWorker {
         sourceConversationId: turn.conversationId,
         ...(sourceMessageId ? { sourceMessageId } : {}),
       });
+      if (this.kernel.config.memoryV2Mode !== "off") {
+        try {
+          const mappedKind = kind === "preference" || kind === "decision" ? kind : "fact";
+          await this.kernel.memory.propose({
+            tenantId: turn.tenantId,
+            userId: turn.userId,
+            conversationId: turn.conversationId,
+            scope: "user",
+            kind: mappedKind,
+            content: text,
+            source: "tool",
+            evidenceRefs: sourceMessageId ? [`message:${sourceMessageId}`] : [],
+            confidence: 0.8,
+          });
+        } catch {
+          // Memory 2.0 is additive in shadow; legacy memory remains authoritative.
+        }
+      }
       return { ok: true, memory: item };
     }
       if (name === "memory_search") {
@@ -2191,6 +2321,36 @@ export class TurnWorker {
       });
       return { result: existing.result, ok, replayed: true };
     }
+    const kernelConfig = this.kernel.config;
+    const kernelEffectsEnabled = kernelConfig.kernelMode !== "off";
+    const canonicalEffectsEnforced = kernelConfig.kernelMode === "enforce" || kernelConfig.runGraphMode === "enforce";
+    let kernelEffectId: string | undefined;
+    if (kernelEffectsEnabled) {
+      const catalogEntry = getToolCatalogEntry(tc.name);
+      const sideEffect = catalogEntry ? sideEffectForEntry(catalogEntry) : "local";
+      if (sideEffect !== "none") {
+        const claim = await this.kernel.effects.claim({
+          tenantId: turn.tenantId,
+          runId: turn.id,
+          nodeId: tc.id,
+          idempotencyKey: `turn:${turn.id}:${tc.id}`,
+          toolName: tc.name,
+          argsHash: digest,
+          sideEffect,
+        });
+        if (claim.outcome === "claimed") {
+          kernelEffectId = claim.record.effectId;
+        } else if (canonicalEffectsEnforced && claim.outcome === "replay") {
+          const replayResult = claim.record.result;
+          this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: true, argsDigest: digest, replayed: true, kernelEffect: true });
+          return { result: replayResult, ok: true, replayed: true };
+        } else if (canonicalEffectsEnforced && (claim.outcome === "manual_review" || claim.outcome === "in_progress" || claim.outcome === "conflict")) {
+          const blocked = { ok: false, error: claim.outcome === "conflict" ? "side_effect_conflict" : "side_effect_manual_review", effectId: claim.record.effectId };
+          this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "side_effect_conflict" });
+          return { result: blocked, ok: false, replayed: false };
+        }
+      }
+    }
     const startedAt = Date.now();
     this.store.appendEvent(turn.id, "tool.started", { id: tc.id, name: tc.name, argsDigest: digest, argsSummary });
     this.evolution?.emit({
@@ -2212,8 +2372,12 @@ export class TurnWorker {
     }
     const durationMs = Math.max(0, Date.now() - startedAt);
     this.store.recordToolEffect({ tenantId: turn.tenantId, turnId: turn.id, toolCallId: tc.id, toolName: tc.name, result });
-    const ok = Boolean(result && typeof result === "object" && "ok" in result && (result as { ok?: unknown }).ok === true);
-    const error = !ok && result && typeof result === "object" && typeof (result as { error?: unknown }).error === "string" ? (result as { error: string }).error : undefined;
+    const ok = Boolean(result && typeof result === "object" && "ok" in result && typeof result.ok === "boolean" && result.ok === true);
+    const error = !ok && result && typeof result === "object" && "error" in result && typeof result.error === "string" ? result.error : undefined;
+    if (kernelEffectId) {
+      if (ok) await this.kernel.effects.commit(kernelEffectId, result);
+      else await this.kernel.effects.fail(kernelEffectId, error ?? "tool_failed");
+    }
     this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest, durationMs, ...(error ? { error } : {}) });
     this.evolution?.emit({
       event_type: ok ? "tool_call_finished" : "tool_call_failed",

@@ -14,6 +14,9 @@ import { escapeExternalTags, sanitizeForAgent, scanForInjection, wrapExternalCon
 import { CLI_META_TOOL_NAMES, dynamicManifestEntries, loadCliToolDescriptors } from "../tools/cli-tools.js";
 import { TOKEN_EFFICIENCY_FLAGS, tokenEfficiencyFlag } from "./token-efficiency.js";
 import { resolveStableToolPack, TOOL_PACKS } from "./tool-packs.js";
+import { buildKernelPlanForTurn, ensureApiKernel, actorFromTurn, type ApiKernel } from "../kernel.js";
+import { resolveSecretaryConfig } from "../config.js";
+import type { DecisionPlan as KernelDecisionPlan } from "@griha/agent-kernel";
 
 export interface DialogueContextBudget {
   staticPrefix: number;
@@ -51,6 +54,9 @@ export interface DialogueContext {
   /** Dynamic CLI tools available for this owner on this turn. */
   cliToolDescriptors?: CliToolDescriptor[];
   toolPolicy?: EffectiveToolPolicy;
+  /** Canonical signed plan and execution metadata (PR-01/02). */
+  kernelPlan?: KernelDecisionPlan;
+  kernelPlanValid?: boolean;
 }
 
 /**
@@ -259,6 +265,7 @@ export function buildDialogueContext(input: {
   requestedMode?: DialogueMode;
   budget?: Partial<DialogueContextBudget>;
   now?: string;
+  kernel?: ApiKernel;
 }): DialogueContext {
   const { store, turn, user, userMessage } = input;
   const budget = resolveDialogueBudget(input.budget);
@@ -351,6 +358,25 @@ export function buildDialogueContext(input: {
     store.saveDialogueDecisionPlan(turn.conversationId, decisionPlan);
   }
   const mode = turn.operationMode === "plan" ? "agent" : decisionPlan.mode;
+  let kernelPlan: KernelDecisionPlan | undefined;
+  let kernelPlanValid: boolean | undefined;
+  const kernel = input.kernel ?? ensureApiKernel(store, resolveSecretaryConfig());
+  if (kernel && kernel.config.kernelMode !== "off") {
+    const actor = actorFromTurn(store, turn);
+    const built = buildKernelPlanForTurn({
+      kernel,
+      actor,
+      corePlan: decisionPlan,
+      text: userMessage,
+      mode: requestedMode,
+      availableTools: decisionPlan.allowedTools,
+    });
+    kernelPlan = built.plan;
+    kernelPlanValid = built.valid;
+    if (kernel.config.kernelMode === "enforce" && !built.valid) {
+      throw new Error(`kernel_plan_invalid:${built.errors.join(",")}`);
+    }
+  }
   const agentProfile = turn.agentProfileId ? store.getAgentProfile(turn.agentProfileId, turn.tenantId) : null;
   let profileAllowedTools: string[] | null = null;
   let profileInstructions = "";
@@ -622,6 +648,11 @@ export function buildDialogueContext(input: {
     }
   }
   selectedToolNames = filterToolsByPolicy(selectedToolNames, toolPolicy);
+  if (kernelPlan && kernel && kernel.config.toolRegistryMode === "canonical") {
+    const actor = actorFromTurn(store, turn);
+    const canonical = new Set(kernel.registry.advertise(actor, kernelPlan.trace.toolPacks, kernelPlan).map((descriptor) => descriptor.name));
+    selectedToolNames = selectedToolNames.filter((name) => canonical.has(name) || name === "skill_read" || name === "enable_tools" || name === "plan_submit");
+  }
   let advertisedToolNames = selectedToolNames;
   if (tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.stableToolPacks)) {
     const previousPack = store.getConversationToolPack(turn.conversationId, turn.tenantId);
@@ -712,6 +743,8 @@ export function buildDialogueContext(input: {
     maxOutputTokens: Math.min(requestedMaxOutput, maxTurnOutputTokens(mode, { generativeUi: hasGenerativeUi })),
     breakdown,
     decisionPlan,
+    ...(kernelPlan ? { kernelPlan } : {}),
+    ...(kernelPlanValid !== undefined ? { kernelPlanValid } : {}),
     toolPolicy,
     ...(cliToolDescriptors.length ? { cliToolDescriptors } : {}),
   };
