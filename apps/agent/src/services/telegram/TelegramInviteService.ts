@@ -1,0 +1,228 @@
+/**
+ * Telegram-native invitation flow.
+ *
+ * - Owner sends /invite in the bot DM → receives a single-use Grisha invite
+ *   code plus a deep link https://t.me/<bot>?start=inv_<CODE>.
+ * - Invitee opens the link (/start inv_<CODE>) or sends /register <CODE> →
+ *   gets a secretary user record AND bot ACL access (UsersService), so they
+ *   can talk to Grisha in Telegram without any PWA or pairing code.
+ * - A PWA link + one-time login code is appended only when the PWA is enabled
+ *   and GRIHA_APP_URL is configured; it is optional.
+ */
+import { canGrantRole } from "@griha/secretary-core";
+import type { SecretaryStore } from "@griha/secretary-data";
+import type { UserRole } from "../../types/users.js";
+import type { UsersService } from "../UsersService.js";
+
+export type InviteRole = "admin" | "employee" | "member";
+
+const ROLE_ALIASES: Record<string, InviteRole> = {
+  admin: "admin",
+  администратор: "admin",
+  employee: "employee",
+  сотрудник: "employee",
+  member: "member",
+  участник: "member",
+};
+
+const ROLE_LABELS: Record<InviteRole, string> = {
+  admin: "Администратор",
+  employee: "Сотрудник",
+  member: "Участник",
+};
+
+const SECRETARY_ROLE_LABELS: Record<string, string> = {
+  owner: "Владелец",
+  admin: "Администратор",
+  employee: "Сотрудник",
+  member: "Участник",
+  viewer: "Только чтение",
+};
+
+const DEFAULT_ROLE: InviteRole = "member";
+const DEFAULT_TTL_HOURS = 168;
+const MAX_TTL_HOURS = 24 * 30;
+
+export const INVITE_USAGE = [
+  "Как пригласить в Гришу: /invite [роль] [часов]",
+  "Роли: member (по умолчанию), employee, admin.",
+  "Срок: 1–720 часов, по умолчанию 168 (7 дней).",
+  "Примеры: /invite · /invite employee 24 · /invite admin 1",
+].join("\n");
+
+export type ParsedInviteCommand =
+  | { kind: "create"; role: InviteRole; ttlHours: number }
+  | { kind: "help"; text: string };
+
+export interface TelegramInviteDeps {
+  openStore: () => SecretaryStore;
+  users: Pick<UsersService, "get" | "add">;
+  botUsername?: string;
+  pwaEnabled: boolean;
+  appBaseUrl?: string;
+  openRegistration?: boolean;
+}
+
+export interface TelegramInviteActor {
+  userId: string;
+  displayName?: string;
+}
+
+const BLOCKED_REPLY = "Ваш доступ к Грише заблокирован. Обратитесь к владельцу.";
+const INVALID_INVITE_REPLY =
+  "Код приглашения недействителен, истёк или уже использован. Попросите владельца создать новый: он отправит ссылку или код.";
+
+export function parseInviteCommand(args: string): ParsedInviteCommand {
+  const tokens = args.trim().split(/\s+/).filter(Boolean);
+  let role: InviteRole = DEFAULT_ROLE;
+  let ttlHours = DEFAULT_TTL_HOURS;
+  let sawRole = false;
+  let sawTtl = false;
+  for (const token of tokens) {
+    const normalized = token.toLowerCase();
+    if (!sawRole && Object.hasOwn(ROLE_ALIASES, normalized)) {
+      role = ROLE_ALIASES[normalized]!;
+      sawRole = true;
+      continue;
+    }
+    if (!sawTtl && /^\d+$/.test(normalized)) {
+      ttlHours = Number(normalized);
+      sawTtl = true;
+      continue;
+    }
+    return { kind: "help", text: INVITE_USAGE };
+  }
+  if (ttlHours < 1 || ttlHours > MAX_TTL_HOURS) return { kind: "help", text: INVITE_USAGE };
+  return { kind: "create", role, ttlHours };
+}
+
+export function buildTelegramInviteLink(botUsername: string | undefined, code: string): string | null {
+  const username = (botUsername ?? "").trim().replace(/^@/, "");
+  if (!/^[A-Za-z0-9_]{3,}$/.test(username)) return null;
+  return `https://t.me/${username}?start=inv_${encodeURIComponent(code)}`;
+}
+
+/** Public PWA URL: GRIHA_APP_URL may be an origin (https://host) or already include /app. */
+export function buildPwaAppUrl(appBaseUrl: string | undefined): string | null {
+  const raw = (appBaseUrl ?? "").trim().replace(/\/+$/, "");
+  if (!raw) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.pathname === "" || parsed.pathname === "/") return `${parsed.origin}/app/`;
+  if (/\/app$/i.test(parsed.pathname)) return `${parsed.origin}${parsed.pathname}/`;
+  return `${raw}/`;
+}
+
+function pwaAccessLine(store: SecretaryStore, userId: string, deps: TelegramInviteDeps): string | null {
+  if (!deps.pwaEnabled) return null;
+  const url = buildPwaAppUrl(deps.appBaseUrl);
+  if (!url) return null;
+  const pair = store.createPairCode(userId);
+  return `Веб-кабинет (необязательно): ${url} — одноразовый код: ${pair.code} (действует 5 минут).`;
+}
+
+/** Owner command: create a Grisha invite and return the shareable link/code. */
+export async function handleTelegramInviteCommand(
+  deps: TelegramInviteDeps,
+  args: string,
+  actor: TelegramInviteActor,
+): Promise<string> {
+  const parsed = parseInviteCommand(args);
+  if (parsed.kind === "help") return parsed.text;
+  let store: SecretaryStore | null = null;
+  try {
+    store = deps.openStore();
+    const owner = store.ensureOwner(String(actor.userId), actor.displayName?.trim() || "Owner");
+    if (!canGrantRole(owner.role, parsed.role)) return "Недостаточно прав для этой роли.";
+    const invite = store.createInvite({
+      tenantId: owner.tenantId,
+      createdBy: owner.id,
+      role: parsed.role,
+      ttlMs: parsed.ttlHours * 3_600_000,
+    });
+    const link = buildTelegramInviteLink(deps.botUsername, invite.code);
+    const lines = [
+      "Приглашение в Гришу создано.",
+      `Роль: ${ROLE_LABELS[parsed.role]} · действует ${parsed.ttlHours} ч.`,
+    ];
+    if (link) {
+      lines.push(`Ссылка: ${link}`);
+      lines.push(`Код: ${invite.code}`);
+      lines.push("Пусть человек откроет ссылку и нажмёт «Старт» — или отправит боту /register КОД.");
+    } else {
+      lines.push(`Код: ${invite.code}`);
+      lines.push("Отправьте этот код человеку: пусть он напишет боту /register КОД.");
+    }
+    lines.push("Код одноразовый. Другие роли и срок: /invite [member|employee|admin] [часов].");
+    return lines.join("\n");
+  } catch (error) {
+    return `Не удалось создать приглашение: ${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    store?.close();
+  }
+}
+
+/** Invitee flow: /start inv_<CODE> or /register <CODE> (optionally open registration). */
+export async function handleTelegramJoinCommand(
+  deps: TelegramInviteDeps,
+  rawCode: string,
+  actor: TelegramInviteActor,
+): Promise<string> {
+  const telegramId = String(actor.userId);
+  const displayName = actor.displayName?.trim() || "User";
+  const code = rawCode.trim();
+  const existingBotUser = await deps.users.get(telegramId);
+  if (existingBotUser?.role === "blocked") return BLOCKED_REPLY;
+
+  let store: SecretaryStore | null = null;
+  try {
+    store = deps.openStore();
+    let user = store.getUserByTelegramId(telegramId);
+    let joinedNow = false;
+    if (!user) {
+      if (code) {
+        const peeked = store.peekInvite(code);
+        if (!peeked?.valid) return INVALID_INVITE_REPLY;
+        user = store.redeemInvite(code, telegramId, displayName);
+        if (!user) return INVALID_INVITE_REPLY;
+        joinedNow = true;
+      } else if (deps.openRegistration) {
+        user = store.registerTenantOwner(telegramId, displayName);
+        joinedNow = true;
+      } else {
+        return [
+          "Чтобы войти в Гришу, нужен код приглашения от владельца.",
+          "Откройте ссылку-приглашение или отправьте: /register КОД.",
+        ].join("\n");
+      }
+    }
+
+    if (!existingBotUser) {
+      const botRole: UserRole = user.role === "admin" ? "admin" : "user";
+      await deps.users.add({
+        id: telegramId,
+        displayName,
+        role: botRole,
+        note: "Grisha invite",
+        actorId: "invite",
+      });
+    }
+
+    const lines = [
+      joinedNow ? "Добро пожаловать в Гришу! Вы добавлены." : "Вы уже в Грише.",
+      `Роль: ${SECRETARY_ROLE_LABELS[user.role] ?? user.role}.`,
+      "Можно писать сюда прямо сейчас — Гриша ответит в этом чате.",
+    ];
+    const pwaLine = pwaAccessLine(store, user.id, deps);
+    if (pwaLine) lines.push(pwaLine);
+    return lines.join("\n");
+  } catch (error) {
+    return `Не удалось войти: ${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    store?.close();
+  }
+}

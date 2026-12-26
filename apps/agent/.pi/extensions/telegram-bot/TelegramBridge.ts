@@ -588,7 +588,7 @@ export class TelegramBridge {
       nativeCommandHandler?: (
         command: string,
         args: string,
-        ctx: { chatId: string; userId: string; chatType: string; threadId?: string },
+        ctx: { chatId: string; userId: string; chatType: string; threadId?: string; displayName?: string },
       ) => Promise<string | null>;
       /** system_update: /update [status] — private-only, owner. */
       updateCommandHandler?: (
@@ -1028,6 +1028,7 @@ export class TelegramBridge {
           userId: String(userId),
           chatType,
           ...(msg.threadId ? { threadId: msg.threadId } : {}),
+          ...(msg.from?.firstName ? { displayName: msg.from.firstName } : {}),
         },
       );
       if (nativeReply !== null) {

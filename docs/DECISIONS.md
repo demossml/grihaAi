@@ -7,7 +7,8 @@
    - Нужно на сервере: `ffmpeg`, Python + `faster-whisper`, бинарник `piper`, русская голосовая модель `.onnx`; env: `GRIHA_STT_PROVIDER=local`, `GRIHA_STT_SCRIPT`, `GRIHA_STT_PYTHON`, `GRIHA_TTS_PROVIDER=local`, `GRIHA_PIPER_BIN`, `GRIHA_PIPER_MODEL`.
 
 2. **Авторизация в Грише - через Telegram.**
-   - Вход в PWA: одноразовый код из Telegram-бота (`/app` для владельца, `/register` для новых пользователей).
+   - Вход в PWA: одноразовый код из Telegram-бота (`/app` — для владельца и любого уже добавленного пользователя, `/register` — для новых).
+   - Приглашение в Гришу: владелец создаёт одноразовый код командой `/invite` в личке бота; приглашённый открывает deep link `start=inv_CODE` или отправляет `/register КОД` и сразу может писать боту — PWA и пароль не обязательны.
    - Google login не делаем. Google OAuth - только как отдельная интеграция Calendar/Gmail; пока отложена.
 
 3. **SaaS - нужен, но поэтапно.**

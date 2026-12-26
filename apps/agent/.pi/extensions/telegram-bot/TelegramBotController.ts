@@ -539,7 +539,7 @@ export interface TelegramBotControllerOptions {
   nativeCommandHandler?: (
     command: string,
     args: string,
-    ctx: { chatId: string; userId: string; chatType: string; threadId?: string },
+    ctx: { chatId: string; userId: string; chatType: string; threadId?: string; displayName?: string },
   ) => Promise<string | null>;
   /** Stage 7: moderation evaluation hook (dry-run decisions by default). */
   moderationCheck?: (input: {

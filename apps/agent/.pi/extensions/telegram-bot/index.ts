@@ -57,6 +57,12 @@ import { isOwnerUserId } from "../../../src/services/update/owner.js";
 import { formatExpenseBrief } from "../../../src/services/documents/groupHistoryTools.js";
 import { handleUsersCommand } from "../../../src/services/users-command.js";
 import {
+  buildPwaAppUrl,
+  handleTelegramInviteCommand,
+  handleTelegramJoinCommand,
+  type TelegramInviteDeps,
+} from "../../../src/services/telegram/TelegramInviteService.js";
+import {
   getChatSetupService,
 } from "../chat-setup/ChatSetupService.js";
 import {
@@ -876,67 +882,39 @@ function getController(): TelegramBotController {
           return `Видимость чата ${ctx.chatId}: ${mode}.`;
         } : undefined,
         nativeCommandHandler: async (command, args, ctx) => {
+          // Telegram-native invite: works without the PWA (GRIHA_SECRETARY_PWA).
           if (command === "start" && args.trim().startsWith("inv_")) {
-            if (process.env.GRIHA_SECRETARY_PWA !== "1") return "PWA «Гриша-Секретарь» отключена.";
             if (ctx.chatType !== "private") return "Команда /start работает только в личном чате с ботом.";
-            const code = args.trim().slice(4);
-            const store = openSecretaryStore();
-            try {
-              const telegramId = String(ctx.userId);
-              let user = store.getUserByTelegramId(telegramId);
-              if (!user) {
-                user = store.redeemInvite(code, telegramId, "User");
-                if (!user) return "Код приглашения недействителен или истёк.";
-              }
-              const pair = store.createPairCode(user.id);
-              const base = (process.env.GRIHA_APP_URL || `${process.env.GRIHA_MINI_APP_URL ?? ""}/app`.replace(/\/+$/, "") || "").replace(/\/+$/, "");
-              return `Гриша-Секретарь: ${base ? `${base}/` : "/app/"}\nОдноразовый код: ${pair.code} (действует 5 минут).`;
-            } finally {
-              store.close();
-            }
+            return handleTelegramJoinCommand(telegramInviteDeps(), args.trim().slice(4), {
+              userId: String(ctx.userId),
+              ...(ctx.displayName ? { displayName: ctx.displayName } : {}),
+            });
           }
           if (command === "register") {
-            if (process.env.GRIHA_SECRETARY_PWA !== "1") return "PWA «Гриша-Секретарь» отключена.";
             if (ctx.chatType !== "private") return "Команда /register работает только в личном чате с ботом.";
-            const store = openSecretaryStore();
-            try {
-              const telegramId = String(ctx.userId);
-              const inviteCode = args.trim();
-              let user = store.getUserByTelegramId(telegramId);
-              if (!user) {
-                if (inviteCode) {
-                  user = store.redeemInvite(inviteCode, telegramId, "User");
-                  if (!user) return "Код приглашения недействителен или истёк.";
-                } else if (process.env.GRIHA_OPEN_REGISTRATION === "1") {
-                  user = store.registerTenantOwner(telegramId, "User");
-                } else {
-                  return "Регистрация по приглашению: /register КОД. Открытая регистрация пока выключена.";
-                }
-              }
-              const pair = store.createPairCode(user.id);
-              const base = (process.env.GRIHA_APP_URL || `${process.env.GRIHA_MINI_APP_URL ?? ""}/app`.replace(/\/+$/, "") || "").replace(/\/+$/, "");
-              return `Гриша-Секретарь: ${base ? `${base}/` : "/app/"}\nОдноразовый код: ${pair.code} (действует 5 минут).`;
-            } finally {
-              store.close();
-            }
+            return handleTelegramJoinCommand(telegramInviteDeps(), args.trim(), {
+              userId: String(ctx.userId),
+              ...(ctx.displayName ? { displayName: ctx.displayName } : {}),
+            });
           }
           if (command === "app") {
             if (process.env.GRIHA_SECRETARY_PWA !== "1") {
               return "PWA «Гриша-Секретарь» отключена: включите GRIHA_SECRETARY_PWA=1 на сервере.";
             }
             if (ctx.chatType !== "private") return "Команда /app работает только в личном чате с ботом.";
-            const cfg = loadConfig();
-            const allowed = new Set<string>();
-            if (cfg?.ownerUserId) allowed.add(String(cfg.ownerUserId));
-            for (const id of (process.env.GRIHA_MINI_OWNER_IDS ?? "").split(",")) if (id.trim()) allowed.add(id.trim());
-            if (!allowed.has(String(ctx.userId))) return "Команда /app доступна только владельцу.";
             try {
               const store = openSecretaryStore();
               try {
-                const owner = store.ensureOwner(String(ctx.userId), "Owner");
-                const pair = store.createPairCode(owner.id);
-                const base = (process.env.GRIHA_APP_URL || `${process.env.GRIHA_MINI_APP_URL ?? ""}/app`.replace(/\/+$/, "") || "").replace(/\/+$/, "");
-                const url = base ? `${base}/` : "/app/";
+                const telegramId = String(ctx.userId);
+                let user = store.getUserByTelegramId(telegramId);
+                if (!user) {
+                  if (!isTelegramOwner(telegramId)) {
+                    return "Вы ещё не в Грише. Попросите владельца отправить ссылку-приглашение или код и напишите /register КОД.";
+                  }
+                  user = store.ensureOwner(telegramId, ctx.displayName ?? "Owner");
+                }
+                const pair = store.createPairCode(user.id);
+                const url = buildPwaAppUrl(process.env.GRIHA_APP_URL) ?? "/app/";
                 return `Гриша-Секретарь: ${url}\nОдноразовый код: ${pair.code} (действует 5 минут).`;
               } finally {
                 store.close();
@@ -1020,11 +998,12 @@ function getController(): TelegramBotController {
             return result.reply;
           }
           if (command === "invite") {
-            if (!isTelegramSettingsEnabled()) return null;
             if (ctx.chatType !== "private") return "Приглашение доступно только в личке.";
-            if (!isOwnerUserId(ctx.userId)) return "Приглашение доступно только владельцу.";
-            const link = await getSettingsService().inviteLink();
-            return `Ссылка для приглашения пользователей в личку с ботом:\n${link}`;
+            if (!isTelegramOwner(ctx.userId)) return "Приглашение доступно только владельцу.";
+            return handleTelegramInviteCommand(telegramInviteDeps(), args, {
+              userId: String(ctx.userId),
+              ...(ctx.displayName ? { displayName: ctx.displayName } : {}),
+            });
           }
           if (command === "poll") {
             if (!isTelegramPollsEnabled()) return null;
@@ -1083,9 +1062,10 @@ function getController(): TelegramBotController {
                 ]
               : DEFAULT_TELEGRAM_COMMANDS),
           ];
+          list.push({ command: "invite", description: "Пригласить человека в Гришу (код-ссылка)" });
+          list.push({ command: "register", description: "Войти в Гришу по коду приглашения" });
           if (process.env.GRIHA_SECRETARY_PWA === "1") {
             list.push({ command: "app", description: "Открыть Гришу-Секретаря (PWA)" });
-            list.push({ command: "register", description: "Зарегистрироваться в Грише-Секретаре" });
           }
           if (resolveTelegramMiniAppConfig()) {
             list.push({ command: "pult", description: "Открыть Пульт Гриши" });
@@ -1098,10 +1078,7 @@ function getController(): TelegramBotController {
             );
           }
           if (isTelegramSettingsEnabled()) {
-            list.push(
-              { command: "settings", description: "Настройки Telegram-бота" },
-              { command: "invite", description: "Пригласить пользователей в бота" },
-            );
+            list.push({ command: "settings", description: "Настройки Telegram-бота" });
           }
           if (isTelegramPollsEnabled()) list.push({ command: "poll", description: "Создать опрос" });
           if (isTelegramCommunitiesLiveEnabled()) {
@@ -1687,15 +1664,49 @@ function getController(): TelegramBotController {
   return controller;
 }
 
+/** Owner ids shared by the bot and Mini App: config.ownerUserId / GRISHA_OWNER_ID + GRIHA_MINI_OWNER_IDS. */
+function configuredOwnerIds(): string[] {
+  const ids: string[] = [];
+  const fromConfig = resolveOwnerId(loadConfig())?.trim();
+  if (fromConfig) ids.push(fromConfig);
+  for (const raw of (process.env.GRIHA_MINI_OWNER_IDS ?? "").split(",")) {
+    const id = raw.trim();
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+function isTelegramOwner(userId: string | number): boolean {
+  const id = String(userId).trim();
+  return id.length > 0 && configuredOwnerIds().includes(id);
+}
+
 /**
- * Bootstrap ACL при старте: legacy-whitelist → role="user", owner из
- * config.ownerUserId/env GRISHA_OWNER_ID → role="owner" (не затирая поля).
+ * Invite deps for Telegram-native invites (/invite, /register, /start inv_*).
+ * The PWA part is optional; the bot flow works with GRIHA_SECRETARY_PWA unset.
+ */
+function telegramInviteDeps(): TelegramInviteDeps {
+  const botUsername = botSelf?.username ?? process.env.TELEGRAM_BOT_USERNAME ?? process.env.GRIHA_BOT_USERNAME;
+  const appUrl = process.env.GRIHA_APP_URL?.trim();
+  return {
+    openStore: () => openSecretaryStore(),
+    users: getUsersService(),
+    ...(botUsername ? { botUsername } : {}),
+    pwaEnabled: process.env.GRIHA_SECRETARY_PWA === "1",
+    ...(appUrl ? { appBaseUrl: appUrl } : {}),
+    openRegistration: process.env.GRIHA_OPEN_REGISTRATION === "1",
+  };
+}
+
+/**
+ * Bootstrap ACL при старте: legacy-whitelist → role="user", владельцы из
+ * config.ownerUserId/env GRISHA_OWNER_ID/GRIHA_MINI_OWNER_IDS → role="owner" (не затирая поля).
  */
 async function bootstrapUsers(): Promise<void> {
   const cfg = loadConfig();
   const users = getUsersService();
   await users.seedLegacyUsers(cfg?.telegram?.allowedUserIds);
-  await users.ensureOwner(resolveOwnerId(cfg));
+  for (const id of configuredOwnerIds()) await users.ensureOwner(id);
   // R1: hydrate chat-setup cache до старта long polling (isConfiguredSync).
   const setup = getChatSetupService();
   setup.loadSync();
