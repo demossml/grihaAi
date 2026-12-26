@@ -223,8 +223,15 @@ function historyMessages(store: SecretaryStore, turn: Turn, userMessage: string,
   let tokens = 0;
   for (let i = candidates.length - 1; i >= 0; i--) {
     const msg = candidates[i]!;
-    const attachmentNames = (msg.attachments ?? []).map((attachment) => attachment.name ?? attachment.id);
-    const content = [msg.content, attachmentNames.length ? `[Вложения: ${attachmentNames.join(", ")}]` : ""].filter(Boolean).join("\n");
+    const attachmentParts = (msg.attachments ?? []).map((attachment) => {
+      const record = store.getAttachment(attachment.id);
+      if (record?.noteType) {
+        const label = record.noteType === "video_note" ? "Видео-кружок" : "Голосовое сообщение";
+        return record.transcript ? `${label}: ${clampText(record.transcript, 300)}` : label;
+      }
+      return attachment.name ?? attachment.id;
+    });
+    const content = [msg.content, attachmentParts.length ? `[Вложения: ${attachmentParts.join(", ")}]` : ""].filter(Boolean).join("\n");
     const text = clampText(content, 900);
     const msgTokens = estimateTokens(text);
     const historyTokenBudget = boundaryApplied ? numberEnv("GRIHA_CONTEXT_HISTORY_MAX_TOKENS", 12_000) : budget.recentMessages;

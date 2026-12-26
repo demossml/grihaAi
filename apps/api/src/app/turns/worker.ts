@@ -795,6 +795,16 @@ export class TurnWorker {
     for (const attachment of lastUser?.attachments ?? []) {
       const record = this.store.getAttachment(attachment.id);
       const name = attachment.name ?? record?.name ?? attachment.id;
+      if (record?.noteType) {
+        const label = record.noteType === "video_note" ? "Видео-кружок" : "Голосовое сообщение";
+        if (record.transcript) {
+          const safe = sanitizeForAgent(record.transcript.slice(0, 2000), "document");
+          attachmentParts.push(`[${label} (id: ${attachment.id})]\n${safe.text}`);
+        } else {
+          attachmentParts.push(`[${label}: транскрипт недоступен]`);
+        }
+        continue;
+      }
       if (record?.textContent) {
         // R-30: attachment text is untrusted data — scanned and wrapped in an external_content boundary.
         const safe = sanitizeForAgent(record.textContent.slice(0, 2000), "document");

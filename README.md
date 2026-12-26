@@ -238,7 +238,7 @@ Scopes проверяются HTTP-middleware и при выполнении `ho
 
 **Группы и комнаты.** По умолчанию бот молчит в незнакомой группе, пока чат не настроен. В настроенных группах действует mention/reply-гейт (обращение по имени/`@username`/reply), видимость (`mentions_only` / `shared_group` / `archive_only`), правила и пресеты, модерация, групповая память, пассивный контекст без LLM и напоминания. Telegram V2 хранит реестр чатов, политику и миграцию legacy-состояния в `telegram.sqlite`; команды поддерживают формат `/cmd@bot`. Опциональный мост комнат с Telegram включается `GRIHA_ROOM_TELEGRAM_SYNC=1` (см. §6.2).
 
-**Медиа и документы.** Голосовые сообщения расшифровываются, изображения уходят в vision-модель, PDF/Excel/PPTX/OCR обрабатываются; результаты считаются недоверенными данными и проходят injection-проверку.
+**Медиа и документы.** Голосовые сообщения и видео-кружки записываются в PWA, отправляются как вложения `attachments` и нормализуются серверным `ffmpeg` в `audio/mp4` (AAC) и `video/mp4` (H.264/AAC, 480×480, до 60 сек); сервер строит waveform, poster и поддерживает Range-воспроизведение. Транскрипция голосовых/кружков идёт через STT-провайдер и попадает в контекст только по правилам диалога (личный чат/обращение/`always`), пассивные сообщения комнат не тратят LLM. Изображения уходят в vision-модель, PDF/Excel/PPTX/OCR обрабатываются; результаты считаются недоверенными данными и проходят injection-проверку.
 
 **Telegram-функции уровня владельца.** Mini App, виджеты, `tgcli`, отчёты и owner-инструменты доступны в личке и/или через Telegram-расширение ops; в группах действуют ограничения канала.
 
@@ -408,6 +408,7 @@ Scopes проверяются HTTP-middleware и при выполнении `ho
 - **Живой диалог v2:** WebSocket `/api/app/voice/live` (cookie-сессия, capability `voice`, origin allowlist, heartbeat, лимиты сессий/длительности). Клиент шлёт бинарные PCM16-кадры 16 кГц по 20 мс в формате `[version=2][seq][flags][pcm]`; сервер отвечает `state`, `transcript.*`, `assistant.*`, `tts.chunk`, `tts.done`, `metrics`. Адаптивный noise floor VAD, фильтр backchannel/коротких перебиваний, событийный watcher turn, streaming TTS с fallback по предложениям, barge-in с увеличением generation и остановкой синтеза. Режимы `Дуплекс` (AEC + локальный VAD) и `Полудуплекс` (микрофон ждёт окончания ответа).
 - **WebRTC DataChannel (опционально):** `POST /api/app/voice-live/webrtc/offer`, ICE-сбор и DataChannel `griha-live` для того же PCM-протокола и JSON-управления; включается `GRIHA_VOICE_TRANSPORT=webrtc`/`GRIHA_WEBRTC_ENABLED=1`. Это транспорт для PCM, а не Opus-медиа-трек.
 - **Границы:** DeepSeek не предоставляет STT/TTS — нужен отдельный провайдер; браузерный `SpeechRecognition`/`speechSynthesis` — только fallback. PWA не имеет фонового аудио/локскрина; нативная оболочка — следующий этап.
+- **Голосовые сообщения и видео-кружки:** `POST /api/app/attachments/notes` принимает raw-поток (лимиты `GRIHA_VOICE_NOTE_*`/`GRIHA_VIDEO_NOTE_*`), `NoteMediaService` ставит обработку в очередь (`ffmpeg`/`ffprobe`, временный каталог `GRIHA_MEDIA_TMP_DIR`), обновляет `attachments.processing_status`/`duration_ms`/`waveform_json`/`transcript` и шлёт SSE `attachment.updated`. `GET /api/app/attachments/:id` поддерживает `Range` и `?variant=thumb`; `POST /api/app/attachments/:id/transcribe` даёт ручное распознавание для пассивных комнат. В PWA — отдельные кнопки записи, круглый видео-плеер, waveform/скорость/перемотка и транскрипт.
 
 ### 6.8. Telegram CLI (`tgcli`)
 
@@ -809,6 +810,7 @@ systemctl --user is-active griha-api.service griha-ai.service grisha-evolution.s
 | `GRIHA_VAPID_PUBLIC_KEY/PRIVATE_KEY/SUBJECT` | Web Push; без ключей — degraded fallback на Telegram |
 | `GRIHA_STT_*`, `GRIHA_TTS_*`, `GRIHA_PIPER_*` | Серверный голос (local/OpenAI-compatible/mock) |
 | `GRIHA_LIVE_*`, `GRIHA_VOICE_TRANSPORT=webrtc`, `GRIHA_WEBRTC_*` | Live voice v2, лимиты сессий, WebRTC DataChannel |
+| `GRIHA_VOICE_NOTES`, `GRIHA_VIDEO_NOTES`, `GRIHA_FFMPEG_PATH`, `GRIHA_FFPROBE_PATH`, `GRIHA_MEDIA_TMP_DIR`, `GRIHA_MEDIA_WORKER_CONCURRENCY`, `GRIHA_VOICE_NOTE_MAX_SEC`, `GRIHA_VIDEO_NOTE_MAX_SEC`, `GRIHA_VOICE_NOTE_MAX_BYTES`, `GRIHA_VIDEO_NOTE_MAX_BYTES`, `GRIHA_VOICE_NOTE_TRANSCRIBE`, `GRIHA_ROOM_VOICE_AUTOTRANSCRIBE`, `GRIHA_MEDIA_TRANSCODE_TIMEOUT_MS` | Медиа-заметки: голосовые сообщения и видео-кружки, лимиты, ffmpeg-пайплайн и правила транскрипции |
 | `GRIHA_TZ`, `GRIHA_TELEGRAM_DAILY_TOKEN_BUDGET`, `GRIHA_DEFAULT_EMPLOYEE_DAILY_TOKENS`, `GRIHA_TTS_DAILY_CHARS` | Часовой пояс и лимиты |
 | `GRIHA_RETENTION_*`, `GRIHA_MAX_ATTACHMENT_BYTES`, `GRIHA_ATTACHMENT_USER_QUOTA_BYTES` | Ретенция и квоты |
 | `GRIHA_MINI_APP_URL`, `GRIHA_BOT_USERNAME`, `GRIHA_MINI_APP_SHORT_NAME` | Mini App и ссылки бота |
@@ -873,6 +875,7 @@ npx playwright test e2e/mobile.spec.ts e2e/invite.spec.ts e2e/secretary.spec.ts
 - **Telegram rich UI.** Графики/таблицы `render_ui` в Telegram деградируют до текста + ссылки на PWA.
 - **Mini App.** Модерация сохраняет решения, но live-исполнение (delete/restrict) в API-процессе не подключено; часть расширенных настроек сохраняется, но не подключена к runtime; роли admin/manager в Пульте не включены.
 - **Голос.** Нужен отдельный STT/TTS-провайдер (DeepSeek его не даёт); WebRTC-транспорт — DataChannel для PCM, не Opus/нативный AEC; PWA не имеет фонового аудио/локскрина, native-оболочка — следующий шаг.
+- **Медиа-заметки.** Для голосовых сообщений и видео-кружков на сервере нужны `ffmpeg` и `ffprobe`; без них `features.voiceNotes/videoNotes=false`, а загрузка возвращает `media_notes_unavailable`. На iOS PWA запись останавливается при уходе вкладки в фон — это ограничение платформы.
 - **Поиск.** `web_search` требует настроить Brave, Tavily или SearXNG; иначе возвращается `web_search_not_configured`.
 - **Evolution.** Нужен валидный LLM-ключ в `evolution.env`; иначе investigations завершаются `llm_http_401`.
 - **Push.** Web Push требует VAPID-ключей; без них остаётся Telegram-доставка и честный статус в UI.

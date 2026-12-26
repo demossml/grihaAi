@@ -44,6 +44,9 @@ export interface MetaInfo {
     serverStt?: boolean;
     serverTts?: boolean;
     continuousVoice?: boolean;
+    voiceNotes?: boolean;
+    videoNotes?: boolean;
+    mediaNotes?: boolean;
     realtimeVoice?: boolean;
     webrtcVoice?: boolean;
     liveStt?: boolean;
@@ -137,7 +140,30 @@ export interface PeopleInviteResult {
   roomCount: number;
 }
 
-export interface AttachmentMeta { id: string; name: string; mime?: string; kind?: string; sizeBytes?: number; width?: number; height?: number; pageCount?: number; url?: string; }
+export type NoteType = "voice_note" | "video_note";
+export type MediaProcessingStatus = "pending" | "processing" | "ready" | "failed";
+export type TranscriptStatus = "none" | "pending" | "ready" | "failed" | "disabled";
+
+export interface AttachmentMeta {
+  id: string;
+  name: string;
+  mime?: string;
+  kind?: string;
+  sizeBytes?: number;
+  width?: number;
+  height?: number;
+  pageCount?: number;
+  url?: string;
+  noteType?: NoteType;
+  durationMs?: number;
+  waveform?: number[];
+  processingStatus?: MediaProcessingStatus;
+  processingError?: string;
+  transcriptStatus?: TranscriptStatus;
+  transcript?: string;
+  hasTranscript?: boolean;
+  thumbnailUrl?: string;
+}
 export interface ChatMessage {
   id: string;
   role: string;
@@ -284,6 +310,11 @@ export interface AppState {
   voiceTimerLabel: string;
   voiceTranscribing: boolean;
   microphoneError: string | null;
+  noteRecording: NoteType | null;
+  noteCameraOpen: boolean;
+  noteCameraFacing: "user" | "environment";
+  noteElapsedMs: number;
+  noteUploading: boolean;
   continuousVoice: boolean;
   voiceActive: boolean;
   liveVoice: boolean;

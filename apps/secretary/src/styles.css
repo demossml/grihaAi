@@ -1302,3 +1302,54 @@ body.dark .person-avatar { color: hsl(var(--avatar-hue, 220) 75% 88%); backgroun
 }
 .btn svg { width: 16px; height: 16px; flex: 0 0 auto; }
 .people-sheet .btn svg, .people-modal .btn svg { width: 16px; height: 16px; flex: 0 0 auto; }
+
+/* ---------- media notes: voice messages and video circles ---------- */
+.msg-notes { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.note-processing { display: inline-flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 16px; background: color-mix(in oklab, var(--muted) 65%, transparent); color: var(--muted-foreground); font-size: 12.5px; }
+.note-processing.failed { color: var(--destructive); background: color-mix(in oklab, var(--destructive) 10%, transparent); }
+.voice-note { display: flex; align-items: center; gap: 10px; min-width: min(280px, 72vw); max-width: min(420px, 82vw); padding: 8px 10px; border-radius: 18px; background: color-mix(in oklab, var(--secondary) 78%, var(--background)); border: 1px solid color-mix(in oklab, var(--border) 70%, transparent); }
+.voice-note-play { width: 38px; height: 38px; flex: 0 0 auto; border-radius: 50%; border: 0; display: grid; place-items: center; background: var(--primary); color: var(--primary-foreground); cursor: pointer; }
+.voice-note-play svg { width: 18px; height: 18px; }
+.voice-note-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.voice-wave { display: flex; align-items: center; gap: 2px; height: 30px; cursor: pointer; touch-action: manipulation; }
+.wave-bar { flex: 1; min-width: 2px; max-width: 6px; border-radius: 99px; background: color-mix(in oklab, var(--muted-foreground) 38%, transparent); transition: background 120ms ease; }
+.wave-bar.played { background: var(--primary); }
+.voice-note-meta { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted-foreground); }
+.note-duration { font-variant-numeric: tabular-nums; }
+.note-speed, .note-transcript-toggle { border: 0; background: transparent; color: var(--primary); font-size: 11.5px; font-weight: 650; cursor: pointer; padding: 2px 4px; border-radius: 6px; }
+.note-transcript-pending { font-size: 11px; color: var(--muted-foreground); }
+.note-transcript { margin-top: 4px; padding: 8px 10px; border-radius: 10px; background: color-mix(in oklab, var(--background) 72%, transparent); font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; }
+.voice-note .note-media { display: none; }
+.video-note-wrap { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.video-note { position: relative; width: min(210px, 58vw); aspect-ratio: 1; border-radius: 50%; overflow: hidden; background: #111; box-shadow: 0 6px 24px oklch(0.1 0.02 260 / 0.2); }
+.video-note-media { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; background: #111; }
+.video-note-ring { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); pointer-events: none; }
+.video-note-ring-track, .video-note-ring-progress { fill: none; stroke-width: 3.2; }
+.video-note-ring-track { stroke: color-mix(in oklab, white 28%, transparent); }
+.video-note-ring-progress { stroke: #fff; stroke-linecap: round; transition: stroke-dashoffset 120ms linear; }
+.video-note-play { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 54px; height: 54px; border-radius: 50%; border: 0; background: oklch(0 0 0 / 0.5); color: #fff; display: grid; place-items: center; cursor: pointer; backdrop-filter: blur(4px); }
+.video-note-play svg { width: 24px; height: 24px; }
+.video-note-mute { position: absolute; right: 10px; bottom: 10px; width: 30px; height: 30px; border-radius: 50%; border: 0; background: oklch(0 0 0 / 0.5); color: #fff; display: grid; place-items: center; cursor: pointer; }
+.video-note-mute svg { width: 15px; height: 15px; }
+.video-note-duration { position: absolute; left: 12px; bottom: 10px; padding: 2px 6px; border-radius: 99px; background: oklch(0 0 0 / 0.5); color: #fff; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.video-note-meta { display: flex; flex-wrap: wrap; gap: 6px; }
+.record-btn.note-btn { background: color-mix(in oklab, var(--primary) 12%, var(--background)); border-color: color-mix(in oklab, var(--primary) 35%, var(--border)); color: var(--primary); }
+.note-dock { padding-top: 4px; }
+.note-stage { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 20px; background: var(--card); border: 1px solid var(--border); box-shadow: var(--shadow-sm, 0 8px 24px oklch(0.1 0.02 260 / 0.08)); }
+.note-stage.video { align-items: center; }
+.note-camera-stage { width: min(230px, 62vw); aspect-ratio: 1; border-radius: 50%; overflow: hidden; background: #111; }
+.note-camera-preview { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; transform: scaleX(-1); }
+.note-stage-info { width: 100%; display: flex; flex-direction: column; gap: 8px; }
+.note-voice-stage { display: flex; align-items: center; gap: 10px; padding: 8px 2px; }
+.note-live-wave { flex: 1; display: flex; align-items: center; gap: 2px; height: 26px; }
+.note-stage-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.note-stage-actions .btn { min-height: 40px; }
+@media (max-width: 699px) {
+  .voice-note { min-width: 0; width: 100%; max-width: 100%; }
+  .video-note { width: min(190px, 58vw); }
+  .note-stage-actions .btn { flex: 1; justify-content: center; }
+  .record-btn.note-btn { width: 38px; height: 38px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wave-bar, .video-note-ring-progress { transition: none; }
+}

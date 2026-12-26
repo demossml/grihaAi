@@ -7,6 +7,8 @@ import { appUser } from "../../app/auth/middleware.js";
 import { addStreamPayload, createStreamBudget } from "../../app/turns/stream-budget.js";
 import { assertRoomAccess, getRoomAccess } from "../../app/room-access.js";
 import { notifyRoomMessage as notifyRoom } from "../../app/rooms/notifications.js";
+import { messageAttachment } from "../../app/media/attachment-meta.js";
+import type { NoteMediaService } from "../../app/media/note-media.js";
 
 const MessageSchema = z.object({
   text: z.string().trim().max(20_000).optional(),
@@ -49,6 +51,7 @@ export function resolveInitialEventSeq(queryAfterSeq: string | undefined, lastEv
 
 export interface ChatRoutesOptions {
   secretVault?: AppSecretVault;
+  noteMedia?: NoteMediaService;
 }
 
 export function createChatRoutes(
@@ -276,23 +279,15 @@ export function createChatRoutes(
       let text = parsed.data.text ?? "";
       if (!text && !(parsed.data.attachments?.length)) throw new AppError(400, "validation_error");
       text = prepareIncomingText(text, user, conv.kind);
-      const attachmentRecords = (parsed.data.attachments ?? []).map((item) => {
+      let attachmentRecords = (parsed.data.attachments ?? []).map((item) => {
         const record = attachments.get(item.id);
         if (!record || record.tenantId !== user.tenantId || record.userId !== user.id || record.status === "deleted") throw new AppError(404, "attachment_not_found");
         if (record.status === "attached" && record.conversationId && record.conversationId !== conv.id) throw new AppError(409, "attachment_already_bound");
         return record;
       });
-      const messageAttachments = attachmentRecords.map((record) => ({
-        id: record.id,
-        kind: record.kind,
-        mime: record.mime,
-        url: `/api/app/attachments/${record.id}`,
-        name: record.name,
-        sizeBytes: record.sizeBytes,
-        ...(record.width ? { width: record.width } : {}),
-        ...(record.height ? { height: record.height } : {}),
-        ...(record.pageCount ? { pageCount: record.pageCount } : {}),
-      }));
+      const noteRecords = attachmentRecords.filter((record) => record.noteType);
+      if (noteRecords.length > 0 && attachmentRecords.length > noteRecords.length) throw new AppError(400, "note_must_be_exclusive");
+      if (noteRecords.length > 0 && text) throw new AppError(400, "note_must_be_exclusive");
       const rawMode = parsed.data.mode ?? "normal";
       const mode = rawMode === "queue" || rawMode === "steer" || rawMode === "interrupt" ? rawMode : "normal";
       const replyToMessageId = parsed.data.replyToMessageId;
@@ -310,9 +305,36 @@ export function createChatRoutes(
         }
       }
       const idempotencyKey = c.req.header("Idempotency-Key")?.trim() || parsed.data.clientMessageId || crypto.randomUUID();
-      const address = detectGrishaAddress(text);
       const replyToGrisha = Boolean(parentMessage && parentMessage.role === "assistant");
-      const addressed = !isGroup || conv.aiMode === "always" || (conv.aiMode !== "silent" && (address.addressed || replyToGrisha));
+      let effectiveText = text;
+      let noteAiReady = true;
+      const shouldTranscribeNote = noteRecords.length > 0 && (
+        !isGroup ||
+        conv.aiMode === "always" ||
+        (conv.aiMode !== "silent" && replyToGrisha) ||
+        (conv.aiMode === "mention_only" && (options.noteMedia?.shouldTranscribeRoomRoot() ?? false))
+      );
+      if (shouldTranscribeNote) {
+        if (!options.noteMedia) {
+          noteAiReady = false;
+        } else {
+          for (const note of noteRecords) {
+            const result = await options.noteMedia.prepareForAi(note.id);
+            if (result.status === "ready" && result.transcript) {
+              effectiveText = effectiveText ? `${effectiveText}\n${result.transcript}` : result.transcript;
+            } else {
+              noteAiReady = false;
+            }
+          }
+          attachmentRecords = attachmentRecords.map((record) => store.getAttachment(record.id) ?? record);
+        }
+      }
+      const messageAttachments = attachmentRecords.map(messageAttachment);
+      const address = detectGrishaAddress(effectiveText);
+      const addressed =
+        noteRecords.length > 0 && !noteAiReady
+          ? false
+          : !isGroup || conv.aiMode === "always" || (conv.aiMode !== "silent" && (address.addressed || replyToGrisha));
       if (!addressed) {
         const message = store.runInTransaction(() => {
           const saved = messages.append({

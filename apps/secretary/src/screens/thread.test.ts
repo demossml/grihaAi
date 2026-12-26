@@ -143,4 +143,114 @@ describe("thread image rendering", () => {
     assert.match(html, /photo\.png/);
     assert.match(html, /icon\.svg/);
   });
+
+  it("renders voice notes and video circles with playback, waveform, transcript and mute controls", () => {
+    const voiceHtml = renderAttachments([
+      {
+        id: "voice1",
+        name: "voice.m4a",
+        kind: "audio",
+        mime: "audio/mp4",
+        url: "/api/app/attachments/voice1",
+        noteType: "voice_note",
+        durationMs: 12_000,
+        waveform: [10, 40, 80, 30, 60],
+        processingStatus: "ready",
+        transcriptStatus: "ready",
+        transcript: "напомни завтра",
+      },
+    ]);
+    assert.match(voiceHtml, /class="voice-note"/);
+    assert.match(voiceHtml, /id="note-media-voice1"/);
+    assert.match(voiceHtml, /data-action="note-toggle"/);
+    assert.match(voiceHtml, /data-action="note-seek"/);
+    assert.match(voiceHtml, /data-action="note-speed"/);
+    assert.match(voiceHtml, /data-action="note-transcript"/);
+    assert.match(voiceHtml, /0:12/);
+    assert.match(voiceHtml, /напомни завтра/);
+    assert.equal(voiceHtml.includes("attachment-chip"), false);
+
+    const videoHtml = renderAttachments([
+      {
+        id: "circle1",
+        name: "circle.mp4",
+        kind: "video",
+        mime: "video/mp4",
+        url: "/api/app/attachments/circle1",
+        noteType: "video_note",
+        durationMs: 8_000,
+        processingStatus: "ready",
+        transcriptStatus: "none",
+      },
+    ]);
+    assert.match(videoHtml, /class="video-note"/);
+    assert.match(videoHtml, /id="note-media-circle1"/);
+    assert.match(videoHtml, /poster="\/api\/app\/attachments\/circle1\?variant=thumb"/);
+    assert.match(videoHtml, /class="video-note-ring-progress"/);
+    assert.match(videoHtml, /data-action="note-mute"/);
+    assert.match(videoHtml, /data-action="note-transcribe"/);
+    assert.match(videoHtml, /0:08/);
+
+    const processing = renderAttachments([
+      { id: "p1", name: "voice.m4a", kind: "audio", mime: "audio/mp4", url: "/api/app/attachments/p1", noteType: "voice_note", processingStatus: "processing" },
+    ]);
+    assert.match(processing, /note-processing/);
+    assert.match(processing, /Обрабатываю/);
+    const failed = renderAttachments([
+      { id: "f1", name: "voice.m4a", kind: "audio", mime: "audio/mp4", url: "/api/app/attachments/f1", noteType: "voice_note", processingStatus: "failed" },
+    ]);
+    assert.match(failed, /note-processing failed/);
+  });
+
+  it("renders voice/video note buttons and recording stages in the composer", () => {
+    const base = {
+      viewer: false,
+      activeRoomId: null,
+      roomCanReply: true,
+      roomArchived: false,
+      sending: false,
+      turnId: null,
+      recording: false,
+      voiceTranscribing: false,
+      liveVoice: false,
+      liveStatus: "idle" as const,
+      livePartial: "",
+      liveMicLevel: 0,
+      liveHalfDuplex: false,
+      voiceTimerLabel: "0:00",
+      continuousVoiceActive: false,
+      continuousVoiceAvailable: false,
+      voiceActive: false,
+      composerText: "",
+      pendingAttachments: [],
+      shareInviteUrl: null,
+      shareTelegramUrl: null,
+      replyToPreview: null,
+      roomThread: false,
+      slashHelp: false,
+      microphoneError: null,
+      outboxCount: 0,
+      online: true,
+      isGroup: false,
+      isRoom: false,
+      dialogueMode: "auto",
+      realtimeVoice: false,
+      modelLabel: "test",
+    };
+    const composer = threadComposerScreenHtml({ ...base, noteVoiceAvailable: true, noteVideoAvailable: true });
+    assert.match(composer, /data-action="record-voice-note"/);
+    assert.match(composer, /data-action="record-video-note"/);
+    assert.match(composer, /data-action="toggle-voice"/);
+
+    const camera = threadComposerScreenHtml({ ...base, noteCameraOpen: true, noteCameraFacing: "user", noteElapsedMs: 0 });
+    assert.match(camera, /id="note-camera-preview"/);
+    assert.match(camera, /data-action="note-camera-start"/);
+    assert.match(camera, /data-action="note-camera-switch"/);
+    assert.match(camera, /data-action="note-cancel"/);
+
+    const recording = threadComposerScreenHtml({ ...base, noteRecordingKind: "voice_note", noteElapsedMs: 5000 });
+    assert.match(recording, /id="note-timer">0:05</);
+    assert.match(recording, /data-action="note-stop"/);
+    assert.match(recording, /data-action="note-cancel"/);
+  });
 });

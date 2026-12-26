@@ -27,6 +27,15 @@ export interface ThreadAttachment {
   height?: number;
   pageCount?: number;
   url?: string;
+  noteType?: "voice_note" | "video_note";
+  durationMs?: number;
+  waveform?: number[];
+  processingStatus?: "pending" | "processing" | "ready" | "failed";
+  processingError?: string;
+  transcriptStatus?: "none" | "pending" | "ready" | "failed" | "disabled";
+  transcript?: string;
+  hasTranscript?: boolean;
+  thumbnailUrl?: string;
 }
 
 export interface ThreadChatMessage {
@@ -142,11 +151,98 @@ function isPdfAttachment(attachment: ThreadAttachment): boolean {
   return attachment.kind === "pdf" || mime === "application/pdf" || (attachment.name?.toLowerCase().endsWith(".pdf") ?? false);
 }
 
+function isNoteAttachment(attachment: ThreadAttachment): boolean {
+  return attachment.noteType === "voice_note" || attachment.noteType === "video_note";
+}
+
+function formatNoteDuration(ms?: number): string {
+  const total = Math.max(0, Math.round((ms ?? 0) / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function noteWaveBars(waveform?: number[]): string {
+  const values = waveform && waveform.length > 0
+    ? waveform.slice(0, 64)
+    : Array.from({ length: 24 }, (_, index) => 18 + ((index * 7) % 62));
+  return values
+    .map((value) => `<span class="wave-bar" style="height:${Math.max(4, Math.min(100, Math.round(value)))}%"></span>`)
+    .join("");
+}
+
+function noteTranscriptParts(attachment: ThreadAttachment): { button: string; panel: string } {
+  const transcript = attachment.transcript?.trim();
+  const id = esc(attachment.id);
+  if (transcript) {
+    return {
+      button: `<button class="note-transcript-toggle" type="button" data-action="note-transcript" data-id="${id}" aria-expanded="false">Текст</button>`,
+      panel: `<div class="note-transcript" id="note-transcript-${id}" hidden>${esc(transcript)}</div>`,
+    };
+  }
+  if (attachment.transcriptStatus === "pending") {
+    return { button: `<span class="note-transcript-pending">Распознаю…</span>`, panel: "" };
+  }
+  if (attachment.processingStatus === "ready") {
+    return {
+      button: `<button class="note-transcript-toggle" type="button" data-action="note-transcribe" data-id="${id}">Распознать</button>`,
+      panel: "",
+    };
+  }
+  return { button: "", panel: "" };
+}
+
+function noteAttachmentHtml(attachment: ThreadAttachment): string {
+  const id = esc(attachment.id);
+  const base = attachmentBaseUrl(attachment);
+  const processing = attachment.processingStatus ?? "ready";
+  const label = attachment.noteType === "video_note" ? "Видео-кружок" : "Голосовое сообщение";
+  if (processing === "failed") {
+    return `<div class="note-processing failed" data-note-id="${id}">Не удалось обработать: ${esc(label)}</div>`;
+  }
+  if (processing !== "ready") {
+    return `<div class="note-processing" data-note-id="${id}" data-note-kind="${esc(attachment.noteType)}"><span class="spinner-dot"></span><span>Обрабатываю: ${esc(label)}…</span></div>`;
+  }
+  const duration = formatNoteDuration(attachment.durationMs);
+  const transcript = noteTranscriptParts(attachment);
+  if (attachment.noteType === "voice_note") {
+    return `<div class="voice-note" data-note-id="${id}" data-note-kind="voice_note">
+      <audio id="note-media-${id}" class="note-media" src="${esc(base)}" preload="metadata"></audio>
+      <button class="voice-note-play" type="button" data-action="note-toggle" data-id="${id}" aria-label="Воспроизвести голосовое сообщение">${icon("play")}</button>
+      <div class="voice-note-main">
+        <div class="voice-wave" data-action="note-seek" data-id="${id}" role="slider" aria-label="Перемотка голосового сообщения" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+          ${noteWaveBars(attachment.waveform)}
+        </div>
+        <div class="voice-note-meta">
+          <span class="note-duration">${duration}</span>
+          <button class="note-speed" type="button" data-action="note-speed" data-id="${id}" aria-label="Скорость воспроизведения">1×</button>
+          ${transcript.button}
+        </div>
+        ${transcript.panel}
+      </div>
+    </div>`;
+  }
+  const poster = attachment.thumbnailUrl || `${base}${base.includes("?") ? "&" : "?"}variant=thumb`;
+  return `<div class="video-note-wrap" data-note-id="${id}">
+    <div class="video-note" data-note-kind="video_note">
+      <video id="note-media-${id}" class="video-note-media note-media" data-action="note-toggle" data-id="${id}" src="${esc(base)}" poster="${esc(poster)}" playsinline preload="metadata" loop></video>
+      <svg class="video-note-ring" viewBox="0 0 48 48" aria-hidden="true">
+        <circle class="video-note-ring-track" cx="24" cy="24" r="22" pathLength="100"></circle>
+        <circle class="video-note-ring-progress" cx="24" cy="24" r="22" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"></circle>
+      </svg>
+      <button class="video-note-play" type="button" data-action="note-toggle" data-id="${id}" aria-label="Воспроизвести видео-кружок">${icon("play")}</button>
+      <button class="video-note-mute" type="button" data-action="note-mute" data-id="${id}" aria-label="Выключить звук">${icon("volume")}</button>
+      <span class="video-note-duration">${duration}</span>
+    </div>
+    ${transcript.button ? `<div class="video-note-meta">${transcript.button}${transcript.panel}</div>` : ""}
+  </div>`;
+}
+
 function attachmentsHtml(attachments: readonly ThreadAttachment[] | undefined): string {
   if (!attachments?.length) return "";
-  const images = attachments.filter(isImageAttachment);
-  const pdfs = attachments.filter((attachment) => !isImageAttachment(attachment) && isPdfAttachment(attachment));
-  const files = attachments.filter((attachment) => !isImageAttachment(attachment) && !isPdfAttachment(attachment));
+  const notes = attachments.filter(isNoteAttachment);
+  const images = attachments.filter((attachment) => !isNoteAttachment(attachment) && isImageAttachment(attachment));
+  const pdfs = attachments.filter((attachment) => !isNoteAttachment(attachment) && !isImageAttachment(attachment) && isPdfAttachment(attachment));
+  const files = attachments.filter((attachment) => !isNoteAttachment(attachment) && !isImageAttachment(attachment) && !isPdfAttachment(attachment));
+  const notesHtml = notes.length ? `<div class="msg-notes">${notes.map(noteAttachmentHtml).join("")}</div>` : "";
   const imagesHtml = images.length
     ? `<div class="msg-images${images.length > 1 ? " multi" : ""}">${images
         .map((attachment) => {
@@ -173,7 +269,7 @@ function attachmentsHtml(attachments: readonly ThreadAttachment[] | undefined): 
         })
         .join("")}</div>`
     : "";
-  return `${imagesHtml}${pdfsHtml}${filesHtml}`;
+  return `${notesHtml}${imagesHtml}${pdfsHtml}${filesHtml}`;
 }
 
 export interface ThreadComposerModel {
@@ -209,6 +305,13 @@ export interface ThreadComposerModel {
   dialogueMode: string;
   realtimeVoice: boolean;
   modelLabel: string;
+  noteVoiceAvailable?: boolean;
+  noteVideoAvailable?: boolean;
+  noteCameraOpen?: boolean;
+  noteRecordingKind?: "voice_note" | "video_note" | null;
+  noteElapsedMs?: number;
+  noteCameraFacing?: "user" | "environment";
+  noteUploading?: boolean;
 }
 
 export function threadComposerScreenHtml(input: ThreadComposerModel): string {
@@ -218,6 +321,29 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
   }
   if (input.activeRoomId && !input.roomCanReply) {
     return `<div class="composer-dock" id="composer-dock"><div class="card flat"><div class="muted">${input.roomArchived ? "Комната архивирована. Можно просматривать историю." : "В этой комнате вы можете только читать сообщения."}</div></div></div>`;
+  }
+  const noteKind = input.noteRecordingKind ?? null;
+  if (input.noteCameraOpen || noteKind) {
+    const video = noteKind === "video_note" || input.noteCameraOpen;
+    const recording = Boolean(noteKind);
+    const timer = formatNoteDuration(input.noteElapsedMs);
+    const facing = input.noteCameraFacing === "environment" ? "Задняя камера" : "Передняя камера";
+    return `<div class="composer-dock note-dock" id="composer-dock">
+      <div class="note-stage ${video ? "video" : "voice"}">
+        ${video ? `<div class="note-camera-stage"><video id="note-camera-preview" class="note-camera-preview" autoplay muted playsinline></video></div>` : `<div class="note-voice-stage"><span class="recording-dot"></span><div class="note-live-wave" aria-hidden="true">${noteWaveBars()}</div></div>`}
+        <div class="note-stage-info">
+          <div class="recording-strip ${recording ? "" : "listening"}">
+            <span class="${recording ? "recording-dot" : "spinner-dot"}"></span>
+            <span>${recording ? "Запись" : video ? "Камера" : "Голосовое"} <span id="note-timer">${esc(timer)}</span></span>
+            ${video && !recording ? `<span class="tiny">${esc(facing)}</span>` : ""}
+          </div>
+          <div class="note-stage-actions">
+            <button class="btn small sec" type="button" data-action="note-cancel" aria-label="Отменить запись">${icon("close")}<span>Отмена</span></button>
+            ${video && !recording ? `<button class="btn small sec" type="button" data-action="note-camera-switch" aria-label="Сменить камеру">${icon("switchCamera")}<span>Камера</span></button><button class="btn small" type="button" data-action="note-camera-start">${icon("video")}<span>Записать</span></button>` : `<button class="btn small danger" type="button" data-action="note-stop">${icon("stop")}<span>Отправить</span></button>`}
+          </div>
+        </div>
+      </div>
+    </div>`;
   }
   const streaming = input.sending && Boolean(input.turnId);
   const disabled = !streaming && (input.recording || input.voiceTranscribing || (input.composerText.trim().length === 0 && input.pendingAttachments.length === 0));
@@ -239,6 +365,8 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
     ? `<div class="recording-strip"><span class="recording-dot"></span>Запись <span id="voice-timer">${esc(input.voiceTimerLabel)}</span>…</div>`
     : input.voiceTranscribing
       ? `<div class="recording-strip"><span class="spinner-dot"></span>Распознаю…</div>`
+      : input.noteUploading
+        ? `<div class="recording-strip"><span class="spinner-dot"></span>Отправляю запись…</div>`
       : input.continuousVoiceActive && input.voiceActive
         ? `<div class="recording-strip listening"><span class="spinner-dot"></span>${input.sending ? "Думаю…" : "Слушаю…"}</div>`
         : "";
@@ -278,6 +406,8 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
           <span class="composer-model">${esc(input.modelLabel)}</span>
         </div>
         <div class="composer-right">
+          ${input.noteVoiceAvailable ? `<button class="record-btn note-btn" type="button" data-action="record-voice-note" aria-label="Записать голосовое сообщение" title="Голосовое сообщение">${icon("mic")}</button>` : ""}
+          ${input.noteVideoAvailable ? `<button class="record-btn note-btn" type="button" data-action="record-video-note" aria-label="Записать видео-кружок" title="Видео-кружок">${icon("video")}</button>` : ""}
           <button class="record-btn ${input.recording ? "recording" : ""}" type="button" data-action="toggle-voice" aria-label="${input.recording ? "Остановить запись" : "Голосовой ввод"}" ${input.voiceTranscribing ? "disabled" : ""}>${icon("mic")}</button>
           <button class="send-btn ${streaming ? "stop" : ""}" id="send-btn" type="button" data-action="${streaming ? "cancel-turn" : "send-message"}" data-mode="${streaming ? "stop" : "send"}" aria-label="${streaming ? "Остановить ответ" : "Отправить"}" ${disabled ? "disabled" : ""}>${streaming ? icon("stop") : icon("send")}</button>
         </div>

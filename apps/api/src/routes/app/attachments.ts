@@ -1,12 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import { createSqliteRepositories, type Repositories, type SecretaryStore } from "@griha/secretary-data";
+import type { NoteType } from "@griha/secretary-core";
 import type { SecretaryAppConfig } from "../../app/config.js";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 import { assertRoomAttachmentRead } from "../../app/room-access.js";
+import { publicAttachment } from "../../app/media/attachment-meta.js";
+import type { NoteMediaService } from "../../app/media/note-media.js";
 
 const SAFE_INLINE_IMAGE_MIMES: Record<string, true> = {
   "image/jpeg": true,
@@ -246,34 +250,42 @@ async function extractText(mime: string, name: string, data: Buffer): Promise<st
   return undefined;
 }
 
-function publicAttachment(record: {
-  id: string;
-  name: string;
-  mime: string;
-  kind: string;
-  sizeBytes: number;
-  width?: number;
-  height?: number;
-  pageCount?: number;
-  textContent?: string;
-}): Record<string, unknown> {
-  return {
-    id: record.id,
-    name: record.name,
-    mime: record.mime,
-    kind: record.kind,
-    sizeBytes: record.sizeBytes,
-    ...(record.width ? { width: record.width } : {}),
-    ...(record.height ? { height: record.height } : {}),
-    ...(record.pageCount ? { pageCount: record.pageCount } : {}),
-    url: `/api/app/attachments/${record.id}`,
-    ...(record.textContent ? { hasText: true } : {}),
-  };
+async function writeRequestToFile(body: ReadableStream<Uint8Array> | null, filePath: string, maxBytes: number): Promise<number> {
+  if (!body) throw new AppError(400, "attachment_empty");
+  const reader = body.getReader();
+  const handle = await fs.promises.open(filePath, "wx", 0o600);
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) throw new AppError(413, "attachment_too_large");
+      await handle.write(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    fs.rmSync(filePath, { force: true });
+    throw error;
+  }
+  await handle.close();
+  if (total === 0) {
+    fs.rmSync(filePath, { force: true });
+    throw new AppError(400, "attachment_empty");
+  }
+  return total;
 }
 
-export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryAppConfig, repositories: Repositories = createSqliteRepositories(store)): Hono {
+export function createAttachmentRoutes(
+  store: SecretaryStore,
+  config: SecretaryAppConfig,
+  repositories: Repositories = createSqliteRepositories(store),
+  options: { noteMedia?: NoteMediaService } = {},
+): Hono {
   // R-42: attachments go through the repository interface.
   const { attachments } = repositories;
+  const noteMedia = options.noteMedia;
   const app = new Hono();
 
   app.post("/", async (c) => {
@@ -357,6 +369,94 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
     }
   });
 
+  app.post("/notes", async (c) => {
+    let tempPath: string | null = null;
+    try {
+      const user = appUser(c);
+      if (user.role === "viewer") throw new AppError(403, "conversation_read_only");
+      if (!noteMedia?.available) throw new AppError(503, "media_notes_unavailable");
+      const noteTypeRaw = c.req.header("x-note-type") ?? "";
+      if (noteTypeRaw !== "voice_note" && noteTypeRaw !== "video_note") throw new AppError(400, "invalid_note_type");
+      const noteType = noteTypeRaw as NoteType;
+      if (!noteMedia.canUpload(noteType)) throw new AppError(503, noteType === "video_note" ? "video_notes_unavailable" : "voice_notes_unavailable");
+      const mime = (c.req.header("content-type") ?? "").split(";")[0]?.trim().toLowerCase() || "application/octet-stream";
+      if (noteType === "voice_note" && !mime.startsWith("audio/")) throw new AppError(415, "unsupported_audio_mime");
+      if (noteType === "video_note" && !mime.startsWith("video/")) throw new AppError(415, "unsupported_video_mime");
+      const maxBytes = noteType === "video_note" ? config.videoNoteMaxBytes : config.voiceNoteMaxBytes;
+      const contentLength = Number(c.req.header("content-length") ?? "");
+      if (Number.isFinite(contentLength) && contentLength > maxBytes) throw new AppError(413, "attachment_too_large");
+      if (config.attachmentUserQuotaBytes > 0) {
+        const used = store.sumAttachmentBytesForUser(user.tenantId, user.id);
+        if (used + Math.max(0, Number.isFinite(contentLength) ? contentLength : 0) > config.attachmentUserQuotaBytes) {
+          throw new AppError(413, "attachment_quota_exceeded");
+        }
+      }
+      const id = `att_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+      const fallbackName = noteType === "video_note" ? "circle.mp4" : "voice.m4a";
+      const rawName = c.req.header("x-note-file-name") ?? "";
+      const name = safeFileName(rawName || fallbackName);
+      const ext = path.extname(name).slice(0, 16).replace(/[^a-zA-Z0-9.]/g, "") || (noteType === "video_note" ? ".mp4" : ".webm");
+      await fs.promises.mkdir(config.mediaTempDir, { recursive: true, mode: 0o700 });
+      tempPath = path.join(config.mediaTempDir, `${id}.source${ext}`);
+      const sizeBytes = await writeRequestToFile(c.req.raw.body, tempPath, maxBytes);
+      const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
+      const record = attachments.create({
+        id,
+        tenantId: user.tenantId,
+        userId: user.id,
+        name,
+        mime,
+        kind: noteType === "video_note" ? "video" : "audio",
+        sizeBytes,
+        path: tempPath,
+        noteType,
+        processingStatus: "pending",
+        transcriptStatus: "none",
+        originalMime: mime,
+        expiresAt,
+      });
+      tempPath = null;
+      noteMedia.enqueue(record.id);
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "media.note.upload",
+        targetType: "attachment",
+        targetId: record.id,
+        meta: { noteType, mime, sizeBytes },
+      });
+      return c.json({ ok: true, attachment: publicAttachment(record) }, 201);
+    } catch (error) {
+      if (tempPath) fs.rmSync(tempPath, { force: true });
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/:id/meta", async (c) => {
+    try {
+      const user = appUser(c);
+      const record = assertRoomAttachmentRead(store, user, c.req.param("id"));
+      return c.json({ ok: true, attachment: publicAttachment(record) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/:id/transcribe", async (c) => {
+    try {
+      const user = appUser(c);
+      if (!noteMedia) throw new AppError(503, "media_notes_unavailable");
+      const record = assertRoomAttachmentRead(store, user, c.req.param("id"));
+      if (!record.noteType) throw new AppError(400, "not_a_note");
+      const result = await noteMedia.transcribeAttachment(record.id);
+      if (result.status === "disabled") throw new AppError(503, "stt_not_configured");
+      if (result.status === "failed") throw new AppError(502, "transcription_failed");
+      return c.json({ ok: true, attachment: publicAttachment(result.record ?? record), transcript: result.transcript ?? "" });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
   app.get("/:id/pdf-info", async (c) => {
     try {
       const user = appUser(c);
@@ -409,21 +509,64 @@ export function createAttachmentRoutes(store: SecretaryStore, config: SecretaryA
       const user = appUser(c);
       const record = assertRoomAttachmentRead(store, user, c.req.param("id"));
       const inlineImage = SAFE_INLINE_IMAGE_MIMES[(record.mime || "").toLowerCase()] === true;
+      const inlineMedia = inlineImage || Boolean(record.noteType);
       const wantsDownload = c.req.query("download") === "1";
-      const wantsThumb = inlineImage && !wantsDownload && c.req.query("variant") === "thumb";
+      const wantsThumb = (inlineImage || record.noteType === "video_note") && !wantsDownload && c.req.query("variant") === "thumb";
       const thumbPath = thumbnailPath(record.path);
-      const thumbData = wantsThumb ? await fs.promises.readFile(thumbPath).catch(() => null) : null;
-      const data = thumbData ?? (await fs.promises.readFile(record.path).catch(() => null));
-      if (!data) throw new AppError(404, "attachment_not_found");
       const encoded = encodeURIComponent(record.name);
-      const disposition = inlineImage && !wantsDownload ? "inline" : "attachment";
-      return new Response(new Uint8Array(data), {
+      if (wantsThumb) {
+        const thumbData = await fs.promises.readFile(thumbPath).catch(() => null);
+        if (thumbData) {
+          return new Response(new Uint8Array(thumbData), {
+            headers: {
+              "Content-Type": "image/jpeg",
+              "Content-Disposition": `inline; filename*=UTF-8''${encoded}`,
+              "Cache-Control": "private, max-age=300",
+              "X-Content-Type-Options": "nosniff",
+              "Content-Security-Policy": "default-src 'none'; sandbox",
+            },
+          });
+        }
+        if (record.noteType) throw new AppError(404, "thumbnail_not_found");
+      }
+      const stat = await fs.promises.stat(record.path).catch(() => null);
+      if (!stat || !stat.isFile()) throw new AppError(404, "attachment_not_found");
+      const disposition = inlineMedia && !wantsDownload ? "inline" : "attachment";
+      const baseHeaders: Record<string, string> = {
+        "Content-Type": record.mime || "application/octet-stream",
+        "Content-Disposition": `${disposition}; filename*=UTF-8''${encoded}`,
+        "Cache-Control": inlineMedia ? "private, max-age=300" : "private, max-age=300",
+        "Accept-Ranges": "bytes",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+      };
+      const range = c.req.header("range");
+      if (range) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+        if (!match) {
+          return new Response(null, { status: 416, headers: { ...baseHeaders, "Content-Range": `bytes */${stat.size}` } });
+        }
+        const start = match[1] ? Number(match[1]) : 0;
+        const endRaw = match[2] ? Number(match[2]) : stat.size - 1;
+        if (!Number.isInteger(start) || !Number.isInteger(endRaw) || start < 0 || start >= stat.size || endRaw < start) {
+          return new Response(null, { status: 416, headers: { ...baseHeaders, "Content-Range": `bytes */${stat.size}` } });
+        }
+        const end = Math.min(endRaw, stat.size - 1);
+        const stream = fs.createReadStream(record.path, { start, end });
+        return new Response(Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>, {
+          status: 206,
+          headers: {
+            ...baseHeaders,
+            "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+            "Content-Length": String(end - start + 1),
+          },
+        });
+      }
+      const stream = fs.createReadStream(record.path);
+      return new Response(Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>, {
         headers: {
-          "Content-Type": thumbData ? "image/jpeg" : record.mime || "application/octet-stream",
-          "Content-Disposition": `${disposition}; filename*=UTF-8''${encoded}`,
-          "Cache-Control": inlineImage ? "private, max-age=60" : "private, max-age=300",
-          "X-Content-Type-Options": "nosniff",
-          "Content-Security-Policy": "default-src 'none'; sandbox",
+          ...baseHeaders,
+          "Content-Length": String(stat.size),
         },
       });
     } catch (error) {

@@ -317,11 +317,29 @@ export interface Message {
   /** Number of replies in the thread (present on root messages in room timelines). */
   replyCount?: number;
   deletedAt?: string;
-  attachments?: Array<{ id: string; kind: string; mime?: string; url?: string; name?: string; sizeBytes?: number }>;
+  attachments?: Array<{
+    id: string;
+    kind: string;
+    mime?: string;
+    url?: string;
+    name?: string;
+    sizeBytes?: number;
+    noteType?: NoteType;
+    durationMs?: number;
+    waveform?: number[];
+    processingStatus?: MediaProcessingStatus;
+    transcriptStatus?: TranscriptStatus;
+    transcript?: string;
+    hasTranscript?: boolean;
+  }>;
   /** Serializable in-chat generative UI spec (validated server-side). */
   ui?: unknown;
   createdAt: string;
 }
+
+export type NoteType = "voice_note" | "video_note";
+export type MediaProcessingStatus = "pending" | "processing" | "ready" | "failed";
+export type TranscriptStatus = "none" | "pending" | "ready" | "failed" | "disabled";
 
 export interface AttachmentRecord {
   id: string;
@@ -339,6 +357,14 @@ export interface AttachmentRecord {
   conversationId?: string;
   messageId?: string;
   status?: "pending" | "attached" | "deleted";
+  noteType?: NoteType;
+  durationMs?: number;
+  waveform?: number[];
+  processingStatus?: MediaProcessingStatus;
+  processingError?: string;
+  transcriptStatus?: TranscriptStatus;
+  transcript?: string;
+  originalMime?: string;
   createdAt: string;
   expiresAt?: string;
 }

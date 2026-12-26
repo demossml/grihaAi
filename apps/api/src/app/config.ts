@@ -20,6 +20,19 @@ export interface SecretaryAppConfig {
   continuousVoice: boolean;
   realtimeVoice: boolean;
   devToken?: string;
+  ffmpegPath: string;
+  ffprobePath: string;
+  mediaTempDir: string;
+  mediaConcurrency: number;
+  mediaTranscodeTimeoutMs: number;
+  voiceNotes: boolean;
+  videoNotes: boolean;
+  voiceNoteMaxSec: number;
+  videoNoteMaxSec: number;
+  voiceNoteMaxBytes: number;
+  videoNoteMaxBytes: number;
+  voiceNoteTranscribe: boolean;
+  roomVoiceAutotranscribe: boolean;
 }
 
 export interface SecretaryConfigOverrides {
@@ -39,6 +52,19 @@ export interface SecretaryConfigOverrides {
   continuousVoice?: boolean;
   realtimeVoice?: boolean;
   devToken?: string;
+  ffmpegPath?: string;
+  ffprobePath?: string;
+  mediaTempDir?: string;
+  mediaConcurrency?: number;
+  mediaTranscodeTimeoutMs?: number;
+  voiceNotes?: boolean;
+  videoNotes?: boolean;
+  voiceNoteMaxSec?: number;
+  videoNoteMaxSec?: number;
+  voiceNoteMaxBytes?: number;
+  videoNoteMaxBytes?: number;
+  voiceNoteTranscribe?: boolean;
+  roomVoiceAutotranscribe?: boolean;
 }
 
 function resolveOwner(): string | undefined {
@@ -91,6 +117,19 @@ export function resolveSecretaryConfig(overrides: SecretaryConfigOverrides = {})
     ttsDailyChars: overrides.ttsDailyChars ?? (Number(process.env.GRIHA_TTS_DAILY_CHARS ?? "") > 0 ? Math.floor(Number(process.env.GRIHA_TTS_DAILY_CHARS)) : 20_000),
     continuousVoice: overrides.continuousVoice ?? process.env.GRIHA_CONTINUOUS_VOICE === "1",
     realtimeVoice: overrides.realtimeVoice ?? process.env.GRIHA_SECRETARY_REALTIME === "1",
+    ffmpegPath: overrides.ffmpegPath ?? process.env.GRIHA_FFMPEG_PATH ?? "ffmpeg",
+    ffprobePath: overrides.ffprobePath ?? process.env.GRIHA_FFPROBE_PATH ?? "ffprobe",
+    mediaTempDir: overrides.mediaTempDir ?? process.env.GRIHA_MEDIA_TMP_DIR ?? path.join(dir, "media-tmp"),
+    mediaConcurrency: Math.max(1, Math.floor(overrides.mediaConcurrency ?? (Number(process.env.GRIHA_MEDIA_WORKER_CONCURRENCY ?? "") > 0 ? Number(process.env.GRIHA_MEDIA_WORKER_CONCURRENCY) : 1))),
+    mediaTranscodeTimeoutMs: Math.max(5_000, Math.floor(overrides.mediaTranscodeTimeoutMs ?? (Number(process.env.GRIHA_MEDIA_TRANSCODE_TIMEOUT_MS ?? "") > 0 ? Number(process.env.GRIHA_MEDIA_TRANSCODE_TIMEOUT_MS) : 120_000))),
+    voiceNotes: overrides.voiceNotes ?? process.env.GRIHA_VOICE_NOTES !== "0",
+    videoNotes: overrides.videoNotes ?? process.env.GRIHA_VIDEO_NOTES !== "0",
+    voiceNoteMaxSec: Math.max(1, Math.floor(overrides.voiceNoteMaxSec ?? (Number(process.env.GRIHA_VOICE_NOTE_MAX_SEC ?? "") > 0 ? Number(process.env.GRIHA_VOICE_NOTE_MAX_SEC) : 60))),
+    videoNoteMaxSec: Math.max(1, Math.floor(overrides.videoNoteMaxSec ?? (Number(process.env.GRIHA_VIDEO_NOTE_MAX_SEC ?? "") > 0 ? Number(process.env.GRIHA_VIDEO_NOTE_MAX_SEC) : 60))),
+    voiceNoteMaxBytes: Math.max(1024, Math.floor(overrides.voiceNoteMaxBytes ?? (Number(process.env.GRIHA_VOICE_NOTE_MAX_BYTES ?? "") > 0 ? Number(process.env.GRIHA_VOICE_NOTE_MAX_BYTES) : 15 * 1024 * 1024))),
+    videoNoteMaxBytes: Math.max(1024, Math.floor(overrides.videoNoteMaxBytes ?? (Number(process.env.GRIHA_VIDEO_NOTE_MAX_BYTES ?? "") > 0 ? Number(process.env.GRIHA_VIDEO_NOTE_MAX_BYTES) : 20 * 1024 * 1024))),
+    voiceNoteTranscribe: overrides.voiceNoteTranscribe ?? process.env.GRIHA_VOICE_NOTE_TRANSCRIBE !== "0",
+    roomVoiceAutotranscribe: overrides.roomVoiceAutotranscribe ?? process.env.GRIHA_ROOM_VOICE_AUTOTRANSCRIBE === "1",
     ...(overrides.devToken ?? process.env.GRIHA_SECRETARY_DEV_TOKEN ? { devToken: overrides.devToken ?? process.env.GRIHA_SECRETARY_DEV_TOKEN } : {}),
   };
 }

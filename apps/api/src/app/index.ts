@@ -65,6 +65,7 @@ import { MCP_TOOLS } from "../routes/mcp.js";
 import { createConnectorRoutes } from "../routes/app/connectors.js";
 import { createInviteRoutes } from "../routes/app/invites.js";
 import { createAttachmentRoutes } from "../routes/app/attachments.js";
+import { NoteMediaService } from "./media/note-media.js";
 import { createSkillRoutes } from "../routes/app/skills.js";
 import { createSecurityRoutes } from "../routes/app/security.js";
 import { createFeedbackRoutes, createObservabilityRoutes } from "../routes/app/observability.js";
@@ -108,6 +109,7 @@ export interface SecretaryRuntime {
   tts?: TtsProvider;
   repositories: Repositories;
   secretVault: AppSecretVault;
+  noteMedia: NoteMediaService;
 }
 
 export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): SecretaryRuntime {
@@ -141,6 +143,13 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     config.voiceDir,
     options.fetchImpl,
   );
+  const noteMedia = new NoteMediaService({
+    store,
+    config,
+    ...(options.transcribe ? { transcribe: options.transcribe } : {}),
+    ...(stt ? { stt } : {}),
+    now,
+  });
   const widgetRepo = options.widgetRepo ?? createWidgetRepository(undefined, now);
   const routes = new Hono();
   routes.use("*", createRateLimiter());
@@ -161,6 +170,9 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         serverStt: Boolean(options.transcribe || (stt && sttHealth.ok)),
         serverTts: Boolean(tts && ttsHealth.ok),
         continuousVoice: config.continuousVoice,
+        voiceNotes: noteMedia.canUpload("voice_note"),
+        videoNotes: noteMedia.canUpload("video_note"),
+        mediaNotes: noteMedia.available,
         realtimeVoice: Boolean(config.realtimeVoice && streamingStt && streamingHealth.ok),
         webrtcVoice: Boolean(config.realtimeVoice && streamingStt && streamingHealth.ok && resolveLiveTransportConfig(process.env).webrtc),
         liveStt: Boolean(streamingStt && streamingHealth.ok),
@@ -315,10 +327,10 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
 
   routes.route("/providers", createProviderRoutes(providers));
   routes.route("/secrets", createSecretRoutes(store, { secretVault }));
-  routes.route("/chat", createChatRoutes(store, repositories, { secretVault }));
+  routes.route("/chat", createChatRoutes(store, repositories, { secretVault, noteMedia }));
   routes.route("/spaces", createSpaceRoutes(store, repositories));
   routes.route("/spaces", createSpaceRoomRoutes(store, repositories));
-  routes.route("/rooms", createRoomRoutes(store, repositories));
+  routes.route("/rooms", createRoomRoutes(store, repositories, { noteMedia }));
   routes.route("/room-invites", createRoomInviteRoutes(store));
   routes.route("/sync", createSyncRoutes(store, repositories, { secretVault }));
   routes.route("/knowledge", createKnowledgeRoutes(store));
@@ -363,7 +375,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/members", createMemberRoutes(store));
   routes.route("/assignments", createAssignmentRoutes(store));
   routes.route("/grants", createGrantRoutes(store));
-  routes.route("/attachments", createAttachmentRoutes(store, config, repositories));
+  routes.route("/attachments", createAttachmentRoutes(store, config, repositories, { noteMedia }));
   routes.route("/skills", createSkillRoutes(store, { ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}), now }));
   routes.route("/security", createSecurityRoutes(store, { now }));
   routes.route("/observability", createObservabilityRoutes(store));
@@ -533,7 +545,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
 
   if (config.autoStartWorker) worker.start();
 
-  return { routes, worker, store, config, providers, connectors, repositories, secretVault, ...(streamingStt ? { streamingStt } : {}), ...(stt ? { stt } : {}), ...(tts ? { tts } : {}) };
+  void noteMedia.recover();
+  return { routes, worker, store, config, providers, connectors, repositories, secretVault, noteMedia, ...(streamingStt ? { streamingStt } : {}), ...(stt ? { stt } : {}), ...(tts ? { tts } : {}) };
 }
 
 export type { User };

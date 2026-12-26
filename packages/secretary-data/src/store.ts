@@ -27,8 +27,10 @@ import type {
   KnowledgeDocument,
   MemoryItem,
   MemoryKind,
+  MediaProcessingStatus,
   Message,
   MessageAuthorType,
+  NoteType,
   NotificationRecord,
   OAuthStateRecord,
   ProviderConfig,
@@ -56,6 +58,7 @@ import type {
   SpaceRole,
   ReminderSchedule,
   TaskRecord,
+  TranscriptStatus,
   Turn,
   TurnEvent,
   TurnEventType,
@@ -743,7 +746,15 @@ CREATE TABLE IF NOT EXISTS attachments (
   path TEXT NOT NULL,
  text_content TEXT,
  created_at TEXT NOT NULL,
- expires_at TEXT
+ expires_at TEXT,
+ note_type TEXT,
+ duration_ms INTEGER,
+ waveform_json TEXT,
+ processing_status TEXT NOT NULL DEFAULT 'ready',
+ processing_error TEXT,
+ transcript_status TEXT NOT NULL DEFAULT 'none',
+ transcript TEXT,
+ original_mime TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_attachments_user ON attachments(tenant_id, user_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS voice_assets (
@@ -1511,6 +1522,16 @@ function rowToNotification(row: Record<string, unknown>): NotificationRecord {
 }
 
 function rowToAttachment(row: Record<string, unknown>): AttachmentRecord {
+ const noteType = row.note_type === "voice_note" || row.note_type === "video_note" ? (row.note_type as NoteType) : undefined;
+ const processingStatus = row.processing_status === "pending" || row.processing_status === "processing" || row.processing_status === "failed" || row.processing_status === "ready"
+   ? (row.processing_status as MediaProcessingStatus)
+   : undefined;
+ const transcriptStatus = row.transcript_status === "pending" || row.transcript_status === "ready" || row.transcript_status === "failed" || row.transcript_status === "disabled" || row.transcript_status === "none"
+   ? (row.transcript_status as TranscriptStatus)
+   : undefined;
+ const waveform = typeof row.waveform_json === "string" && row.waveform_json
+   ? parseJson<number[]>(row.waveform_json, [])
+   : undefined;
  return {
  id: String(row.id),
  tenantId: String(row.tenant_id),
@@ -1527,6 +1548,14 @@ function rowToAttachment(row: Record<string, unknown>): AttachmentRecord {
  ...(row.conversation_id ? { conversationId: String(row.conversation_id) } : {}),
  ...(row.message_id ? { messageId: String(row.message_id) } : {}),
  status: row.status === "attached" ? "attached" : row.status === "deleted" ? "deleted" : "pending",
+ ...(noteType ? { noteType } : {}),
+ ...(typeof row.duration_ms === "number" && row.duration_ms > 0 ? { durationMs: Math.round(row.duration_ms) } : {}),
+ ...(Array.isArray(waveform) && waveform.length > 0 ? { waveform: waveform.map((value) => Number(value) || 0) } : {}),
+ ...(processingStatus ? { processingStatus } : {}),
+ ...(row.processing_error ? { processingError: String(row.processing_error) } : {}),
+ ...(transcriptStatus ? { transcriptStatus } : {}),
+ ...(row.transcript ? { transcript: String(row.transcript) } : {}),
+ ...(row.original_mime ? { originalMime: String(row.original_mime) } : {}),
  createdAt: String(row.created_at),
  ...(row.expires_at ? { expiresAt: String(row.expires_at) } : {}),
  };
@@ -1873,7 +1902,16 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.ensureColumn("attachments", "height", "INTEGER");
     this.ensureColumn("attachments", "page_count", "INTEGER");
     this.ensureColumn("attachments", "status", "TEXT NOT NULL DEFAULT 'pending'");
+    this.ensureColumn("attachments", "note_type", "TEXT");
+    this.ensureColumn("attachments", "duration_ms", "INTEGER");
+    this.ensureColumn("attachments", "waveform_json", "TEXT");
+    this.ensureColumn("attachments", "processing_status", "TEXT NOT NULL DEFAULT 'ready'");
+    this.ensureColumn("attachments", "processing_error", "TEXT");
+    this.ensureColumn("attachments", "transcript_status", "TEXT NOT NULL DEFAULT 'none'");
+    this.ensureColumn("attachments", "transcript", "TEXT");
+    this.ensureColumn("attachments", "original_mime", "TEXT");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_attachments_conversation ON attachments(tenant_id, conversation_id, message_id)");
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_attachments_note_processing ON attachments(processing_status, created_at)");
     for (const [column, ddl] of [
   ["session_id", "TEXT"],
   ["action_class", "TEXT"],
@@ -5509,7 +5547,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         }
         if (record.conversationId && record.conversationId !== input.roomId) throw new Error("attachment_already_bound");
         this.db
-          .prepare(`UPDATE attachments SET conversation_id = ?, message_id = ?, status = 'attached' WHERE id = ? AND tenant_id = ? AND user_id = ?`)
+          .prepare(`UPDATE attachments SET conversation_id = ?, message_id = ?, status = 'attached', expires_at = NULL WHERE id = ? AND tenant_id = ? AND user_id = ?`)
           .run(input.roomId, input.messageId, id, input.tenantId, input.uploaderId);
         bound.push(this.getAttachment(id)!);
       }
@@ -5603,7 +5641,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     }
     for (const attachment of input.attachments ?? []) {
       this.db
-        .prepare(`UPDATE attachments SET conversation_id = ?, message_id = ?, status = 'attached' WHERE id = ? AND conversation_id IS NULL`)
+        .prepare(`UPDATE attachments SET conversation_id = ?, message_id = ?, status = 'attached', expires_at = NULL WHERE id = ? AND conversation_id IS NULL`)
         .run(input.conversationId, id, attachment.id);
     }
     this.touchConversation(input.conversationId);
@@ -7376,8 +7414,8 @@ this.ensureColumn("messages", "ui_json", "TEXT");
  const id = input.id ?? shortId("att");
  this.db
  .prepare(
-    `INSERT INTO attachments (id, tenant_id, user_id, name, mime, kind, size_bytes, width, height, page_count, path, text_content, conversation_id, message_id, status, created_at, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     `INSERT INTO attachments (id, tenant_id, user_id, name, mime, kind, size_bytes, width, height, page_count, path, text_content, conversation_id, message_id, status, created_at, expires_at, note_type, duration_ms, waveform_json, processing_status, processing_error, transcript_status, transcript, original_mime)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   .run(
     id,
@@ -7397,9 +7435,97 @@ this.ensureColumn("messages", "ui_json", "TEXT");
  input.status ?? "pending",
  this.nowIso,
  input.expiresAt ?? null,
+ input.noteType ?? null,
+ input.durationMs ?? null,
+ input.waveform ? JSON.stringify(input.waveform) : null,
+ input.processingStatus ?? "ready",
+ input.processingError ?? null,
+ input.transcriptStatus ?? "none",
+ input.transcript ?? null,
+ input.originalMime ?? null,
  );
  return this.getAttachment(id)!;
  }
+
+  updateAttachment(id: string, patch: {
+    path?: string;
+    mime?: string;
+    sizeBytes?: number;
+    width?: number | null;
+    height?: number | null;
+    durationMs?: number | null;
+    waveform?: number[] | null;
+    processingStatus?: MediaProcessingStatus;
+    processingError?: string | null;
+    transcriptStatus?: TranscriptStatus;
+    transcript?: string | null;
+  }): AttachmentRecord | null {
+    const sets: string[] = [];
+    const values: unknown[] = [];
+    const push = (column: string, value: unknown): void => {
+      sets.push(`${column} = ?`);
+      values.push(value);
+    };
+    if (patch.path !== undefined) push("path", patch.path);
+    if (patch.mime !== undefined) push("mime", patch.mime);
+    if (patch.sizeBytes !== undefined) push("size_bytes", patch.sizeBytes);
+    if (patch.width !== undefined) push("width", patch.width);
+    if (patch.height !== undefined) push("height", patch.height);
+    if (patch.durationMs !== undefined) push("duration_ms", patch.durationMs);
+    if (patch.waveform !== undefined) push("waveform_json", patch.waveform ? JSON.stringify(patch.waveform) : null);
+    if (patch.processingStatus !== undefined) push("processing_status", patch.processingStatus);
+    if (patch.processingError !== undefined) push("processing_error", patch.processingError);
+    if (patch.transcriptStatus !== undefined) push("transcript_status", patch.transcriptStatus);
+    if (patch.transcript !== undefined) push("transcript", patch.transcript);
+    if (sets.length === 0) return this.getAttachment(id);
+    this.db.prepare(`UPDATE attachments SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
+    const updated = this.getAttachment(id);
+    if (updated?.messageId) this.syncMessageAttachments(updated.messageId);
+    return updated;
+  }
+
+  syncMessageAttachments(messageId: string): void {
+    const row = this.db.prepare(`SELECT attachments_json FROM messages WHERE id = ?`).get(messageId) as { attachments_json?: string } | undefined;
+    if (!row?.attachments_json) return;
+    const current = parseJson<Array<Record<string, unknown>>>(row.attachments_json, []);
+    if (!Array.isArray(current)) return;
+    const updated = current.map((item) => {
+      const attachmentId = typeof item.id === "string" ? item.id : "";
+      const record = attachmentId ? this.getAttachment(attachmentId) : null;
+      if (!record) return item;
+      const next: Record<string, unknown> = {
+        ...item,
+        kind: record.kind,
+        mime: record.mime,
+        name: record.name,
+        sizeBytes: record.sizeBytes,
+      };
+      if (record.width) next.width = record.width;
+      if (record.height) next.height = record.height;
+      if (record.pageCount) next.pageCount = record.pageCount;
+      if (record.noteType) {
+        next.noteType = record.noteType;
+        next.processingStatus = record.processingStatus ?? "ready";
+        if (record.durationMs) next.durationMs = record.durationMs;
+        if (record.waveform) next.waveform = record.waveform;
+        if (record.transcriptStatus) next.transcriptStatus = record.transcriptStatus;
+        if (record.transcript) {
+          next.transcript = record.transcript;
+          next.hasTranscript = true;
+        }
+        if (record.noteType === "video_note") next.thumbnailUrl = `/api/app/attachments/${encodeURIComponent(record.id)}?variant=thumb`;
+      }
+      return next;
+    });
+    this.db.prepare(`UPDATE messages SET attachments_json = ? WHERE id = ?`).run(JSON.stringify(updated), messageId);
+  }
+
+  listPendingMediaNotes(limit = 50): AttachmentRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM attachments WHERE note_type IS NOT NULL AND processing_status IN ('pending', 'processing') AND status != 'deleted' ORDER BY created_at ASC LIMIT ?`)
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map(rowToAttachment);
+  }
 
   getAttachment(id: string): AttachmentRecord | null {
     const row = this.db.prepare(`SELECT * FROM attachments WHERE id = ?`).get(id) as Record<string, unknown> | undefined;

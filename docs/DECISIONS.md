@@ -29,3 +29,10 @@
    - **SaaS-этап:** PostgreSQL; Redis только при необходимости для очередей/кэша; S3/MinIO для файлов.
    - MySQL/MongoDB как основную БД не используем; Qdrant/Chroma/Milvus/pgvector не добавляем: векторная память не используется.
    - Следующие технические шаги: retention/compaction событий и абстракция репозиториев под будущий PostgreSQL.
+
+8. **Медиа-заметки (обновлено 2026-12-26).**
+   - Голосовые сообщения и видео-кружки — вложения `attachments` (`note_type` = `voice_note`/`video_note`), а не `voice_assets`: последние остаются временными файлами STT-ввода.
+   - Загрузка идёт raw-потоком `POST /api/app/attachments/notes` с лимитами по типу; обработка асинхронная через `NoteMediaService` и системные `ffmpeg`/`ffprobe`. Канонический формат: `audio/mp4` (AAC) и `video/mp4` (H.264/AAC, 480×480, 25 fps, до 60 сек); сервер строит waveform и poster, удаляет метаданные.
+   - `GET /api/app/attachments/:id` поддерживает `Range`; `attachment.updated` в SSE обновляет пузырь после обработки/транскрипции.
+   - STT запускается для личных чатов/`always`/reply/адресованных записей; пассивные заметки комнат транскрибируются по кнопке (`POST /api/app/attachments/:id/transcribe`) или при `GRIHA_ROOM_VOICE_AUTOTRANSCRIBE=1`, чтобы не тратить токены/CPU впустую.
+   - Без `ffmpeg`/`ffprobe` функции отключаются в `/meta`, загрузка возвращает `media_notes_unavailable`.

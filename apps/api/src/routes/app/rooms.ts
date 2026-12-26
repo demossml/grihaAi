@@ -4,6 +4,8 @@ import { detectGrishaAddress, redactSecretTokens, type Message, type RoomMessage
 import { createSqliteRepositories, type Repositories, type SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
+import { messageAttachment } from "../../app/media/attachment-meta.js";
+import type { NoteMediaService } from "../../app/media/note-media.js";
 import { keysEqual } from "../../auth.js";
 import { enqueueRoomTelegramMirror, isRoomTelegramSyncEnabled, roomTelegramBridgeToken } from "../../app/rooms/telegram-bridge.js";
 import { assertRoomAccess, assertRoomAction, assertSpaceAccess, canManageRoomAgent, getRoomAccess, isTenantAdmin } from "../../app/room-access.js";
@@ -189,6 +191,7 @@ export function createSpaceRoomRoutes(
 export function createRoomRoutes(
   store: SecretaryStore,
   _repositories: Repositories = createSqliteRepositories(store),
+  options: { noteMedia?: NoteMediaService } = {},
 ): Hono {
   const app = new Hono();
   const activeStreams = new Map<string, number>();
@@ -575,24 +578,40 @@ export function createRoomRoutes(
           throw new AppError(400, "mentioned_user_not_found");
         }
       }
-      const attachmentRecords = attachmentIds.map((id) => {
+      let attachmentRecords = attachmentIds.map((id) => {
         const record = store.getAttachment(id);
         if (!record || record.tenantId !== user.tenantId || record.userId !== user.id || record.status === "deleted") throw new AppError(404, "attachment_not_found");
         if (record.status === "attached" && record.conversationId !== roomId) throw new AppError(409, "attachment_already_bound");
         return record;
       });
-      const messageAttachments = attachmentRecords.map((record) => ({
-        id: record.id,
-        kind: record.kind,
-        mime: record.mime,
-        url: `/api/app/attachments/${record.id}`,
-        name: record.name,
-        sizeBytes: record.sizeBytes,
-        ...(record.width ? { width: record.width } : {}),
-        ...(record.height ? { height: record.height } : {}),
-        ...(record.pageCount ? { pageCount: record.pageCount } : {}),
-      }));
+      const noteRecords = attachmentRecords.filter((record) => record.noteType);
+      if (noteRecords.length > 0 && attachmentRecords.length > noteRecords.length) throw new AppError(400, "note_must_be_exclusive");
+      if (noteRecords.length > 0 && textRaw) throw new AppError(400, "note_must_be_exclusive");
       const text = textRaw ? redactSecretTokens(textRaw).text : "";
+      const replyToAssistant = Boolean(parent && parent.role === "assistant");
+      let effectiveText = text;
+      let noteAiReady = true;
+      const shouldTranscribeNote = noteRecords.length > 0 && (
+        writeAccess.room.aiMode === "always" ||
+        (writeAccess.room.aiMode !== "off" && replyToAssistant) ||
+        (writeAccess.room.aiMode === "mention_only" && (options.noteMedia?.shouldTranscribeRoomRoot() ?? false))
+      );
+      if (shouldTranscribeNote) {
+        if (!options.noteMedia) {
+          noteAiReady = false;
+        } else {
+          for (const note of noteRecords) {
+            const result = await options.noteMedia.prepareForAi(note.id);
+            if (result.status === "ready" && result.transcript) {
+              effectiveText = effectiveText ? `${effectiveText}\n${result.transcript}` : result.transcript;
+            } else {
+              noteAiReady = false;
+            }
+          }
+          attachmentRecords = attachmentRecords.map((record) => store.getAttachment(record.id) ?? record);
+        }
+      }
+      const messageAttachments = attachmentRecords.map(messageAttachment);
       const idempotencyKey = c.req.header("Idempotency-Key")?.trim() || parsed.data.clientMessageId || crypto.randomUUID();
       const mode = parsed.data.mode ?? "normal";
       const active = activeTurn(store, roomId);
@@ -606,9 +625,11 @@ export function createRoomRoutes(
           if (turn.status === "queued" || turn.status === "running" || turn.status === "waiting_approval") store.cancelTurn(turn.id);
         }
       }
-      const address = detectGrishaAddress(text);
-      const replyToAssistant = Boolean(parent && parent.role === "assistant");
-      const addressed = writeAccess.room.aiMode === "always" || (writeAccess.room.aiMode !== "off" && (address.addressed || replyToAssistant));
+      const address = detectGrishaAddress(effectiveText);
+      const addressed =
+        noteRecords.length > 0 && !noteAiReady
+          ? false
+          : writeAccess.room.aiMode === "always" || (writeAccess.room.aiMode !== "off" && (address.addressed || replyToAssistant));
       const threadRootId = parent ? (parent.threadRootId ?? parent.id) : undefined;
       if (!addressed) {
         const message = store.runInTransaction(() => {

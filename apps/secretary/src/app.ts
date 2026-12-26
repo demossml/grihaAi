@@ -59,6 +59,7 @@ import {
 import { readOutbox, writeOutbox } from "./pwa/outbox.js";
 import { encodeLiveAudioFrame } from "./voice/frames.js";
 import { LivePlayback } from "./voice/playback.js";
+import { NoteRecorder, noteRecorderErrorMessage, type NoteDraft } from "./media/note-recorder.js";
 import { state } from "./state.js";
 import { draftKey, readDraft, writeDraft } from "./pwa/drafts.js";
 import { handleAdminAction } from "./events/admin.js";
@@ -384,10 +385,17 @@ function errorText(error: unknown): string {
       turn_not_found: "Ход не найден",
       attachment_not_found: "Вложение не найдено или недоступно",
       attachment_too_large: "Файл слишком большой",
+      attachment_quota_exceeded: "Превышен лимит хранилища вложений",
       attachment_file_required: "Выберите файл",
       audio_too_large: "Аудио слишком большое",
       audio_empty: "Пустая запись",
       unsupported_audio_mime: "Этот формат аудио не поддерживается",
+      unsupported_video_mime: "Этот формат видео не поддерживается",
+      media_notes_unavailable: "Обработка медиа недоступна на сервере",
+      voice_notes_unavailable: "Голосовые сообщения временно недоступны",
+      video_notes_unavailable: "Видео-кружки временно недоступны",
+      note_must_be_exclusive: "Голосовое сообщение или кружок отправляются отдельно, без текста и других файлов",
+      transcription_failed: "Не удалось распознать запись",
       member_not_found: "Участник не найден",
       user_not_found: "Пользователь не найден",
       owner_role_immutable: "Роль владельца изменить нельзя",
@@ -588,7 +596,11 @@ async function openScreen(screen: Screen): Promise<void> {
   if (screen === "rooms" && state.me?.user.role !== "owner" && state.me?.user.role !== "admin") state.roomsTab = "rooms";
   resetRoomAgentState();
   if (screen === "chat" && state.screen !== "chat") state.chatReturnScreen = state.screen;
-  if (state.screen === "chat" && screen !== "chat") cleanupVoice();
+  if (state.screen === "chat" && screen !== "chat") {
+    cleanupVoice();
+    stopActiveNoteMedia();
+    cancelNoteSession();
+  }
   if (screen !== "chat" && state.activeRoomId) {
     const leavingRoomId = state.activeRoomId;
     state.activeRoomId = null;
@@ -1050,7 +1062,7 @@ function subscribeConversation(conversationId: string | null): void {
           .catch(() => undefined);
       }, 200);
     };
-    for (const type of ["message.created", "room.message.deleted"]) {
+    for (const type of ["message.created", "room.message.deleted", "attachment.updated"]) {
       es.addEventListener(type, () => scheduleReload(false));
     }
     for (const type of ["room.member.added", "room.member.removed", "room.member.role_changed", "room.updated", "room.archived"]) {
@@ -1114,6 +1126,7 @@ function subscribeConversation(conversationId: string | null): void {
     if (state.sending && payload.role === "assistant") return;
     scheduleReload();
   });
+  es.addEventListener("attachment.updated", () => scheduleReload());
 }
 
 async function handleSlashCommand(input: string): Promise<boolean> {
@@ -2960,6 +2973,13 @@ function threadComposerModel(): ThreadComposerModel {
     dialogueMode: state.dialogueMode,
     realtimeVoice: state.meta?.features.realtimeVoice === true,
     modelLabel: activeModelLabel(),
+    noteVoiceAvailable: state.meta?.features.voiceNotes === true,
+    noteVideoAvailable: state.meta?.features.videoNotes === true,
+    noteCameraOpen: state.noteCameraOpen,
+    noteRecordingKind: state.noteRecording,
+    noteElapsedMs: state.noteElapsedMs,
+    noteCameraFacing: state.noteCameraFacing,
+    noteUploading: state.noteUploading,
   };
 }
 
@@ -3069,7 +3089,7 @@ function updateComposerControlsDOM(): void {
   send.dataset.action = streaming ? "cancel-turn" : "send-message";
   send.disabled = disabled;
   send.setAttribute("aria-label", streaming ? "Остановить ответ" : "Отправить");
-  const record = document.querySelector<HTMLButtonElement>(".record-btn");
+  const record = document.querySelector<HTMLButtonElement>('.record-btn[data-action="toggle-voice"]');
   if (record) {
     record.classList.toggle("recording", state.recording);
     record.disabled = state.voiceTranscribing;
@@ -3124,6 +3144,8 @@ function afterThreadRender(): void {
   }
   updateComposerControlsDOM();
   updateThreadScrollButton();
+  bindNoteMedia();
+  attachNotePreview();
   window.GrihaWidgets?.mountAll();
 }
 
@@ -3300,6 +3322,291 @@ async function loadHost(): Promise<void> {
   hostOperations = ops.operations;
   hostProposals = proposals.proposals;
   workflowRuns = workflows.workflows;
+}
+
+let noteRecorder: NoteRecorder | null = null;
+let activeNoteMedia: HTMLMediaElement | null = null;
+
+function formatNoteTime(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function noteFileName(draft: NoteDraft): string {
+  const mime = draft.mime.toLowerCase();
+  const ext = mime.includes("mp4") ? "mp4" : mime.includes("wav") ? "wav" : mime.includes("ogg") ? "ogg" : "webm";
+  return `${draft.kind === "video_note" ? "circle" : "voice"}.${ext}`;
+}
+
+function attachNotePreview(): void {
+  const video = document.getElementById("note-camera-preview") as HTMLVideoElement | null;
+  noteRecorder?.attachPreview(video);
+}
+
+function updateNoteTimerDOM(): void {
+  const timer = document.getElementById("note-timer");
+  if (timer) timer.textContent = formatNoteTime(state.noteElapsedMs);
+}
+
+function getNoteRecorder(): NoteRecorder {
+  if (noteRecorder) return noteRecorder;
+  noteRecorder = new NoteRecorder({
+    onChange: (snapshot) => {
+      const wasStage = state.noteCameraOpen || Boolean(state.noteRecording);
+      const wasRecording = Boolean(state.noteRecording);
+      state.noteRecording = snapshot.recording ? snapshot.kind : null;
+      state.noteCameraOpen = snapshot.cameraOpen;
+      state.noteCameraFacing = snapshot.facing;
+      state.noteElapsedMs = snapshot.elapsedMs;
+      const isStage = state.noteCameraOpen || Boolean(state.noteRecording);
+      if (wasStage !== isStage || wasRecording !== Boolean(state.noteRecording)) {
+        render();
+      } else {
+        updateNoteTimerDOM();
+        if (isStage) attachNotePreview();
+      }
+    },
+    onDraft: (draft) => {
+      void sendNoteDraft(draft);
+    },
+    onError: (message) => {
+      state.noteUploading = false;
+      toast(message, "error");
+      render();
+    },
+  });
+  return noteRecorder;
+}
+
+async function uploadNoteAttachment(draft: NoteDraft): Promise<AttachmentMeta> {
+  return new Promise<AttachmentMeta>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API_BASE}/attachments/notes`);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("Content-Type", draft.mime || "application/octet-stream");
+    xhr.setRequestHeader("X-Note-Type", draft.kind);
+    xhr.setRequestHeader("X-Note-Duration-Ms", String(draft.durationMs));
+    xhr.setRequestHeader("X-Note-File-Name", noteFileName(draft));
+    xhr.onload = () => {
+      let data: { ok?: boolean; error?: string; attachment?: AttachmentMeta } | null = null;
+      try {
+        data = JSON.parse(xhr.responseText) as { ok?: boolean; error?: string; attachment?: AttachmentMeta };
+      } catch {
+        data = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && data?.ok && data.attachment) {
+        resolve(data.attachment);
+      } else {
+        reject(new ApiError(xhr.status, data?.error ?? `http_${xhr.status}`, data ?? undefined));
+      }
+    };
+    xhr.onerror = () => reject(new ApiError(0, "network_error"));
+    xhr.send(draft.blob);
+  });
+}
+
+async function sendNoteDraft(draft: NoteDraft): Promise<void> {
+  state.noteUploading = true;
+  render();
+  try {
+    const attachment = await uploadNoteAttachment(draft);
+    const room = Boolean(state.activeRoomId || activeConversation()?.roomKey);
+    const replyTarget = state.replyTo ?? (state.roomThread
+      ? { id: state.roomThread.rootId, preview: state.roomThread.root?.content.slice(0, 80) ?? "" }
+      : null);
+    const ok = await deliverMessage({
+      text: "",
+      attachments: [attachment],
+      replyTarget,
+      room,
+      fromOutbox: false,
+      wantsVoice: false,
+    });
+    if (!ok) toast("Не удалось отправить запись", "error");
+    await loadMessages().catch(() => undefined);
+  } catch (error) {
+    handleError(error);
+  } finally {
+    state.noteUploading = false;
+    render();
+  }
+}
+
+async function startVoiceNoteRecording(): Promise<void> {
+  if (!state.meta?.features.voiceNotes) {
+    toast("Голосовые сообщения недоступны", "error");
+    return;
+  }
+  if (state.recording || state.voiceTranscribing || state.noteUploading) return;
+  stopSpeech();
+  if (state.sending) void cancelTurn();
+  try {
+    await getNoteRecorder().startVoice();
+  } catch (error) {
+    toast(noteRecorderErrorMessage(error), "error");
+  }
+}
+
+async function openVideoNoteCamera(): Promise<void> {
+  if (!state.meta?.features.videoNotes) {
+    toast("Видео-кружки недоступны", "error");
+    return;
+  }
+  if (state.recording || state.voiceTranscribing || state.noteUploading) return;
+  stopSpeech();
+  if (state.sending) void cancelTurn();
+  try {
+    await getNoteRecorder().openCamera(state.noteCameraFacing);
+  } catch (error) {
+    toast(noteRecorderErrorMessage(error), "error");
+  }
+}
+
+async function startVideoNoteRecording(): Promise<void> {
+  try {
+    await getNoteRecorder().startVideoRecording();
+  } catch (error) {
+    toast(noteRecorderErrorMessage(error), "error");
+  }
+}
+
+async function switchNoteCamera(): Promise<void> {
+  try {
+    await getNoteRecorder().switchCamera();
+  } catch (error) {
+    toast(noteRecorderErrorMessage(error), "error");
+  }
+}
+
+function cancelNoteSession(): void {
+  noteRecorder?.cancel();
+}
+
+function stopActiveNoteMedia(): void {
+  if (activeNoteMedia) {
+    activeNoteMedia.pause();
+    activeNoteMedia = null;
+  }
+}
+
+function noteMediaElement(id: string): HTMLMediaElement | null {
+  return document.getElementById(`note-media-${id}`) as HTMLMediaElement | null;
+}
+
+function updateNotePlayButton(media: HTMLMediaElement, playing: boolean): void {
+  const id = media.id.replace(/^note-media-/, "");
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-action="note-toggle"]')) {
+    if (button.dataset.id !== id) continue;
+    button.innerHTML = icon(playing ? "pause" : "play");
+    button.setAttribute("aria-label", playing ? "Пауза" : "Воспроизвести");
+  }
+}
+
+function updateNoteProgress(media: HTMLMediaElement): void {
+  const wrapper = media.closest<HTMLElement>("[data-note-id]");
+  const id = wrapper?.dataset.noteId ?? media.id.replace(/^note-media-/, "");
+  const duration = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : 0;
+  const ratio = duration > 0 ? Math.max(0, Math.min(1, media.currentTime / duration)) : 0;
+  for (const seek of document.querySelectorAll<HTMLElement>('[data-action="note-seek"]')) {
+    if (seek.dataset.id !== id) continue;
+    const bars = seek.querySelectorAll<HTMLElement>(".wave-bar");
+    bars.forEach((bar, index) => bar.classList.toggle("played", index < Math.round(ratio * bars.length)));
+    seek.setAttribute("aria-valuenow", String(Math.round(ratio * 100)));
+  }
+  const ring = wrapper?.querySelector<SVGCircleElement>(".video-note-ring-progress");
+  if (ring) ring.style.strokeDashoffset = String(100 - ratio * 100);
+}
+
+function bindNoteMedia(): void {
+  for (const media of document.querySelectorAll<HTMLMediaElement>(".note-media")) {
+    if (media.dataset.bound === "1") continue;
+    media.dataset.bound = "1";
+    media.addEventListener("timeupdate", () => updateNoteProgress(media));
+    media.addEventListener("play", () => {
+      if (activeNoteMedia && activeNoteMedia !== media) activeNoteMedia.pause();
+      activeNoteMedia = media;
+      updateNotePlayButton(media, true);
+    });
+    media.addEventListener("pause", () => updateNotePlayButton(media, false));
+    media.addEventListener("ended", () => {
+      updateNotePlayButton(media, false);
+      if (activeNoteMedia === media) activeNoteMedia = null;
+    });
+  }
+}
+
+function toggleNotePlayback(id: string): void {
+  const media = noteMediaElement(id);
+  if (!media) return;
+  if (media.paused) {
+    if (activeNoteMedia && activeNoteMedia !== media) activeNoteMedia.pause();
+    activeNoteMedia = media;
+    void media.play().catch(() => {
+      toast("Не удалось воспроизвести запись", "error");
+      updateNotePlayButton(media, false);
+    });
+  } else {
+    media.pause();
+    if (activeNoteMedia === media) activeNoteMedia = null;
+  }
+}
+
+function seekNote(id: string, ratio: number): void {
+  const media = noteMediaElement(id);
+  if (!media) return;
+  const clamped = Math.max(0, Math.min(1, ratio));
+  if (Number.isFinite(media.duration) && media.duration > 0) media.currentTime = media.duration * clamped;
+  else {
+    const wrapper = media.closest<HTMLElement>("[data-note-id]");
+    const durationText = wrapper?.querySelector<HTMLElement>(".note-duration, .video-note-duration")?.textContent ?? "0:00";
+    const [minutes, seconds] = durationText.split(":").map((part) => Number(part) || 0);
+    media.currentTime = (minutes * 60 + seconds) * clamped;
+  }
+  updateNoteProgress(media);
+}
+
+function cycleNoteSpeed(id: string): void {
+  const media = noteMediaElement(id);
+  if (!media) return;
+  const rates = [1, 1.5, 2];
+  const current = rates.findIndex((rate) => Math.abs(rate - media.playbackRate) < 0.01);
+  const next = rates[(current + 1) % rates.length] ?? 1;
+  media.playbackRate = next;
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-action="note-speed"]')) {
+    if (button.dataset.id === id) button.textContent = `${next}×`;
+  }
+}
+
+function toggleNoteMute(id: string): void {
+  const media = noteMediaElement(id);
+  if (!media) return;
+  media.muted = !media.muted;
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-action="note-mute"]')) {
+    if (button.dataset.id !== id) continue;
+    button.innerHTML = icon(media.muted ? "volumeMute" : "volume");
+    button.setAttribute("aria-label", media.muted ? "Включить звук" : "Выключить звук");
+  }
+}
+
+function toggleNoteTranscript(id: string): void {
+  const panel = document.getElementById(`note-transcript-${id}`);
+  if (!panel) return;
+  panel.hidden = !panel.hidden;
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-action="note-transcript"]')) {
+    if (button.dataset.id === id) button.setAttribute("aria-expanded", String(!panel.hidden));
+  }
+}
+
+async function transcribeNote(id: string, button: HTMLButtonElement | null): Promise<void> {
+  if (button) button.disabled = true;
+  try {
+    await apiFetch(`/attachments/${encodeURIComponent(id)}/transcribe`, { method: "POST" });
+    await loadMessages();
+    render();
+  } catch (error) {
+    if (button) button.disabled = false;
+    handleError(error);
+  }
 }
 
 async function uploadAttachmentFiles(files: FileList | null): Promise<void> {
@@ -3799,6 +4106,53 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
     if (await handlePeopleAction(action, el, peopleActionContext())) return;
     if (await handleWorkspaceAction(action, el, workspaceActionContext())) return;
     switch (action) {
+      case "record-voice-note": {
+        await startVoiceNoteRecording();
+        return;
+      }
+      case "record-video-note": {
+        await openVideoNoteCamera();
+        return;
+      }
+      case "note-camera-start": {
+        await startVideoNoteRecording();
+        return;
+      }
+      case "note-camera-switch": {
+        await switchNoteCamera();
+        return;
+      }
+      case "note-stop": {
+        noteRecorder?.stopAndSend();
+        return;
+      }
+      case "note-cancel": {
+        cancelNoteSession();
+        return;
+      }
+      case "note-toggle": {
+        toggleNotePlayback(el.dataset.id ?? "");
+        return;
+      }
+      case "note-speed": {
+        cycleNoteSpeed(el.dataset.id ?? "");
+        return;
+      }
+      case "note-mute": {
+        toggleNoteMute(el.dataset.id ?? "");
+        return;
+      }
+      case "note-transcript": {
+        toggleNoteTranscript(el.dataset.id ?? "");
+        return;
+      }
+      case "note-transcribe": {
+        if (el instanceof HTMLButtonElement) await transcribeNote(el.dataset.id ?? "", el);
+        return;
+      }
+      case "note-seek": {
+        return;
+      }
       case "open-command-palette": {
         openCommandPalette();
         return;
@@ -3973,6 +4327,10 @@ if (backdrop && clicked === backdrop) {
 }
   const target = clicked.closest<HTMLElement>("[data-action]");
   const action = target?.dataset.action;
+  if (action === "note-seek" && target) {
+    const rect = target.getBoundingClientRect();
+    seekNote(target.dataset.id ?? "", (event.clientX - rect.left) / Math.max(1, rect.width));
+  }
   const triggerRoomPanel = action === "room-members" || action === "room-invite" || action === "room-telegram";
   const inChatMenu = Boolean(clicked.closest('[data-popover="chat-menu"]') || action === "chat-menu");
   const inRoomPanel = Boolean(clicked.closest('[data-popover="room-panel"]') || triggerRoomPanel);
@@ -4016,6 +4374,7 @@ document.addEventListener("submit", (event) => {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && state.recording) toggleVoice();
+  if (document.hidden && noteRecorder && (state.noteRecording || state.noteCameraOpen)) noteRecorder.cancel();
   if (!document.hidden) refreshPeopleIfVisible();
 });
 

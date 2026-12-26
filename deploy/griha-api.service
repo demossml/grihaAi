@@ -6,6 +6,7 @@
 #
 # Needs the same environment as the agent (deploy/griha-ai.env.example):
 #   GRIHA_MASTER_KEY, GRIHA_APP_URL, GRIHA_SECRETARY_PWA=1, DeepSeek key/VAPID/STT/TTS...
+# Voice messages and video circles require ffmpeg/ffprobe available in the service PATH.
 # /ready is the update gate: {"ok":true,"status":"ready"}.
 [Unit]
 Description=Griha AI API + PWA (secretary)

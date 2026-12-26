@@ -41,7 +41,30 @@ function ensureFakeAudio(): string {
   return file;
 }
 
+function ensureFakeVideo(): string {
+  const file = path.join(os.tmpdir(), "griha-e2e-circle.y4m");
+  const width = 320;
+  const height = 240;
+  const fps = 10;
+  const frameCount = 20;
+  const ySize = width * height;
+  const uvSize = (width / 2) * (height / 2);
+  const frame = Buffer.alloc(ySize + uvSize * 2);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      frame[y * width + x] = ((x + y) % 2 === 0 ? 190 : 80);
+    }
+  }
+  frame.fill(128, ySize, ySize + uvSize * 2);
+  const chunks: Buffer[] = [Buffer.from(`YUV4MPEG2 W${width} H${height} F${fps}:1 Ip A1:1 C420jpeg\n`, "ascii")];
+  const frameTag = Buffer.from("FRAME\n", "ascii");
+  for (let i = 0; i < frameCount; i += 1) chunks.push(frameTag, frame);
+  fs.writeFileSync(file, Buffer.concat(chunks));
+  return file;
+}
+
 const fakeAudio = ensureFakeAudio();
+const fakeVideo = ensureFakeVideo();
 const executablePath = chromeExecutable();
 
 export default defineConfig({
@@ -54,8 +77,9 @@ export default defineConfig({
     baseURL: "http://127.0.0.1:8795",
     headless: true,
     viewport: { width: 390, height: 844 },
+    permissions: ["camera", "microphone"],
     launchOptions: {
-      args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${fakeAudio}`],
+      args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${fakeAudio}`, `--use-file-for-fake-video-capture=${fakeVideo}`],
       ...(executablePath ? { executablePath } : {}),
     },
   },
