@@ -51,6 +51,7 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
     setComposerText,
     newChat,
   } = ctx;
+  const isAdmin = state.me?.user.role === "owner" || state.me?.user.role === "admin";
   switch (action) {
     case "chat-back": {
       if (state.activeRoomId) {
@@ -110,6 +111,10 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       return true;
     }
     case "open-create-room": {
+      if (!isAdmin) {
+        toast("Недоступно для вашей роли", "error");
+        return true;
+      }
       state.createRoomOpen = true;
       if (!state.activeSpaceId) state.createRoomMode = "space";
       state.chatMenuOpen = false;
@@ -129,6 +134,10 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       return true;
     }
     case "create-room": {
+      if (!isAdmin) {
+        toast("Недоступно для вашей роли", "error");
+        return true;
+      }
       const title = readValue("room-title").trim();
       if (!title) {
         toast("Укажите название комнаты", "error");
@@ -149,6 +158,10 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       return true;
     }
     case "create-direct": {
+      if (!isAdmin) {
+        toast("Недоступно для вашей роли", "error");
+        return true;
+      }
       const userId = (document.getElementById("direct-user") as HTMLSelectElement | null)?.value ?? "";
       if (!userId) return true;
       await openDirectRoom(userId);
@@ -156,6 +169,10 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       return true;
     }
     case "create-space": {
+      if (!isAdmin) {
+        toast("Недоступно для вашей роли", "error");
+        return true;
+      }
       const name = readValue("space-name").trim();
       if (!name) {
         toast("Укажите название пространства", "error");
@@ -180,17 +197,21 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       const activeSpaceId = state.activeRoom?.spaceId;
       const [membersRes, spaceRes] = await Promise.all([
         apiFetch<{ members: RoomMemberItem[] }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/members`),
-        activeSpaceId
+        isAdmin && activeSpaceId
           ? apiFetch<{ members: SpaceMemberItem[] }>(`/spaces/${encodeURIComponent(activeSpaceId)}/members`).catch(() => null)
           : Promise.resolve(null),
       ]);
       state.roomMembers = membersRes.members;
-      if (spaceRes) state.spaceMembers = spaceRes.members;
+      state.spaceMembers = spaceRes ? spaceRes.members : [];
       state.roomPanel = "members";
       render();
       return true;
     }
     case "room-invite": {
+      if (!isAdmin) {
+        toast("Недоступно для вашей роли", "error");
+        return true;
+      }
       if (!state.activeRoomId) return true;
       if (state.roomPanel === "invite") {
         state.roomPanel = null;
@@ -342,6 +363,10 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       return true;
     }
     case "room-member-add": {
+      if (!isAdmin) {
+        toast("Недоступно для вашей роли", "error");
+        return true;
+      }
       if (!state.activeRoomId) return true;
       const userId = (document.getElementById("room-member-select") as HTMLSelectElement | null)?.value ?? "";
       const role = (document.getElementById("room-member-role") as HTMLSelectElement | null)?.value ?? "editor";
@@ -354,6 +379,10 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       return true;
     }
     case "room-member-remove": {
+      if (!isAdmin) {
+        toast("Недоступно для вашей роли", "error");
+        return true;
+      }
       if (!state.activeRoomId) return true;
       const userId = el.dataset.id ?? "";
       if (!userId) return true;
@@ -364,6 +393,10 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       return true;
     }
     case "room-invite-create": {
+      if (!isAdmin) {
+        toast("Недоступно для вашей роли", "error");
+        return true;
+      }
       if (!state.activeRoomId) return true;
       const role = (document.getElementById("room-invite-role") as HTMLSelectElement | null)?.value ?? "editor";
       const maxUses = Number((document.getElementById("room-invite-max") as HTMLInputElement | null)?.value ?? "1") || 1;
@@ -375,6 +408,10 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       return true;
     }
     case "room-invite-revoke": {
+      if (!isAdmin) {
+        toast("Недоступно для вашей роли", "error");
+        return true;
+      }
       if (!state.activeRoomId) return true;
       const inviteId = el.dataset.id ?? "";
       if (!inviteId) return true;

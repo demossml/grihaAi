@@ -36,13 +36,15 @@ export interface RoomsScreenModel {
   currentUserId: string | undefined;
   createRoomOpen: boolean;
   createRoomMode: "group" | "direct" | "space";
+  /** Только администраторы видят участников пространства и управляют комнатами. */
+  canManage: boolean;
 }
 
 export function roomsScreenHtml(input: RoomsScreenModel): string {
   const spaces = input.spaces;
   const rooms = [...input.rooms].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   const activeSpace = spaces.find((space) => space.id === input.activeSpaceId);
-  const canCreate = activeSpace?.role === "space_owner" || activeSpace?.role === "space_admin" || activeSpace?.role === "member";
+  const canCreate = input.canManage && (activeSpace?.role === "space_owner" || activeSpace?.role === "space_admin" || activeSpace?.role === "member");
   const spaceOptions = spaces
     .map((space) => `<option value="${esc(space.id)}" ${space.id === input.activeSpaceId ? "selected" : ""}>${esc(space.icon || "🏠")} ${esc(space.name)}${space.role === "guest" ? " (гость)" : ""}</option>`)
     .join("");
@@ -58,10 +60,12 @@ export function roomsScreenHtml(input: RoomsScreenModel): string {
         </button>`)
         .join("")
     : `<div class="empty"><div class="tiny">Комнат пока нет</div></div>`;
-  const memberOptions = input.spaceMembers
-    .filter((member) => member.userId !== input.currentUserId && member.role !== "guest")
-    .map((member) => `<option value="${esc(member.userId)}">${esc(member.displayName || member.userId)}</option>`)
-    .join("");
+  const memberOptions = input.canManage
+    ? input.spaceMembers
+      .filter((member) => member.userId !== input.currentUserId && member.role !== "guest")
+      .map((member) => `<option value="${esc(member.userId)}">${esc(member.displayName || member.userId)}</option>`)
+      .join("")
+    : "";
   const groupForm = canCreate
     ? `<div class="modal-form">
       <div class="room-create-row">
@@ -95,7 +99,7 @@ export function roomsScreenHtml(input: RoomsScreenModel): string {
     </div>
   </div>`;
   const modalMode = activeSpace ? input.createRoomMode : "space";
-  const createSheet = input.createRoomOpen
+  const createSheet = input.createRoomOpen && input.canManage
     ? `<dialog class="ui-sheet modal-card" data-native-dialog data-backdrop="create-room" data-modal="create-room" aria-label="Создать">
           <div class="row between"><b>Создать</b><button class="icon-btn" type="button" data-action="close-create-room" aria-label="Закрыть">${icon("close")}</button></div>
           ${activeSpace ? `<div class="screen-tabs modal-tabs">
@@ -111,7 +115,7 @@ export function roomsScreenHtml(input: RoomsScreenModel): string {
       <div class="rooms-header-title">Комнаты</div>
       <div class="rooms-header-actions">
         ${spaces.length > 1 ? `<select id="space-select" data-change="select-space" aria-label="Пространство" ${spaces.length ? "" : "disabled"}>${spaceOptions || `<option value="">Нет пространств</option>`}</select>` : ""}
-        <button class="icon-btn" type="button" data-action="open-create-room" aria-label="Создать комнату" title="Создать">${icon("plus")}</button>
+        ${input.canManage ? `<button class="icon-btn" type="button" data-action="open-create-room" aria-label="Создать комнату" title="Создать">${icon("plus")}</button>` : ""}
       </div>
     </div>
     ${input.spacesLoading ? `<div class="skeleton short"></div>` : ""}

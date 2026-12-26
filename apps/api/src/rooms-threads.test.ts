@@ -82,7 +82,7 @@ describe("spaces, rooms and threads", () => {
     assert.equal(body.rooms.find((r) => r.title === "Общая комната")?.postingMode, "owners_only");
     assert.equal(body.rooms.find((r) => r.title === "Бариста")?.icon, "☕");
 
-    const employee = await inviteAndClaim("employee", "Alice");
+    const employee = await inviteAndClaim("admin", "Alice");
     const employeeList = await request(`/api/app/spaces/${spaceId}/rooms`, employee.cookie);
     assert.equal(employeeList.status, 200);
     const employeeBody = (await employeeList.json()) as { rooms: Array<{ id: string }> };
@@ -90,7 +90,7 @@ describe("spaces, rooms and threads", () => {
   });
 
   it("creates threads inside a room without polluting the root timeline", async () => {
-    const employee = await inviteAndClaim("employee", "Bob");
+    const employee = await inviteAndClaim("admin", "Bob");
     const list = await request(`/api/app/spaces/${spaceId}/rooms`, employee.cookie);
     const listBody = (await list.json()) as { rooms: Array<{ id: string; title: string }> };
     const barista = listBody.rooms.find((c) => c.title === "Бариста");
@@ -137,7 +137,7 @@ describe("spaces, rooms and threads", () => {
   });
 
   it("restricts owners-only rooms to owner roots while keeping replies available", async () => {
-    const employee = await inviteAndClaim("employee", "Carol");
+    const employee = await inviteAndClaim("member", "Carol");
     const list = await request(`/api/app/spaces/${spaceId}/rooms`, employee.cookie);
     const listBody = (await list.json()) as { rooms: Array<{ id: string; title: string }> };
     const general = listBody.rooms.find((c) => c.title === "Общая комната");
@@ -165,8 +165,8 @@ describe("spaces, rooms and threads", () => {
     assert.equal(((await reply.json()) as { message: { threadRootId?: string } }).message.threadRootId, rootBody.message.id);
   });
 
-  it("allows space members to create private rooms visible only to their members", async () => {
-    const employee = await inviteAndClaim("employee", "Dana");
+  it("allows admins to create private rooms visible only to their members", async () => {
+    const employee = await inviteAndClaim("admin", "Dana");
     const created = await request(`/api/app/spaces/${spaceId}/rooms`, employee.cookie, {
       method: "POST",
       body: JSON.stringify({ title: "Меню", icon: "🍰", description: "Рецепты и заготовки", visibility: "members" }),
@@ -185,7 +185,7 @@ describe("spaces, rooms and threads", () => {
   });
 
   it("deduplicates room root messages by Idempotency-Key", async () => {
-    const employee = await inviteAndClaim("employee", "Frank");
+    const employee = await inviteAndClaim("admin", "Frank");
     const list = await request(`/api/app/spaces/${spaceId}/rooms`, employee.cookie);
     const listBody = (await list.json()) as { rooms: Array<{ id: string; title: string }> };
     const equipment = listBody.rooms.find((c) => c.title === "Оборудование");
@@ -221,7 +221,7 @@ describe("spaces, rooms and threads", () => {
     assert.equal(write.status, 403);
     assert.equal(((await write.json()) as { error: string }).error, "conversation_read_only");
 
-    const employee = await inviteAndClaim("employee", "Eve");
+    const employee = await inviteAndClaim("admin", "Eve");
     const posted = await request(`/api/app/rooms/${ideas.id}/messages`, employee.cookie, {
       method: "POST",
       body: JSON.stringify({ text: "Предлагаю добавить сезонный напиток" }),

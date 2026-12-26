@@ -74,14 +74,42 @@ describe("spaces and rooms business logic", () => {
     assert.equal(denied.status, 403);
     assert.equal(((await denied.json()) as { error: string }).error, "conversation_read_only");
 
-    const employee = await claim("employee", "Editor");
-    const allowed = await createRoom(employee.cookie, { title: "Сотрудник может" });
+    const member = await claim("member", "Обычный пользователь");
+    const deniedSpace = await request("/api/app/spaces", member.cookie, { method: "POST", body: JSON.stringify({ name: "Нельзя", kind: "business" }) });
+    assert.equal(deniedSpace.status, 403);
+    const deniedRoom = await request(`/api/app/spaces/${defaultSpace}/rooms`, member.cookie, { method: "POST", body: JSON.stringify({ title: "Нельзя" }) });
+    assert.equal(deniedRoom.status, 403);
+    assert.equal(((await deniedRoom.json()) as { error: string }).error, "room_manage_forbidden");
+    const deniedMembers = await request(`/api/app/spaces/${defaultSpace}/members`, member.cookie);
+    assert.equal(deniedMembers.status, 403);
+    const deniedAddMember = await request(`/api/app/spaces/${defaultSpace}/members`, member.cookie, { method: "POST", body: JSON.stringify({ userId: member.id, role: "member" }) });
+    assert.equal(deniedAddMember.status, 403);
+
+    const admin = await claim("admin", "Администратор");
+    const allowed = await createRoom(admin.cookie, { title: "Админ может" });
     assert.ok(allowed.id);
+    const sharedRoom = await createRoom(admin.cookie, { title: "Комната с участником", memberIds: [member.id] });
+    const deniedInvite = await request(`/api/app/rooms/${sharedRoom.id}/invites`, member.cookie, { method: "POST", body: JSON.stringify({ role: "editor" }) });
+    assert.equal(deniedInvite.status, 403);
+    const deniedAddRoomMember = await request(`/api/app/rooms/${sharedRoom.id}/members`, member.cookie, { method: "POST", body: JSON.stringify({ userId: member.id, role: "editor" }) });
+    assert.equal(deniedAddRoomMember.status, 403);
+
+    const legacyRoom = store.createRoom({
+      tenantId: store.getUser(member.id)!.tenantId,
+      spaceId: defaultSpace,
+      creatorId: member.id,
+      title: "Старая комната",
+      visibility: "members",
+    });
+    const legacyInvite = await request(`/api/app/rooms/${legacyRoom.id}/invites`, member.cookie, { method: "POST", body: JSON.stringify({ role: "editor" }) });
+    assert.equal(legacyInvite.status, 403);
+    const legacyAdd = await request(`/api/app/rooms/${legacyRoom.id}/members`, member.cookie, { method: "POST", body: JSON.stringify({ userId: admin.id, role: "editor" }) });
+    assert.equal(legacyAdd.status, 403);
   });
 
   it("isolates private rooms and grants space visibility to non-guest members only", async () => {
-    const employee = await claim("employee", "Private member");
-    const outsider = await claim("employee", "Outsider");
+    const employee = await claim("admin", "Private member");
+    const outsider = await claim("admin", "Outsider");
     const privateRoom = await createRoom(employee.cookie, { title: "Приватная", visibility: "members" });
     const denied = await request(`/api/app/rooms/${privateRoom.id}/messages`, outsider.cookie);
     assert.equal(denied.status, 404);
@@ -93,7 +121,7 @@ describe("spaces and rooms business logic", () => {
     const invRes = await request(`/api/app/rooms/${privateRoom.id}/invites`, employee.cookie, { method: "POST", body: JSON.stringify({ role: "viewer" }) });
     assert.equal(invRes.status, 201);
     const inv = (await invRes.json()) as { token: string; url: string };
-    const guest = await claim("employee", "Guest");
+    const guest = await claim("admin", "Guest");
     const accepted = await request(`/api/app/room-invites/${inv.token}/accept`, guest.cookie, { method: "POST", body: "{}" });
     assert.equal(accepted.status, 200);
     const acceptedBody = (await accepted.json()) as { room: { id: string }; spaceMembershipCreated: boolean; alreadyMember: boolean };
@@ -107,16 +135,16 @@ describe("spaces and rooms business logic", () => {
     assert.equal(again.status, 410);
     assert.equal(((await again.json()) as { error: string }).error, "room_invite_invalid");
 
-    const second = await claim("employee", "Second guest");
+    const second = await claim("admin", "Second guest");
     const reused = await request(`/api/app/room-invites/${inv.token}/accept`, second.cookie, { method: "POST", body: "{}" });
     assert.equal(reused.status, 410);
     assert.equal(((await reused.json()) as { error: string }).error, "room_invite_invalid");
   });
 
   it("creates one direct room per pair and rejects third members", async () => {
-    const a = await claim("employee", "Direct A");
-    const b = await claim("employee", "Direct B");
-    const c = await claim("employee", "Direct C");
+    const a = await claim("admin", "Direct A");
+    const b = await claim("admin", "Direct B");
+    const c = await claim("admin", "Direct C");
     const first = await request(`/api/app/spaces/${defaultSpace}/direct`, a.cookie, { method: "POST", body: JSON.stringify({ userId: b.id }) });
     assert.equal(first.status, 200);
     const firstBody = (await first.json()) as { room: { id: string; type: string }; created: boolean };
@@ -133,8 +161,8 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("protects the last room owner and archives direct rooms on leave", async () => {
-    const owner = await claim("employee", "Owner room");
-    const member = await claim("employee", "Member room");
+    const owner = await claim("admin", "Owner room");
+    const member = await claim("admin", "Member room");
     const room = await createRoom(owner.cookie, { title: "Владелец", memberIds: [member.id] });
     const selfLeave = await request(`/api/app/rooms/${room.id}/leave`, owner.cookie, { method: "POST", body: "{}" });
     assert.equal(selfLeave.status, 409);
@@ -145,8 +173,8 @@ describe("spaces and rooms business logic", () => {
     const leaveNow = await request(`/api/app/rooms/${room.id}/leave`, owner.cookie, { method: "POST", body: "{}" });
     assert.equal(leaveNow.status, 200);
 
-    const d1 = await claim("employee", "Direct owner");
-    const d2 = await claim("employee", "Direct other");
+    const d1 = await claim("admin", "Direct owner");
+    const d2 = await claim("admin", "Direct other");
     const direct = await request(`/api/app/spaces/${defaultSpace}/direct`, d1.cookie, { method: "POST", body: JSON.stringify({ userId: d2.id }) });
     const directId = ((await direct.json()) as { room: { id: string } }).room.id;
     const left = await request(`/api/app/rooms/${directId}/leave`, d1.cookie, { method: "POST", body: "{}" });
@@ -157,8 +185,8 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("removes room access when a member leaves the space", async () => {
-    const owner = await claim("employee", "Space owner");
-    const member = await claim("employee", "Space member");
+    const owner = await claim("admin", "Space owner");
+    const member = await claim("admin", "Space member");
     const spaceRes = await request("/api/app/spaces", owner.cookie, { method: "POST", body: JSON.stringify({ name: "Команда", kind: "business" }) });
     const spaceId = ((await spaceRes.json()) as { space: { id: string } }).space.id;
     const add = await request(`/api/app/spaces/${spaceId}/members`, owner.cookie, { method: "POST", body: JSON.stringify({ userId: member.id, role: "member" }) });
@@ -173,9 +201,9 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("gates room attachments by room membership and uploader", async () => {
-    const a = await claim("employee", "Attach A");
-    const b = await claim("employee", "Attach B");
-    const c = await claim("employee", "Attach C");
+    const a = await claim("admin", "Attach A");
+    const b = await claim("admin", "Attach B");
+    const c = await claim("admin", "Attach C");
     const room = await createRoom(a.cookie, { title: "Файлы", memberIds: [b.id], visibility: "members" });
     const form = new FormData();
     form.append("file", new File(["secret file"], "secret.txt", { type: "text/plain" }));
@@ -197,7 +225,7 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("respects AI modes and thread-scoped turns", async () => {
-    const a = await claim("employee", "AI A");
+    const a = await claim("admin", "AI A");
     const room = await createRoom(a.cookie, { title: "Гриша", aiMode: "off" });
     const off = await request(`/api/app/rooms/${room.id}/messages`, a.cookie, { method: "POST", body: JSON.stringify({ text: "Гриша, привет" }) });
     assert.equal(((await off.json()) as { aiTriggered: boolean }).aiTriggered, false);
@@ -214,7 +242,7 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("adds an external invitee as a guest of the space with access only to the invited room", async () => {
-    const owner = await claim("employee", "Guest space owner");
+    const owner = await claim("admin", "Guest space owner");
     const spaceRes = await request("/api/app/spaces", owner.cookie, { method: "POST", body: JSON.stringify({ name: "Гости", kind: "business" }) });
     const spaceId = ((await spaceRes.json()) as { space: { id: string } }).space.id;
     const room = await createRoom(owner.cookie, { title: "Для гостя", visibility: "members" }, spaceId);
@@ -236,8 +264,8 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("sends mention-only notifications and rejects revoked invites", async () => {
-    const a = await claim("employee", "Mention A");
-    const b = await claim("employee", "Mention B");
+    const a = await claim("admin", "Mention A");
+    const b = await claim("admin", "Mention B");
     const room = await createRoom(a.cookie, { title: "Упоминания", memberIds: [b.id] });
     await request(`/api/app/rooms/${room.id}/notification-settings`, b.cookie, { method: "PATCH", body: JSON.stringify({ mode: "mentions" }) });
     const plain = await request(`/api/app/rooms/${room.id}/messages`, a.cookie, { method: "POST", body: JSON.stringify({ text: "Без упоминания" }) });
@@ -252,13 +280,13 @@ describe("spaces and rooms business logic", () => {
     const inv = (await invRes.json()) as { token: string; invite: { id: string } };
     const revoked = await request(`/api/app/rooms/${room.id}/invites/${inv.invite.id}`, a.cookie, { method: "DELETE" });
     assert.equal(revoked.status, 200);
-    const c = await claim("employee", "Revoked invitee");
+    const c = await claim("admin", "Revoked invitee");
     const accept = await request(`/api/app/room-invites/${inv.token}/accept`, c.cookie, { method: "POST", body: "{}" });
     assert.equal(accept.status, 410);
   });
 
   it("includes Telegram channel for room notifications when the user is linked", async () => {
-    const author = await claim("employee", "Telegram author");
+    const author = await claim("admin", "Telegram author");
     const owner = store.getUser(ownerId)!;
     const linked = store.createUser({ tenantId: owner.tenantId, telegramId: "888000111", displayName: "Linked member", role: "employee" });
     const cookie = `griha_app_session=${store.createSession(linked.id).token}`;
@@ -278,8 +306,8 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("does not let chat grants open room access and closes access after space archive", async () => {
-    const a = await claim("employee", "Grant A");
-    const outsider = await claim("employee", "Grant outsider");
+    const a = await claim("admin", "Grant A");
+    const outsider = await claim("admin", "Grant outsider");
     const room = await createRoom(a.cookie, { title: "Закрытая", visibility: "members" });
     store.createGrant({ tenantId: store.getUser(a.id)!.tenantId, resourceType: "chat", resourceId: room.id, subjectId: outsider.id, permission: "read_write", createdBy: a.id });
     const denied = await request(`/api/app/chat/${room.id}/messages`, outsider.cookie);
@@ -294,8 +322,8 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("marks read state and respects muted notifications", async () => {
-    const a = await claim("employee", "Read A");
-    const b = await claim("employee", "Read B");
+    const a = await claim("admin", "Read A");
+    const b = await claim("admin", "Read B");
     const room = await createRoom(a.cookie, { title: "Чтение", memberIds: [b.id] });
     const mute = await request(`/api/app/rooms/${room.id}/notification-settings`, b.cookie, { method: "PATCH", body: JSON.stringify({ mode: "muted" }) });
     assert.equal(mute.status, 200);
@@ -315,7 +343,7 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("keeps a removed default-space member removed across subsequent list calls", async () => {
-    const member = await claim("employee", "Default space removed");
+    const member = await claim("admin", "Default space removed");
     const before = await request("/api/app/spaces", member.cookie);
     assert.equal(((await before.json()) as { spaces: Array<{ id: string }> }).spaces.some((s) => s.id === defaultSpace), true);
     const remove = await request(`/api/app/spaces/${defaultSpace}/members/${member.id}`, ownerCookie, { method: "DELETE" });
@@ -337,18 +365,23 @@ describe("spaces and rooms business logic", () => {
     assert.deepEqual(result.map((conversation) => conversation.id), [aConv.id]);
   });
 
-  it("does not expose Telegram IDs to regular space members", async () => {
-    const member = await claim("employee", "Telegram visibility");
-    const res = await request(`/api/app/spaces/${defaultSpace}/members`, member.cookie);
+  it("hides space members from regular users and exposes them to admins only", async () => {
+    const member = await claim("member", "Telegram visibility");
+    const denied = await request(`/api/app/spaces/${defaultSpace}/members`, member.cookie);
+    assert.equal(denied.status, 403);
+    assert.equal(((await denied.json()) as { error: string }).error, "space_manage_forbidden");
+
+    const admin = await claim("admin", "Telegram admin");
+    const res = await request(`/api/app/spaces/${defaultSpace}/members`, admin.cookie);
     assert.equal(res.status, 200);
     const members = ((await res.json()) as { members: Array<{ userId: string; telegramId?: string }> }).members;
     const ownerEntry = members.find((item) => item.userId === ownerId);
     assert.ok(ownerEntry);
-    assert.equal(ownerEntry.telegramId, undefined);
+    assert.equal(ownerEntry.telegramId, OWNER);
   });
 
   it("blocks access to attachments of deleted messages", async () => {
-    const a = await claim("employee", "Delete attachment");
+    const a = await claim("admin", "Delete attachment");
     const room = await createRoom(a.cookie, { title: "Удалённый файл" });
     const form = new FormData();
     form.append("file", new File(["private file"], "private.txt", { type: "text/plain" }));
@@ -363,8 +396,8 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("finds messages in space-visible rooms through search", async () => {
-    const author = await claim("employee", "Search author");
-    const reader = await claim("employee", "Search reader");
+    const author = await claim("admin", "Search author");
+    const reader = await claim("admin", "Search reader");
     const room = await createRoom(author.cookie, { title: "Поиск по комнате", visibility: "space" });
     const token = `ПоисковыйТокен${Date.now()}`;
     const sent = await request(`/api/app/rooms/${room.id}/messages`, author.cookie, { method: "POST", body: JSON.stringify({ text: token }) });
@@ -376,8 +409,8 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("clamps read state to the latest room event", async () => {
-    const a = await claim("employee", "Read clamp A");
-    const b = await claim("employee", "Read clamp B");
+    const a = await claim("admin", "Read clamp A");
+    const b = await claim("admin", "Read clamp B");
     const room = await createRoom(a.cookie, { title: "Read clamp", memberIds: [b.id] });
     await request(`/api/app/rooms/${room.id}/messages`, a.cookie, { method: "POST", body: JSON.stringify({ text: "Первое" }) });
     const huge = await request(`/api/app/rooms/${room.id}/read`, b.cookie, { method: "POST", body: JSON.stringify({ seq: 1_000_000_000 }) });
@@ -389,8 +422,8 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("rejects invites to archived rooms", async () => {
-    const a = await claim("employee", "Archived invite owner");
-    const invitee = await claim("employee", "Archived invite guest");
+    const a = await claim("admin", "Archived invite owner");
+    const invitee = await claim("admin", "Archived invite guest");
     const room = await createRoom(a.cookie, { title: "Будет удалена" });
     const invRes = await request(`/api/app/rooms/${room.id}/invites`, a.cookie, { method: "POST", body: JSON.stringify({ role: "viewer" }) });
     const inv = (await invRes.json()) as { token: string };
@@ -402,7 +435,7 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("rolls back turn and message when attachment binding fails", async () => {
-    const a = await claim("employee", "Atomic attachment");
+    const a = await claim("admin", "Atomic attachment");
     const room = await createRoom(a.cookie, { title: "Атомарность", aiMode: "always" });
     const form = new FormData();
     form.append("file", new File(["atomic"], "atomic.txt", { type: "text/plain" }));
@@ -420,9 +453,9 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("notifies a space admin mentioned in a private room when adminSeesAll is enabled", async () => {
-    const owner = await claim("employee", "Mention space owner");
+    const owner = await claim("admin", "Mention space owner");
     const admin = await claim("admin", "Mention space admin");
-    const member = await claim("employee", "Mention room member");
+    const member = await claim("admin", "Mention room member");
     const spaceRes = await request("/api/app/spaces", owner.cookie, { method: "POST", body: JSON.stringify({ name: "Admin sees all", kind: "business" }) });
     const spaceId = ((await spaceRes.json()) as { space: { id: string } }).space.id;
     await request(`/api/app/spaces/${spaceId}/members`, owner.cookie, { method: "POST", body: JSON.stringify({ userId: admin.id, role: "space_admin" }) });
@@ -443,8 +476,8 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("keeps unread count clean after a message is deleted", async () => {
-    const a = await claim("employee", "Deleted unread A");
-    const b = await claim("employee", "Deleted unread B");
+    const a = await claim("admin", "Deleted unread A");
+    const b = await claim("admin", "Deleted unread B");
     const room = await createRoom(a.cookie, { title: "Удалённый unread", memberIds: [b.id] });
     const posted = await request(`/api/app/rooms/${room.id}/messages`, a.cookie, { method: "POST", body: JSON.stringify({ text: "Удалить до чтения" }) });
     const messageId = ((await posted.json()) as { message: { id: string } }).message.id;
@@ -456,9 +489,9 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("allows removing a space member who owns a room when another owner remains", async () => {
-    const spaceOwner = await claim("employee", "Ownership space owner");
-    const member = await claim("employee", "Ownership member");
-    const other = await claim("employee", "Ownership other");
+    const spaceOwner = await claim("admin", "Ownership space owner");
+    const member = await claim("admin", "Ownership member");
+    const other = await claim("admin", "Ownership other");
     const spaceRes = await request("/api/app/spaces", spaceOwner.cookie, { method: "POST", body: JSON.stringify({ name: "Ownership", kind: "business" }) });
     const spaceId = ((await spaceRes.json()) as { space: { id: string } }).space.id;
     await request(`/api/app/spaces/${spaceId}/members`, spaceOwner.cookie, { method: "POST", body: JSON.stringify({ userId: member.id, role: "member" }) });
@@ -474,8 +507,8 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("caps a space viewer invite at viewer even when the invite requests editor", async () => {
-    const roomOwner = await claim("employee", "Viewer invite owner");
-    const viewer = await claim("employee", "Viewer invite recipient");
+    const roomOwner = await claim("admin", "Viewer invite owner");
+    const viewer = await claim("admin", "Viewer invite recipient");
     const spaceRes = await request("/api/app/spaces", roomOwner.cookie, { method: "POST", body: JSON.stringify({ name: "Viewer cap", kind: "business" }) });
     const spaceId = ((await spaceRes.json()) as { space: { id: string } }).space.id;
     await request(`/api/app/spaces/${spaceId}/members`, roomOwner.cookie, { method: "POST", body: JSON.stringify({ userId: viewer.id, role: "viewer" }) });
@@ -488,8 +521,8 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("stores room agent rules with manage permissions and validation", async () => {
-    const roomOwner = await claim("employee", "Agent room owner");
-    const member = await claim("employee", "Agent room member");
+    const roomOwner = await claim("admin", "Agent room owner");
+    const member = await claim("member", "Agent room member");
     const room = await createRoom(roomOwner.cookie, { title: "Правила Гриши", memberIds: [member.id] });
 
     const empty = await request(`/api/app/rooms/${room.id}/agent-profile`, member.cookie);
@@ -551,7 +584,7 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("does not emit conversation events for a rolled-back room message transaction", async () => {
-    const a = await claim("employee", "Rollback listener");
+    const a = await claim("admin", "Rollback listener");
     const room = await createRoom(a.cookie, { title: "Откат событий", aiMode: "always" });
     const form = new FormData();
     form.append("file", new File(["rollback"], "rollback.txt", { type: "text/plain" }));
@@ -571,9 +604,9 @@ describe("spaces and rooms business logic", () => {
   });
 
   it("keeps SQL room access consistent with effective role for adminSeesAll", async () => {
-    const spaceOwner = await claim("employee", "Matrix space owner");
+    const spaceOwner = await claim("admin", "Matrix space owner");
     const admin = await claim("admin", "Matrix admin");
-    const member = await claim("employee", "Matrix member");
+    const member = await claim("admin", "Matrix member");
     const spaceRes = await request("/api/app/spaces", spaceOwner.cookie, { method: "POST", body: JSON.stringify({ name: "Matrix", kind: "business" }) });
     const spaceId = ((await spaceRes.json()) as { space: { id: string } }).space.id;
     await request(`/api/app/spaces/${spaceId}/members`, spaceOwner.cookie, { method: "POST", body: JSON.stringify({ userId: admin.id, role: "space_admin" }) });

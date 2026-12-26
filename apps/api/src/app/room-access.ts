@@ -2,6 +2,10 @@ import { resolveEffectiveRoomRole, type AttachmentRecord, type RoomAccess, type 
 import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError } from "./errors.js";
 
+export function isTenantAdmin(user: Pick<User, "role">): boolean {
+  return user.role === "owner" || user.role === "admin";
+}
+
 export type SpaceAction = "read" | "create_room" | "manage";
 export type RoomAction =
   | "read"

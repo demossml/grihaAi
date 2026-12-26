@@ -20,6 +20,7 @@ function model(overrides: Partial<RoomsScreenModel> = {}): RoomsScreenModel {
     currentUserId: "u1",
     createRoomOpen: false,
     createRoomMode: "group",
+    canManage: true,
     ...overrides,
   };
 }
@@ -58,5 +59,15 @@ describe("rooms screen", () => {
     assert.match(html, /Сначала создайте пространство/);
     assert.match(html, /data-action="create-space"/);
     assert.equal(html.includes('data-action="set-create-room-mode"'), false);
+  });
+
+  it("hides room creation and space members from non-admin users", () => {
+    const html = roomsScreenHtml(model({ canManage: false, createRoomOpen: true, createRoomMode: "direct" }));
+    assert.match(html, /data-action="open-room"/);
+    assert.equal(html.includes('data-action="open-create-room"'), false);
+    assert.equal(html.includes('data-modal="create-room"'), false);
+    assert.equal(html.includes('id="direct-user"'), false);
+    assert.equal(html.includes('id="space-name"'), false);
+    assert.equal(html.includes("Employee"), false);
   });
 });

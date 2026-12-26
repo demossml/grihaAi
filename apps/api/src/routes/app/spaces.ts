@@ -4,7 +4,7 @@ import type { SpaceKind, SpaceRole } from "@griha/secretary-core";
 import { createSqliteRepositories, type Repositories, type SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
-import { assertSpaceAccess, getSpaceMembership } from "../../app/room-access.js";
+import { assertSpaceAccess, getSpaceMembership, isTenantAdmin } from "../../app/room-access.js";
 
 const CreateSpaceSchema = z.object({
   name: z.string().trim().min(1).max(80),
@@ -40,7 +40,7 @@ export function createSpaceRoutes(
   app.post("/", async (c) => {
     try {
       const user = appUser(c);
-      if (user.role === "viewer") throw new AppError(403, "conversation_read_only");
+      if (!isTenantAdmin(user)) throw new AppError(403, "space_manage_forbidden");
       const parsed = CreateSpaceSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
       const space = store.createSpace({
@@ -73,6 +73,7 @@ export function createSpaceRoutes(
     try {
       const user = appUser(c);
       const membership = assertSpaceAccess(store, user, c.req.param("id"), "manage");
+      if (!isTenantAdmin(user)) throw new AppError(403, "space_manage_forbidden");
       const parsed = UpdateSpaceSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
       const space = store.updateSpace(c.req.param("id"), user.tenantId, {
@@ -92,7 +93,7 @@ export function createSpaceRoutes(
     try {
       const user = appUser(c);
       const membership = assertSpaceAccess(store, user, c.req.param("id"), "manage");
-      if (membership.role !== "space_owner") throw new AppError(403, "space_manage_forbidden");
+      if (membership.role !== "space_owner" || !isTenantAdmin(user)) throw new AppError(403, "space_manage_forbidden");
       const archived = store.archiveSpace(c.req.param("id"), user.tenantId, user.id);
       if (!archived) throw new AppError(404, "space_not_found");
       return c.json({ ok: true, archived: true });
@@ -105,7 +106,7 @@ export function createSpaceRoutes(
     try {
       const user = appUser(c);
       const membership = assertSpaceAccess(store, user, c.req.param("id"), "read");
-      if (membership.role === "guest") throw new AppError(403, "space_manage_forbidden");
+      if (membership.role === "guest" || !isTenantAdmin(user)) throw new AppError(403, "space_manage_forbidden");
       const canSeeTelegramIds = membership.role === "space_owner" || membership.role === "space_admin";
       const members = store.listSpaceMembers(c.req.param("id")).map((member) => {
         if (canSeeTelegramIds || member.userId === user.id) return member;
@@ -122,6 +123,7 @@ export function createSpaceRoutes(
     try {
       const user = appUser(c);
       const membership = assertSpaceAccess(store, user, c.req.param("id"), "manage");
+      if (!isTenantAdmin(user)) throw new AppError(403, "space_manage_forbidden");
       const parsed = MemberSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
       const role = (parsed.data.role ?? "member") as SpaceRole;
@@ -142,6 +144,7 @@ export function createSpaceRoutes(
       const user = appUser(c);
       const spaceId = c.req.param("id");
       const membership = assertSpaceAccess(store, user, spaceId, "manage");
+      if (!isTenantAdmin(user)) throw new AppError(403, "space_manage_forbidden");
       const parsed = UpdateMemberSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
       const targetId = c.req.param("userId");
@@ -166,6 +169,7 @@ export function createSpaceRoutes(
       const user = appUser(c);
       const spaceId = c.req.param("id");
       const membership = assertSpaceAccess(store, user, spaceId, "manage");
+      if (!isTenantAdmin(user)) throw new AppError(403, "space_manage_forbidden");
       const targetId = c.req.param("userId");
       const target = store.getSpaceMembership(spaceId, targetId);
       if (!target || target.tenantId !== user.tenantId) throw new AppError(404, "member_not_found");

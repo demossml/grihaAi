@@ -67,6 +67,7 @@ test("invite link registers a member without Telegram, name is required and memb
   await expect(page.locator('.bottomnav [data-action="nav"][data-screen="rooms"]')).toBeVisible();
   await expect(page.locator('.bottomnav [data-action="nav"][data-screen="chat"]')).toHaveCount(0);
   await expect(page.locator('.bottomnav [data-action="nav"][data-screen="tasks"]')).toHaveCount(0);
+  await expect(page.locator('[data-action="open-create-room"]')).toHaveCount(0);
   expect(new URL(page.url()).searchParams.get("invite")).toBeNull();
 
   const state = await page.evaluate(async () => {
@@ -98,6 +99,11 @@ test("invite link registers a member without Telegram, name is required and memb
   await expect(roomCard).toBeVisible();
   await roomCard.click();
   await expect(page.locator(".thread-mode")).toBeVisible();
+  await expect(page.locator('[data-action="room-invite"]')).toHaveCount(0);
+  await page.locator('[data-action="room-members"]').click();
+  await expect(page.locator("#room-member-select")).toHaveCount(0);
+  await expect(page.locator('[data-action="room-member-add"]')).toHaveCount(0);
+  await page.locator('[data-action="room-members"]').click();
   await page.locator("#composer-input").fill("Привет из комнаты");
   await page.locator("#send-btn").click();
   await expect(page.locator(".msg.user", { hasText: "Привет из комнаты" })).toBeVisible({ timeout: 5_000 });

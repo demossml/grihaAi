@@ -63,6 +63,7 @@ export interface ThreadAppBarModel {
   chatMenuOpen: boolean;
   roomPanel: "members" | "invite" | "telegram" | null;
   roomAgentOpen: boolean;
+  canInvite: boolean;
   theme: "light" | "dark";
   installAvailable: boolean;
   modelLabel: string;
@@ -93,7 +94,7 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
   const menuItem = (action: string, label: string, iconName: string): string =>
     `<button class="chat-menu-item" type="button" role="menuitem" data-action="${action}">${icon(iconName)}<span>${label}</span></button>`;
   const roomPanels = input.activeRoomId
-    ? `${panelButton("members", "room-members", "Участники", "users")}${panelButton("invite", "room-invite", "Приглашения", "userPlus")}${panelButton("telegram", "room-telegram", "Telegram", "send")}<button class="icon-btn appbar-panel-btn${input.roomAgentOpen ? " active" : ""}" type="button" data-action="room-agent" aria-label="Правила Гриши" title="Правила и обучение Гриши" aria-expanded="${input.roomAgentOpen}">${icon("book")}</button>`
+    ? `${panelButton("members", "room-members", "Участники", "users")}${input.canInvite ? panelButton("invite", "room-invite", "Приглашения", "userPlus") : ""}${panelButton("telegram", "room-telegram", "Telegram", "send")}<button class="icon-btn appbar-panel-btn${input.roomAgentOpen ? " active" : ""}" type="button" data-action="room-agent" aria-label="Правила Гриши" title="Правила и обучение Гриши" aria-expanded="${input.roomAgentOpen}">${icon("book")}</button>`
     : "";
   return `<header class="thread-appbar${isRoom ? " room-appbar" : ""}">
     <button class="icon-btn" type="button" data-action="chat-back" aria-label="Назад" title="Назад">${icon("back")}</button>

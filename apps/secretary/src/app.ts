@@ -592,9 +592,12 @@ async function loadRooms(): Promise<void> {
     state.activeSpaceId = preferred?.id ?? null;
     if (state.activeSpaceId) {
       localStorage.setItem("griha_active_space", state.activeSpaceId);
+      const isAdmin = state.me?.user.role === "owner" || state.me?.user.role === "admin";
       const [roomsResult, membersResult] = await Promise.all([
         apiFetch<{ rooms: RoomItem[] }>(`/spaces/${encodeURIComponent(state.activeSpaceId)}/rooms`),
-        apiFetch<{ members: SpaceMemberItem[] }>(`/spaces/${encodeURIComponent(state.activeSpaceId)}/members`).catch(() => ({ members: [] })),
+        isAdmin
+          ? apiFetch<{ members: SpaceMemberItem[] }>(`/spaces/${encodeURIComponent(state.activeSpaceId)}/members`).catch(() => ({ members: [] as SpaceMemberItem[] }))
+          : Promise.resolve({ members: [] as SpaceMemberItem[] }),
       ]);
       state.rooms = roomsResult.rooms;
       state.spaceMembers = membersResult.members;
@@ -610,9 +613,12 @@ async function loadRooms(): Promise<void> {
 async function selectSpace(spaceId: string): Promise<void> {
   state.activeSpaceId = spaceId;
   localStorage.setItem("griha_active_space", spaceId);
+  const isAdmin = state.me?.user.role === "owner" || state.me?.user.role === "admin";
   const [roomsResult, membersResult] = await Promise.all([
     apiFetch<{ rooms: RoomItem[] }>(`/spaces/${encodeURIComponent(spaceId)}/rooms`),
-    apiFetch<{ members: SpaceMemberItem[] }>(`/spaces/${encodeURIComponent(spaceId)}/members`).catch(() => ({ members: [] })),
+    isAdmin
+      ? apiFetch<{ members: SpaceMemberItem[] }>(`/spaces/${encodeURIComponent(spaceId)}/members`).catch(() => ({ members: [] as SpaceMemberItem[] }))
+      : Promise.resolve({ members: [] as SpaceMemberItem[] }),
   ]);
   state.rooms = roomsResult.rooms;
   state.spaceMembers = membersResult.members;
@@ -2793,15 +2799,16 @@ function threadComposerModel(): ThreadComposerModel {
 }
 
 function roomPanelModel(): RoomPanelModel {
+  const isAdmin = state.me?.user.role === "owner" || state.me?.user.role === "admin";
   return {
     activeRoomId: state.activeRoomId,
     panel: state.roomPanel,
-    canManageMembers: state.roomAccess?.canManageMembers === true,
+    canManageMembers: isAdmin && state.roomAccess?.canManageMembers === true,
     canManageRoom: state.roomAccess?.canManageRoom === true,
-    spaceMembers: state.spaceMembers,
+    spaceMembers: isAdmin ? state.spaceMembers : [],
     roomMembers: state.roomMembers,
     telegram: state.roomTelegram,
-    invites: state.roomInvites,
+    invites: isAdmin ? state.roomInvites : [],
   };
 }
 
@@ -2993,6 +3000,7 @@ function renderThread(app: HTMLElement): void {
         chatMenuOpen: state.chatMenuOpen,
         roomPanel: state.roomPanel,
         roomAgentOpen: state.roomAgentOpen,
+        canInvite: (state.me?.user.role === "owner" || state.me?.user.role === "admin") && state.roomAccess?.canManageMembers === true,
         theme: state.theme,
         installAvailable: installPrompt?.isAvailable() ?? false,
         modelLabel: activeModelLabel(),
@@ -3320,12 +3328,13 @@ function screenBodyHtml(): string {
         spaces: state.spaces,
         activeSpaceId: state.activeSpaceId,
         spacesLoading: state.spacesLoading,
-    rooms: state.rooms,
-    spaceMembers: state.spaceMembers,
-    currentUserId: state.me?.user.id,
-    createRoomOpen: state.createRoomOpen,
-    createRoomMode: state.createRoomMode,
-  });
+        rooms: state.rooms,
+        spaceMembers: state.spaceMembers,
+        currentUserId: state.me?.user.id,
+        createRoomOpen: state.createRoomOpen,
+        createRoomMode: state.createRoomMode,
+        canManage: state.me?.user.role === "owner" || state.me?.user.role === "admin",
+      });
     case "tasks":
       return tasksScreenHtml({ tasks: state.tasks, reminders: state.reminders });
     case "memory":

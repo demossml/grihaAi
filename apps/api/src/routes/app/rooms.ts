@@ -6,7 +6,7 @@ import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 import { keysEqual } from "../../auth.js";
 import { enqueueRoomTelegramMirror, isRoomTelegramSyncEnabled, roomTelegramBridgeToken } from "../../app/rooms/telegram-bridge.js";
-import { assertRoomAccess, assertRoomAction, assertSpaceAccess, canManageRoomAgent, getRoomAccess } from "../../app/room-access.js";
+import { assertRoomAccess, assertRoomAction, assertSpaceAccess, canManageRoomAgent, getRoomAccess, isTenantAdmin } from "../../app/room-access.js";
 import { notifyRoomMessage } from "../../app/rooms/notifications.js";
 import { resolveInitialEventSeq } from "./chat.js";
 
@@ -119,9 +119,10 @@ export function createSpaceRoomRoutes(
 
   app.post("/:spaceId/rooms", async (c) => {
     try {
-      const user = appUser(c);
-      assertSpaceAccess(store, user, c.req.param("spaceId"), "create_room");
-      const parsed = CreateRoomSchema.safeParse(await c.req.json().catch(() => null));
+    const user = appUser(c);
+    assertSpaceAccess(store, user, c.req.param("spaceId"), "create_room");
+    if (!isTenantAdmin(user)) throw new AppError(403, "room_manage_forbidden");
+    const parsed = CreateRoomSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
       const room = store.createRoom({
         tenantId: user.tenantId,
@@ -147,9 +148,10 @@ export function createSpaceRoomRoutes(
 
   app.post("/:spaceId/direct", async (c) => {
     try {
-      const user = appUser(c);
-      assertSpaceAccess(store, user, c.req.param("spaceId"), "create_room");
-      const parsed = z.object({ userId: z.string().min(1) }).safeParse(await c.req.json().catch(() => null));
+    const user = appUser(c);
+    assertSpaceAccess(store, user, c.req.param("spaceId"), "create_room");
+    if (!isTenantAdmin(user)) throw new AppError(403, "room_manage_forbidden");
+    const parsed = z.object({ userId: z.string().min(1) }).safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
       const result = store.findOrCreateDirectRoom({ tenantId: user.tenantId, spaceId: c.req.param("spaceId"), creatorId: user.id, targetUserId: parsed.data.userId });
       return c.json({ ok: true, room: result.room, created: result.created });
@@ -164,9 +166,10 @@ export function createSpaceRoomRoutes(
 
   app.post("/:spaceId/room-templates", async (c) => {
     try {
-      const user = appUser(c);
-      assertSpaceAccess(store, user, c.req.param("spaceId"), "create_room");
-      const parsed = z.object({ template: z.enum(["business", "family", "personal"]) }).safeParse(await c.req.json().catch(() => null));
+    const user = appUser(c);
+    assertSpaceAccess(store, user, c.req.param("spaceId"), "create_room");
+    if (!isTenantAdmin(user)) throw new AppError(403, "room_manage_forbidden");
+    const parsed = z.object({ template: z.enum(["business", "family", "personal"]) }).safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
       const rooms = store.createDefaultRoomsForSpace({
         tenantId: user.tenantId,
@@ -444,6 +447,7 @@ export function createRoomRoutes(
       const readAccess = assertRoomAccess(store, user, c.req.param("id"), "read");
       if (readAccess.room.type === "direct") throw new AppError(409, "direct_member_limit");
       const access = assertRoomAction(readAccess, "manage_members");
+      if (!isTenantAdmin(user)) throw new AppError(403, "room_manage_forbidden");
       const parsed = MemberSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
       const member = store.addRoomMember({
@@ -469,6 +473,7 @@ export function createRoomRoutes(
       const readAccess = assertRoomAccess(store, user, c.req.param("id"), "read");
       if (readAccess.room.type === "direct") throw new AppError(409, "direct_member_limit");
       const access = assertRoomAction(readAccess, "manage_members");
+      if (!isTenantAdmin(user)) throw new AppError(403, "room_manage_forbidden");
       const parsed = UpdateMemberSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
       const targetId = c.req.param("userId");
@@ -489,6 +494,7 @@ export function createRoomRoutes(
       const readAccess = assertRoomAccess(store, user, c.req.param("id"), "read");
       if (readAccess.room.type === "direct") throw new AppError(409, "direct_member");
       const access = assertRoomAction(readAccess, "manage_members");
+      if (!isTenantAdmin(user)) throw new AppError(403, "room_manage_forbidden");
       const targetId = c.req.param("userId");
       const result = store.removeRoomMember({ roomId: access.room.id, tenantId: user.tenantId, actorId: user.id, userId: targetId });
       if (!result.ok) {
@@ -750,6 +756,7 @@ export function createRoomRoutes(
     try {
       const user = appUser(c);
       const access = assertRoomAccess(store, user, c.req.param("id"), "manage_members");
+      if (!isTenantAdmin(user)) throw new AppError(403, "room_manage_forbidden");
       const parsed = InviteSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
       const ttlMs = (parsed.data.expiresInDays ?? 7) * 86_400_000;
@@ -772,6 +779,7 @@ export function createRoomRoutes(
     try {
       const user = appUser(c);
       const access = assertRoomAccess(store, user, c.req.param("id"), "manage_members");
+      if (!isTenantAdmin(user)) throw new AppError(403, "room_manage_forbidden");
       return c.json({ ok: true, invites: store.listRoomInvites(access.room.id) });
     } catch (error) {
       return appErrorResponse(error);
@@ -782,6 +790,7 @@ export function createRoomRoutes(
     try {
       const user = appUser(c);
       const access = assertRoomAccess(store, user, c.req.param("id"), "manage_members");
+      if (!isTenantAdmin(user)) throw new AppError(403, "room_manage_forbidden");
       const revoked = store.revokeRoomInvite({ roomId: access.room.id, inviteId: c.req.param("inviteId"), actorId: user.id });
       if (!revoked) throw new AppError(404, "room_invite_not_found");
       return c.json({ ok: true });
