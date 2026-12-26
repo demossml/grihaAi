@@ -13,6 +13,11 @@ export interface EmitInput {
   messageId?: number;
   updateId?: number;
   sessionKey?: string;
+  traceId?: string;
+  planId?: string;
+  runId?: string;
+  nodeId?: string;
+  artifactId?: string;
   durationMs?: number;
   ok?: boolean;
   code?: string;
@@ -58,6 +63,11 @@ export function emit(input: EmitInput): void {
     messageId: input.messageId,
     updateId: input.updateId,
     sessionKey: input.sessionKey,
+    traceId: input.traceId,
+    planId: input.planId,
+    runId: input.runId,
+    nodeId: input.nodeId,
+    artifactId: input.artifactId,
     durationMs: input.durationMs,
     ok: input.ok,
     code: input.code,

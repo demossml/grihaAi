@@ -1,0 +1,31 @@
+{
+  "name": "@griha/agent-kernel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test src/**/*.test.ts",
+    "test:coverage": "tsx --test --experimental-test-coverage --test-coverage-exclude='**/.omp/**' --test-coverage-exclude='**/*.test.ts' \"src/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@griha/decision-core": "*",
+    "@griha/observability": "*",
+    "@griha/secretary-core": "*",
+    "@griha/tool-catalog": "*",
+    "zod": "^4.5.4"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.13",
+    "typescript": "^7.0.2"
+  }
+}

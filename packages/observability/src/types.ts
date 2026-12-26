@@ -12,11 +12,41 @@ export interface ObsEvent {
   messageId?: number;
   updateId?: number;
   sessionKey?: string;
+  traceId?: string;
+  planId?: string;
+  runId?: string;
+  nodeId?: string;
+  artifactId?: string;
   durationMs?: number;
   ok?: boolean;
   code?: string; // машинный код ошибки/логики
   data?: Record<string, unknown>; // уже redact-нутый
 }
+
+export type KernelObsEvent =
+  | "plan.created"
+  | "plan.validated"
+  | "plan.failed"
+  | "node.started"
+  | "node.succeeded"
+  | "node.failed"
+  | "node.waiting"
+  | "artifact.created"
+  | "artifact.deleted"
+  | "run.created"
+  | "run.running"
+  | "run.waiting"
+  | "run.succeeded"
+  | "run.failed"
+  | "run.cancelled"
+  | "run.dead_letter"
+  | "effect.claimed"
+  | "effect.committed"
+  | "effect.failed"
+  | "approval.requested"
+  | "approval.decided"
+  | "memory.proposed"
+  | "memory.activated";
 
 export interface ObsSink {
   write(event: ObsEvent): void | Promise<void>;

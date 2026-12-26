@@ -24,6 +24,51 @@ export interface ToolCatalogEntry {
   aliases?: string[];
 }
 
+export interface ToolDescriptor {
+  readonly name: string;
+  readonly version: string;
+  readonly description: string;
+  readonly inputSchema: Record<string, unknown>;
+  readonly risk: ToolRisk | "unknown";
+  readonly sideEffect: "none" | "local" | "external" | "financial" | "communication";
+  readonly costClass: "free" | "model" | "network" | "browser" | "compute";
+}
+
+export interface ToolSpec extends ToolDescriptor {
+  readonly channels: readonly ToolChannel[];
+  readonly scopes: readonly string[];
+  readonly requiresApproval: boolean;
+  readonly idempotency: "required" | "optional" | "none";
+  readonly timeoutMs: number;
+  readonly maxOutputBytes: number;
+}
+
+export function sideEffectForEntry(entry: Pick<ToolCatalogEntry, "write" | "domain" | "requiresApproval">): ToolDescriptor["sideEffect"] {
+  if (!entry.write) return "none";
+  if (entry.domain === "finance") return "financial";
+  if (entry.domain === "web" || entry.domain === "tgcli") return "external";
+  if (entry.domain === "message" || entry.domain === "crm") return "communication";
+  return "local";
+}
+
+export function toToolDescriptor(entry: ToolCatalogEntry): ToolSpec {
+  return {
+    name: entry.name,
+    version: "1",
+    description: entry.description,
+    inputSchema: entry.parameters,
+    risk: entry.risk,
+    sideEffect: sideEffectForEntry(entry),
+    costClass: entry.domain === "web" ? "network" : entry.domain === "tgcli" ? "network" : "free",
+    channels: entry.channels,
+    scopes: entry.ownerOnly ? ["*"] : entry.write ? ["tools:write"] : ["tools:read"],
+    requiresApproval: entry.requiresApproval === true || entry.risk === "high",
+    idempotency: entry.write ? "required" : "optional",
+    timeoutMs: entry.domain === "web" ? 30_000 : 15_000,
+    maxOutputBytes: 64 * 1024,
+  };
+}
+
 export interface ToolCatalogDefinition {
   type: "function";
   function: {
@@ -863,9 +908,19 @@ tool(
 ];
 
 const byName = new Map(TOOL_CATALOG.map((entry) => [entry.name, entry]));
+const aliases = new Map<string, string>();
+for (const entry of TOOL_CATALOG) {
+  for (const alias of entry.aliases ?? []) {
+    if (!aliases.has(alias)) aliases.set(alias, entry.name);
+  }
+}
+
+export function resolveToolCatalogAlias(name: string): string | undefined {
+  return byName.has(name) ? name : aliases.get(name);
+}
 
 export function getToolCatalogEntry(name: string): ToolCatalogEntry | undefined {
-  return byName.get(name);
+  return byName.get(name) ?? byName.get(aliases.get(name) ?? "");
 }
 
 export function toToolDefinition(entry: ToolCatalogEntry): ToolCatalogDefinition {
@@ -877,6 +932,10 @@ export function toToolDefinition(entry: ToolCatalogEntry): ToolCatalogDefinition
       parameters: entry.parameters,
     },
   };
+}
+
+export function toolSpecsForCatalog(): ToolSpec[] {
+  return TOOL_CATALOG.map(toToolDescriptor);
 }
 
 export function catalogDefinitions(names?: readonly string[]): ToolCatalogDefinition[] {

@@ -1,4 +1,4 @@
-export type { ObsEvent, ObsLevel, ObsSink } from "./types.js";
+export type { ObsEvent, ObsLevel, ObsSink, KernelObsEvent } from "./types.js";
 export type { EmitInput } from "./obs.js";
 export type { QueryFilter } from "./query.js";
 export { emit, initObs, resetObsForTests, isObsEnabled, getSink } from "./obs.js";
