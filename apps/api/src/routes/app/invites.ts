@@ -27,7 +27,19 @@ export function createInviteRoutes(store: SecretaryStore): Hono {
       const user = appUser(c);
       const parsed = CreateInviteSchema.safeParse(await c.req.json().catch(() => ({})));
       if (!parsed.success) throw new AppError(400, "validation_error");
-      const targetRole = parsed.data.role ?? "employee";
+      const targetRole = parsed.data.role ?? "member";
+      // Коды приглашения создаёт только суперадмин (owner); админ может всё остальное.
+      if (user.role !== "owner") {
+        store.appendAudit({
+          tenantId: user.tenantId,
+          userId: user.id,
+          action: "invite.create.denied",
+          targetType: "invite",
+          targetId: "new",
+          meta: { actorRole: user.role, targetRole },
+        });
+        throw new AppError(403, "capability_denied", { capability: "invites.manage" });
+      }
       if (!canGrantRole(user.role, targetRole)) {
         store.appendAudit({
           tenantId: user.tenantId,

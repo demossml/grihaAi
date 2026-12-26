@@ -51,7 +51,7 @@ describe("shared workspace chats and permissions", () => {
     const editorInviteRes = await app.request("/api/app/invites", {
       method: "POST",
       headers: { Cookie: ownerCookie, "Content-Type": "application/json" },
-      body: JSON.stringify({ conversationId, role: "member", conversationRole: "editor", ttlHours: 24 }),
+      body: JSON.stringify({ conversationId, role: "employee", conversationRole: "editor", ttlHours: 24 }),
     });
     assert.equal(editorInviteRes.status, 201);
     const editorInviteBody: unknown = await editorInviteRes.json();
@@ -67,7 +67,7 @@ describe("shared workspace chats and permissions", () => {
     const viewerInviteRes = await app.request("/api/app/invites", {
       method: "POST",
       headers: { Cookie: ownerCookie, "Content-Type": "application/json" },
-      body: JSON.stringify({ conversationId, role: "member", conversationRole: "viewer", ttlHours: 24 }),
+      body: JSON.stringify({ conversationId, role: "employee", conversationRole: "viewer", ttlHours: 24 }),
     });
     const viewerInviteBody: unknown = await viewerInviteRes.json();
     assert.ok(viewerInviteBody && typeof viewerInviteBody === "object" && "invite" in viewerInviteBody && viewerInviteBody.invite && typeof viewerInviteBody.invite === "object" && "code" in viewerInviteBody.invite && typeof viewerInviteBody.invite.code === "string");

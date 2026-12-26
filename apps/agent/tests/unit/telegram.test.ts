@@ -145,7 +145,7 @@ describe("telegram bridge", () => {
     assert.equal(res.handled, true);
     assert.equal(res.reason, "acl-denied");
     assert.equal(agentCalled, false, "неизвестный не должен доходить до агента/LLM");
-    assert.deepEqual(sent, ["Нет доступа."]);
+    assert.deepEqual(sent, ["Доступ к Грише только по приглашению. Попросите владельца выдать код и отправьте /register КОД."]);
   });
 
   it("ACL deny in a group is silent", async () => {

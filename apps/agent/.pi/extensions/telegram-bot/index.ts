@@ -1686,15 +1686,20 @@ function isTelegramOwner(userId: string | number): boolean {
  * The PWA part is optional; the bot flow works with GRIHA_SECRETARY_PWA unset.
  */
 function telegramInviteDeps(): TelegramInviteDeps {
-  const botUsername = botSelf?.username ?? process.env.TELEGRAM_BOT_USERNAME ?? process.env.GRIHA_BOT_USERNAME;
-  const appUrl = process.env.GRIHA_APP_URL?.trim();
+  let appBaseUrl = process.env.GRIHA_APP_URL?.trim() ?? "";
+  if (!appBaseUrl) {
+    try {
+      const mini = process.env.GRIHA_MINI_APP_URL?.trim();
+      if (mini) appBaseUrl = new URL(mini).origin;
+    } catch {
+      /* ignore malformed URL — invite will be code-only */
+    }
+  }
   return {
     openStore: () => openSecretaryStore(),
     users: getUsersService(),
-    ...(botUsername ? { botUsername } : {}),
     pwaEnabled: process.env.GRIHA_SECRETARY_PWA === "1",
-    ...(appUrl ? { appBaseUrl: appUrl } : {}),
-    openRegistration: process.env.GRIHA_OPEN_REGISTRATION === "1",
+    ...(appBaseUrl ? { appBaseUrl } : {}),
   };
 }
 

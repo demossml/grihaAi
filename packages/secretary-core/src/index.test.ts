@@ -5,8 +5,12 @@ import { allowedToolsForUser, assignmentAppliesToConversation, canGrantRole, has
 describe("secretary-core", () => {
   it("maps role capabilities", () => {
     assert.equal(hasCapability("owner", "providers.manage"), true);
+    assert.equal(hasCapability("owner", "invites.manage"), true);
     assert.equal(hasCapability("member", "providers.manage"), false);
-    assert.equal(hasCapability("member", "chat"), true);
+    assert.equal(hasCapability("member", "chat"), false);
+    assert.equal(hasCapability("member", "rooms"), true);
+    assert.equal(hasCapability("admin", "rooms"), true);
+    assert.equal(hasCapability("admin", "invites.manage"), false);
     assert.ok(ROLE_CAPABILITIES.viewer.includes("memory.read"));
   });
 });

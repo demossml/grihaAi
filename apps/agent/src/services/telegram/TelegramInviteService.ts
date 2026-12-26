@@ -1,53 +1,52 @@
 /**
  * Telegram-native invitation flow.
  *
- * - Owner sends /invite in the bot DM → receives a single-use Grisha invite
- *   code plus a deep link https://t.me/<bot>?start=inv_<CODE>.
- * - Invitee opens the link (/start inv_<CODE>) or sends /register <CODE> →
- *   gets a secretary user record AND bot ACL access (UsersService), so they
- *   can talk to Grisha in Telegram without any PWA or pairing code.
- * - A PWA link + one-time login code is appended only when the PWA is enabled
- *   and GRIHA_APP_URL is configured; it is optional.
+ * - Owner sends /invite in the bot DM → gets a single-use Grisha invite code
+ *   (default TTL 24h) plus a PWA link `GRIHA_APP_URL/app/?invite=<code>`.
+ * - Invitee opens the PWA link in a browser (no Telegram required), enters the
+ *   code and their name and is registered immediately via /auth/invite/claim.
+ * - The same code also works through the bot: `/start inv_<CODE>` or
+ *   `/register <CODE>` registers the user AND grants bot ACL access.
  */
 import { canGrantRole } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import type { UserRole } from "../../types/users.js";
 import type { UsersService } from "../UsersService.js";
 
-export type InviteRole = "admin" | "employee" | "member";
+export type InviteRole = "admin" | "member";
 
 const ROLE_ALIASES: Record<string, InviteRole> = {
   admin: "admin",
+  админ: "admin",
   администратор: "admin",
-  employee: "employee",
-  сотрудник: "employee",
+  user: "member",
+  пользователь: "member",
   member: "member",
   участник: "member",
 };
 
 const ROLE_LABELS: Record<InviteRole, string> = {
   admin: "Администратор",
-  employee: "Сотрудник",
-  member: "Участник",
+  member: "Пользователь",
 };
 
 const SECRETARY_ROLE_LABELS: Record<string, string> = {
   owner: "Владелец",
   admin: "Администратор",
   employee: "Сотрудник",
-  member: "Участник",
+  member: "Пользователь",
   viewer: "Только чтение",
 };
 
 const DEFAULT_ROLE: InviteRole = "member";
-const DEFAULT_TTL_HOURS = 168;
+const DEFAULT_TTL_HOURS = 24;
 const MAX_TTL_HOURS = 24 * 30;
 
 export const INVITE_USAGE = [
   "Как пригласить в Гришу: /invite [роль] [часов]",
-  "Роли: member (по умолчанию), employee, admin.",
-  "Срок: 1–720 часов, по умолчанию 168 (7 дней).",
-  "Примеры: /invite · /invite employee 24 · /invite admin 1",
+  "Роли: user (по умолчанию), admin.",
+  "Срок: 1–720 часов, по умолчанию 24 (1 день).",
+  "Примеры: /invite · /invite admin 2 · /invite user 24",
 ].join("\n");
 
 export type ParsedInviteCommand =
@@ -57,10 +56,8 @@ export type ParsedInviteCommand =
 export interface TelegramInviteDeps {
   openStore: () => SecretaryStore;
   users: Pick<UsersService, "get" | "add">;
-  botUsername?: string;
   pwaEnabled: boolean;
   appBaseUrl?: string;
-  openRegistration?: boolean;
 }
 
 export interface TelegramInviteActor {
@@ -96,12 +93,6 @@ export function parseInviteCommand(args: string): ParsedInviteCommand {
   return { kind: "create", role, ttlHours };
 }
 
-export function buildTelegramInviteLink(botUsername: string | undefined, code: string): string | null {
-  const username = (botUsername ?? "").trim().replace(/^@/, "");
-  if (!/^[A-Za-z0-9_]{3,}$/.test(username)) return null;
-  return `https://t.me/${username}?start=inv_${encodeURIComponent(code)}`;
-}
-
 /** Public PWA URL: GRIHA_APP_URL may be an origin (https://host) or already include /app. */
 export function buildPwaAppUrl(appBaseUrl: string | undefined): string | null {
   const raw = (appBaseUrl ?? "").trim().replace(/\/+$/, "");
@@ -117,6 +108,11 @@ export function buildPwaAppUrl(appBaseUrl: string | undefined): string | null {
   return `${raw}/`;
 }
 
+export function buildPwaInviteUrl(appBaseUrl: string | undefined, code: string): string | null {
+  const url = buildPwaAppUrl(appBaseUrl);
+  return url ? `${url}?invite=${encodeURIComponent(code)}` : null;
+}
+
 function pwaAccessLine(store: SecretaryStore, userId: string, deps: TelegramInviteDeps): string | null {
   if (!deps.pwaEnabled) return null;
   const url = buildPwaAppUrl(deps.appBaseUrl);
@@ -125,7 +121,7 @@ function pwaAccessLine(store: SecretaryStore, userId: string, deps: TelegramInvi
   return `Веб-кабинет (необязательно): ${url} — одноразовый код: ${pair.code} (действует 5 минут).`;
 }
 
-/** Owner command: create a Grisha invite and return the shareable link/code. */
+/** Owner command: create a single-use Grisha invite and return the PWA link + code. */
 export async function handleTelegramInviteCommand(
   deps: TelegramInviteDeps,
   args: string,
@@ -144,7 +140,7 @@ export async function handleTelegramInviteCommand(
       role: parsed.role,
       ttlMs: parsed.ttlHours * 3_600_000,
     });
-    const link = buildTelegramInviteLink(deps.botUsername, invite.code);
+    const link = buildPwaInviteUrl(deps.appBaseUrl, invite.code);
     const lines = [
       "Приглашение в Гришу создано.",
       `Роль: ${ROLE_LABELS[parsed.role]} · действует ${parsed.ttlHours} ч.`,
@@ -152,12 +148,12 @@ export async function handleTelegramInviteCommand(
     if (link) {
       lines.push(`Ссылка: ${link}`);
       lines.push(`Код: ${invite.code}`);
-      lines.push("Пусть человек откроет ссылку и нажмёт «Старт» — или отправит боту /register КОД.");
+      lines.push("Отправьте ссылку и код человеку: он откроет её в браузере, укажет имя и сразу войдёт.");
     } else {
       lines.push(`Код: ${invite.code}`);
-      lines.push("Отправьте этот код человеку: пусть он напишет боту /register КОД.");
+      lines.push("Отправьте человеку код и адрес приложения: он введёт код, укажет имя и войдёт.");
     }
-    lines.push("Код одноразовый. Другие роли и срок: /invite [member|employee|admin] [часов].");
+    lines.push("Код одноразовый. Другие роли и срок: /invite [user|admin] [часов].");
     return lines.join("\n");
   } catch (error) {
     return `Не удалось создать приглашение: ${error instanceof Error ? error.message : String(error)}`;
@@ -166,7 +162,7 @@ export async function handleTelegramInviteCommand(
   }
 }
 
-/** Invitee flow: /start inv_<CODE> or /register <CODE> (optionally open registration). */
+/** Invitee flow through the bot: /start inv_<CODE> or /register <CODE>. No open registration. */
 export async function handleTelegramJoinCommand(
   deps: TelegramInviteDeps,
   rawCode: string,
@@ -184,21 +180,17 @@ export async function handleTelegramJoinCommand(
     let user = store.getUserByTelegramId(telegramId);
     let joinedNow = false;
     if (!user) {
-      if (code) {
-        const peeked = store.peekInvite(code);
-        if (!peeked?.valid) return INVALID_INVITE_REPLY;
-        user = store.redeemInvite(code, telegramId, displayName);
-        if (!user) return INVALID_INVITE_REPLY;
-        joinedNow = true;
-      } else if (deps.openRegistration) {
-        user = store.registerTenantOwner(telegramId, displayName);
-        joinedNow = true;
-      } else {
+      if (!code) {
         return [
-          "Чтобы войти в Гришу, нужен код приглашения от владельца.",
-          "Откройте ссылку-приглашение или отправьте: /register КОД.",
+          "Чтобы войти в Гришу, нужен одноразовый код приглашения от владельца.",
+          "Отправьте: /register КОД — или откройте ссылку-приглашение в браузере.",
         ].join("\n");
       }
+      const peeked = store.peekInvite(code);
+      if (!peeked?.valid) return INVALID_INVITE_REPLY;
+      user = store.redeemInvite(code, telegramId, displayName);
+      if (!user) return INVALID_INVITE_REPLY;
+      joinedNow = true;
     }
 
     if (!existingBotUser) {

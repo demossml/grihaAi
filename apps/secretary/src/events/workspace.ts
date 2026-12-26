@@ -226,9 +226,27 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
       return true;
     }
     case "claim-invite": {
+      const codeInput = document.getElementById("invite-code") as HTMLInputElement | null;
       const nameInput = document.getElementById("invite-name") as HTMLInputElement | null;
-      await apiFetch("/auth/invite/claim", { method: "POST", body: JSON.stringify({ code: state.inviteCode, displayName: nameInput?.value.trim() || "User" }) });
+      const code = (codeInput?.value.trim() || state.inviteCode).trim();
+      const displayName = nameInput?.value.trim() ?? "";
+      if (!code) {
+        state.error = "Укажите код приглашения";
+        render();
+        return true;
+      }
+      if (!displayName) {
+        state.error = "Укажите, как к вам обращаться";
+        render();
+        nameInput?.focus();
+        return true;
+      }
+      state.error = null;
+      await apiFetch("/auth/invite/claim", { method: "POST", body: JSON.stringify({ code, displayName }) });
       state.inviteCode = "";
+      const url = new URL(location.href);
+      url.searchParams.delete("invite");
+      history.replaceState(null, "", url.toString());
       await boot();
       return true;
     }

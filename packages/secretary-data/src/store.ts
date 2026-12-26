@@ -3054,11 +3054,11 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     let code = "";
     for (let i = 0; i < 8; i++) code += alphabet[bytes[i]! % alphabet.length];
     const id = shortId("inv");
-    const expiresAt = new Date(this.now().getTime() + (input.ttlMs ?? 7 * 86_400_000)).toISOString();
+    const expiresAt = new Date(this.now().getTime() + (input.ttlMs ?? 24 * 3_600_000)).toISOString();
     this.db.prepare(
       `INSERT INTO invites (id, tenant_id, created_by, code_hash, role, conversation_id, conversation_role, expires_at, used_at, used_by, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
-    ).run(id, input.tenantId, input.createdBy, hash(code), input.role ?? "employee", input.conversationId ?? null, input.conversationRole ?? null, expiresAt, this.nowIso);
+    ).run(id, input.tenantId, input.createdBy, hash(code), input.role ?? "member", input.conversationId ?? null, input.conversationRole ?? null, expiresAt, this.nowIso);
     return { id, code, expiresAt };
   }
 

@@ -36,7 +36,7 @@ const RULES: CapabilityRule[] = [
   { method: "GET", pattern: /^\/members(?:\/|$)/, capability: "remote.control" },
   { method: "PATCH", pattern: /^\/members\/[^/]+$/, capability: "remote.control" },
   { method: "GET", pattern: /^\/invites(?:\/|$)/, capability: "remote.control" },
-  { method: "POST", pattern: /^\/invites$/, capability: "remote.control" },
+  { method: "POST", pattern: /^\/invites$/, capability: "invites.manage" },
   { method: "GET", pattern: /^\/environments(?:\/|$)/, capability: "remote.control" },
   { method: "POST", pattern: /^\/environments(?:\/|$)/, capability: "remote.control" },
   { method: "DELETE", pattern: /^\/environments(?:\/|$)/, capability: "remote.control" },
@@ -54,9 +54,9 @@ const RULES: CapabilityRule[] = [
   { method: "DELETE", pattern: /^\/providers\/[^/]+$/, capability: "providers.manage" },
   { method: "POST", pattern: /^\/providers\/[^/]+\/(?:test|activate)$/, capability: "providers.manage" },
   { method: "*", pattern: /^\/chat(?:\/|$)/, capability: "chat" },
-  { method: "*", pattern: /^\/spaces(?:\/|$)/, capability: "chat" },
-  { method: "*", pattern: /^\/rooms(?:\/|$)/, capability: "chat" },
-  { method: "*", pattern: /^\/room-invites(?:\/|$)/, capability: "chat" },
+  { method: "*", pattern: /^\/spaces(?:\/|$)/, capability: "rooms" },
+  { method: "*", pattern: /^\/rooms(?:\/|$)/, capability: "rooms" },
+  { method: "*", pattern: /^\/room-invites(?:\/|$)/, capability: "rooms" },
   { method: "*", pattern: /^\/sync(?:\/|$)/, capability: "chat" },
   { method: "GET", pattern: /^\/knowledge(?:\/|$)/, capability: "memory.read" },
   { method: "*", pattern: /^\/knowledge(?:\/|$)/, capability: "memory.write" },
@@ -93,9 +93,9 @@ const RULES: CapabilityRule[] = [
   { method: "DELETE", pattern: /^\/skills\/[^/]+$/, capability: "remote.control" },
   { method: "PATCH", pattern: /^\/skills\/[^/]+$/, capability: "chat" },
   { method: "*", pattern: /^\/secrets(?:\/|$)/, capability: "chat" },
-  { method: "POST", pattern: /^\/attachments$/, capability: "chat" },
-  { method: "GET", pattern: /^\/attachments\/[^/]+$/, capability: "chat" },
-  { method: "DELETE", pattern: /^\/attachments\/[^/]+$/, capability: "chat" },
+  { method: "POST", pattern: /^\/attachments$/, capability: "files" },
+  { method: "GET", pattern: /^\/attachments\/[^/]+$/, capability: "files" },
+  { method: "DELETE", pattern: /^\/attachments\/[^/]+$/, capability: "files" },
   { method: "GET", pattern: /^\/memory(?:\/|$)/, capability: "memory.read" },
   { method: "*", pattern: /^\/memory(?:\/|$)/, capability: "memory.write" },
   { method: "*", pattern: /^\/(?:tasks|reminders)(?:\/|$)/, capability: "tasks" },
@@ -162,7 +162,8 @@ export function sessionScopeAllowsRequest(method: string, fullPath: string, scop
 
 export function viewerWriteBlocked(method: string, fullPath: string): boolean {
   if (READ_ONLY_METHODS.has(method.toUpperCase())) return false;
-  return requiredCapabilityForRequest(method, fullPath) === "chat";
+  const capability = requiredCapabilityForRequest(method, fullPath);
+  return capability === "chat" || capability === "rooms" || capability === "files";
 }
 
 export function capabilityDenied(

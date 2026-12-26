@@ -9,7 +9,7 @@ import type { TgUpdate } from "../../.pi/extensions/telegram-bot/TelegramBridge.
 import { UsersService } from "../../src/services/UsersService.js";
 import {
   buildPwaAppUrl,
-  buildTelegramInviteLink,
+  buildPwaInviteUrl,
   handleTelegramInviteCommand,
   handleTelegramJoinCommand,
   parseInviteCommand,
@@ -26,8 +26,8 @@ function makeHarness(overrides: Partial<TelegramInviteDeps> = {}) {
   const deps: TelegramInviteDeps = {
     openStore: () => openSecretaryStore(dbFile),
     users,
-    botUsername: "griha_test_bot",
     pwaEnabled: false,
+    appBaseUrl: "https://pwa.example",
     ...overrides,
   };
   const inspect = <T>(fn: (store: SecretaryStore) => T): T => {
@@ -54,56 +54,61 @@ afterEach(() => {
 });
 
 describe("Telegram invite parsing and links", () => {
-  it("parses role and TTL with safe defaults", () => {
-    assert.deepEqual(parseInviteCommand(""), { kind: "create", role: "member", ttlHours: 168 });
-    assert.deepEqual(parseInviteCommand("employee 24"), { kind: "create", role: "employee", ttlHours: 24 });
-    assert.deepEqual(parseInviteCommand("администратор 2"), { kind: "create", role: "admin", ttlHours: 2 });
+  it("parses role and TTL with 24h/user defaults", () => {
+    assert.deepEqual(parseInviteCommand(""), { kind: "create", role: "member", ttlHours: 24 });
+    assert.deepEqual(parseInviteCommand("admin 2"), { kind: "create", role: "admin", ttlHours: 2 });
+    assert.deepEqual(parseInviteCommand("админ 24"), { kind: "create", role: "admin", ttlHours: 24 });
+    assert.deepEqual(parseInviteCommand("user 6"), { kind: "create", role: "member", ttlHours: 6 });
     assert.equal(parseInviteCommand("0").kind, "help");
     assert.equal(parseInviteCommand("member 721").kind, "help");
     assert.equal(parseInviteCommand("boss").kind, "help");
     assert.equal(parseInviteCommand("member member").kind, "help");
+    assert.equal(parseInviteCommand("employee").kind, "help");
     assert.equal(parseInviteCommand("viewer").kind, "help");
   });
 
-  it("builds deep links only for valid bot usernames", () => {
-    assert.equal(buildTelegramInviteLink("@Griha_Bot", "ABCDEFGH"), "https://t.me/Griha_Bot?start=inv_ABCDEFGH");
-    assert.equal(buildTelegramInviteLink("", "ABCDEFGH"), null);
-    assert.equal(buildTelegramInviteLink("bad name", "ABCDEFGH"), null);
-  });
-
-  it("falls back to the code-only instruction when the bot username is unknown", async () => {
-    const { deps } = makeHarness({ botUsername: "" });
+  it("falls back to the code-only instruction when the app URL is unknown", async () => {
+    const { deps } = makeHarness({ appBaseUrl: "" });
     const reply = await handleTelegramInviteCommand(deps, "", { userId: "900" });
-    assert.doesNotMatch(reply, /https:\/\/t\.me/);
+    assert.doesNotMatch(reply, /https?:\/\//);
+    assert.match(reply, /Роль: Пользователь · действует 24 ч/);
     assert.match(reply, /Код: [A-Z2-9]{8}/);
-    assert.match(reply, /\/register КОД/);
+    assert.match(reply, /Отправьте человеку код и адрес приложения/);
   });
 
   it("resolves the PWA URL from an origin or an /app base", () => {
     assert.equal(buildPwaAppUrl("https://pwa.example"), "https://pwa.example/app/");
     assert.equal(buildPwaAppUrl("https://pwa.example/app"), "https://pwa.example/app/");
     assert.equal(buildPwaAppUrl("https://pwa.example/custom/"), "https://pwa.example/custom/");
+    assert.equal(buildPwaInviteUrl("https://pwa.example", "ABCDEFGH"), "https://pwa.example/app/?invite=ABCDEFGH");
     assert.equal(buildPwaAppUrl(""), null);
     assert.equal(buildPwaAppUrl("not a url"), null);
   });
 });
 
 describe("Telegram-native invite flow", () => {
-  it("owner creates a link, invitee joins and can chat without the PWA", async () => {
-    const { deps, users, inspect } = makeHarness();
-    const inviteReply = await handleTelegramInviteCommand(deps, "member 24", { userId: "900", displayName: "Owner" });
+  it("owner creates a PWA link+code, invitee registers without Telegram", async () => {
+    const { deps, inspect } = makeHarness();
+    const inviteReply = await handleTelegramInviteCommand(deps, "user 12", { userId: "900", displayName: "Owner" });
     const code = extractCode(inviteReply);
-    assert.match(inviteReply, /Роль: Участник · действует 24 ч/);
-    assert.match(inviteReply, new RegExp(`https://t\\.me/griha_test_bot\\?start=inv_${code}`));
+    assert.match(inviteReply, /Роль: Пользователь · действует 12 ч/);
+    assert.match(inviteReply, new RegExp(`Ссылка: https://pwa\\.example/app/\\?invite=${code}`));
     assert.match(inviteReply, /одноразовый/);
-    assert.doesNotMatch(inviteReply, /Веб-кабинет/);
-    assert.equal(await users.isAllowed("1001", "private"), false);
+    assert.doesNotMatch(inviteReply, /t\.me\//);
+    inspect((store) => {
+      const peeked = store.peekInvite(code);
+      assert.equal(peeked?.valid, true);
+      assert.equal(peeked?.role, "member");
+    });
+  });
 
+  it("invitee redeems a code via the bot and gets access", async () => {
+    const { deps, users, inspect } = makeHarness();
+    const code = extractCode(await handleTelegramInviteCommand(deps, "user 24", { userId: "900" }));
+    assert.equal(await users.isAllowed("1001", "private"), false);
     const joinReply = await handleTelegramJoinCommand(deps, code, { userId: "1001", displayName: "Anna" });
     assert.match(joinReply, /Добро пожаловать в Гришу/);
-    assert.match(joinReply, /Роль: Участник/);
-    assert.match(joinReply, /Гриша ответит в этом чате/);
-    assert.doesNotMatch(joinReply, /Веб-кабинет/);
+    assert.match(joinReply, /Роль: Пользователь/);
     assert.equal(await users.isAllowed("1001", "private"), true);
     inspect((store) => {
       const user = store.getUserByTelegramId("1001");
@@ -151,27 +156,27 @@ describe("Telegram-native invite flow", () => {
     });
   });
 
-  it("requires an invite unless open registration is enabled", async () => {
-    const closed = makeHarness();
-    const noCode = await handleTelegramJoinCommand(closed.deps, "", { userId: "4004" });
-    assert.match(noCode, /нужен код приглашения/);
-    assert.equal(await closed.users.isAllowed("4004", "private"), false);
-
-    const open = makeHarness({ openRegistration: true });
-    const joined = await handleTelegramJoinCommand(open.deps, "", { userId: "4005", displayName: "Open" });
-    assert.match(joined, /Добро пожаловать/);
-    assert.equal(await open.users.isAllowed("4005", "private"), true);
-    open.inspect((store) => {
-      assert.equal(store.getUserByTelegramId("4005")?.role, "owner");
+  it("requires an invite code: no open registration", async () => {
+    const { deps, users, inspect } = makeHarness();
+    const noCode = await handleTelegramJoinCommand(deps, "", { userId: "4004" });
+    assert.match(noCode, /нужен одноразовый код приглашения/);
+    assert.equal(await users.isAllowed("4004", "private"), false);
+    inspect((store) => {
+      assert.equal(store.getUserByTelegramId("4004"), null);
     });
+
+    const wrong = await handleTelegramJoinCommand(deps, "WRONGCOD", { userId: "4005", displayName: "Boris" });
+    assert.match(wrong, /недействителен/);
+    assert.equal(await users.isAllowed("4005", "private"), false);
   });
 
-  it("adds the optional PWA login code only when the PWA is enabled", async () => {
-    const { deps } = makeHarness({ pwaEnabled: true, appBaseUrl: "https://pwa.example" });
+  it("admin invite grants bot admin, and the optional PWA login code appears when enabled", async () => {
+    const { deps, users } = makeHarness({ pwaEnabled: true, appBaseUrl: "https://pwa.example" });
     const code = extractCode(await handleTelegramInviteCommand(deps, "admin 1", { userId: "900" }));
     const reply = await handleTelegramJoinCommand(deps, code, { userId: "5005", displayName: "Boss" });
     assert.match(reply, /Роль: Администратор/);
     assert.match(reply, /Веб-кабинет \(необязательно\): https:\/\/pwa\.example\/app\/ — одноразовый код: [A-Z2-9]{8} \(действует 5 минут\)/);
+    assert.equal(await users.canManage("5005"), true);
   });
 
   it("bridge dispatches /invite and /register with the sender display name", async () => {
@@ -200,10 +205,10 @@ describe("Telegram-native invite flow", () => {
       message: { from: { id: userId, firstName }, chat: { id: userId, type: "private" }, text },
     });
 
-    await bridge.handleUpdate(privateText(900, "Owner", "/invite member 12"));
+    await bridge.handleUpdate(privateText(900, "Owner", "/invite user 12"));
     assert.equal(sent.length, 1);
     const code = extractCode(sent[0]!);
-    assert.match(sent[0]!, /Роль: Участник · действует 12 ч/);
+    assert.match(sent[0]!, /Роль: Пользователь · действует 12 ч/);
 
     await bridge.handleUpdate(privateText(1001, "Anna", `/register ${code}`));
     assert.equal(sent.length, 2);

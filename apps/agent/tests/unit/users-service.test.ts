@@ -163,6 +163,15 @@ describe("UsersService", () => {
     assert.equal(resolveAclMode({ ...base, telegram: { botToken: "t", allowedUserIds: [1] } }), "closed");
     assert.equal(resolveAclMode(base), "open");
     assert.equal(resolveOwnerId({ ...base, ownerUserId: " 42 " }), "42");
+
+    const prev = process.env.GRIHA_MINI_OWNER_IDS;
+    try {
+      process.env.GRIHA_MINI_OWNER_IDS = "12345";
+      assert.equal(resolveAclMode(base), "closed", "Mini App owners must close the bot ACL by default");
+    } finally {
+      if (prev === undefined) delete process.env.GRIHA_MINI_OWNER_IDS;
+      else process.env.GRIHA_MINI_OWNER_IDS = prev;
+    }
   });
 });
 

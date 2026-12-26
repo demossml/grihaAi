@@ -36,7 +36,7 @@ describe("app route capabilities", () => {
     assert.equal(requiredCapabilityForRequest("GET", "/api/app/members"), "remote.control");
     assert.equal(requiredCapabilityForRequest("PATCH", "/api/app/members/u1"), "remote.control");
     assert.equal(requiredCapabilityForRequest("GET", "/api/app/invites"), "remote.control");
-    assert.equal(requiredCapabilityForRequest("POST", "/api/app/invites"), "remote.control");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/invites"), "invites.manage");
     assert.equal(requiredCapabilityForRequest("GET", "/api/app/environments"), "remote.control");
     assert.equal(requiredCapabilityForRequest("POST", "/api/app/environments"), "remote.control");
     assert.equal(requiredCapabilityForRequest("DELETE", "/api/app/environments/e1"), "remote.control");
@@ -58,6 +58,9 @@ describe("app route capabilities", () => {
     assert.equal(requiredCapabilityForRequest("POST", "/api/app/chat/c1/messages"), "chat");
     assert.equal(requiredCapabilityForRequest("GET", "/api/app/sync/snapshot/c1"), "chat");
     assert.equal(requiredCapabilityForRequest("POST", "/api/app/sync/commands"), "chat");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/spaces"), "rooms");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/rooms/r1/messages"), "rooms");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/room-invites/t1/accept"), "rooms");
     assert.equal(requiredCapabilityForRequest("GET", "/api/app/knowledge"), "memory.read");
     assert.equal(requiredCapabilityForRequest("POST", "/api/app/knowledge"), "memory.write");
     assert.equal(requiredCapabilityForRequest("GET", "/api/app/devices"), "remote.control");
@@ -71,9 +74,9 @@ describe("app route capabilities", () => {
     assert.equal(requiredCapabilityForRequest("GET", "/api/app/skills"), "chat");
     assert.equal(requiredCapabilityForRequest("PATCH", "/api/app/skills/s1"), "chat");
     assert.equal(requiredCapabilityForRequest("POST", "/api/app/secrets"), "chat");
-    assert.equal(requiredCapabilityForRequest("POST", "/api/app/attachments"), "chat");
-    assert.equal(requiredCapabilityForRequest("GET", "/api/app/attachments/a1"), "chat");
-    assert.equal(requiredCapabilityForRequest("DELETE", "/api/app/attachments/a1"), "chat");
+    assert.equal(requiredCapabilityForRequest("POST", "/api/app/attachments"), "files");
+    assert.equal(requiredCapabilityForRequest("GET", "/api/app/attachments/a1"), "files");
+    assert.equal(requiredCapabilityForRequest("DELETE", "/api/app/attachments/a1"), "files");
     assert.equal(requiredCapabilityForRequest("GET", "/api/app/memory"), "memory.read");
     assert.equal(requiredCapabilityForRequest("POST", "/api/app/memory"), "memory.write");
     assert.equal(requiredCapabilityForRequest("POST", "/api/app/tasks"), "tasks");
@@ -114,6 +117,8 @@ describe("app route capabilities", () => {
     assert.equal(viewerWriteBlocked("GET", "/api/app/chat/1"), false);
     assert.equal(viewerWriteBlocked("HEAD", "/api/app/chat/1"), false);
     assert.equal(viewerWriteBlocked("POST", "/api/app/chat/1/messages"), true);
+    assert.equal(viewerWriteBlocked("POST", "/api/app/rooms/1/messages"), true);
+    assert.equal(viewerWriteBlocked("POST", "/api/app/attachments"), true);
     assert.equal(viewerWriteBlocked("POST", "/api/app/tasks"), false);
     const audits: Array<Record<string, unknown>> = [];
     const store = {

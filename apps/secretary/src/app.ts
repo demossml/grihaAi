@@ -435,6 +435,7 @@ async function boot(): Promise<void> {
     state.dailyTokenBudget = me.dailyTokenBudget ?? 0;
     state.authError = null;
     state.booting = false;
+    ensureAllowedScreen();
     if (state.inviteCode) {
       try {
         const accepted = await apiFetch<{ room: RoomItem; spaceMembershipCreated?: boolean }>(`/room-invites/${encodeURIComponent(state.inviteCode)}/accept`, { method: "POST", body: "{}" });
@@ -481,6 +482,7 @@ async function boot(): Promise<void> {
       else if (shortcut === "voice") state.screen = "chat";
       else if (shortcut === "chat") state.screen = "chat";
     }
+    ensureAllowedScreen();
     await loadCurrent();
     render();
   } catch (error) {
@@ -502,6 +504,11 @@ function resetRoomAgentState(): void {
 }
 
 async function openScreen(screen: Screen): Promise<void> {
+  const navItem = NAV.find((item) => item.screen === screen);
+  if (navItem && !canUse(navItem.capability)) {
+    toast("Недоступно для вашей роли", "error");
+    return;
+  }
   state.chatMenuOpen = false;
   state.roomPanel = null;
   state.createRoomOpen = false;
@@ -556,7 +563,7 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "environments") await loadEnvironments();
     else if (state.screen === "skills") await loadSkills();
     else if (state.screen === "finance") await loadFinance();
-    else if (state.screen === "settings") await Promise.all([loadUsage(), loadPushState(), loadVoiceSettings(), loadAssistantStyle()]);
+    else if (state.screen === "settings") await Promise.allSettled([loadUsage(), loadPushState(), loadVoiceSettings(), loadAssistantStyle()]);
     else if (state.screen === "members") await loadMembers();
     else if (state.screen === "assignments") await loadAssignments();
     else if (state.screen === "search") await loadSearch();
@@ -2557,12 +2564,20 @@ function canUse(capability?: string): boolean {
 
 const NAV: Array<{ screen: Screen; label: string; icon: string; capability?: string }> = [
   { screen: "chat", label: "Чат", icon: "chat", capability: "chat" },
-  { screen: "rooms", label: "Комнаты", icon: "chat", capability: "chat" },
+  { screen: "rooms", label: "Комнаты", icon: "chat", capability: "rooms" },
   { screen: "tasks", label: "Задачи", icon: "tasks", capability: "tasks" },
   { screen: "memory", label: "Память", icon: "memory", capability: "memory.read" },
   { screen: "more", label: "Ещё", icon: "more" },
   { screen: "settings", label: "Настройки", icon: "settings" },
 ];
+
+/** R-33: keep the user on a screen their effective capabilities allow (member → rooms). */
+function ensureAllowedScreen(): void {
+  const current = NAV.find((item) => item.screen === state.screen);
+  if (!current || canUse(current.capability)) return;
+  const fallback = NAV.find((item) => item.capability !== undefined && canUse(item.capability));
+  state.screen = fallback?.screen ?? "settings";
+}
 
 function navButtonsHtml(): string {
   return NAV.filter((item) => canUse(item.capability))
@@ -2579,6 +2594,10 @@ function navButtonsHtml(): string {
 function inspectorHtml(): string {
   const conversation = state.conversations.find((item) => item.id === state.conversationId);
   const approvalCount = state.approvals.filter((item) => item.status === "pending").length;
+  const quickActions = [
+    canUse("chat") ? `<button class="btn small sec" data-action="open-search">Поиск</button>` : "",
+    canUse("approvals.read") ? `<button class="btn small sec" data-action="nav" data-screen="approvals">Подтверждения</button>` : "",
+  ].join("");
   return `<aside class="app-inspector" aria-label="Инспектор">
     <div class="inspector-section"><div class="section-title">Контекст</div>
       <div class="tiny">${conversation?.title ? esc(conversation.title) : "Текущий диалог"}</div>
@@ -2589,9 +2608,7 @@ function inspectorHtml(): string {
       <div class="tiny">${state.sending ? "Гриша отвечает..." : state.turnId ? `Turn: ${esc(state.turnId.slice(0, 16))}...` : "Ожидание"}</div>
       <div class="tiny">Ожидают подтверждения: ${approvalCount}</div>
     </div>
-    <div class="inspector-section"><div class="section-title">Быстрые действия</div>
-      <div class="btn-row"><button class="btn small sec" data-action="open-search">Поиск</button><button class="btn small sec" data-action="nav" data-screen="approvals">Подтверждения</button></div>
-    </div>
+    ${quickActions ? `<div class="inspector-section"><div class="section-title">Быстрые действия</div><div class="btn-row">${quickActions}</div></div>` : ""}
   </aside>`;
 }
 
@@ -2660,13 +2677,21 @@ function loginHtml(): string {
     <div class="login-card">
       <div class="login-icon">✦</div>
       <h1>Гриша-Секретарь</h1>
-      <div class="muted">Войдите через Telegram-бота или локальный вход разработчика. Новый пользователь: команда <b>/register</b> в приватном чате с ботом.</div>
-      ${state.authError ? `<div class="error-banner">${esc(state.authError === "app_auth_required" ? "Требуется вход" : errorText(new ApiError(0, state.authError)))}</div>` : ""}
+      <div class="muted">Вход только по коду: код приглашения от владельца (без Telegram) или одноразовый код из Telegram-бота.</div>
+      ${state.error ? `<div class="error-banner">${esc(state.error)}</div>` : state.authError ? `<div class="error-banner">${esc(state.authError === "app_auth_required" ? "Требуется вход" : errorText(new ApiError(0, state.authError)))}</div>` : ""}
       <div class="login-form">
-        <label class="field-label">Код из Telegram</label>
+        <div class="card">
+          <div class="card-title">Вход по приглашению</div>
+          <label class="field-label" for="invite-code">Код приглашения</label>
+          <input id="invite-code" type="text" value="${esc(state.inviteCode)}" placeholder="Например, ABCD2345" autocomplete="off" />
+          <label class="field-label" for="invite-name" style="margin-top:8px">Как вас зовут <span aria-hidden="true">*</span></label>
+          <input id="invite-name" type="text" placeholder="Имя (обязательно)" maxlength="80" autocomplete="given-name" required />
+          <div class="tiny" style="margin-top:6px">Имя увидят участники в комнатах.</div>
+          <button class="btn" style="margin-top:8px" data-action="claim-invite">Присоединиться</button>
+        </div>
+        <label class="field-label" for="pair-code" style="margin-top:12px">Код из Telegram</label>
         <input id="pair-code" type="text" placeholder="ABCD-EFGH" autocomplete="one-time-code" />
-        <button class="btn" data-action="pair-claim">Войти по коду</button>
-        ${state.inviteCode ? `<div class="card" style="margin-top:12px"><div class="card-title">Вас пригласили</div><label class="field-label">Ваше имя</label><input id="invite-name" type="text" placeholder="Имя" /><button class="btn" style="margin-top:8px" data-action="claim-invite">Присоединиться по приглашению</button></div>` : ""}
+        <button class="btn sec" data-action="pair-claim">Войти по коду из Telegram</button>
 ${meta?.devLogin ? `<button class="btn sec" data-action="dev-login">Войти локально (dev)</button>
         <button class="btn sec" data-action="pair-request">Сгенерировать код (dev)</button>` : ""}
         ${state.devPairCode ? `<div class="card"><div class="tiny">Dev-код:</div><div style="font-size:20px;font-weight:600;letter-spacing:2px">${esc(state.devPairCode)}</div></div>` : ""}
@@ -3344,6 +3369,7 @@ function screenBodyHtml(): string {
     case "assignments":
       return assignmentsScreenHtml({
         canManage: state.me?.user.role === "owner" || state.me?.user.role === "admin",
+        canInvite: state.me?.user.role === "owner",
         members: state.members,
         assignments: state.assignments,
         shareInviteUrl: state.shareInviteUrl,

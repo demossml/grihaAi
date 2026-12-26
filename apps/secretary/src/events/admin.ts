@@ -384,7 +384,7 @@ export async function handleAdminAction(action: string, el: HTMLElement, ctx: Ad
       return true;
     }
     case "invite-employee": {
-      const res = await apiFetch<{ invite: { code: string } }>("/invites", { method: "POST", body: JSON.stringify({ role: "employee", ttlHours: 168 }) });
+      const res = await apiFetch<{ invite: { code: string } }>("/invites", { method: "POST", body: JSON.stringify({ role: "employee", ttlHours: 24 }) });
       state.shareInviteUrl = `${location.origin}/app/?invite=${res.invite.code}`;
       state.shareTelegramUrl = state.meta?.botUsername ? `https://t.me/${state.meta.botUsername}?start=inv_${res.invite.code}` : null;
       try { await navigator.clipboard.writeText(state.shareInviteUrl); toast("Приглашение сотруднику скопировано"); } catch { toast("Приглашение готово"); }

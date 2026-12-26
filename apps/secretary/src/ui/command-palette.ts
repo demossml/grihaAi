@@ -13,7 +13,7 @@ export interface PaletteCommand {
 export function navigationPaletteCommands(canUse: (capability?: string) => boolean): PaletteCommand[] {
   const entries: Array<[string, string, string | undefined, string[]]> = [
     ["chat", "Чат", "chat", []],
-    ["rooms", "Комнаты", "chat", []],
+    ["rooms", "Комнаты", "rooms", []],
     ["tasks", "Задачи и напоминания", "tasks", ["напоминания"]],
     ["memory", "Память", "memory.read", ["факты"]],
     ["approvals", "Подтверждения", "approvals.read", ["approval", "guardian"]],
@@ -25,8 +25,8 @@ export function navigationPaletteCommands(canUse: (capability?: string) => boole
     ["skills", "Скиллы", "remote.control", ["skills"]],
     ["workflows", "Workflows", "remote.control", ["automation"]],
     ["control", "Центр управления", "hooks.manage", ["governance", "plans", "automations"]],
-    ["settings", "Настройки", "chat", ["theme", "push"]],
-    ["more", "Ещё", "chat", []],
+    ["settings", "Настройки", undefined, ["theme", "push"]],
+    ["more", "Ещё", undefined, []],
   ];
   return entries
     .filter(([, , capability]) => canUse(capability))

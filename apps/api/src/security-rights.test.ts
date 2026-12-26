@@ -133,35 +133,54 @@ describe("role rights: /me self-escalation, viewer read-only, invite grants", ()
     assert.equal(ownerWrite.status, 202);
   });
 
-  it("R-04: only owner grants admin; invites default to employee; invite claim is single-use", async () => {
+  it("R-04: only owner creates invite codes; invites default to member/24h; name is required; claim is single-use", async () => {
     const { cookie: adminCookie } = await inviteAndClaim("admin", "Admin");
 
-    const adminGrantsAdmin = await request("/api/app/invites", adminCookie, { method: "POST", body: JSON.stringify({ role: "admin", ttlHours: 24 }) });
-    assert.equal(adminGrantsAdmin.status, 403);
-    assert.equal(((await adminGrantsAdmin.json()) as { error: string }).error, "admin_role_requires_owner");
-    const adminGrantsEmployee = await request("/api/app/invites", adminCookie, { method: "POST", body: JSON.stringify({ role: "employee", ttlHours: 24 }) });
-    assert.equal(adminGrantsEmployee.status, 201);
-    const adminGrantsMember = await request("/api/app/invites", adminCookie, { method: "POST", body: JSON.stringify({ role: "member", ttlHours: 24 }) });
-    assert.equal(adminGrantsMember.status, 201);
+    for (const role of ["admin", "employee", "member"] as const) {
+      const adminCreate = await request("/api/app/invites", adminCookie, { method: "POST", body: JSON.stringify({ role, ttlHours: 24 }) });
+      assert.equal(adminCreate.status, 403, `admin must not create ${role} invites`);
+      const adminBody = (await adminCreate.json()) as { error: string; details?: { capability?: string } };
+      assert.equal(adminBody.error, "capability_denied");
+      assert.equal(adminBody.details?.capability, "invites.manage");
+    }
+    const adminList = await request("/api/app/invites", adminCookie);
+    assert.equal(adminList.status, 200, "admin may still view invites");
 
     const ownerGrantsAdmin = await request("/api/app/invites", ownerCookie, { method: "POST", body: JSON.stringify({ role: "admin", ttlHours: 24 }) });
     assert.equal(ownerGrantsAdmin.status, 201);
 
-    // Default role is employee when omitted.
-    const defaultInvite = await request("/api/app/invites", ownerCookie, { method: "POST", body: JSON.stringify({ ttlHours: 24 }) });
+    // Defaults: role member, TTL 24h when omitted.
+    const defaultInvite = await request("/api/app/invites", ownerCookie, { method: "POST", body: JSON.stringify({}) });
     assert.equal(defaultInvite.status, 201);
-    const defaultBody = (await defaultInvite.json()) as { invite: { code: string; role?: string } };
+    const defaultBody = (await defaultInvite.json()) as { invite: { code: string; role?: string; expiresAt?: string } };
+    const ttlMs = Date.parse(defaultBody.invite.expiresAt ?? "") - Date.now();
+    assert.ok(ttlMs > 23 * 3_600_000 && ttlMs <= 24 * 3_600_000 + 5_000, `default TTL must be 24h, got ${ttlMs}`);
+
+    const missingName = await app.request("/api/app/auth/invite/claim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: defaultBody.invite.code }),
+    });
+    assert.equal(missingName.status, 400);
+    const blankName = await app.request("/api/app/auth/invite/claim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: defaultBody.invite.code, displayName: "   " }),
+    });
+    assert.equal(blankName.status, 400);
+
     const claim = await app.request("/api/app/auth/invite/claim", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code: defaultBody.invite.code, displayName: "Default Role" }),
     });
     assert.equal(claim.status, 200);
-    const claimed = (await claim.json()) as { user: { role: string } };
-    assert.equal(claimed.user.role, "employee");
+    const claimed = (await claim.json()) as { user: { role: string; displayName?: string } };
+    assert.equal(claimed.user.role, "member");
+    assert.equal(claimed.user.displayName, "Default Role");
     assert.equal((await request("/api/app/invites", ownerCookie)).status, 200);
     const listed = (await (await request("/api/app/invites", ownerCookie)).json()) as { invites: Array<{ id: string; role: string }> };
-    assert.ok(listed.invites.some((invite) => invite.role === "employee"));
+    assert.ok(listed.invites.some((invite) => invite.role === "member"));
     assert.equal(listed.invites.some((invite) => invite.role === "owner"), false);
 
     // Second claim of the same code fails.

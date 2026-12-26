@@ -54,7 +54,7 @@ describe("capability enforcement", () => {
     fs.rmSync(home, { recursive: true, force: true });
   });
 
-  it("blocks member from provider management but allows chat", async () => {
+  it("blocks member from non-room resources but allows rooms", async () => {
     const owner = store.ensureOwner(OWNER, "Owner");
     const member = store.createUser({ tenantId: owner.tenantId, telegramId: "777000222", displayName: "Member", role: "member" });
     const memberToken = store.createSession(member.id, 60_000);
@@ -74,9 +74,15 @@ describe("capability enforcement", () => {
     const providerCreate = await app.request("/api/app/providers", { method: "POST", headers: { Cookie: cookie, "Content-Type": "application/json" }, body: "{}" });
     assert.equal(providerCreate.status, 403);
     const chat = await app.request("/api/app/chat", { headers: { Cookie: cookie } });
-    assert.equal(chat.status, 200);
+    assert.equal(chat.status, 403);
+    const chatBody = (await chat.json()) as { error: string; details?: { capability?: string } };
+    assert.equal(chatBody.error, "capability_denied");
+    assert.equal(chatBody.details?.capability, "chat");
     const memberJobs = await app.request("/api/app/jobs", { headers: { Cookie: cookie } });
-    assert.equal(memberJobs.status, 200);
+    assert.equal(memberJobs.status, 403);
+    const jobsBody = (await memberJobs.json()) as { error: string; details?: { capability?: string } };
+    assert.equal(jobsBody.error, "capability_denied");
+    assert.equal(jobsBody.details?.capability, "jobs.read");
     const memberSubagent = await app.request("/api/app/jobs", {
       method: "POST",
       headers: { Cookie: cookie, "Content-Type": "application/json" },
@@ -84,6 +90,8 @@ describe("capability enforcement", () => {
     });
     assert.equal(memberSubagent.status, 403);
     assert.equal(((await memberSubagent.json()) as { error: string }).error, "capability_denied");
+    const memberSpaces = await app.request("/api/app/spaces", { headers: { Cookie: cookie } });
+    assert.equal(memberSpaces.status, 200, "member keeps rooms access");
 
     process.env.DEEPSEEK_API_KEY = "sk-env-platform-test";
     try {

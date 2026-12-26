@@ -32,26 +32,35 @@ export interface AssignmentEvent {
   createdAt: string;
 }
 
+const MEMBER_ROLE_LABELS: Record<string, string> = {
+  owner: "суперадмин",
+  admin: "администратор",
+  employee: "сотрудник",
+  member: "пользователь",
+  viewer: "только чтение",
+};
+
 export function membersScreenHtml(input: { members: MemberSummary[] }): string {
   const rows = input.members.map((m) => `<div class="card flat" style="margin-bottom:8px">
-    <div class="row between"><b>${esc(m.displayName ?? m.id)}</b><span class="chip">${esc(m.role)}</span></div>
+    <div class="row between"><b>${esc(m.displayName ?? m.id)}</b><span class="chip">${esc(MEMBER_ROLE_LABELS[m.role] ?? m.role)}</span></div>
     <div class="tiny">${m.telegramId ? `Telegram: ${esc(m.telegramId)}` : "вход по приглашению"}</div>
     ${m.usageToday ? `<div class="kv-line"><span>Сегодня</span><span>${m.usageToday.totalTokens} ток. · $${m.usageToday.costUsd.toFixed(4)}</span></div>` : ""}
     ${m.usageMonth ? `<div class="kv-line"><span>За месяц</span><span>${m.usageMonth.totalTokens} ток. · $${m.usageMonth.costUsd.toFixed(4)}</span></div>` : ""}
     <div class="kv-line"><span>Дневной лимит</span><span>${m.dailyTokenBudget && m.dailyTokenBudget > 0 ? `${m.dailyTokenBudget} ток.` : "без лимита"}</span></div>
     ${m.role !== "owner" ? `<div class="row" style="margin-top:8px;gap:8px">
       <select id="member-role-${esc(m.id)}" class="search" style="margin:0;flex:1">
-        ${["admin", "employee", "member", "viewer"].map((role) => `<option value="${role}" ${m.role === role ? "selected" : ""}>${role}</option>`).join("")}
+        ${["admin", "employee", "member", "viewer"].map((role) => `<option value="${role}" ${m.role === role ? "selected" : ""}>${esc(MEMBER_ROLE_LABELS[role] ?? role)}</option>`).join("")}
       </select>
       <input id="member-budget-${esc(m.id)}" class="search" style="margin:0;flex:1" type="number" min="0" step="1000" placeholder="дневной лимит" value="${esc(m.dailyTokenBudget && m.dailyTokenBudget > 0 ? m.dailyTokenBudget : 0)}" />
       <button class="btn small" data-action="member-save" data-id="${esc(m.id)}">Сохранить</button>
     </div>` : ""}
   </div>`).join("");
-  return `<div class="card"><div class="card-title">Участники</div><div class="tiny">Роль определяет доступ к функциям: owner - всё, admin - управление, member - чат/задачи/память/голос, viewer - только чтение.</div></div>${rows || `<div class="empty">Участников пока нет</div>`}`;
+  return `<div class="card"><div class="card-title">Участники</div><div class="tiny">Суперадмин (owner) — всё, включая коды приглашения. Администратор — всё, кроме создания кодов. Пользователь — только комнаты.</div></div>${rows || `<div class="empty">Участников пока нет</div>`}`;
 }
 
 export function assignmentsScreenHtml(input: {
   canManage: boolean;
+  canInvite?: boolean;
   members: MemberSummary[];
   assignments: AssignmentSummary[];
   shareInviteUrl: string | null;
@@ -73,7 +82,7 @@ export function assignmentsScreenHtml(input: {
     <input id="assignment-tools" type="text" placeholder="task_list, memory_search, calendar_list" />
     <button class="btn" style="margin-top:8px" data-action="assignment-create">Создать поручение</button>
   </div>` : "";
-  const inviteButton = `<div class="card flat" style="margin-bottom:8px"><div class="row between"><div><b>Сотрудники</b><div class="tiny">Пригласите сотрудника отдельно от общих чатов - он получит личный чат с Гришей и только назначенные поручения.</div></div><button class="btn small" data-action="invite-employee">Пригласить</button></div>${input.shareInviteUrl ? `<div class="share-banner" style="margin:8px 0 0"><code>${esc(input.shareInviteUrl)}</code>${input.shareTelegramUrl ? `<a class="btn small sec" href="${esc(input.shareTelegramUrl)}" target="_blank" rel="noopener">Telegram</a>` : ""}<button class="btn small" data-action="copy-share">Копировать</button></div>` : ""}</div>`;
+  const inviteButton = input.canInvite === true ? `<div class="card flat" style="margin-bottom:8px"><div class="row between"><div><b>Сотрудники</b><div class="tiny">Пригласите сотрудника отдельно от общих чатов - он получит личный чат с Гришей и только назначенные поручения.</div></div><button class="btn small" data-action="invite-employee">Пригласить</button></div>${input.shareInviteUrl ? `<div class="share-banner" style="margin:8px 0 0"><code>${esc(input.shareInviteUrl)}</code>${input.shareTelegramUrl ? `<a class="btn small sec" href="${esc(input.shareTelegramUrl)}" target="_blank" rel="noopener">Telegram</a>` : ""}<button class="btn small" data-action="copy-share">Копировать</button></div>` : ""}</div>` : "";
   const cards = input.assignments.map((a) => `<div class="card flat" style="margin-bottom:8px">
     <div class="row between"><b>${esc(a.title)}</b><span class="chip ${a.status === "done" ? "ok" : a.status === "paused" ? "warn" : ""}">${esc(a.status)}</span></div>
     <div class="tiny">Кому: ${esc(a.assigneeName ?? a.assigneeUserId)}</div>

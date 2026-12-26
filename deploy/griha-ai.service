@@ -26,6 +26,8 @@ Environment=GRIHA_GENERATION_POLICY=1
 Environment=GRIHA_FLASH_ROUTER=1
 Environment=GRIHA_ORCHESTRATION=1
 Environment=GRIHA_LEARNING_PIPELINE=1
+# Shared env (GRIHA_APP_URL for PWA invite links, GRISH_AI_HOME for the shared store).
+EnvironmentFile=-/home/admingimolost/grihaAi/.env
 Restart=on-failure
 RestartSec=10
 StandardOutput=journal

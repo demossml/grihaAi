@@ -122,7 +122,7 @@ PWA MediaRecorder -> VAD/пауза -> POST /voice/transcribe
 - Mention-only по умолчанию: `Гриша, ...`, `@griha`, reply; обычные сообщения сохраняются без LLM-вызова.
 - Напоминания в общем чате: `POST/GET /chat/:id/reminders`, доставка в чат и notifications (Telegram/Web Push).
 - События общего чата: `conversation_events` + SSE `GET /api/app/chat/:id/events`.
-- Приглашения: `/invite` в личке бота (владелец) → одноразовый код + deep link `start=inv_CODE`; приглашённый получает запись пользователя и доступ к боту (UsersService ACL) без PWA — или `/register CODE`. Также invite-ссылка `/app/?invite=CODE` и открытая регистрация через `GRIHA_OPEN_REGISTRATION=1` (отдельный tenant).
+- Приглашения: только суперадмин (owner) создаёт код через `/invite` в личке бота → одноразовый код (по умолчанию 24 часа) + ссылка `/app/?invite=CODE`. Приглашённый вводит код и обязательное имя в PWA (без Telegram) и сразу зарегистрирован. Роли: `user` — только комнаты, `admin` — всё, кроме создания кодов. Открытой регистрации нет; без кода вход запрещён.
 - Роль `employee`, capability overrides, `assignments` (поручения), `assignment_events`, PWA-экраны «Поручения сотрудникам» и «Участники и права».
 - Бюджеты: `user_settings.daily_token_budget`, `conversations.token_budget_daily`.
 

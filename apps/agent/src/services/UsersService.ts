@@ -35,13 +35,15 @@ export function resolveOwnerId(cfg?: GrishAiConfig | null): string | undefined {
 /**
  * ACL-режим для неизвестных пользователей:
  * - явный config.aclMode (или env ACL_MODE) побеждает;
- * - иначе closed, если задан owner или legacy-whitelist telegram.allowedUserIds;
- * - иначе open (dev-дефолт: как «пускать всех» до настройки ACL).
+ * - иначе closed, если задан owner (config.ownerUserId / GRISHA_OWNER_ID /
+ *   GRIHA_MINI_OWNER_IDS) или legacy-whitelist telegram.allowedUserIds;
+ * - иначе open (явный dev-режим «до настройки ACL»).
  */
 export function resolveAclMode(cfg?: GrishAiConfig | null): AclMode {
   const explicit = cfg?.aclMode ?? process.env.ACL_MODE;
   if (explicit === "open" || explicit === "closed") return explicit;
-  const ownerConfigured = Boolean(resolveOwnerId(cfg));
+  const miniOwnersConfigured = (process.env.GRIHA_MINI_OWNER_IDS ?? "").split(",").some((id) => id.trim().length > 0);
+  const ownerConfigured = Boolean(resolveOwnerId(cfg)) || miniOwnersConfigured;
   const legacyConfigured = (cfg?.telegram?.allowedUserIds?.length ?? 0) > 0;
   return ownerConfigured || legacyConfigured ? "closed" : "open";
 }

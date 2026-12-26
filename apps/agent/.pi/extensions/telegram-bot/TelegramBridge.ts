@@ -1581,7 +1581,10 @@ export class TelegramBridge {
         // Политика v1: private → короткий отказ (если не ACL_DENY_REPLY=0);
         // группа — молча. LLM не вызывается.
         if (opts.chatType === "private" && process.env.ACL_DENY_REPLY !== "0") {
-          await opts.send(opts.chatId, "Нет доступа.");
+          await opts.send(
+            opts.chatId,
+            "Доступ к Грише только по приглашению. Попросите владельца выдать код и отправьте /register КОД.",
+          );
         }
         return { allowed: false, reason: "acl-denied", handled: true };
       }

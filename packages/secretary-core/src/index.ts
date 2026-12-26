@@ -726,6 +726,8 @@ export const ROLE_CAPABILITIES: Record<Role, string[]> = {
     "jobs.write",
     "jobs.subagent",
     "remote.control",
+    "rooms",
+    "files",
     "runtime.manage",
     "workspace.checkpoint",
     "workspace.manage",
@@ -745,11 +747,15 @@ export const ROLE_CAPABILITIES: Record<Role, string[]> = {
     "assignments.read",
     "finance.read",
     "finance.write",
+    "acp.manage",
+    "permissions.manage",
+    "plugins.manage",
+    "policy.manage",
   ],
-  employee: ["chat", "voice", "voice.read", "tasks", "memory.read", "memory.write", "notifications.read", "assignments.read", "usage.read", "finance.read", "finance.write"],
-  member: ["chat", "voice", "voice.read", "tasks", "memory.write", "memory.read", "widgets.read", "notifications.read",
-    "jobs.read", "jobs.write", "usage.read", "finance.read", "finance.write"],
-  viewer: ["chat", "memory.read", "voice.read", "notifications.read", "finance.read"],
+  employee: ["chat", "rooms", "files", "voice", "voice.read", "tasks", "memory.read", "memory.write", "notifications.read", "assignments.read", "usage.read", "finance.read", "finance.write"],
+  // Пользователь: доступны только комнаты (плюс ввод/вложения внутри них).
+  member: ["rooms", "files", "voice", "voice.read"],
+  viewer: ["chat", "rooms", "files", "memory.read", "voice.read", "notifications.read", "finance.read"],
 };
 
 const ROLE_RANK: Record<Role, number> = { owner: 4, admin: 3, employee: 2, member: 2, viewer: 1 };
