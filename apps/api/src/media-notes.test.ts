@@ -7,6 +7,7 @@ import path from "node:path";
 import type { Hono } from "hono";
 import { createAppWithRuntime } from "./index.js";
 import type { SecretaryRuntime } from "./app/index.js";
+import { resolveSecretaryConfig } from "./app/config.js";
 import { commandAvailable } from "./app/media/note-media.js";
 
 const OWNER = "777000222";
@@ -100,6 +101,7 @@ before(async () => {
         attachmentsDir: path.join(home, "attachments"),
         mediaTempDir: path.join(home, "media-tmp"),
         voiceNoteMaxSec: 2,
+        videoNotes: true,
         videoNoteMaxSec: 2,
       },
       transcribe: async () => "напомни завтра",
@@ -123,6 +125,32 @@ after(() => {
 });
 
 describe("media notes", () => {
+  it("disables video circles by default while keeping voice messages enabled", () => {
+    const previous = process.env.GRIHA_VIDEO_NOTES;
+    delete process.env.GRIHA_VIDEO_NOTES;
+    try {
+      const defaults = resolveSecretaryConfig({
+        enabled: true,
+        masterKey: MASTER,
+        voiceDir: path.join(home, "voice"),
+        attachmentsDir: path.join(home, "attachments"),
+      });
+      assert.equal(defaults.voiceNotes, true);
+      assert.equal(defaults.videoNotes, false);
+      process.env.GRIHA_VIDEO_NOTES = "1";
+      const enabled = resolveSecretaryConfig({
+        enabled: true,
+        masterKey: MASTER,
+        voiceDir: path.join(home, "voice"),
+        attachmentsDir: path.join(home, "attachments"),
+      });
+      assert.equal(enabled.videoNotes, true);
+    } finally {
+      if (previous === undefined) delete process.env.GRIHA_VIDEO_NOTES;
+      else process.env.GRIHA_VIDEO_NOTES = previous;
+    }
+  });
+
   it("processes a voice note into m4a with waveform and supports range playback", { skip: !hasFfmpeg }, async () => {
     const res = await uploadNote(new Uint8Array(makeWav(1)), {
       "Content-Type": "audio/wav",

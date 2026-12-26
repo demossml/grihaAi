@@ -123,7 +123,7 @@ export function resolveSecretaryConfig(overrides: SecretaryConfigOverrides = {})
     mediaConcurrency: Math.max(1, Math.floor(overrides.mediaConcurrency ?? (Number(process.env.GRIHA_MEDIA_WORKER_CONCURRENCY ?? "") > 0 ? Number(process.env.GRIHA_MEDIA_WORKER_CONCURRENCY) : 1))),
     mediaTranscodeTimeoutMs: Math.max(5_000, Math.floor(overrides.mediaTranscodeTimeoutMs ?? (Number(process.env.GRIHA_MEDIA_TRANSCODE_TIMEOUT_MS ?? "") > 0 ? Number(process.env.GRIHA_MEDIA_TRANSCODE_TIMEOUT_MS) : 120_000))),
     voiceNotes: overrides.voiceNotes ?? process.env.GRIHA_VOICE_NOTES !== "0",
-    videoNotes: overrides.videoNotes ?? process.env.GRIHA_VIDEO_NOTES !== "0",
+    videoNotes: overrides.videoNotes ?? process.env.GRIHA_VIDEO_NOTES === "1",
     voiceNoteMaxSec: Math.max(1, Math.floor(overrides.voiceNoteMaxSec ?? (Number(process.env.GRIHA_VOICE_NOTE_MAX_SEC ?? "") > 0 ? Number(process.env.GRIHA_VOICE_NOTE_MAX_SEC) : 60))),
     videoNoteMaxSec: Math.max(1, Math.floor(overrides.videoNoteMaxSec ?? (Number(process.env.GRIHA_VIDEO_NOTE_MAX_SEC ?? "") > 0 ? Number(process.env.GRIHA_VIDEO_NOTE_MAX_SEC) : 60))),
     voiceNoteMaxBytes: Math.max(1024, Math.floor(overrides.voiceNoteMaxBytes ?? (Number(process.env.GRIHA_VOICE_NOTE_MAX_BYTES ?? "") > 0 ? Number(process.env.GRIHA_VOICE_NOTE_MAX_BYTES) : 15 * 1024 * 1024))),

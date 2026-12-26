@@ -242,6 +242,10 @@ describe("thread image rendering", () => {
     assert.match(composer, /data-action="record-video-note"/);
     assert.match(composer, /data-action="toggle-voice"/);
 
+    const voiceOnly = threadComposerScreenHtml({ ...base, noteVoiceAvailable: true, noteVideoAvailable: false });
+    assert.match(voiceOnly, /data-action="record-voice-note"/);
+    assert.equal(voiceOnly.includes("record-video-note"), false);
+
     const camera = threadComposerScreenHtml({ ...base, noteCameraOpen: true, noteCameraFacing: "user", noteElapsedMs: 0 });
     assert.match(camera, /id="note-camera-preview"/);
     assert.match(camera, /data-action="note-camera-start"/);
