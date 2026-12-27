@@ -317,6 +317,7 @@ export interface ThreadComposerModel {
   noteElapsedMs?: number;
   noteCameraFacing?: "user" | "environment";
   noteUploading?: boolean;
+  noteHoldHint?: string | null;
 }
 
 export function threadComposerScreenHtml(input: ThreadComposerModel): string {
@@ -342,6 +343,7 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
             <span>${recording ? "Запись" : video ? "Камера" : "Голосовое"} <span id="note-timer">${esc(timer)}</span></span>
             ${video && !recording ? `<span class="tiny">${esc(facing)}</span>` : ""}
           </div>
+          ${!video && input.noteHoldHint ? `<div class="tiny note-hold-hint" id="note-hold-hint">${esc(input.noteHoldHint)}</div>` : ""}
           <div class="note-stage-actions">
             <button class="btn small sec" type="button" data-action="note-cancel" aria-label="Отменить запись">${icon("close")}<span>Отмена</span></button>
             ${video && !recording ? `<button class="btn small sec" type="button" data-action="note-camera-switch" aria-label="Сменить камеру">${icon("switchCamera")}<span>Камера</span></button><button class="btn small" type="button" data-action="note-camera-start">${icon("video")}<span>Записать</span></button>` : `<button class="btn small danger" type="button" data-action="note-stop">${icon("stop")}<span>Отправить</span></button>`}
@@ -351,7 +353,10 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
     </div>`;
   }
   const streaming = input.sending && Boolean(input.turnId);
-  const disabled = !streaming && (input.recording || input.voiceTranscribing || (input.composerText.trim().length === 0 && input.pendingAttachments.length === 0));
+  const hasContent = input.composerText.trim().length > 0 || input.pendingAttachments.length > 0;
+  const voiceAvailable = input.noteVoiceAvailable === true;
+  const sendMode = streaming ? "stop" : hasContent || !voiceAvailable ? "send" : "voice";
+  const disabled = !streaming && (input.recording || input.voiceTranscribing || (!hasContent && !voiceAvailable));
   const liveLabels: Record<LiveVoiceStatus, string> = {
     idle: "Живой диалог",
     connecting: "Подключаюсь…",
@@ -420,14 +425,13 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
           <button class="mode-chip ${input.dialogueMode}" type="button" data-action="cycle-dialogue-mode" title="Режим диалога" aria-label="Режим диалога">${input.dialogueMode === "chat" ? "Диалог" : input.dialogueMode === "agent" ? "Секретарь" : "Авто"}</button>
           ${input.realtimeVoice ? `<button class="mode-chip live ${input.liveVoice ? "active" : ""}" type="button" data-action="toggle-live" title="Живой диалог: говорить без нажатия микрофона" aria-label="Живой диалог">${input.liveVoice ? "Стоп" : "Живой"}</button><button class="mode-chip ${input.liveHalfDuplex ? "active" : ""}" type="button" data-action="toggle-live-echo-mode" title="Режим эхоподавления: дуплекс или полудуплекс" aria-label="Режим эхо">${input.liveHalfDuplex ? "Полудуплекс" : "Дуплекс"}</button>` : ""}
           ${input.continuousVoiceAvailable ? `<button class="mode-chip continuous ${input.continuousVoiceActive ? "active" : ""}" type="button" data-action="toggle-continuous" title="Автоголос: слушать и отвечать без нажатия микрофона" aria-label="Автоголос">${input.continuousVoiceActive ? "Автоголос ✓" : "Автоголос"}</button>` : ""}
+          <button class="mode-chip ${input.recording ? "active" : ""}" type="button" data-action="toggle-voice" title="Голосовой ввод в текст" aria-label="Голосовой ввод в текст" ${input.voiceTranscribing ? "disabled" : ""}>${input.recording ? "Стоп" : "Голос"}</button>
           ${streaming && input.composerText.trim() ? `<button class="mode-chip" type="button" data-action="send-message" title="Добавить уточнение к текущему ответу">Уточнить</button>` : ""}
           <span class="composer-model">${esc(input.modelLabel)}</span>
         </div>
         <div class="composer-right">
-          ${input.noteVoiceAvailable ? `<button class="record-btn note-btn" type="button" data-action="record-voice-note" aria-label="Записать голосовое сообщение" title="Голосовое сообщение">${icon("mic")}</button>` : ""}
           ${input.noteVideoAvailable ? `<button class="record-btn note-btn" type="button" data-action="record-video-note" aria-label="Записать видео-кружок" title="Видео-кружок">${icon("video")}</button>` : ""}
-          <button class="record-btn ${input.recording ? "recording" : ""}" type="button" data-action="toggle-voice" aria-label="${input.recording ? "Остановить запись" : "Голосовой ввод"}" ${input.voiceTranscribing ? "disabled" : ""}>${icon("mic")}</button>
-          <button class="send-btn ${streaming ? "stop" : ""}" id="send-btn" type="button" data-action="${streaming ? "cancel-turn" : "send-message"}" data-mode="${streaming ? "stop" : "send"}" aria-label="${streaming ? "Остановить ответ" : "Отправить"}" ${disabled ? "disabled" : ""}>${streaming ? icon("stop") : icon("send")}</button>
+          <button class="send-btn ${sendMode === "stop" ? "stop" : sendMode === "voice" ? "voice" : ""}" id="send-btn" type="button" data-action="${sendMode === "stop" ? "cancel-turn" : sendMode === "voice" ? "hold-voice-note" : "send-message"}" data-mode="${sendMode}" aria-label="${sendMode === "stop" ? "Остановить ответ" : sendMode === "voice" ? "Удерживайте для записи голосового" : "Отправить"}" title="${sendMode === "voice" ? "Удерживайте для записи голосового; отпустите — отправить" : sendMode === "stop" ? "Остановить ответ" : "Отправить"}" ${disabled ? "disabled" : ""}>${sendMode === "stop" ? icon("stop") : sendMode === "voice" ? icon("mic") : icon("send")}</button>
         </div>
       </div>
     </form>

@@ -238,13 +238,19 @@ describe("thread image rendering", () => {
       modelLabel: "test",
     };
     const composer = threadComposerScreenHtml({ ...base, noteVoiceAvailable: true, noteVideoAvailable: true });
-    assert.match(composer, /data-action="record-voice-note"/);
+    assert.match(composer, /data-action="hold-voice-note"/);
+    assert.match(composer, /data-mode="voice"/);
     assert.match(composer, /data-action="record-video-note"/);
     assert.match(composer, /data-action="toggle-voice"/);
+    assert.equal(composer.includes('data-action="record-voice-note"'), false);
 
     const voiceOnly = threadComposerScreenHtml({ ...base, noteVoiceAvailable: true, noteVideoAvailable: false });
-    assert.match(voiceOnly, /data-action="record-voice-note"/);
+    assert.match(voiceOnly, /data-action="hold-voice-note"/);
     assert.equal(voiceOnly.includes("record-video-note"), false);
+
+    const withText = threadComposerScreenHtml({ ...base, noteVoiceAvailable: true, composerText: "Привет" });
+    assert.match(withText, /data-action="send-message"/);
+    assert.equal(withText.includes('data-action="hold-voice-note"'), false);
 
     const camera = threadComposerScreenHtml({ ...base, noteCameraOpen: true, noteCameraFacing: "user", noteElapsedMs: 0 });
     assert.match(camera, /id="note-camera-preview"/);
@@ -252,9 +258,10 @@ describe("thread image rendering", () => {
     assert.match(camera, /data-action="note-camera-switch"/);
     assert.match(camera, /data-action="note-cancel"/);
 
-    const recording = threadComposerScreenHtml({ ...base, noteRecordingKind: "voice_note", noteElapsedMs: 5000 });
+    const recording = threadComposerScreenHtml({ ...base, noteRecordingKind: "voice_note", noteElapsedMs: 5000, noteHoldHint: "Отпустите — отправить" });
     assert.match(recording, /id="note-timer">0:05</);
     assert.match(recording, /data-action="note-stop"/);
     assert.match(recording, /data-action="note-cancel"/);
+    assert.match(recording, /id="note-hold-hint">Отпустите — отправить</);
   });
 });

@@ -3523,6 +3523,7 @@ function threadComposerModel(): ThreadComposerModel {
     noteElapsedMs: state.noteElapsedMs,
     noteCameraFacing: state.noteCameraFacing,
     noteUploading: state.noteUploading,
+    noteHoldHint,
   };
 }
 
@@ -3622,21 +3623,25 @@ function updateComposerControlsDOM(): void {
   const send = document.getElementById("send-btn") as HTMLButtonElement | null;
   if (!send) return;
   const streaming = state.sending && Boolean(state.turnId);
-  const disabled = !streaming && (state.recording || state.voiceTranscribing || (state.composerText.trim().length === 0 && state.pendingAttachments.length === 0));
-  const mode = streaming ? "stop" : "send";
+  const hasContent = state.composerText.trim().length > 0 || state.pendingAttachments.length > 0;
+  const voiceAvailable = state.meta?.features.voiceNotes === true;
+  const disabled = !streaming && (state.recording || state.voiceTranscribing || (!hasContent && !voiceAvailable));
+  const mode = streaming ? "stop" : hasContent || !voiceAvailable ? "send" : "voice";
   if (send.dataset.mode !== mode) {
     send.dataset.mode = mode;
-    send.innerHTML = streaming ? icon("stop") : icon("send");
-    send.classList.toggle("stop", streaming);
+    send.innerHTML = mode === "stop" ? icon("stop") : mode === "voice" ? icon("mic") : icon("send");
+    send.classList.toggle("stop", mode === "stop");
+    send.classList.toggle("voice", mode === "voice");
   }
-  send.dataset.action = streaming ? "cancel-turn" : "send-message";
+  send.dataset.action = mode === "stop" ? "cancel-turn" : mode === "voice" ? "hold-voice-note" : "send-message";
   send.disabled = disabled;
-  send.setAttribute("aria-label", streaming ? "Остановить ответ" : "Отправить");
-  const record = document.querySelector<HTMLButtonElement>('.record-btn[data-action="toggle-voice"]');
-  if (record) {
-    record.classList.toggle("recording", state.recording);
-    record.disabled = state.voiceTranscribing;
-    record.setAttribute("aria-label", state.recording ? "Остановить запись" : "Голосовой ввод");
+  send.setAttribute("aria-label", mode === "stop" ? "Остановить ответ" : mode === "voice" ? "Удерживайте для записи голосового" : "Отправить");
+  send.title = mode === "voice" ? "Удерживайте для записи голосового; отпустите — отправить" : mode === "stop" ? "Остановить ответ" : "Отправить";
+  const voiceChip = document.querySelector<HTMLButtonElement>('[data-action="toggle-voice"]');
+  if (voiceChip) {
+    voiceChip.classList.toggle("active", state.recording);
+    voiceChip.disabled = state.voiceTranscribing;
+    voiceChip.textContent = state.recording ? "Стоп" : "Голос";
   }
 }
 
@@ -3869,6 +3874,10 @@ async function loadHost(): Promise<void> {
 
 let noteRecorder: NoteRecorder | null = null;
 let activeNoteMedia: HTMLMediaElement | null = null;
+let noteHoldHint: string | null = null;
+let holdVoicePointer: { pointerId: number; startX: number; startY: number; cancel: boolean; released: boolean } | null = null;
+let holdVoiceReleased = false;
+let holdVoiceCancel = false;
 
 function formatNoteTime(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
@@ -3902,6 +3911,7 @@ function getNoteRecorder(): NoteRecorder {
       state.noteCameraFacing = snapshot.facing;
       state.noteElapsedMs = snapshot.elapsedMs;
       const isStage = state.noteCameraOpen || Boolean(state.noteRecording);
+      if (!snapshot.recording) noteHoldHint = null;
       if (wasStage !== isStage || wasRecording !== Boolean(state.noteRecording)) {
         render();
       } else {
@@ -4896,6 +4906,66 @@ function inputEventContext() {
   };
 }
 
+function startHoldVoiceRecord(event: PointerEvent, button: HTMLElement): void {
+  if (event.button !== 0 && event.pointerType === "mouse") return;
+  if (state.recording || state.voiceTranscribing || state.noteUploading || state.noteRecording) return;
+  if (state.meta?.features.voiceNotes !== true) return;
+  event.preventDefault();
+  holdVoicePointer = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, cancel: false, released: false };
+  holdVoiceReleased = false;
+  holdVoiceCancel = false;
+  noteHoldHint = "Отпустите — отправить · сдвиньте влево/вверх — отмена";
+  button.classList.add("pressing");
+  void startVoiceNoteRecording().then(() => {
+    button.classList.remove("pressing", "cancel");
+    if (holdVoiceReleased || holdVoiceCancel) {
+      if (holdVoiceCancel) noteRecorder?.cancel();
+      else noteRecorder?.stopAndSend();
+    }
+  });
+}
+
+function finishHoldVoiceRecord(cancel: boolean): void {
+  if (!holdVoicePointer) return;
+  holdVoicePointer.cancel = holdVoicePointer.cancel || cancel;
+  holdVoiceReleased = true;
+  holdVoiceCancel = holdVoicePointer.cancel;
+  const pointer = holdVoicePointer;
+  holdVoicePointer = null;
+  if (pointer.cancel) {
+    noteHoldHint = null;
+    noteRecorder?.cancel();
+  } else if (noteRecorder?.isRecording) {
+    noteRecorder.stopAndSend();
+  }
+  const hint = document.getElementById("note-hold-hint");
+  if (hint) hint.textContent = pointer.cancel ? "Отпустите — отменить запись" : "Отпустите — отправить";
+}
+
+document.addEventListener("pointerdown", (event) => {
+  const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-action="hold-voice-note"]') : null;
+  if (!target) return;
+  startHoldVoiceRecord(event, target);
+});
+window.addEventListener("pointermove", (event) => {
+  if (!holdVoicePointer || event.pointerId !== holdVoicePointer.pointerId) return;
+  const dx = event.clientX - holdVoicePointer.startX;
+  const dy = event.clientY - holdVoicePointer.startY;
+  if (!holdVoicePointer.cancel && (dx < -80 || dy < -80)) {
+    holdVoicePointer.cancel = true;
+    const hint = document.getElementById("note-hold-hint");
+    if (hint) hint.textContent = "Отпустите — отменить запись";
+  }
+});
+window.addEventListener("pointerup", (event) => {
+  if (!holdVoicePointer || event.pointerId !== holdVoicePointer.pointerId) return;
+  finishHoldVoiceRecord(false);
+});
+window.addEventListener("pointercancel", (event) => {
+  if (!holdVoicePointer || event.pointerId !== holdVoicePointer.pointerId) return;
+  finishHoldVoiceRecord(true);
+});
+
 document.addEventListener("click", (event) => {
   const clicked = event.target as HTMLElement | null;
   if (!clicked) return;
@@ -4931,6 +5001,7 @@ if (backdrop && clicked === backdrop) {
     return;
   }
   event.preventDefault();
+  if (action === "hold-voice-note") return;
   if (overlaysChanged && action !== "open-create-room") render();
   void handleAction(action, target);
 });
