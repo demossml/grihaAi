@@ -22,13 +22,25 @@ import os
 import sys
 import time
 
-DEFAULT_MODEL = os.getenv("GRIHA_STT_MODEL", "small")
+def env_int(name, default, minimum=0):
+    raw = os.getenv(name, "")
+    try:
+        value = int(raw)
+        return max(minimum, value)
+    except (TypeError, ValueError):
+        return default
+
+
+DEFAULT_MODEL = os.getenv("GRIHA_STT_LIVE_MODEL") or os.getenv("GRIHA_STT_MODEL", "base")
+PARTIAL_MODEL_NAME = os.getenv("GRIHA_STT_PARTIAL_MODEL", "").strip()
+PARTIAL_ENABLED = os.getenv("GRIHA_STT_PARTIAL_ENABLED", "1") != "0"
 DEFAULT_LANGUAGE = os.getenv("GRIHA_STT_LANGUAGE", "ru")
 DEFAULT_PROMPT = os.getenv(
     "GRIHA_STT_INITIAL_PROMPT",
     "Гриша, задачи, напоминания, календарь, встречи, сообщения, кофейня.",
 )
-PARTIAL_WINDOW_BYTES = 16_000 * 2 * 8
+PARTIAL_WINDOW_SEC = max(1, env_int("GRIHA_STT_PARTIAL_WINDOW_SEC", 4, 1))
+PARTIAL_WINDOW_BYTES = 16_000 * 2 * PARTIAL_WINDOW_SEC
 
 
 def emit(payload):
@@ -74,8 +86,15 @@ def main():
         })
         return 1
 
-    model = WhisperModel(args.model, device="cpu", compute_type="int8")
-    emit({"type": "ready"})
+    cpu_threads = env_int("GRIHA_STT_CPU_THREADS", 0, 0)
+    model_kwargs = {"device": "cpu", "compute_type": "int8"}
+    if cpu_threads > 0:
+        model_kwargs["cpu_threads"] = cpu_threads
+    model = WhisperModel(args.model, **model_kwargs)
+    partial_model = model
+    if PARTIAL_MODEL_NAME and PARTIAL_MODEL_NAME != args.model:
+        partial_model = WhisperModel(PARTIAL_MODEL_NAME, **model_kwargs)
+    emit({"type": "ready", "model": args.model, "partialModel": PARTIAL_MODEL_NAME or args.model, "cpuThreads": cpu_threads})
     current_id = None
     buffer = bytearray()
     last_partial_len = -1
@@ -108,12 +127,12 @@ def main():
             continue
         if msg_type == "partial":
             utterance_id = message.get("utteranceId") or current_id
-            if not utterance_id or not buffer or len(buffer) == last_partial_len:
+            if not PARTIAL_ENABLED or not utterance_id or not buffer or len(buffer) == last_partial_len:
                 continue
             last_partial_len = len(buffer)
             try:
                 window = bytes(buffer[-PARTIAL_WINDOW_BYTES:])
-                text, detected = transcribe_pcm(model, window, language, 1, partial=True)
+                text, detected = transcribe_pcm(partial_model, window, language, 1, partial=True)
                 emit({"type": "partial", "utteranceId": utterance_id, "text": text, "language": detected})
             except Exception as exc:  # noqa: BLE001
                 emit({"type": "error", "error": str(exc), "utteranceId": utterance_id})
@@ -122,12 +141,15 @@ def main():
             utterance_id = message.get("utteranceId") or current_id
             started = time.time()
             try:
-                text, detected = transcribe_pcm(model, bytes(buffer), language, int(os.getenv("GRIHA_STT_BEAM_SIZE", "5")))
+                pcm = bytes(buffer)
+                text, detected = transcribe_pcm(model, pcm, language, env_int("GRIHA_STT_BEAM_SIZE", 1, 1))
                 emit({
                     "type": "final",
                     "utteranceId": utterance_id,
                     "text": text,
                     "language": detected,
+                    "model": args.model,
+                    "audioMs": int(len(pcm) / 2 / 16_000 * 1000),
                     "durationMs": int((time.time() - started) * 1000),
                 })
             except Exception as exc:  # noqa: BLE001

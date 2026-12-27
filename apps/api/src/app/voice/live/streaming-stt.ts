@@ -10,6 +10,11 @@ export interface StreamingSttHealth {
   detail?: string;
 }
 
+/** Live speech uses a separate, low-latency model override when configured. */
+export function resolveLiveSttModel(env: NodeJS.ProcessEnv = process.env): string {
+  return env.GRIHA_STT_LIVE_MODEL?.trim() || env.GRIHA_STT_MODEL?.trim() || "base";
+}
+
 function repoRoot(): string {
   const override = process.env.GRIHA_REPO_ROOT?.trim();
   if (override) return path.resolve(override);
@@ -252,7 +257,7 @@ export class LocalStreamingSttProvider implements StreamingSttProvider {
   createSession(callbacks: StreamingSttCallbacks, options: { language?: string } = {}): StreamingSttSession {
     const script = this.scriptPath;
     const python = this.pythonPath;
-    const model = this.opts.model ?? process.env.GRIHA_STT_MODEL ?? "small";
+    const model = this.opts.model ?? resolveLiveSttModel();
     const language = options.language ?? this.opts.language ?? process.env.GRIHA_STT_LANGUAGE;
     const timeoutMs = this.opts.timeoutMs ?? 60_000;
     const args = [script, "--model", model, ...(language ? ["--language", language] : [])];
@@ -474,7 +479,7 @@ export function createStreamingSttProviderFromEnv(
     return new LocalStreamingSttProvider({
       scriptPath,
       ...(env.GRIHA_STT_PYTHON?.trim() ? { pythonPath: env.GRIHA_STT_PYTHON.trim() } : {}),
-      ...(env.GRIHA_STT_MODEL?.trim() ? { model: env.GRIHA_STT_MODEL.trim() } : {}),
+      model: resolveLiveSttModel(env),
       ...(env.GRIHA_STT_LANGUAGE?.trim() ? { language: env.GRIHA_STT_LANGUAGE.trim() } : {}),
       ...(Number(env.GRIHA_STT_TIMEOUT_MS) > 0 ? { timeoutMs: Math.floor(Number(env.GRIHA_STT_TIMEOUT_MS)) } : {}),
     });

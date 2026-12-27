@@ -12,7 +12,7 @@ import { openSecretaryStore, type SecretaryStore } from "@griha/secretary-data";
 import { MockTtsProvider } from "@griha/tts";
 import { createSecretaryRuntime, type SecretaryRuntime } from "./app/index.js";
 import { PcmNormalizer, VadSegmenter } from "./app/voice/live/audio.js";
-import { LocalStreamingSttProvider, MockStreamingSttProvider, resolveSttScriptPath } from "./app/voice/live/streaming-stt.js";
+import { LocalStreamingSttProvider, MockStreamingSttProvider, resolveLiveSttModel, resolveSttScriptPath } from "./app/voice/live/streaming-stt.js";
 import { LIVE_FRAME_BYTES, LIVE_FRAME_SAMPLES, LIVE_SAMPLE_RATE } from "./app/voice/live/protocol.js";
 import { attachLiveVoiceWebSocket } from "./app/voice/live/ws.js";
 
@@ -133,6 +133,9 @@ describe("live voice pipeline", () => {
     const resolved = resolveSttScriptPath("apps/agent/scripts/stt_stream.py");
     assert.equal(path.isAbsolute(resolved), true);
     assert.equal(fs.existsSync(resolved), true);
+    assert.equal(resolveLiveSttModel({ GRIHA_STT_MODEL: "small" }), "small");
+    assert.equal(resolveLiveSttModel({ GRIHA_STT_MODEL: "small", GRIHA_STT_LIVE_MODEL: "base" }), "base");
+    assert.equal(resolveLiveSttModel({}), "base");
     const missing = new LocalStreamingSttProvider({ scriptPath: "apps/agent/scripts/missing-stt.py" });
     const health = missing.healthCheck();
     assert.equal(health.ok, false);
