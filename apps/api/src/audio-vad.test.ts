@@ -13,7 +13,7 @@ describe("live VAD configuration", () => {
     const defaults = resolveLiveVadConfig({});
     assert.equal(defaults.speechThreshold, DEFAULT_VAD_CONFIG.speechThreshold);
     assert.ok((defaults.speechThreshold ?? 0) >= 0.03);
-    assert.equal(defaults.endpointSilenceMs, 800);
+    assert.equal(defaults.endpointSilenceMs, 500);
     const custom = resolveLiveVadConfig({
       GRIHA_LIVE_VAD_SPEECH_THRESHOLD: "0.04",
       GRIHA_LIVE_VAD_ENDPOINT_MS: "900",

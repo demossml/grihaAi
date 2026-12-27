@@ -82,12 +82,12 @@ export function resolveLiveTurnOptions(env: NodeJS.ProcessEnv = process.env): Li
     const raw = Number(text);
     return Number.isFinite(raw) ? Math.min(max, Math.max(min, Math.floor(raw))) : fallback;
   };
-  const endpointMode = env.GRIHA_LIVE_ENDPOINT_MODE === "dynamic" ? "dynamic" : "fixed";
-  const interruptionMode = env.GRIHA_LIVE_INTERRUPT_MODE === "adaptive" ? "adaptive" : "vad";
+  const endpointMode = env.GRIHA_LIVE_ENDPOINT_MODE === "fixed" ? "fixed" : "dynamic";
+  const interruptionMode = env.GRIHA_LIVE_INTERRUPT_MODE === "vad" ? "vad" : "adaptive";
   return {
     endpointing: {
       mode: endpointMode,
-      minDelay: num("GRIHA_LIVE_ENDPOINT_MIN_MS", 500, 100, 10_000),
+      minDelay: num("GRIHA_LIVE_ENDPOINT_MIN_MS", 300, 100, 10_000),
       maxDelay: num("GRIHA_LIVE_ENDPOINT_MAX_MS", 3000, 500, 30_000),
       alpha: 0.9,
     },
@@ -96,7 +96,7 @@ export function resolveLiveTurnOptions(env: NodeJS.ProcessEnv = process.env): Li
       enabled: env.GRIHA_LIVE_INTERRUPTION_ENABLED !== "0",
       mode: interruptionMode,
       minDuration: num("GRIHA_LIVE_INTERRUPT_MIN_MS", 500, 100, 5000),
-      minWords: num("GRIHA_LIVE_MIN_INTERRUPT_WORDS", 2, 0, 20),
+      minWords: num("GRIHA_LIVE_MIN_INTERRUPT_WORDS", 0, 0, 20),
       falseInterruptionTimeout: num("GRIHA_LIVE_FALSE_INTERRUPTION_MS", 2000, 100, 30_000),
       resumeFalseInterruption: env.GRIHA_LIVE_RESUME_FALSE_INTERRUPTION !== "0",
     },

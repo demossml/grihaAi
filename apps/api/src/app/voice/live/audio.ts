@@ -27,7 +27,7 @@ export interface VadConfig {
 export const DEFAULT_VAD_CONFIG: VadConfig = {
   speechThreshold: 0.035,
   minSpeechMs: 180,
-  endpointSilenceMs: 800,
+  endpointSilenceMs: 500,
   minUtteranceMs: 250,
   maxUtteranceMs: 60_000,
   preRollMs: 300,

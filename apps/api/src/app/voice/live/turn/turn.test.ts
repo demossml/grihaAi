@@ -33,6 +33,29 @@ describe("live turn engine", () => {
     assert.equal(completion.classify("Я хочу потому что").kind, "incomplete_short");
     assert.equal(completion.classify("Открой пожалуйста").kind, "complete");
     assert.equal(completion.classify("Я думаю что...").kind, "incomplete_long");
+    assert.equal(completion.classify("Я хочу").kind, "complete");
+    assert.equal(completion.classify("Я хочу как бы").kind, "incomplete_short");
+    assert.equal(completion.classify("Ну").kind, "incomplete_short");
+  });
+
+  it("uses competitor-like live defaults: dynamic 300–3000ms endpointing and adaptive interruptions", () => {
+    const opts = resolveLiveTurnOptions({});
+    assert.equal(opts.endpointing.mode, "dynamic");
+    assert.equal(opts.endpointing.minDelay, 300);
+    assert.equal(opts.endpointing.maxDelay, 3000);
+    assert.equal(opts.interruption.mode, "adaptive");
+    assert.equal(opts.interruption.minWords, 0);
+    assert.equal(opts.interruption.falseInterruptionTimeout, 2000);
+    const fixed = resolveLiveTurnOptions({
+      GRIHA_LIVE_ENDPOINT_MODE: "fixed",
+      GRIHA_LIVE_INTERRUPT_MODE: "vad",
+      GRIHA_LIVE_ENDPOINT_MIN_MS: "450",
+      GRIHA_LIVE_FALSE_INTERRUPTION_MS: "1500",
+    });
+    assert.equal(fixed.endpointing.mode, "fixed");
+    assert.equal(fixed.endpointing.minDelay, 450);
+    assert.equal(fixed.interruption.mode, "vad");
+    assert.equal(fixed.interruption.falseInterruptionTimeout, 1500);
   });
 
   it("SpeculationGate holds speculative output and drops it on cancel", () => {
@@ -94,6 +117,7 @@ describe("live turn engine", () => {
       isRoom: false,
     });
     assert.equal(first.action, "defer");
+    if (first.action === "defer") assert.equal(first.deadlineMs, 1200);
     const second = controller.evaluateFinalTranscript({
       utteranceId: "u2",
       text: "задачи",
@@ -101,6 +125,9 @@ describe("live turn engine", () => {
       isRoom: false,
     });
     assert.equal(second.action, "commit");
+    const deferred = controller.evaluateFinalTranscript({ utteranceId: "u_defer", text: "Я хочу как бы", activeTurn: false, isRoom: false });
+    assert.equal(deferred.action, "defer");
+    if (deferred.action === "defer") assert.equal(deferred.deadlineMs, 1200);
     if (second.action === "commit") {
       assert.equal(second.text, "Я хочу потому что задачи");
       assert.equal(second.utteranceId, "u2");

@@ -24,7 +24,10 @@ const INCOMPLETE_WORDS: Record<string, true> = {
   от: true, до: true, для: true, без: true, при: true, про: true, над: true, под: true, между: true,
   перед: true, через: true, после: true, из: true, за: true, у: true, не: true, ни: true,
   типа: true, вроде: true, "то есть": true,
+  ну: true, э: true, эм: true, ээ: true, мм: true, вот: true, значит: true, короче: true,
 };
+
+const INCOMPLETE_TAIL = /(?:как\s+бы|то\s+есть|так\s+сказать|в\s+общем|короче|значит|слушай|смотри|понимаешь|подожди|минутку)\s*$/iu;
 
 const QUESTION_START = /^(кто|что|где|когда|почему|зачем|как|какой|какая|какое|какие|сколько|можно|нужно|можешь|сделай|скажи|расскажи|покажи|дай|открой|включи|выключи|запиши|запомни|напомни|создай|добавь|удали|измени|найди|посчитай)\b/i;
 
@@ -42,6 +45,9 @@ export class HeuristicCompletionStrategy implements TurnCompletionStrategy {
     const last = words[words.length - 1] ?? "";
     if (INCOMPLETE_WORDS[last] === true && words.length > 0) {
       return { kind: "incomplete_short", confidence: 0.72, reason: "trailing_conjunction_or_preposition" };
+    }
+    if (INCOMPLETE_TAIL.test(normalized)) {
+      return { kind: "incomplete_short", confidence: 0.66, reason: "trailing_discourse_marker" };
     }
     if (/[.!?]/u.test(text) && !text.endsWith("..")) {
       return { kind: "complete", confidence: 0.95, reason: "terminal_punctuation" };

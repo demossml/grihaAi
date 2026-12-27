@@ -212,10 +212,13 @@ export class TurnController {
     const completion = this.completion.classify(combined);
     const cleaned = this.completion.stripMarkers(combined);
     if (completion.kind !== "complete") {
+      const deferMs = completion.kind === "incomplete_long"
+        ? this.options.endpointing.maxDelay
+        : Math.min(this.options.endpointing.maxDelay, Math.max(this.options.endpointing.minDelay, 1200));
       this.pendingDeferred = {
         utteranceId: input.utteranceId,
         text: cleaned,
-        deadlineAt: Date.now() + this.options.endpointing.maxDelay,
+        deadlineAt: Date.now() + deferMs,
       };
       return {
         action: "defer",
@@ -223,7 +226,7 @@ export class TurnController {
         text: cleaned,
         completion,
         addressed,
-        deadlineMs: this.options.endpointing.maxDelay,
+        deadlineMs: deferMs,
       };
     }
     this.pendingDeferred = null;

@@ -37,7 +37,8 @@
 
 Изменено:
 - `DEFAULT_VAD_CONFIG` в `audio.ts`: `speechThreshold=0.035`, `minSpeechMs=180`,
-  `endpointSilenceMs=800`, `noiseFloorMax=0.08`;
+  `endpointSilenceMs=500`, `noiseFloorMax=0.08`;
+- дефолты приведены к практикам конкурентов: VAD stop 500 мс (как OpenAI server_vad), dynamic endpointing 300–3000 мс (LiveKit basic agent), adaptive interruption с `minWords=0` и false-interruption 2000 мс (LiveKit default; можно снизить `GRIHA_LIVE_FALSE_INTERRUPTION_MS=1000` при быстром STT), без озвучивания filler по умолчанию (`GRIHA_LIVE_FILLER_TTS=1` — опционально), TTS чанки по 160 символов для быстрого первого звука;
 - добавлен `resolveLiveVadConfig(env)`: `GRIHA_LIVE_VAD_SPEECH_THRESHOLD`,
   `GRIHA_LIVE_VAD_MIN_SPEECH_MS`, `GRIHA_LIVE_VAD_ENDPOINT_MS`,
   `GRIHA_LIVE_VAD_NOISE_MULTIPLIER`, `GRIHA_LIVE_VAD_NOISE_FLOOR_MAX`;

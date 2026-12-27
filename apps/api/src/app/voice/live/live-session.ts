@@ -34,18 +34,32 @@ export interface LiveVoiceSessionOptions {
   evolutionSink?: EvolutionSink;
 }
 
-function splitSentences(input: string): { sentences: string[]; rest: string } {
-  const sentences: string[] = [];
+function splitTtsChunks(input: string): { chunks: string[]; rest: string } {
+  const envMax = Number(process.env.GRIHA_LIVE_TTS_CHUNK_CHARS ?? "");
+  const maxChars = Number.isFinite(envMax) && envMax >= 60 ? Math.min(500, Math.floor(envMax)) : 160;
+  const chunks: string[] = [];
   let rest = input;
   while (rest.length > 0) {
-    const match = /[.!?…](?:\s+|$)/.exec(rest);
-    if (!match || match.index === undefined) break;
-    const end = match.index + 1;
-    const sentence = rest.slice(0, end).trim();
-    if (sentence) sentences.push(sentence);
-    rest = rest.slice(match[0].length);
+    const sentence = /[.!?…](?:\s+|$)/.exec(rest);
+    if (sentence && sentence.index !== undefined) {
+      const end = sentence.index + 1;
+      const chunk = rest.slice(0, end).trim();
+      if (chunk) chunks.push(chunk);
+      rest = rest.slice(sentence[0].length);
+      continue;
+    }
+    if (rest.length < maxChars) break;
+    const window = rest.slice(0, maxChars);
+    const clause = Math.max(window.lastIndexOf(", "), window.lastIndexOf("; "), window.lastIndexOf(" — "), window.lastIndexOf(" - "));
+    if (clause >= 40) {
+      const chunk = rest.slice(0, clause + 1).trim();
+      if (chunk) chunks.push(chunk);
+      rest = rest.slice(clause + 1).trimStart();
+      continue;
+    }
+    break;
   }
-  return { sentences, rest };
+  return { chunks, rest };
 }
 
 export class LiveVoiceSession {
@@ -952,7 +966,7 @@ export class LiveVoiceSession {
     this.send({ type: "turn.created", turnId: created.turn.id, conversationId: this.conversationId, mode, queued: Boolean(active) });
     this.sendState("thinking", created.turn.id);
     this.send({ type: "assistant.filler", turnId: created.turn.id, text: this.fillerText });
-    if (this.tts && process.env.GRIHA_LIVE_FILLER_TTS !== "0") this.enqueueTts(created.turn.id, this.fillerText);
+    if (this.tts && process.env.GRIHA_LIVE_FILLER_TTS === "1") this.enqueueTts(created.turn.id, this.fillerText);
     this.pausedTts = null;
     this.watchTurn(created.turn.id);
   }
@@ -1062,9 +1076,9 @@ export class LiveVoiceSession {
           ttsBuffer += text;
           if (this.firstTokenAt === null) this.firstTokenAt = this.now().getTime();
           this.send({ type: "assistant.delta", turnId, text });
-          const split = splitSentences(ttsBuffer);
+          const split = splitTtsChunks(ttsBuffer);
           ttsBuffer = split.rest;
-          for (const sentence of split.sentences) this.enqueueTts(turnId, sentence);
+          for (const chunk of split.chunks) this.enqueueTts(turnId, chunk);
           continue;
         }
         if (event.type === "message.completed") {
