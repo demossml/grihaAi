@@ -8,11 +8,11 @@ import type { MemoryItem } from "./screens/memory.js";
 import type { ProviderPublic, WidgetDetail, WidgetSummary } from "./screens/providers.js";
 import type { ConnectorResult, ConnectorSummary, EnvironmentSummary, McpToolSummary } from "./screens/connectors.js";
 import type { AssignmentEvent, AssignmentSummary, MemberSummary } from "./screens/members.js";
-import type { AssistantStyle, UsageSummary } from "./screens/settings.js";
+import type { AssistantStyle, NotificationPreferences, UsageSummary } from "./screens/settings.js";
 import type { ControlState } from "./screens/control.js";
 import type { ActionCenterArtifact, ActionCenterSnapshot, RunDetail } from "./lib/run-stream.js";
 
-export type { OutboxItem, TraceStepRecord, WorkingChatSummary, WorkingTrace, SkillImportPreview, SkillPack, SkillSummary, TaskItem, ReminderItem, FinanceCurrencySummary, FinanceExpenseItem, FinanceInvoiceItem, MemoryItem, ProviderPublic, WidgetDetail, WidgetSummary, ConnectorResult, ConnectorSummary, EnvironmentSummary, McpToolSummary, AssignmentEvent, AssignmentSummary, MemberSummary, AssistantStyle, UsageSummary, ControlState };
+export type { OutboxItem, TraceStepRecord, WorkingChatSummary, WorkingTrace, SkillImportPreview, SkillPack, SkillSummary, TaskItem, ReminderItem, FinanceCurrencySummary, FinanceExpenseItem, FinanceInvoiceItem, MemoryItem, ProviderPublic, WidgetDetail, WidgetSummary, ConnectorResult, ConnectorSummary, EnvironmentSummary, McpToolSummary, AssignmentEvent, AssignmentSummary, MemberSummary, AssistantStyle, NotificationPreferences, UsageSummary, ControlState };
 
 export type Screen = "chat" | "rooms" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "inbox" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "host" | "devices" | "workflows" | "traces" | "automations" | "plans" | "governance" | "workspace-ops" | "action-center" | "run-detail" | "artifacts" | "more" | "settings";
 export type LiveVoiceStatus = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "waiting_approval" | "reconnecting" | "error";
@@ -281,6 +281,7 @@ export interface AppState {
   dailyTokenBudget: number;
   assistantStyle: AssistantStyle | null;
   pushSubscribed: boolean;
+  notificationPreferences: NotificationPreferences;
   pushStatus: {
     configured: boolean;
     source?: string;

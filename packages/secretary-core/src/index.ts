@@ -101,6 +101,18 @@ export type RoomPostingMode = "all_members" | "owners_only";
 export type RoomAiMode = "off" | "mention_only" | "always";
 export type RoomMemberRole = "owner" | "editor" | "viewer";
 export type RoomNotificationMode = "all" | "mentions" | "muted";
+
+export interface NotificationPreferences {
+  /** Default for rooms without an explicit per-room override. */
+  roomMessages: RoomNotificationMode;
+  personalMessages: boolean;
+  reminders: boolean;
+  approvals: boolean;
+  tasks: boolean;
+  digests: boolean;
+  invites: boolean;
+  system: boolean;
+}
 export type MessageAuthorType = "user" | "assistant" | "system" | "tool" | "telegram";
 
 export interface Room {
@@ -149,6 +161,8 @@ export interface RoomUserState {
   tenantId: string;
   userId: string;
   notificationMode: RoomNotificationMode;
+  /** False means inherit the user's global roomMessages preference. */
+  notificationModeExplicit?: boolean;
   lastReadSeq: number;
   updatedAt: string;
 }
@@ -778,10 +792,10 @@ export const ROLE_CAPABILITIES: Record<Role, string[]> = {
     "plugins.manage",
     "policy.manage",
   ],
-  employee: ["chat", "rooms", "files", "voice", "voice.read", "tasks", "memory.read", "memory.write", "notifications.read", "assignments.read", "usage.read", "finance.read", "finance.write"],
+  employee: ["chat", "rooms", "files", "voice", "voice.read", "tasks", "memory.read", "memory.write", "notifications.read", "notifications.manage", "assignments.read", "usage.read", "finance.read", "finance.write"],
   // Пользователь: доступны только комнаты (плюс ввод/вложения внутри них).
-  member: ["rooms", "files", "voice", "voice.read"],
-  viewer: ["chat", "rooms", "files", "memory.read", "voice.read", "notifications.read", "finance.read"],
+  member: ["rooms", "files", "voice", "voice.read", "notifications.read", "notifications.manage"],
+  viewer: ["chat", "rooms", "files", "memory.read", "voice.read", "notifications.read", "notifications.manage", "finance.read"],
 };
 
 const ROLE_RANK: Record<Role, number> = { owner: 4, admin: 3, employee: 2, member: 2, viewer: 1 };

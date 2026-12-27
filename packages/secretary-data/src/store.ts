@@ -31,6 +31,7 @@ import type {
   Message,
   MessageAuthorType,
   NoteType,
+  NotificationPreferences,
   NotificationRecord,
   OAuthStateRecord,
   ProviderConfig,
@@ -1265,6 +1266,7 @@ function rowToRoomUserState(row: Record<string, unknown>): RoomUserState {
     tenantId: String(row.tenant_id),
     userId: String(row.user_id),
     notificationMode: (row.notification_mode === "mentions" || row.notification_mode === "muted" ? row.notification_mode : "all") as RoomNotificationMode,
+    notificationModeExplicit: Number(row.notification_mode_explicit ?? 0) === 1,
     lastReadSeq: Number(row.last_read_seq ?? 0),
     updatedAt: String(row.updated_at),
   };
@@ -1862,6 +1864,15 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.ensureColumn("user_settings", "http_skill_enabled", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("user_settings", "tts_voice", "TEXT");
     this.ensureColumn("user_settings", "tts_speed", "REAL");
+    this.ensureColumn("user_settings", "notify_room_mode", "TEXT NOT NULL DEFAULT 'all'");
+    this.ensureColumn("user_settings", "notify_personal_messages", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("user_settings", "notify_reminders", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("user_settings", "notify_approvals", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("user_settings", "notify_tasks", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("user_settings", "notify_digests", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("user_settings", "notify_invites", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("user_settings", "notify_system", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("room_user_state", "notification_mode_explicit", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("conversations", "visibility", "TEXT NOT NULL DEFAULT 'private'");
     this.ensureColumn("conversations", "kind", "TEXT NOT NULL DEFAULT 'personal'");
     this.ensureColumn("conversations", "ai_mode", "TEXT NOT NULL DEFAULT 'always'");
@@ -5458,7 +5469,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       .prepare(`SELECT * FROM room_user_state WHERE room_id = ? AND tenant_id = ? AND user_id = ?`)
       .get(roomId, tenantId, userId) as Record<string, unknown> | undefined;
     if (row) return rowToRoomUserState(row);
-    return { roomId, tenantId, userId, notificationMode: "all", lastReadSeq: 0, updatedAt: this.nowIso };
+    return { roomId, tenantId, userId, notificationMode: "all", notificationModeExplicit: false, lastReadSeq: 0, updatedAt: this.nowIso };
   }
 
   listRoomUserStates(roomId: string, tenantId: string): RoomUserState[] {
@@ -5495,16 +5506,17 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   upsertRoomUserState(input: { roomId: string; tenantId: string; userId: string; notificationMode?: RoomNotificationMode; lastReadSeq?: number }): RoomUserState {
     const cur = this.getRoomUserState(input.roomId, input.tenantId, input.userId);
     const mode = input.notificationMode ?? cur.notificationMode;
+    const explicit = input.notificationMode !== undefined ? true : cur.notificationModeExplicit === true;
     const lastRead = Math.max(cur.lastReadSeq, input.lastReadSeq ?? cur.lastReadSeq);
     const ts = this.nowIso;
     this.db
       .prepare(
-        `INSERT INTO room_user_state (room_id, tenant_id, user_id, notification_mode, last_read_seq, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(room_id, user_id) DO UPDATE SET notification_mode = excluded.notification_mode, last_read_seq = excluded.last_read_seq, updated_at = excluded.updated_at`,
+        `INSERT INTO room_user_state (room_id, tenant_id, user_id, notification_mode, notification_mode_explicit, last_read_seq, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(room_id, user_id) DO UPDATE SET notification_mode = excluded.notification_mode, notification_mode_explicit = excluded.notification_mode_explicit, last_read_seq = excluded.last_read_seq, updated_at = excluded.updated_at`,
       )
-      .run(input.roomId, input.tenantId, input.userId, mode, lastRead, ts, ts);
-    return { roomId: input.roomId, tenantId: input.tenantId, userId: input.userId, notificationMode: mode, lastReadSeq: lastRead, updatedAt: ts };
+      .run(input.roomId, input.tenantId, input.userId, mode, explicit ? 1 : 0, lastRead, ts, ts);
+    return { roomId: input.roomId, tenantId: input.tenantId, userId: input.userId, notificationMode: mode, notificationModeExplicit: explicit, lastReadSeq: lastRead, updatedAt: ts };
   }
 
   markRoomRead(input: { roomId: string; tenantId: string; userId: string; seq?: number }): RoomUserState {
@@ -6937,6 +6949,70 @@ this.ensureColumn("messages", "ui_json", "TEXT");
 
   deletePushSubscription(id: string, userId: string): boolean {
     return this.db.prepare(`DELETE FROM push_subscriptions WHERE id = ? AND user_id = ?`).run(id, userId).changes > 0;
+  }
+
+  getNotificationPreferences(userId: string): NotificationPreferences {
+    const row = this.db
+      .prepare(`SELECT notify_room_mode, notify_personal_messages, notify_reminders, notify_approvals, notify_tasks, notify_digests, notify_invites, notify_system FROM user_settings WHERE user_id = ?`)
+      .get(userId) as Record<string, unknown> | undefined;
+    const roomMode = row?.notify_room_mode === "mentions" || row?.notify_room_mode === "muted" ? row.notify_room_mode : "all";
+    return {
+      roomMessages: roomMode,
+      personalMessages: Number(row?.notify_personal_messages ?? 0) !== 0,
+      reminders: Number(row?.notify_reminders ?? 1) !== 0,
+      approvals: Number(row?.notify_approvals ?? 1) !== 0,
+      tasks: Number(row?.notify_tasks ?? 1) !== 0,
+      digests: Number(row?.notify_digests ?? 1) !== 0,
+      invites: Number(row?.notify_invites ?? 1) !== 0,
+      system: Number(row?.notify_system ?? 1) !== 0,
+    };
+  }
+
+  setNotificationPreferences(userId: string, patch: Partial<NotificationPreferences>): NotificationPreferences {
+    const current = this.getNotificationPreferences(userId);
+    const next: NotificationPreferences = {
+      roomMessages:
+        patch.roomMessages === "all" || patch.roomMessages === "mentions" || patch.roomMessages === "muted"
+          ? patch.roomMessages
+          : current.roomMessages,
+      personalMessages: patch.personalMessages ?? current.personalMessages,
+      reminders: patch.reminders ?? current.reminders,
+      approvals: patch.approvals ?? current.approvals,
+      tasks: patch.tasks ?? current.tasks,
+      digests: patch.digests ?? current.digests,
+      invites: patch.invites ?? current.invites,
+      system: patch.system ?? current.system,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO user_settings (
+           user_id, permission_mode, notify_room_mode, notify_personal_messages, notify_reminders,
+           notify_approvals, notify_tasks, notify_digests, notify_invites, notify_system, updated_at
+         ) VALUES (?, 'default', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           notify_room_mode = excluded.notify_room_mode,
+           notify_personal_messages = excluded.notify_personal_messages,
+           notify_reminders = excluded.notify_reminders,
+           notify_approvals = excluded.notify_approvals,
+           notify_tasks = excluded.notify_tasks,
+           notify_digests = excluded.notify_digests,
+           notify_invites = excluded.notify_invites,
+           notify_system = excluded.notify_system,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        userId,
+        next.roomMessages,
+        next.personalMessages ? 1 : 0,
+        next.reminders ? 1 : 0,
+        next.approvals ? 1 : 0,
+        next.tasks ? 1 : 0,
+        next.digests ? 1 : 0,
+        next.invites ? 1 : 0,
+        next.system ? 1 : 0,
+        this.nowIso,
+      );
+    return next;
   }
 
 

@@ -72,6 +72,20 @@ describe("settings screen", () => {
     assert.match(on, /Переподключить/);
   });
 
+  it("renders configurable notification preferences", () => {
+    const html = settingsScreenHtml(
+      model({
+        meta: { version: "0.1.0", features: { push: true } },
+        notificationPreferences: { roomMessages: "all", personalMessages: true, reminders: false, approvals: true, tasks: true, digests: false, invites: true, system: true },
+      }),
+    );
+    assert.match(html, /id="notify-room-mode"/);
+    assert.match(html, /value="all" selected/);
+    assert.match(html, /id="notify-reminders"/);
+    assert.match(html, /id="notify-personal-messages" checked/);
+    assert.match(html, /data-action="push-save-prefs"/);
+  });
+
   it("explains the iPhone home-screen requirement and denied permission", () => {
     const ios = settingsScreenHtml(
       model({

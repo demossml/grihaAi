@@ -16,6 +16,7 @@ import {
 import type { ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
 import { cleanupOrphanVoiceFiles } from "../voice/cleanup.js";
+import { notifyRoomMessage } from "../rooms/notifications.js";
 import { dispatchRoomTelegramOutbox } from "../rooms/telegram-bridge.js";
 import { TraceWriter, type TraceWriteStep, type TraceWriteStatus, type TraceWriteTrace } from "../observability/trace-writer.js";
 import type { ConnectorService } from "../connectors/service.js";
@@ -3712,6 +3713,35 @@ export class TurnWorker {
         message_role: "assistant",
         message_text: content,
       });
+      if (turn.channel === "pwa" && conversation?.kind !== "group" && this.store.getNotificationPreferences(turn.userId).personalMessages) {
+        this.store.createNotification({
+          tenantId: turn.tenantId,
+          userId: turn.userId,
+          kind: "chat",
+          channels: ["webpush"],
+          payload: {
+            title: "Гриша",
+            body: content.slice(0, 160),
+            url: "/app/",
+            tag: `assistant:${saved.id}`,
+          },
+          idempotencyKey: `assistant:${saved.id}:${turn.userId}`,
+        });
+      }
+      if (conversation?.kind === "group") {
+        const room = this.store.getRoom(turn.conversationId, turn.tenantId);
+        const threadRootId = saved.threadRootId ?? turnUserMessage?.threadRootId;
+        if (room) {
+          notifyRoomMessage(this.store, {
+            tenantId: turn.tenantId,
+            room,
+            message: { ...saved, authorType: "assistant" },
+            actorUserId: turn.userId,
+            actorDisplayName: "Гриша",
+            ...(threadRootId ? { threadRootId } : {}),
+          });
+        }
+      }
       await compactConversation({
         store: this.store,
         tenantId: turn.tenantId,

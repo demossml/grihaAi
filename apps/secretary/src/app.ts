@@ -4305,14 +4305,16 @@ async function loadAssistantStyle(): Promise<void> {
 }
 
 async function loadPushState(): Promise<void> {
-  const [subs, notes, status] = await Promise.all([
+  const [subs, notes, status, prefs] = await Promise.all([
     apiFetch<{ subscriptions: Array<{ id: string }> }>("/push/subscriptions"),
     apiFetch<{ notifications: AppNotification[] }>("/push/notifications"),
     apiFetch<NonNullable<AppState["pushStatus"]>>("/push/status").catch(() => null),
+    apiFetch<{ preferences: AppState["notificationPreferences"] }>("/push/preferences").catch(() => null),
   ]);
   state.pushSubscribed = subs.subscriptions.length > 0;
   state.notifications = notes.notifications;
   state.pushStatus = status;
+  if (prefs?.preferences) state.notificationPreferences = prefs.preferences;
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
@@ -4409,6 +4411,32 @@ async function enablePush(): Promise<void> {
     toast("Push подключён");
   } catch (error) {
     toast(error instanceof Error ? error.message : "Не удалось включить уведомления", "error");
+  }
+}
+
+async function savePushPreferences(): Promise<void> {
+  try {
+    const roomEl = document.getElementById("notify-room-mode") as HTMLSelectElement | null;
+    const checked = (id: string): boolean => (document.getElementById(id) as HTMLInputElement | null)?.checked === true;
+    const roomMessages = roomEl?.value === "mentions" || roomEl?.value === "muted" ? roomEl.value : "all";
+    const result = await apiFetch<{ preferences: AppState["notificationPreferences"] }>("/push/preferences", {
+      method: "PUT",
+      body: JSON.stringify({
+        roomMessages,
+        personalMessages: checked("notify-personal-messages"),
+        reminders: checked("notify-reminders"),
+        approvals: checked("notify-approvals"),
+        tasks: checked("notify-tasks"),
+        digests: checked("notify-digests"),
+        invites: checked("notify-invites"),
+        system: checked("notify-system"),
+      }),
+    });
+    state.notificationPreferences = result.preferences;
+    render();
+    toast("Настройки уведомлений сохранены");
+  } catch (error) {
+    toast(error instanceof Error ? error.message : "Не удалось сохранить настройки уведомлений", "error");
   }
 }
 
@@ -4588,6 +4616,7 @@ function screenBodyHtml(): string {
         meta: state.meta,
         voiceSettings: state.voiceSettings,
         pushSubscribed: state.pushSubscribed,
+        notificationPreferences: state.notificationPreferences,
         pushStatus: state.pushStatus,
         pushClient: pushClientInfo(),
         notifications: state.notifications,
@@ -4792,6 +4821,10 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
     }
     if (action === "push-test") {
       await testPush();
+      return;
+    }
+    if (action === "push-save-prefs") {
+      await savePushPreferences();
       return;
     }
     if (await handleControlAction(action, el, { apiFetch, render, toast, readValue, loadCurrent })) return;

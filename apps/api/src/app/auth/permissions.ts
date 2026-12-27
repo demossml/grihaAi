@@ -111,6 +111,8 @@ const RULES: CapabilityRule[] = [
   { method: "GET", pattern: /^\/push(?:\/|$)/, capability: "notifications.read" },
   { method: "POST", pattern: /^\/push\/subscriptions$/, capability: "notifications.manage" },
   { method: "POST", pattern: /^\/push\/test$/, capability: "notifications.manage" },
+  { method: "PUT", pattern: /^\/push\/preferences$/, capability: "notifications.manage" },
+  { method: "PATCH", pattern: /^\/push\/preferences$/, capability: "notifications.manage" },
   { method: "DELETE", pattern: /^\/push\/subscriptions\/[^/]+$/, capability: "notifications.manage" },
 ];
 

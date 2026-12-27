@@ -3,6 +3,7 @@ import { loadConfig } from "@griha/config";
 import type { NotificationRecord, PushSubscriptionRecord } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { resolveVapidConfig } from "../push/vapid.js";
+import { isPushNotificationAllowed } from "./preferences.js";
 
 export interface TelegramNotificationSender {
   send(input: { telegramId: string; text: string }): Promise<{
@@ -37,6 +38,7 @@ export interface NotificationDispatchResult {
   partial: number;
   failed: number;
   retried: number;
+  skipped?: number;
 }
 
 interface ChannelResult {
@@ -44,6 +46,7 @@ interface ChannelResult {
   ok: boolean;
   error?: string;
   retryable: boolean;
+  skipped?: boolean;
 }
 
 function resolveTelegramToken(): string | undefined {
@@ -181,17 +184,32 @@ export class NotificationDispatcher {
         const alreadyDelivered = this.store.getNotificationDeliveredChannels(notification.id);
         const alreadySet = new Set(alreadyDelivered);
         const results = await this.deliver(notification, alreadySet);
-        const newlyOk = results.filter((result) => result.ok).map((result) => result.channel);
+        const skippedChannels = new Set(results.filter((result) => result.skipped).map((result) => result.channel));
+        if (notification.channels.length > 0 && skippedChannels.size === notification.channels.length && alreadyDelivered.length === 0) {
+          this.store.finishNotification(notification.id, "cancelled", "filtered_by_preferences");
+          summary.skipped = (summary.skipped ?? 0) + 1;
+          this.store.appendAudit({
+            tenantId: notification.tenantId,
+            userId: notification.userId,
+            action: "notification.skipped",
+            targetType: "notification",
+            targetId: notification.id,
+            meta: { kind: notification.kind, reason: "filtered_by_preferences" },
+          });
+          continue;
+        }
+        const requiredChannels = notification.channels.filter((channel) => !skippedChannels.has(channel));
+        const newlyOk = results.filter((result) => result.ok && !result.skipped).map((result) => result.channel);
         const okChannels = [...new Set([...alreadyDelivered, ...newlyOk])];
         const okCount = okChannels.length;
         const errors = results
-          .filter((result) => !result.ok)
+          .filter((result) => !result.ok && !result.skipped)
           .map((result) => `${result.channel}:${result.error ?? "failed"}`)
           .join(",");
         if (alreadyDelivered.length > 0 || newlyOk.length > 0) {
           this.store.setNotificationDeliveredChannels(notification.id, okChannels);
         }
-        if (notification.channels.length > 0 && okCount >= notification.channels.length) {
+        if (notification.channels.length > 0 && okCount >= requiredChannels.length && (requiredChannels.length > 0 || alreadyDelivered.length > 0)) {
           this.store.finishNotification(notification.id, "delivered");
           summary.delivered += 1;
         } else if (okCount > 0) {
@@ -276,6 +294,10 @@ export class NotificationDispatcher {
           ...(result.error ? { error: result.error } : {}),
           retryable: result.retryable === true,
         });
+        continue;
+      }
+      if (!isPushNotificationAllowed(this.store, user.id, notification)) {
+        results.push({ channel, ok: false, error: "filtered_by_preferences", retryable: false, skipped: true });
         continue;
       }
       const subscriptions = this.store.listPushSubscriptions(user.id);

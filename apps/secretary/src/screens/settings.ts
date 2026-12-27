@@ -16,6 +16,17 @@ export interface AssistantStyle {
   address: string;
 }
 
+export interface NotificationPreferences {
+  roomMessages: "all" | "mentions" | "muted";
+  personalMessages: boolean;
+  reminders: boolean;
+  approvals: boolean;
+  tasks: boolean;
+  digests: boolean;
+  invites: boolean;
+  system: boolean;
+}
+
 export interface SettingsModel {
   user: { displayName?: string; telegramId?: string; role: string; timezone?: string } | undefined;
   permissionMode: string;
@@ -25,6 +36,7 @@ export interface SettingsModel {
   meta: { version?: string; appBaseUrl?: string; features: { serverTts?: boolean; push?: boolean } } | null;
   voiceSettings: { voice?: string; speed?: number; voices: string[]; defaultVoice?: string };
   pushSubscribed: boolean;
+  notificationPreferences?: NotificationPreferences | null;
   pushStatus?: { configured: boolean; source?: string; subject?: string; subscriptions?: number } | null;
   pushClient?: {
     ios: boolean;
@@ -204,6 +216,30 @@ function notificationsCard(input: SettingsModel): string {
         <button class="btn small" data-action="push-enable"${disabled ? " disabled" : ""}>Включить уведомления</button>
       </div>`;
   }
+  const prefs = input.notificationPreferences;
+  const roomMode = prefs?.roomMessages ?? "all";
+  const prefItems: Array<[string, string, boolean | undefined]> = [
+    ["notify-personal-messages", "Личные чаты и ответы Гриши", prefs?.personalMessages],
+    ["notify-reminders", "Напоминания", prefs?.reminders],
+    ["notify-approvals", "Подтверждения действий", prefs?.approvals],
+    ["notify-tasks", "Задачи", prefs?.tasks],
+    ["notify-digests", "Ежедневная сводка", prefs?.digests],
+    ["notify-invites", "Приглашения", prefs?.invites],
+    ["notify-system", "Системные уведомления", prefs?.system],
+  ];
+  const prefsHtml = pushAvailable
+    ? `<div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px">
+        <label class="field-label" for="notify-room-mode">Сообщения в комнатах</label>
+        <select id="notify-room-mode">
+          <option value="all"${roomMode === "all" ? " selected" : ""}>Все сообщения в моих комнатах</option>
+          <option value="mentions"${roomMode === "mentions" ? " selected" : ""}>Только упоминания и ответы в тредах</option>
+          <option value="muted"${roomMode === "muted" ? " selected" : ""}>Не присылать</option>
+        </select>
+        <div class="tiny" style="margin-top:4px">«Все сообщения» — push о каждом новом сообщении в комнатах, где вы состоите. Отдельное правило конкретной комнаты важнее.</div>
+        ${prefItems.map(([id, label, checked]) => `<label style="display:flex;align-items:center;gap:8px;margin-top:6px"><input type="checkbox" id="${id}"${checked === false ? "" : " checked"}> <span>${label}</span></label>`).join("")}
+        <div class="btn-row" style="margin-top:8px"><button class="btn small" type="button" data-action="push-save-prefs">Сохранить уведомления</button></div>
+      </div>`
+    : "";
   const history = input.notifications.length
     ? `<details style="margin-top:10px"><summary class="tiny">Последние уведомления</summary>${input.notifications
         .slice(0, 5)
@@ -215,6 +251,7 @@ function notificationsCard(input: SettingsModel): string {
       <div class="card-title">Уведомления</div>
       ${body}
       ${iosHint}
+      ${prefsHtml}
       <div class="tiny" style="margin-top:6px">Напомним о задаче и сообщим о важном в комнатах.</div>
       ${history}
     </div>`;

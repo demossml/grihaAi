@@ -78,6 +78,33 @@ describe("notification dispatcher", () => {
     assert.equal(webpushCalls.length, 1);
   });
 
+  it("filters push by user notification preferences", async () => {
+    const owner = runtime.store.ensureOwner(OWNER, "Owner");
+    runtime.store.addPushSubscription({
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      endpoint: "https://push.example/pref",
+      p256dh: "p256dh-key-123456",
+      auth: "auth-key-123456",
+    });
+    runtime.store.setNotificationPreferences(owner.id, { reminders: false });
+    const before = webpushCalls.length;
+    runtime.store.createNotification({
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      kind: "reminder",
+      channels: ["webpush"],
+      payload: { title: "Скрыто", body: "Не должно уйти" },
+      idempotencyKey: "pref-filtered-1",
+    });
+    const skipped = await new NotificationDispatcher(runtime.store, { webpush: { async send() { return { ok: true }; } } }).dispatchDue(10);
+    assert.equal(skipped.skipped, 1);
+    assert.equal(webpushCalls.length, before);
+    const filtered = runtime.store.listNotifications(owner.tenantId, owner.id).find((n) => n.idempotencyKey === "pref-filtered-1");
+    assert.equal(filtered?.status, "cancelled");
+    runtime.store.setNotificationPreferences(owner.id, { reminders: true });
+  });
+
   it("retries transient failures with backoff and marks partial when one channel fails", async () => {
     const owner = runtime.store.ensureOwner(OWNER, "Owner");
     let fail = true;

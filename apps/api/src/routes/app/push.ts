@@ -7,6 +7,17 @@ import type { NotificationDispatcher } from "../../app/notifications/dispatcher.
 import { publicVapidStatus, resolveVapidConfig } from "../../app/push/vapid.js";
 
 /** R-31: only well-known Web Push endpoints are accepted (no arbitrary URLs → no SSRF via push). */
+const NotificationPreferencesSchema = z.object({
+  roomMessages: z.enum(["all", "mentions", "muted"]).optional(),
+  personalMessages: z.boolean().optional(),
+  reminders: z.boolean().optional(),
+  approvals: z.boolean().optional(),
+  tasks: z.boolean().optional(),
+  digests: z.boolean().optional(),
+  invites: z.boolean().optional(),
+  system: z.boolean().optional(),
+});
+
 const DEFAULT_PUSH_HOSTS = [
   "fcm.googleapis.com",
   "updates.push.services.mozilla.com",
@@ -43,6 +54,46 @@ export function createPushRoutes(store: SecretaryStore, deps: PushRouteDeps = {}
       return c.json({ ok: false, error: vapid.error ?? "push_not_configured" }, 404);
     }
     return c.json({ ok: true, publicKey: vapid.publicKey, subject: vapid.subject });
+  });
+
+  app.get("/preferences", (c) => {
+    try {
+      const user = appUser(c);
+      return c.json({ ok: true, preferences: store.getNotificationPreferences(user.id) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.put("/preferences", async (c) => {
+    try {
+      const user = appUser(c);
+      const parsed = NotificationPreferencesSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const preferences = store.setNotificationPreferences(user.id, parsed.data);
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "push.preferences.updated",
+        targetType: "user",
+        targetId: user.id,
+        meta: { preferences },
+      });
+      return c.json({ ok: true, preferences });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+  app.patch("/preferences", async (c) => {
+    try {
+      const user = appUser(c);
+      const parsed = NotificationPreferencesSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const preferences = store.setNotificationPreferences(user.id, parsed.data);
+      return c.json({ ok: true, preferences });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
   });
 
   app.get("/status", (c) => {

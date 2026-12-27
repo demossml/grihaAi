@@ -117,6 +117,34 @@ describe("web push VAPID and diagnostics", () => {
     assert.equal(sent[0]?.endpoint, "https://fcm.googleapis.com/fcm/send/test-subscription");
   });
 
+  it("reads and updates per-user notification preferences", async () => {
+    const initial = await authed("/api/app/push/preferences");
+    assert.equal(initial.status, 200);
+    const initialBody = (await initial.json()) as { preferences: { roomMessages: string; reminders: boolean; system: boolean } };
+    assert.equal(initialBody.preferences.roomMessages, "all");
+    assert.equal(initialBody.preferences.reminders, true);
+
+    const update = await authed("/api/app/push/preferences", {
+      method: "PUT",
+      body: JSON.stringify({ roomMessages: "mentions", reminders: false, approvals: false, system: false }),
+    });
+    assert.equal(update.status, 200);
+    const updated = (await update.json()) as { preferences: { roomMessages: string; reminders: boolean; approvals: boolean; system: boolean } };
+    assert.equal(updated.preferences.roomMessages, "mentions");
+    assert.equal(updated.preferences.reminders, false);
+    assert.equal(updated.preferences.approvals, false);
+    assert.equal(updated.preferences.system, false);
+
+    const patch = await authed("/api/app/push/preferences", {
+      method: "PATCH",
+      body: JSON.stringify({ roomMessages: "muted" }),
+    });
+    assert.equal(patch.status, 200);
+    const after = await authed("/api/app/push/preferences");
+    const afterBody = (await after.json()) as { preferences: { roomMessages: string } };
+    assert.equal(afterBody.preferences.roomMessages, "muted");
+  });
+
   it("updates keys when the same browser endpoint is re-subscribed", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "griha-push-upsert-"));
     const store = openSecretaryStore(path.join(dir, "secretary.sqlite"));

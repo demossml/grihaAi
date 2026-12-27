@@ -1,5 +1,6 @@
 import type { NotificationRecord, Room, RoomMessage } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
+import { effectiveRoomNotificationMode } from "../notifications/preferences.js";
 
 export interface NotifyRoomMessageInput {
   tenantId: string;
@@ -17,7 +18,6 @@ export function notifyRoomMessage(store: SecretaryStore, input: NotifyRoomMessag
     tenantId: input.tenantId,
     ...(input.mentionedUserIds?.length ? { mentionedUserIds: input.mentionedUserIds } : {}),
   });
-  const states = new Map(store.listRoomUserStates(input.room.id, input.tenantId).map((state) => [state.userId, state]));
   const mentioned = new Set(input.mentionedUserIds ?? []);
   let threadParticipants: Set<string> | null = null;
   if (input.threadRootId) {
@@ -34,8 +34,7 @@ export function notifyRoomMessage(store: SecretaryStore, input: NotifyRoomMessag
   const notifications: Array<Parameters<SecretaryStore["createNotification"]>[0]> = [];
   for (const userId of recipients) {
     if (userId === input.actorUserId) continue;
-    const state = states.get(userId);
-    const mode = state?.notificationMode ?? "all";
+    const mode = effectiveRoomNotificationMode(store, { roomId: input.room.id, tenantId: input.tenantId, userId });
     if (mode === "muted") continue;
     if (mode === "mentions") {
       const isParticipant = threadParticipants?.has(userId) === true;
@@ -61,6 +60,7 @@ export function notifyRoomMessage(store: SecretaryStore, input: NotifyRoomMessag
           ...(input.threadRootId ? { threadRootId: input.threadRootId } : {}),
           ...(input.message.authorId ? { authorId: input.message.authorId } : {}),
           ...(mentioned.has(userId) ? { mention: true } : {}),
+          ...(threadParticipants?.has(userId) ? { threadParticipant: true } : {}),
         },
       },
       idempotencyKey: `chat:${input.message.id}:${userId}`,

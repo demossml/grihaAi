@@ -263,6 +263,34 @@ describe("spaces and rooms business logic", () => {
     assert.equal(members.status, 403);
   });
 
+  it("applies the user's global room notification preference unless a room overrides it", async () => {
+    const a = await claim("admin", "Prefs A");
+    const b = await claim("member", "Prefs B");
+    const room = await createRoom(a.cookie, { title: "Глобальные уведомления", memberIds: [b.id] });
+    const muted = await request("/api/app/push/preferences", b.cookie, {
+      method: "PUT",
+      body: JSON.stringify({ roomMessages: "muted" }),
+    });
+    assert.equal(muted.status, 200);
+    const first = await request(`/api/app/rooms/${room.id}/messages`, a.cookie, { method: "POST", body: JSON.stringify({ text: "Без push" }) });
+    const firstId = ((await first.json()) as { message: { id: string } }).message.id;
+    assert.equal(store.listNotifications(store.getUser(b.id)!.tenantId, b.id).some((n) => n.idempotencyKey.startsWith(`chat:${firstId}:`)), false);
+
+    const all = await request("/api/app/push/preferences", b.cookie, {
+      method: "PUT",
+      body: JSON.stringify({ roomMessages: "all" }),
+    });
+    assert.equal(all.status, 200);
+    const second = await request(`/api/app/rooms/${room.id}/messages`, a.cookie, { method: "POST", body: JSON.stringify({ text: "Все сообщения" }) });
+    const secondId = ((await second.json()) as { message: { id: string } }).message.id;
+    assert.equal(store.listNotifications(store.getUser(b.id)!.tenantId, b.id).some((n) => n.idempotencyKey.startsWith(`chat:${secondId}:`)), true);
+
+    await request(`/api/app/rooms/${room.id}/notification-settings`, b.cookie, { method: "PATCH", body: JSON.stringify({ mode: "muted" }) });
+    const third = await request(`/api/app/rooms/${room.id}/messages`, a.cookie, { method: "POST", body: JSON.stringify({ text: "Комната замьючена" }) });
+    const thirdId = ((await third.json()) as { message: { id: string } }).message.id;
+    assert.equal(store.listNotifications(store.getUser(b.id)!.tenantId, b.id).some((n) => n.idempotencyKey.startsWith(`chat:${thirdId}:`)), false);
+  });
+
   it("sends mention-only notifications and rejects revoked invites", async () => {
     const a = await claim("admin", "Mention A");
     const b = await claim("admin", "Mention B");
