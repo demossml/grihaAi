@@ -15,6 +15,8 @@ import {
 import { PcmNormalizer, VadSegmenter, type VadConfig } from "./audio.js";
 import type { FinalTranscript, StreamingSttProvider, StreamingSttSession } from "./streaming-stt.js";
 import { TurnController, resolveLiveTurnOptions, STOP_PHRASE } from "./turn/index.js";
+import { LiveDiagnostics, sanitizeString } from "./diagnostics.js";
+import type { EvolutionSink } from "@griha/core";
 
 export interface LiveVoiceSessionOptions {
   sessionId: string;
@@ -28,6 +30,8 @@ export interface LiveVoiceSessionOptions {
   now?: () => Date;
   transport?: "ws" | "webrtc";
   initialEventSeq?: number;
+  diagnostics?: LiveDiagnostics;
+  evolutionSink?: EvolutionSink;
 }
 
 function splitSentences(input: string): { sentences: string[]; rest: string } {
@@ -57,6 +61,9 @@ export class LiveVoiceSession {
   private readonly now: () => Date;
   private readonly fillerText: string;
   private readonly transport: "ws" | "webrtc";
+  private readonly diagnostics?: LiveDiagnostics;
+  private readonly evolutionSink?: EvolutionSink;
+  private readonly lastEvolutionEmit = new Map<string, number>();
   private readonly turnController: TurnController;
   private attached = true;
   private transportToken = 1;
@@ -126,6 +133,8 @@ export class LiveVoiceSession {
     this.now = options.now ?? (() => new Date());
     this.fillerText = process.env.GRIHA_LIVE_FILLER_TEXT?.trim() || "Слушаю, думаю...";
     this.transport = options.transport ?? "ws";
+    this.diagnostics = options.diagnostics;
+    this.evolutionSink = options.evolutionSink;
     this.eventSeq = options.initialEventSeq ?? 0;
     this.turnController = new TurnController(resolveLiveTurnOptions(), {
       onUserIdle: () => {
@@ -135,6 +144,49 @@ export class LiveVoiceSession {
         if (!this.closed) this.send({ type: "user_waiting", timeoutMs: this.turnController.options.idle.userWaitingTimeoutMs });
       },
       onFalseInterruptionTimeout: (turnId) => this.handleFalseInterruptionTimeout(turnId),
+    });
+  }
+
+  private diag(stage: string, data: Record<string, unknown> = {}, level: "debug" | "info" | "warn" | "error" = "info"): void {
+    this.diagnostics?.record(stage, data, level, this.sessionId);
+  }
+
+  private emitEvolutionFailure(stage: string, code: string, message: string, extra: Record<string, unknown> = {}): void {
+    if (!this.evolutionSink) return;
+    const key = `${stage}:${code}`;
+    const nowMs = Date.now();
+    if (nowMs - (this.lastEvolutionEmit.get(key) ?? 0) < 10_000) return;
+    this.lastEvolutionEmit.set(key, nowMs);
+    const occurredAt = this.now().toISOString();
+    this.evolutionSink.emit({
+      event_id: `evt_live_${randomUUID().replace(/-/g, "").slice(0, 16)}`,
+      schema_version: "2.0",
+      occurred_at: occurredAt,
+      timestamp: occurredAt,
+      event_name: "runtime.exception",
+      event_type: "runtime.exception",
+      severity: "ERROR",
+      source: "grisha_core",
+      service: "api",
+      correlation: {
+        trace_id: this.sessionId,
+        turn_id: typeof extra.turnId === "string" ? extra.turnId : undefined,
+        conversation_id: this.conversationId || undefined,
+      },
+      attributes: {
+        component: "voice.live",
+        module: "voice.live",
+        stage,
+        error_code: code,
+        error_type: code,
+        fingerprint: `voice.live:${stage}:${code}`,
+        message: sanitizeString(message, 300),
+        sessionId: this.sessionId,
+        transport: this.transport,
+        ...extra,
+      },
+      body: { message: sanitizeString(message, 600), sessionId: this.sessionId, transport: this.transport },
+      privacy: { redacted: true, truncated: false, classification: "internal" },
     });
   }
 
@@ -160,6 +212,7 @@ export class LiveVoiceSession {
     this.closeSink = onClose;
     this.attached = true;
     this.transportToken += 1;
+    this.diag("transport.attached", { transport: this.transport, token: this.transportToken, lastSeq, eventSeq: this.eventSeq });
     let replayed = 0;
     if (lastSeq !== undefined && this.protocolVersion >= LIVE_PROTOCOL_VERSION) {
       this.reconnectCount += 1;
@@ -201,6 +254,7 @@ export class LiveVoiceSession {
     if (expectedToken !== undefined && expectedToken !== this.transportToken) return false;
     this.attached = false;
     this.closeSink = undefined;
+    this.diag("transport.detached", { transport: this.transport, token: this.transportToken, eventSeq: this.eventSeq });
     return true;
   }
 
@@ -210,6 +264,23 @@ export class LiveVoiceSession {
 
   isAttached(): boolean {
     return this.attached;
+  }
+
+  private summarizeEvent(message: LiveServerMessage): Record<string, unknown> {
+    const record = message as unknown as Record<string, unknown>;
+    const summary: Record<string, unknown> = { type: message.type };
+    for (const key of ["v", "seq", "turnId", "utteranceId", "status", "reason", "generation", "toolCallId", "name", "approvalId", "artifactId", "code", "retryable", "decision"]) {
+      if (record[key] !== undefined) summary[key] = record[key];
+    }
+    if (typeof record.text === "string") summary.textLength = record.text.length;
+    if (typeof record.text === "string" && ["transcript.final", "assistant.completed", "assistant.filler"].includes(message.type)) {
+      summary.textPreview = sanitizeString(record.text, 160);
+    }
+    if (typeof record.audio === "string") summary.audioBytes = Math.ceil(record.audio.length * 0.75);
+    if (typeof record.message === "string") summary.message = sanitizeString(record.message, 240);
+    if (message.type === "metrics") summary.metrics = record.metrics;
+    if (message.type === "state") summary.state = record.status;
+    return summary;
   }
 
   private emit(message: LiveServerMessage): void {
@@ -255,11 +326,27 @@ export class LiveVoiceSession {
         }
       }
     }
+    const record = payload as unknown as Record<string, unknown>;
+    const diagLevel = message.type === "error" || message.type === "tool.failed" || message.type === "session.closed"
+      ? "warn"
+      : message.type === "assistant.delta" || message.type === "tts.chunk" || message.type === "audio.normalized"
+        ? "debug"
+        : "info";
+    if (message.type !== "tts.chunk" && message.type !== "audio.normalized") {
+      this.diag("server.event", this.summarizeEvent(payload), diagLevel);
+    }
+    if (message.type === "error") {
+      this.emitEvolutionFailure("server.error", String(record.code ?? "live_error"), String(record.message ?? record.code ?? "live_error"), {
+        ...(typeof record.turnId === "string" ? { turnId: record.turnId } : {}),
+        retryable: record.retryable === true,
+      });
+    }
     if (this.attached) {
       try {
         this.sink(payload);
       } catch {
         this.attached = false;
+        this.diag("transport.sink_failed", { transport: this.transport, eventType: message.type }, "error");
       }
     }
   }
@@ -322,6 +409,15 @@ export class LiveVoiceSession {
 
   async handleMessage(message: LiveClientMessage): Promise<void> {
     if (this.closed && message.type !== "session.stop") return;
+    const incoming = message as unknown as Record<string, unknown>;
+    const incomingSummary: Record<string, unknown> = { type: message.type };
+    for (const key of ["protocolVersion", "mode", "conversationId", "dialogueMode", "reason", "turnId", "segmentId", "approvalId", "decision"]) {
+      if (incoming[key] !== undefined) incomingSummary[key] = incoming[key];
+    }
+    if (typeof incoming.seq === "number") incomingSummary.seq = incoming.seq;
+    if (typeof incoming.pcm === "string") incomingSummary.pcmBytes = Math.ceil(incoming.pcm.length * 0.75);
+    if (typeof incoming.lastSeq === "number") incomingSummary.lastSeq = incoming.lastSeq;
+    this.diag("client.event", incomingSummary, message.type === "audio.chunk" || message.type === "ping" || message.type === "pong" ? "debug" : "info");
     switch (message.type) {
       case "session.start":
         await this.startSession(message);
@@ -375,6 +471,7 @@ export class LiveVoiceSession {
         }
         return;
       case "barge_in": {
+        this.diag("barge_in.received", { reason: message.reason ?? "manual", seq: message.seq });
         if (message.reason === "backchannel") {
           this.send({ type: "bot.false_interruption", ...(this.speakingTurnId ? { turnId: this.speakingTurnId } : {}), resumed: false });
           return;
@@ -475,8 +572,10 @@ export class LiveVoiceSession {
   }
 
   async startSession(message: Extract<LiveClientMessage, { type: "session.start" }>): Promise<void> {
+    this.diag("session.start.received", { protocolVersion: message.protocolVersion ?? 1, mode: message.mode ?? "hands_free", dialogueMode: message.dialogueMode ?? "auto", hasConversationId: Boolean(message.conversationId), clientFeatures: message.clientFeatures ?? {} });
     if (this.closed) return;
     if (this.started) {
+      this.diag("session.start.rejected", { reason: "already_started" }, "warn");
       this.send({ type: "error", code: "session_already_started", retryable: false });
       return;
     }
@@ -499,6 +598,7 @@ export class LiveVoiceSession {
     this.conversationId = this.resolveConversation(message.conversationId);
     const conversation = this.store.getConversation(this.conversationId);
     this.roomMode = conversation?.kind === "group";
+    this.diag("session.started", { protocolVersion: this.protocolVersion, conversationId: this.conversationId, roomMode: this.roomMode, dialogueMode: this.dialogueMode, sessionMode: this.sessionMode, audioConfig: this.audioConfig, sttProvider: this.stt.id, sttHealth: this.stt.healthCheck?.() ?? null, ttsEnabled: Boolean(this.tts), ttsProvider: this.tts?.id ?? null });
     try {
       this.store.createLiveSession({
         sessionId: this.sessionId,
@@ -525,19 +625,24 @@ export class LiveVoiceSession {
         onPartial: (utteranceId, text) => {
           if (this.closed) return;
           if (this.firstPartialAt === null) this.firstPartialAt = this.now().getTime();
+          this.diag("stt.partial", { utteranceId, textLength: text.length, textPreview: sanitizeString(text, 160) }, "debug");
           this.send({ type: "transcript.partial", utteranceId, text });
         },
         onFinal: (result) => {
           if (this.closed) return;
+          this.diag("stt.final", { utteranceId: result.utteranceId, textLength: result.text.length, textPreview: sanitizeString(result.text, 200), confidence: result.confidence ?? null, language: result.language ?? null });
           void this.handleFinalTranscript(result);
         },
         onEndpoint: (utteranceId) => {
           if (this.closed) return;
           this.endpointAt = this.now().getTime();
+          this.diag("stt.endpoint", { utteranceId });
           this.send({ type: "endpoint", utteranceId });
         },
         onError: (error) => {
           if (this.closed) return;
+          this.diag("stt.error", { error }, "error");
+          this.emitEvolutionFailure("stt.error", "stt_error", error.message, { retryable: true });
           this.send({ type: "error", code: "stt_error", message: error.message, retryable: true });
         },
       },
@@ -566,6 +671,7 @@ export class LiveVoiceSession {
           } else if (this.speechStartAt === null) {
             this.speechStartAt = now;
           }
+          this.diag("vad.speech_started", { activeTurnId: active?.id ?? null, speakingTurnId: this.speakingTurnId, ttsDraining: this.ttsDraining, queueLength: this.ttsQueue.length, speechStartAt: this.speechStartAt, bargeInEnabled: this.turnController.interruption.config.enabled });
           this.send({ type: "vad.speech_started" });
           this.turnController.onSpeechStart(now, active?.id ?? this.speakingTurnId ?? undefined);
           this.bargeInRequested = Boolean(active) && this.turnController.interruption.config.enabled;
@@ -592,6 +698,7 @@ export class LiveVoiceSession {
         },
         onUtteranceEnd: (utteranceId) => {
           this.speechActive = false;
+          this.diag("vad.speech_stopped", { utteranceId, speechStartAt: this.speechStartAt });
           this.send({ type: "vad.speech_stopped" });
           this.turnController.onSpeechEnd(this.now().getTime());
           this.vad?.setEndpointSilenceMs(this.turnController.endpointing.minDelay);
@@ -604,8 +711,9 @@ export class LiveVoiceSession {
             this.send({ type: "error", code: "stt_final_failed", message: error instanceof Error ? error.message : "stt_final_failed" });
           });
         },
-        onUtteranceDropped: () => {
+        onUtteranceDropped: (utteranceId) => {
           this.speechActive = false;
+          this.diag("vad.utterance_dropped", { utteranceId }, "debug");
           this.turnController.onSpeechEnd(this.now().getTime());
           if (this.turnController.isDeferredPending()) this.scheduleDeferredEndpoint(this.turnController.options.endpointing.maxDelay);
         },
@@ -616,6 +724,7 @@ export class LiveVoiceSession {
       this.vad?.pushFrame(frame);
     });
     this.started = true;
+    this.diag("session.ready", { protocolVersion: this.protocolVersion, conversationId: this.conversationId, roomMode: this.roomMode, transport: this.transport, audioConfig: this.audioConfig, features: { partial: this.stt.supportsPartial !== false, tts: Boolean(this.tts), binaryAudio: this.protocolVersion >= 2, reconnect: this.protocolVersion >= 3 } });
     this.send({
       type: "session.ready",
       sessionId: this.sessionId,
@@ -667,6 +776,7 @@ export class LiveVoiceSession {
   private async handleFinalTranscript(result: FinalTranscript): Promise<void> {
     if (this.closed || !this.conversationId) return;
     if (this.finalizedUtterances.has(result.utteranceId)) return;
+    this.diag("turn.final_received", { utteranceId: result.utteranceId, rawTextLength: result.text.length });
     this.finalizedUtterances.add(result.utteranceId);
     const text = result.text.trim();
     if (!text) return;
@@ -681,6 +791,7 @@ export class LiveVoiceSession {
 
     const active = this.findActiveTurn();
     if (active && STOP_PHRASE.test(text)) {
+      this.diag("turn.decision", { utteranceId: result.utteranceId, action: "stop_phrase", activeTurnId: active.id });
       this.markInterrupted(active.id);
       this.store.cancelTurn(active.id);
       this.stopTts("turn_cancelled");
@@ -699,6 +810,19 @@ export class LiveVoiceSession {
       activeTurn: activeInterrupt,
       isRoom: this.roomMode,
       pushToTalk: this.pushToTalkLatched,
+    });
+    this.diag("turn.decision", {
+      utteranceId: result.utteranceId,
+      action: decision.action,
+      reason: "reason" in decision ? decision.reason : undefined,
+      activeTurnId: active?.id ?? null,
+      activeInterrupt,
+      roomMode: this.roomMode,
+      pushToTalkLatched: this.pushToTalkLatched,
+      bargeInRequested: this.bargeInRequested,
+      textLength: text.length,
+      textPreview: sanitizeString(text, 180),
+      ...(decision.action === "defer" ? { completion: decision.completion.kind, deadlineMs: decision.deadlineMs } : {}),
     });
     if (decision.action === "stop") {
       if (active) {
@@ -765,11 +889,13 @@ export class LiveVoiceSession {
   private scheduleDeferredEndpoint(delayMs: number): void {
     this.clearDeferredTimer();
     this.deferredUtteranceId = null;
+    this.diag("turn.deferred", { delayMs });
     this.deferredTimer = setTimeout(() => {
       this.deferredTimer = null;
       const flushed = this.turnController.flushDeferred(Number.MAX_SAFE_INTEGER);
       this.deferredUtteranceId = null;
       if (flushed && !this.closed) {
+        this.diag("turn.deferred_flushed", { utteranceId: flushed.utteranceId, textLength: flushed.text.length });
         void this.commitFinalText(flushed.utteranceId, flushed.text);
       }
     }, Math.max(100, delayMs));
@@ -796,6 +922,16 @@ export class LiveVoiceSession {
       channel: "voice",
       idempotencyKey: `live:${this.sessionId}:${utteranceId}`,
       mode: this.dialogueMode,
+    });
+    this.diag("turn.commit", {
+      utteranceId,
+      turnId: created.turn.id,
+      created: created.created,
+      mode,
+      activeTurnId: active?.id ?? null,
+      conversationId: this.conversationId,
+      textLength: text.length,
+      textPreview: sanitizeString(text, 200),
     });
     if (created.created) {
       this.store.appendMessage({
@@ -880,6 +1016,7 @@ export class LiveVoiceSession {
         decision,
       });
     }
+    this.diag("approval.decided", { approvalId, decision, status: updated.status, turnId: approval.turnId });
     this.send({ type: "approval.updated", approvalId, status: updated.status, decidedBy: this.user.id });
     if (approval.turnId) this.sendState(decision === "approve" ? "thinking" : "listening", approval.turnId);
   }
@@ -895,8 +1032,10 @@ export class LiveVoiceSession {
 
   private watchTurn(turnId: string): void {
     if (this.watchers.has(turnId)) return;
+    this.diag("turn.watch_start", { turnId });
     const watcher = this.runTurnWatcher(turnId)
       .catch((error: unknown) => {
+        this.diag("turn.watch_error", { turnId, error }, "error");
         if (!this.closed) {
           this.send({ type: "error", code: "turn_watch_failed", message: error instanceof Error ? error.message : "turn_watch_failed" });
         }
@@ -1094,9 +1233,13 @@ export class LiveVoiceSession {
   }
 
   private enqueueTts(turnId: string, text: string): void {
-    if (!this.tts || this.closed || process.env.GRIHA_LIVE_TTS === "0") return;
+    if (!this.tts || this.closed || process.env.GRIHA_LIVE_TTS === "0") {
+      this.diag("tts.skipped", { turnId, ttsConfigured: Boolean(this.tts), disabled: process.env.GRIHA_LIVE_TTS === "0", textLength: text.length }, "warn");
+      return;
+    }
     const trimmed = text.trim();
     if (!trimmed) return;
+    this.diag("tts.enqueue", { turnId, textLength: trimmed.length, textPreview: sanitizeString(trimmed, 120), queueLength: this.ttsQueue.length });
     const segmentId = `tts_${this.sessionId}_${++this.ttsSegmentCounter}`;
     const segmentText = trimmed.slice(0, 1000);
     this.ttsSegments.set(segmentId, { turnId, text: segmentText });
@@ -1115,6 +1258,7 @@ export class LiveVoiceSession {
         if (item.generation !== this.ttsGeneration) continue;
         this.currentTtsItem = item;
         lastTurnId = item.turnId;
+        this.diag("tts.start", { turnId: item.turnId, segmentId: item.segmentId, generation: item.generation, textLength: item.text.length });
         try {
           const prefs = this.store.getVoiceSettings(this.user.id);
           const controller = new AbortController();
@@ -1130,6 +1274,7 @@ export class LiveVoiceSession {
           const emit = (mime: string, audio: Buffer): void => {
             if (this.closed || item.generation !== this.ttsGeneration || controller.signal.aborted) return;
             if (!sentAny) {
+              this.diag("tts.first_chunk", { turnId: item.turnId, segmentId: item.segmentId, mime, bytes: audio.length, generation: item.generation });
               this.turnController.onAgentSpeechStart(this.now().getTime());
             }
             sentAny = true;
@@ -1161,6 +1306,7 @@ export class LiveVoiceSession {
           if (this.currentTtsItem?.segmentId === item.segmentId) this.currentTtsItem = null;
         } catch (error) {
           if (this.currentTtsItem?.segmentId === item.segmentId) this.currentTtsItem = null;
+          this.diag("tts.error", { turnId: item.turnId, segmentId: item.segmentId, error }, "error");
           if (!this.closed && item.generation === this.ttsGeneration && !(error instanceof Error && error.name === "AbortError")) {
             this.send({
               type: "error",
@@ -1178,6 +1324,7 @@ export class LiveVoiceSession {
         return;
       }
       if (sentAny && !this.closed) {
+        this.diag("tts.done", { lastTurnId: lastTurnId ?? null, generation: this.ttsGeneration });
         this.speakingTurnId = null;
         this.turnController.onAgentSpeechEnd(this.now().getTime(), this.assistantAskedQuestion);
         this.send({ type: "tts.done", ...(lastTurnId ? { turnId: lastTurnId } : {}), generation: this.ttsGeneration });
@@ -1188,6 +1335,7 @@ export class LiveVoiceSession {
   }
 
   private stopTts(reason: "barge_in" | "turn_cancelled" | "session_closed"): void {
+    this.diag("tts.stop", { reason, generation: this.ttsGeneration, queueLength: this.ttsQueue.length, hasCurrent: Boolean(this.currentTtsItem), hasPaused: Boolean(this.pausedTts) });
     if (reason === "barge_in") {
       const items: Array<{ turnId: string; text: string; generation: number; segmentId: string }> = [];
       if (this.currentTtsItem) items.push(this.currentTtsItem);
@@ -1213,6 +1361,7 @@ export class LiveVoiceSession {
   async close(reason = "closed"): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.diag("session.close", { reason, transport: this.transport, started: this.started, eventSeq: this.eventSeq, reconnectCount: this.reconnectCount, activeTurnId: this.findActiveTurn()?.id ?? null });
     this.clearDeferredTimer();
     this.turnController.reset();
     this.stopTts("session_closed");

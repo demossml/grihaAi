@@ -289,6 +289,8 @@ export interface ThreadComposerModel {
   liveApproval?: { approvalId: string; turnId: string; action: string; reason: string; risk?: string } | null;
   liveToolStatus?: string | null;
   liveArtifact?: { artifactId: string; turnId: string; summary?: string; kind?: string } | null;
+  liveDiagnostics?: string[];
+  liveDiagnosticsCount?: number;
   voiceTimerLabel: string;
   continuousVoiceActive: boolean;
   continuousVoiceAvailable: boolean;
@@ -369,8 +371,11 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
   const liveArtifactHtml = input.liveVoice && input.liveArtifact
     ? `<div class="card flat live-artifact"><div class="tiny">Артефакт: ${esc(input.liveArtifact.summary ?? input.liveArtifact.kind ?? input.liveArtifact.artifactId)}</div><button class="btn small sec" type="button" data-action="live-artifact-open" data-id="${esc(input.liveArtifact.artifactId)}">Открыть</button></div>`
     : "";
+  const liveDiagHtml = input.liveVoice
+    ? `<details class="live-diag card flat" id="live-diag" style="margin-top:6px"><summary>Диагностика живого диалога (<span id="live-diag-count">${input.liveDiagnosticsCount ?? 0}</span>)</summary><pre id="live-diag-log" style="max-height:180px;overflow:auto;white-space:pre-wrap;font-size:11px;margin:6px 0">${esc((input.liveDiagnostics ?? []).join("\n"))}</pre><div class="row-actions"><button class="btn small sec" type="button" data-action="live-diag-copy">Копировать</button><button class="btn small sec" type="button" data-action="live-diag-upload">Отправить инженеру</button></div></details>`
+    : "";
   const liveStatusHtml = input.liveVoice
-    ? `<div class="recording-strip listening live live-${input.liveStatus}" id="live-status"><span class="voice-orb live-${input.liveStatus}" aria-hidden="true"></span><span id="live-status-text">${esc(liveLabels[input.liveStatus])}</span><span class="live-meter" aria-hidden="true"><span class="live-meter-fill" id="live-meter-fill"></span></span>${input.liveHalfDuplex ? `<span class="tiny">полудуплекс</span>` : ""}${input.liveStatus === "speaking" ? `<button class="btn small sec" type="button" data-action="barge-in-live">Перебить</button>` : ""}</div><div class="live-partial" id="live-partial">${esc(input.livePartial)}</div>${liveToolHtml}${liveApprovalHtml}${liveArtifactHtml}`
+    ? `<div class="recording-strip listening live live-${input.liveStatus}" id="live-status"><span class="voice-orb live-${input.liveStatus}" aria-hidden="true"></span><span id="live-status-text">${esc(liveLabels[input.liveStatus])}</span><span class="live-meter" aria-hidden="true"><span class="live-meter-fill" id="live-meter-fill"></span></span>${input.liveHalfDuplex ? `<span class="tiny">полудуплекс</span>` : ""}${input.liveStatus === "speaking" ? `<button class="btn small sec" type="button" data-action="barge-in-live">Перебить</button>` : ""}</div><div class="live-partial" id="live-partial">${esc(input.livePartial)}</div>${liveToolHtml}${liveApprovalHtml}${liveArtifactHtml}${liveDiagHtml}`
     : "";
   const voiceStatus = input.liveVoice
     ? liveStatusHtml

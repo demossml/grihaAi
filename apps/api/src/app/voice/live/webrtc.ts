@@ -5,9 +5,11 @@ import type { SecretaryStore } from "@griha/secretary-data";
 import type { TtsProvider } from "@griha/tts";
 import type { SecretaryAppConfig } from "../../config.js";
 import type { StreamingSttProvider } from "./streaming-stt.js";
-import { LiveProtocolError, LIVE_SAMPLE_RATE, decodeLiveAudioFrame, parseLiveClientMessage, type LiveServerMessage } from "./protocol.js";
+import { LiveProtocolError, LIVE_SAMPLE_RATE, decodeLiveAudioFrame, parseLiveClientMessage, type LiveClientMessage, type LiveServerMessage } from "./protocol.js";
 import { LiveVoiceSession } from "./live-session.js";
 import { getLiveSessionRegistry, type LiveSessionRegistry } from "./session-registry.js";
+import type { LiveDiagnostics } from "./diagnostics.js";
+import type { EvolutionSink } from "@griha/core";
 
 export interface WebRtcRuntimeDeps {
   store: SecretaryStore;
@@ -15,6 +17,8 @@ export interface WebRtcRuntimeDeps {
   streamingStt?: StreamingSttProvider;
   tts?: TtsProvider;
   worker?: { isStarted(): boolean };
+  liveDiagnostics?: LiveDiagnostics;
+  evolutionSink?: EvolutionSink;
 }
 
 export interface WebRtcOfferInput {
@@ -89,6 +93,8 @@ export class WebRtcVoiceTransport {
       store: deps.store,
       stt: deps.streamingStt!,
       ...(deps.tts ? { tts: deps.tts } : {}),
+      ...(deps.liveDiagnostics ? { diagnostics: deps.liveDiagnostics } : {}),
+      ...(deps.evolutionSink ? { evolutionSink: deps.evolutionSink } : {}),
     });
   }
 
@@ -107,8 +113,8 @@ export class WebRtcVoiceTransport {
     if (peer.closed) return;
     peer.closed = true;
     peer.cleanup();
+    this.deps.liveDiagnostics?.info("webrtc.peer_finish", { sessionId: peer.sessionId, userId: peer.userId, reason, sessionClosed: Boolean(peer.session?.isClosed()) }, peer.sessionId);
     if (peer.session && !peer.session.isClosed()) this.registry.detach(peer.session, peer.transportToken);
-    void reason;
     try { peer.dc?.close(); } catch { /* ignore */ }
     void peer.pc.close().catch(() => undefined);
     this.active.delete(peer.id);
@@ -117,6 +123,7 @@ export class WebRtcVoiceTransport {
   private attachDataChannel(peer: ActivePeer, channel: RTCDataChannel, user: User): void {
     peer.dc = channel;
     channel.binaryType = "nodebuffer";
+    this.deps.liveDiagnostics?.info("webrtc.datachannel_attached", { sessionId: peer.sessionId, userId: user.id }, peer.sessionId);
     const maxBuffered = maxNumber("GRIHA_LIVE_MAX_OUTBOUND_BUFFERED_BYTES", 512 * 1024, 64 * 1024, 4 * 1024 * 1024, this.env);
     const queued: Array<string | Buffer> = [];
     let channelOpen = false;
@@ -128,10 +135,15 @@ export class WebRtcVoiceTransport {
         return;
       }
       if (channel.bufferedAmount > maxBuffered) {
+        this.deps.liveDiagnostics?.warn("webrtc.client_too_slow", { sessionId: peer.sessionId, bufferedAmount: channel.bufferedAmount, maxBuffered }, peer.sessionId);
         this.finish(peer, "client_too_slow");
         return;
       }
-      channel.send(text);
+      try {
+        channel.send(text);
+      } catch (error) {
+        this.deps.liveDiagnostics?.error("webrtc.send_failed", { sessionId: peer.sessionId, error }, peer.sessionId);
+      }
     };
     let sessionTransportToken = 1;
     let session = this.registry.create({
@@ -145,6 +157,7 @@ export class WebRtcVoiceTransport {
     sessionTransportToken = session.getTransportToken();
     peer.transportToken = sessionTransportToken;
     const startTimer = setTimeout(() => {
+      this.deps.liveDiagnostics?.warn("webrtc.start_timeout", { sessionId: session.getSessionId() }, session.getSessionId());
       if (!session.isClosed()) void session.close("start_timeout");
     }, 10_000);
     startTimer.unref?.();
@@ -157,6 +170,7 @@ export class WebRtcVoiceTransport {
       try {
         if (Buffer.isBuffer(raw)) {
           if (raw.length > 128 * 1024) {
+            this.deps.liveDiagnostics?.warn("webrtc.binary_too_large", { sessionId: peer.sessionId, bytes: raw.length }, peer.sessionId);
             send({ type: "error", code: "message_too_large", retryable: false });
             return;
           }
@@ -165,10 +179,17 @@ export class WebRtcVoiceTransport {
           return;
         }
         if (raw.length > 128 * 1024) {
+          this.deps.liveDiagnostics?.warn("webrtc.text_too_large", { sessionId: peer.sessionId, bytes: raw.length }, peer.sessionId);
           send({ type: "error", code: "message_too_large", retryable: false });
           return;
         }
-        const message = parseLiveClientMessage(raw);
+        let message: LiveClientMessage;
+        try {
+          message = parseLiveClientMessage(raw);
+        } catch (error) {
+          this.deps.liveDiagnostics?.warn("webrtc.message_invalid", { sessionId: peer.sessionId, bytes: raw.length, error }, peer.sessionId);
+          throw error;
+        }
         if (message.type === "session.start") clearTimeout(startTimer);
         if (message.type === "session.resume") {
           clearTimeout(startTimer);
@@ -181,9 +202,11 @@ export class WebRtcVoiceTransport {
             onClose: (reason) => this.finish(peer, reason),
           });
           if ("error" in resumed) {
+            this.deps.liveDiagnostics?.warn("webrtc.resume_failed", { sessionId: message.sessionId, error: resumed.error }, peer.sessionId);
             send({ type: "error", code: resumed.error, retryable: false });
             return;
           }
+          this.deps.liveDiagnostics?.info("webrtc.resume_ok", { oldSessionId: session.getSessionId(), resumedSessionId: resumed.session.getSessionId(), replayed: resumed.replayed }, peer.sessionId);
           if (resumed.session !== session) {
             session.detachTransport(sessionTransportToken);
             const previous = session;
@@ -198,6 +221,7 @@ export class WebRtcVoiceTransport {
         }
         await session.handleMessage(message);
       } catch (error) {
+        this.deps.liveDiagnostics?.warn("webrtc.message_error", { sessionId: peer.sessionId, error }, peer.sessionId);
         send({ type: "error", code: error instanceof LiveProtocolError ? error.code : "live_voice_error", message: error instanceof Error ? error.message : "live_voice_error", retryable: false });
       }
     };
@@ -206,6 +230,7 @@ export class WebRtcVoiceTransport {
       chain = chain.then(() => handleRaw(raw));
     });
     channel.stateChange.subscribe((state) => {
+      this.deps.liveDiagnostics?.info("webrtc.datachannel_state", { sessionId: peer.sessionId, state }, peer.sessionId);
       if (state === "open") {
         channelOpen = true;
         while (queued.length > 0 && channel.readyState === "open") {
@@ -219,6 +244,7 @@ export class WebRtcVoiceTransport {
   }
 
   async createOffer(user: User, input: WebRtcOfferInput): Promise<WebRtcOfferResult> {
+    this.deps.liveDiagnostics?.info("webrtc.offer_received", { userId: user.id, role: user.role, hasConversationId: Boolean(input.conversationId), sdpLength: input.sdp.length, activePeers: this.active.size, sttHealth: this.deps.streamingStt?.healthCheck?.() ?? null, workerStarted: this.deps.worker?.isStarted() ?? null });
     this.canUse(user);
     if (input.conversationId) {
       const conversation = this.deps.store.getConversation(input.conversationId);
@@ -249,6 +275,7 @@ export class WebRtcVoiceTransport {
     connectTimer.unref?.();
     peer.cleanup = () => clearTimeout(connectTimer);
     this.active.set(sessionId, peer);
+    this.deps.liveDiagnostics?.info("webrtc.peer_created", { sessionId, userId: user.id, iceServers: config.iceServers?.length ?? 0 }, sessionId);
     pc.onDataChannel.subscribe((channel) => {
       this.attachDataChannel(peer, channel, user);
     });
@@ -275,8 +302,10 @@ export class WebRtcVoiceTransport {
       gatherTimer = undefined;
       const sdp = pc.localDescription?.sdp;
       if (!sdp) throw new Error("webrtc_answer_missing");
+      this.deps.liveDiagnostics?.info("webrtc.answer_ready", { sessionId, sdpLength: sdp.length, iceGatheringState: pc.iceGatheringState, connectionState: pc.connectionState }, sessionId);
       return { sessionId, sdp, type: "answer" };
     } catch (error) {
+      this.deps.liveDiagnostics?.error("webrtc.offer_failed", { sessionId, error }, sessionId);
       this.finish(peer, "offer_failed");
       throw error;
     }

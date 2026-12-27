@@ -119,6 +119,7 @@ import { setAppBadge } from "./pwa/push.js";
 import { observeWebVitals, type PerfSample } from "./pwa/perf.js";
 import { requestOutboxSync } from "./pwa/sync.js";
 import { detectBuiltinAi, localSummarize } from "./ui/builtin-ai.js";
+import { LiveDiagnostics } from "./voice/live-diagnostics.js";
 
 const API_BASE = (() => {
   const p = location.pathname;
@@ -1705,6 +1706,42 @@ let liveExplicitStop = false;
 let voiceWakeLock: WakeLockSentinel | null = null;
 let perfSamples: PerfSample[] = [];
 const livePlayback = new LivePlayback();
+const liveDiag = new LiveDiagnostics();
+let liveDiagLastUploadAt = 0;
+try {
+  (window as unknown as { __grihaLiveDiagnostics?: unknown }).__grihaLiveDiagnostics = {
+    clientId: liveDiag.clientId,
+    snapshot: (limit?: number) => liveDiag.snapshot(limit),
+    lines: (limit?: number) => liveDiag.lines(limit),
+    text: (limit?: number) => liveDiag.text(limit),
+    upload: (reason = "manual") => uploadLiveDiagnostics(reason),
+  };
+} catch {
+  // Diagnostics global is optional.
+}
+
+function updateLiveDiagDom(): void {
+  const pre = document.getElementById("live-diag-log");
+  if (pre) pre.textContent = liveDiag.lines(80).join("\n");
+  const count = document.getElementById("live-diag-count");
+  if (count) count.textContent = String(liveDiag.count());
+}
+
+function liveDiagEvent(level: "debug" | "info" | "warn" | "error", event: string, data: Record<string, unknown> = {}): void {
+  liveDiag[level](event, data);
+  updateLiveDiagDom();
+}
+
+function uploadLiveDiagnostics(reason: string): void {
+  const now = Date.now();
+  if (now - liveDiagLastUploadAt < 1500) return;
+  liveDiagLastUploadAt = now;
+  const payload = liveDiag.uploadPayload(reason, liveSessionId ?? state.liveSessionId);
+  liveDiagEvent("info", "diagnostics.upload", { reason, entries: (payload.entries as unknown[]).length, sessionId: payload.sessionId ?? null });
+  void apiFetch("/voice-live/client-diagnostics", { method: "POST", body: JSON.stringify(payload) }).catch(() => {
+    liveDiagEvent("warn", "diagnostics.upload_failed", { reason });
+  });
+}
 
 async function acquireVoiceWakeLock(): Promise<void> {
   const nav = navigator as Navigator & { wakeLock?: { request: (type: "screen") => Promise<WakeLockSentinel> } };
@@ -1745,6 +1782,7 @@ const LIVE_STATUS_LABELS = {
 } as const;
 
 function updateLiveDom(): void {
+  updateLiveDiagDom();
   const label = document.getElementById("live-status-text");
   if (label) label.textContent = LIVE_STATUS_LABELS[state.liveStatus];
   const partial = document.getElementById("live-partial");
@@ -1766,13 +1804,48 @@ function liveTransportBufferedAmount(): number {
 
 function sendLiveJson(payload: Record<string, unknown>): void {
   const text = JSON.stringify(payload);
-  if (liveRtcDc?.readyState === "open") liveRtcDc.send(text);
-  else if (liveSocket?.readyState === WebSocket.OPEN) liveSocket.send(text);
+  const type = typeof payload.type === "string" ? payload.type : "unknown";
+  const transport = liveRtcDc?.readyState === "open" ? "webrtc" : liveSocket?.readyState === WebSocket.OPEN ? "ws" : null;
+  if (!transport) {
+    liveDiagEvent("warn", "send.no_transport", { type, bytes: text.length });
+    return;
+  }
+  if (type === "ping" || type === "pong") {
+    liveDiagEvent("debug", "send.control", { type, transport });
+  } else if (type === "audio.chunk") {
+    if (Number(payload.seq) % 250 === 1) liveDiagEvent("debug", "send.audio_chunk", { transport, seq: payload.seq, bytes: text.length });
+  } else {
+    liveDiagEvent("info", "send.event", {
+      type,
+      transport,
+      bytes: text.length,
+      ...(typeof payload.seq === "number" ? { seq: payload.seq } : {}),
+      ...(typeof payload.sessionId === "string" ? { sessionId: payload.sessionId } : {}),
+      ...(typeof payload.lastSeq === "number" ? { lastSeq: payload.lastSeq } : {}),
+      ...(typeof payload.reason === "string" ? { reason: payload.reason } : {}),
+      ...(typeof payload.approvalId === "string" ? { approvalId: payload.approvalId } : {}),
+    });
+  }
+  try {
+    if (transport === "webrtc") liveRtcDc!.send(text);
+    else liveSocket!.send(text);
+  } catch (error) {
+    liveDiagEvent("error", "send.failed", { type, transport, error });
+  }
 }
 
 function sendLiveBinary(frame: ArrayBuffer): void {
-  if (liveRtcDc?.readyState === "open") liveRtcDc.send(frame);
-  else if (liveSocket?.readyState === WebSocket.OPEN) liveSocket.send(frame);
+  const transport = liveRtcDc?.readyState === "open" ? "webrtc" : liveSocket?.readyState === WebSocket.OPEN ? "ws" : null;
+  if (!transport) {
+    if (liveSeq % 250 === 1) liveDiagEvent("warn", "send.binary_no_transport", { seq: liveSeq, bytes: frame.byteLength });
+    return;
+  }
+  try {
+    if (transport === "webrtc") liveRtcDc!.send(frame);
+    else liveSocket!.send(frame);
+  } catch (error) {
+    liveDiagEvent("error", "send.binary_failed", { seq: liveSeq, transport, error });
+  }
 }
 
 function liveSessionStartPayload(): Record<string, unknown> {
@@ -1793,6 +1866,7 @@ function stopLivePlayback(): void {
 
 function triggerLiveBargeIn(reason: "speech" | "manual" = "speech"): void {
   if (!state.liveVoice) return;
+  liveDiagEvent("info", "barge_in.triggered", { reason, status: state.liveStatus, partialLength: state.livePartial.length, transportOpen: liveTransportOpen() });
   livePlayback.stop(60);
   sendLiveJson({ type: "barge_in", reason });
   state.liveStatus = "listening";
@@ -1804,6 +1878,17 @@ function triggerLiveBargeIn(reason: "speech" | "manual" = "speech"): void {
 function stopLiveVoice(): void {
   const wasActive = state.liveVoice;
   const hadTurnState = state.sending || state.turnId !== null;
+  const endedSessionId = liveSessionId;
+  liveDiagEvent("info", "live.stop", {
+    wasActive,
+    hadTurnState,
+    sessionId: endedSessionId,
+    lastSeq: liveLastSeq,
+    status: state.liveStatus,
+    reconnectAttempts: liveReconnectAttempts,
+    transportOpen: liveTransportOpen(),
+  });
+  if (wasActive) uploadLiveDiagnostics("stopped");
   liveExplicitStop = true;
   if (liveReconnectTimer !== null) {
     clearTimeout(liveReconnectTimer);
@@ -1884,7 +1969,10 @@ function stopLiveVoice(): void {
 
 function handleLiveMessage(raw: string): void {
   let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch { return; }
+  try { parsed = JSON.parse(raw); } catch (error) {
+    liveDiagEvent("warn", "server.raw_invalid", { bytes: raw.length, error });
+    return;
+  }
   if (!parsed || typeof parsed !== "object" || !("type" in parsed)) return;
   const record = parsed as Record<string, unknown>;
   const type = typeof record.type === "string" ? record.type : "";
@@ -1894,6 +1982,14 @@ function handleLiveMessage(raw: string): void {
   }
   if (type === "pong") return;
   const recordSeq = typeof record.seq === "number" ? record.seq : null;
+  const summary: Record<string, unknown> = { type, bytes: raw.length };
+  for (const key of ["v", "seq", "turnId", "utteranceId", "status", "reason", "generation", "toolCallId", "name", "approvalId", "artifactId", "code", "retryable", "decision", "segmentId"]) {
+    if (record[key] !== undefined) summary[key] = record[key];
+  }
+  if (typeof record.text === "string") summary.textLength = record.text.length;
+  if (typeof record.text === "string" && ["transcript.final", "assistant.completed", "assistant.filler"].includes(type)) summary.textPreview = record.text.slice(0, 160);
+  if (typeof record.message === "string") summary.message = record.message.slice(0, 240);
+  liveDiagEvent(type === "tts.chunk" || type === "assistant.delta" ? "debug" : "info", "server.event", summary);
   if (recordSeq !== null && type !== "session.ready" && type !== "session.resumed") {
     if (recordSeq <= liveLastSeq) return;
     liveLastSeq = recordSeq;
@@ -2015,6 +2111,7 @@ function handleLiveMessage(raw: string): void {
     const turnId = typeof record.turnId === "string" ? record.turnId : "";
     const segmentId = typeof record.segmentId === "string" ? record.segmentId : "";
     const seq = typeof record.seq === "number" ? record.seq : 0;
+    liveDiagEvent("debug", "tts.play_chunk", { turnId, segmentId, seq, generation, audioChars: record.audio.length, audioContextState: liveAudioContext?.state ?? "none" });
     if (state.liveStatus !== "speaking") {
       state.liveStatus = "speaking";
       render();
@@ -2025,6 +2122,7 @@ function handleLiveMessage(raw: string): void {
     return;
   }
   if (type === "tts.stop") {
+    liveDiagEvent("info", "tts.playback_stop", { reason: record.reason, generation: record.generation });
     livePlayback.stop(60);
     if (typeof record.generation === "number") livePlayback.confirmStop(record.generation);
     state.liveStatus = state.liveApproval ? "waiting_approval" : "listening";
@@ -2034,6 +2132,7 @@ function handleLiveMessage(raw: string): void {
     return;
   }
   if (type === "tts.done") {
+    liveDiagEvent("info", "tts.playback_done", { turnId: record.turnId, generation: record.generation });
     state.liveStatus = state.liveApproval ? "waiting_approval" : "listening";
     state.activity = "Живой диалог: слушаю…";
     updateLiveDom();
@@ -2144,6 +2243,8 @@ function handleLiveMessage(raw: string): void {
   if (type === "error") {
     const code = typeof record.code === "string" ? record.code : "";
     const message = typeof record.message === "string" ? record.message : code || "Ошибка живого диалога";
+    liveDiagEvent("error", "server.error", { code, message, retryable: record.retryable, sessionId: liveSessionId, lastSeq: liveLastSeq });
+    uploadLiveDiagnostics(`server_error:${code || "unknown"}`);
     toast(message, "error");
     if (code === "session_not_found" || code === "session_expired" || code === "session_forbidden") {
       stopLiveVoice();
@@ -2187,6 +2288,7 @@ function closeLiveTransportOnly(): void {
 
 function handleLiveTransportLost(): void {
   if (!state.liveVoice || liveExplicitStop) return;
+  liveDiagEvent("warn", "transport.lost", { sessionId: liveSessionId, lastSeq: liveLastSeq, status: state.liveStatus, reconnectAttempts: liveReconnectAttempts, explicitStop: liveExplicitStop });
   liveSessionStarted = false;
   if (!liveSessionId) {
     stopLiveVoice();
@@ -2199,17 +2301,24 @@ function handleLiveTransportLost(): void {
   render();
   const attempt = liveReconnectAttempts;
   if (attempt >= 5) {
+    liveDiagEvent("error", "reconnect.exhausted", { sessionId: liveSessionId, attempts: liveReconnectAttempts });
+    uploadLiveDiagnostics("reconnect_exhausted");
     stopLiveVoice();
     toast("Не удалось восстановить живой диалог", "error");
     return;
   }
   liveReconnectAttempts += 1;
   const delay = Math.min(5000, 400 * 2 ** attempt);
+  liveDiagEvent("info", "reconnect.scheduled", { attempt: liveReconnectAttempts, delayMs: delay, sessionId: liveSessionId, lastSeq: liveLastSeq });
   liveReconnectTimer = window.setTimeout(() => {
     liveReconnectTimer = null;
     if (!state.liveVoice || !liveSessionId || liveExplicitStop) return;
+    liveDiagEvent("info", "reconnect.attempt", { sessionId: liveSessionId, lastSeq: liveLastSeq, attempt: liveReconnectAttempts });
     closeLiveTransportOnly();
-    void openLiveTransport(true).catch(() => {
+    void openLiveTransport(true).then(() => {
+      liveDiagEvent("info", "reconnect.transport_open", { sessionId: liveSessionId });
+    }).catch((error: unknown) => {
+      liveDiagEvent("warn", "reconnect.transport_failed", { error, sessionId: liveSessionId });
       if (state.liveVoice) handleLiveTransportLost();
     });
   }, delay);
@@ -2220,8 +2329,23 @@ async function openLiveTransport(resume: boolean): Promise<void> {
   const resumePayload = resume && liveSessionId
     ? { type: "session.resume", sessionId: liveSessionId, lastSeq: liveLastSeq }
     : liveSessionStartPayload();
+  liveDiagEvent("info", "transport.open_start", {
+    resume,
+    transport: useWebRtc ? "webrtc" : "ws",
+    sessionId: liveSessionId,
+    lastSeq: liveLastSeq,
+    protocol: location.protocol,
+    host: location.host,
+    apiBase: API_BASE,
+    secureContext: globalThis.isSecureContext,
+    mediaDevices: Boolean(navigator.mediaDevices),
+  });
   if (useWebRtc) {
-    const capabilities = await apiFetch<{ iceServers?: RTCIceServer[] }>("/voice-live/capabilities").catch(() => ({ iceServers: [] }));
+    const capabilities = await apiFetch<{ iceServers?: RTCIceServer[] }>("/voice-live/capabilities").catch((error: unknown) => {
+      liveDiagEvent("warn", "webrtc.capabilities_failed", { error });
+      return { iceServers: [] };
+    });
+    liveDiagEvent("info", "webrtc.capabilities", { iceServers: capabilities.iceServers?.length ?? 0 });
     const pc = new RTCPeerConnection({ iceServers: capabilities.iceServers ?? [] });
     liveRtcPc = pc;
     const dc = pc.createDataChannel("griha-live", { ordered: true });
@@ -2230,6 +2354,7 @@ async function openLiveTransport(resume: boolean): Promise<void> {
     const timeout = window.setTimeout(() => open.reject(new Error("WebRTC канал не открылся")), 10_000);
     dc.onopen = () => {
       clearTimeout(timeout);
+      liveDiagEvent("info", "webrtc.datachannel_open", { sessionId: liveSessionId, resume });
       liveBinaryAudio = true;
       sendLiveJson(resumePayload);
       open.resolve();
@@ -2238,12 +2363,17 @@ async function openLiveTransport(resume: boolean): Promise<void> {
       if (typeof event.data === "string") handleLiveMessage(event.data);
     };
     dc.onclose = () => {
+      liveDiagEvent("warn", "webrtc.datachannel_close", { isCurrent: liveRtcDc === dc, sessionId: liveSessionId });
       if (liveRtcDc === dc) {
         liveRtcDc = null;
         handleLiveTransportLost();
       }
     };
+    dc.onerror = (event) => {
+      liveDiagEvent("error", "webrtc.datachannel_error", { event: String(event), sessionId: liveSessionId });
+    };
     pc.onconnectionstatechange = () => {
+      liveDiagEvent("info", "webrtc.connection_state", { state: pc.connectionState, iceState: pc.iceConnectionState, signalingState: pc.signalingState });
       if ((pc.connectionState === "failed" || pc.connectionState === "closed") && liveRtcPc === pc) {
         liveRtcPc = null;
         liveRtcDc = null;
@@ -2265,6 +2395,7 @@ async function openLiveTransport(resume: boolean): Promise<void> {
       }, { once: true });
     }
     await iceReady.promise;
+    liveDiagEvent("info", "webrtc.ice_gathered", { iceGatheringState: pc.iceGatheringState, localSdpLength: pc.localDescription?.sdp?.length ?? 0 });
     const res = await apiFetch<{ sdp: string }>("/voice-live/webrtc/offer", {
       method: "POST",
       body: JSON.stringify({
@@ -2274,40 +2405,66 @@ async function openLiveTransport(resume: boolean): Promise<void> {
         dialogueMode: state.dialogueMode,
       }),
     });
+    liveDiagEvent("info", "webrtc.offer_accepted", { remoteSdpLength: res.sdp?.length ?? 0 });
     await pc.setRemoteDescription({ type: "answer", sdp: res.sdp });
     await open.promise;
+    liveDiagEvent("info", "transport.open_done", { transport: "webrtc", resume, sessionId: liveSessionId });
     return;
   }
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = new WebSocket(`${protocol}//${location.host}${API_BASE}/voice/live`);
+  const wsUrl = `${protocol}//${location.host}${API_BASE}/voice/live`;
+  liveDiagEvent("info", "ws.connecting", { url: wsUrl, resume });
+  const ws = new WebSocket(wsUrl);
   liveSocket = ws;
   const open = Promise.withResolvers<void>();
   const timeout = window.setTimeout(() => open.reject(new Error("Сервер живого голоса не ответил")), 5000);
   ws.addEventListener("open", () => {
     clearTimeout(timeout);
+    liveDiagEvent("info", "ws.open", { resume, sessionId: liveSessionId, lastSeq: liveLastSeq });
     ws.send(JSON.stringify(resumePayload));
     open.resolve();
   }, { once: true });
-  ws.addEventListener("error", () => {
+  ws.addEventListener("error", (event) => {
     clearTimeout(timeout);
+    liveDiagEvent("error", "ws.error", { readyState: ws.readyState, url: wsUrl, event: String(event), sessionId: liveSessionId });
     open.reject(new Error("Ошибка соединения живого голоса"));
   }, { once: true });
   ws.onmessage = (event) => { if (typeof event.data === "string") handleLiveMessage(event.data); };
-  ws.onclose = () => {
+  ws.onclose = (event) => {
+    liveDiagEvent("warn", "ws.close", { code: event.code, reason: event.reason, wasClean: event.wasClean, isCurrent: liveSocket === ws, sessionId: liveSessionId, lastSeq: liveLastSeq });
     if (liveSocket === ws) {
       liveSocket = null;
       handleLiveTransportLost();
     }
   };
   await open.promise;
+  liveDiagEvent("info", "transport.open_done", { transport: "ws", resume, sessionId: liveSessionId });
 }
 
 async function startLiveVoice(): Promise<void> {
+  liveDiagEvent("info", "live.start_requested", {
+    realtimeVoice: state.meta?.features.realtimeVoice ?? null,
+    webrtcVoice: state.meta?.features.webrtcVoice ?? null,
+    serverTts: state.meta?.features.serverTts ?? null,
+    liveStt: state.meta?.features.liveStt ?? null,
+    conversationId: state.conversationId,
+    dialogueMode: state.dialogueMode,
+    halfDuplex: state.liveHalfDuplex,
+    userAgent: navigator.userAgent,
+    visibility: document.visibilityState,
+    secureContext: globalThis.isSecureContext,
+    hasMediaDevices: Boolean(navigator.mediaDevices?.getUserMedia),
+    hasAudioWorklet: "AudioWorkletNode" in window,
+    hasWebSocket: "WebSocket" in window,
+    hasWebRtc: "RTCPeerConnection" in window,
+  });
   if (!state.meta?.features.realtimeVoice) {
+    liveDiagEvent("error", "live.start_blocked", { reason: "realtime_voice_disabled" });
     toast("Живой диалог выключен на сервере (GRIHA_SECRETARY_REALTIME=1)", "error");
     return;
   }
   if (!navigator.mediaDevices?.getUserMedia || !("AudioWorkletNode" in window) || (!("WebSocket" in window) && !("RTCPeerConnection" in window))) {
+    liveDiagEvent("error", "live.start_blocked", { reason: "browser_unsupported" });
     toast("Живой диалог не поддерживается этим браузером", "error");
     return;
   }
@@ -2316,17 +2473,30 @@ async function startLiveVoice(): Promise<void> {
     const w = window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext };
     const AudioCtor = w.AudioContext ?? w.webkitAudioContext;
     if (!AudioCtor) {
+      liveDiagEvent("error", "live.start_blocked", { reason: "audio_context_unavailable" });
       toast("AudioContext недоступен", "error");
       return;
     }
     const ctx = new AudioCtor();
     liveAudioContext = ctx;
+    ctx.onstatechange = () => liveDiagEvent("info", "audio.context_state", { state: ctx.state, sampleRate: ctx.sampleRate });
     livePlayback.attach(ctx);
-    void ctx.resume().catch(() => {});
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    });
+    void ctx.resume().catch((error: unknown) => liveDiagEvent("warn", "audio.resume_failed", { error }));
+    liveDiagEvent("info", "audio.context_created", { state: ctx.state, sampleRate: ctx.sampleRate });
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+    } catch (error) {
+      liveDiagEvent("error", "media.get_user_media_failed", { error });
+      uploadLiveDiagnostics("microphone_error");
+      throw error;
+    }
     liveMediaStream = stream;
+    liveDiagEvent("info", "media.stream_acquired", {
+      tracks: stream.getAudioTracks().map((track) => ({ label: track.label, enabled: track.enabled, muted: track.muted, readyState: track.readyState, settings: track.getSettings?.() ?? null })),
+    });
     liveSeq = 0;
     liveSessionStarted = false;
     liveBinaryAudio = false;
@@ -2348,7 +2518,9 @@ async function startLiveVoice(): Promise<void> {
     await openLiveTransport(false);
     if (!state.liveVoice) return;
     const workletUrl = new URL("live-pcm-worklet.js", location.href).href;
+    liveDiagEvent("info", "audio.worklet_loading", { url: workletUrl });
     await ctx.audioWorklet.addModule(workletUrl);
+    liveDiagEvent("info", "audio.worklet_loaded", { url: workletUrl });
     if (!state.liveVoice) return;
     const source = ctx.createMediaStreamSource(stream);
     const node = new AudioWorkletNode(ctx, "live-pcm-processor", { processorOptions: { targetRate: 16000 } });
@@ -2360,6 +2532,7 @@ async function startLiveVoice(): Promise<void> {
     liveSourceNode = source;
     liveWorkletNode = node;
     liveMuteNode = mute;
+    node.port.onmessageerror = (event) => liveDiagEvent("error", "audio.worklet_message_error", { event: String(event) });
     node.port.onmessage = (event) => {
       const data = event.data as ArrayBuffer | { pcm?: ArrayBuffer; level?: number; speech?: boolean } | null;
       const buffer = data instanceof ArrayBuffer ? data : data?.pcm;
@@ -2376,14 +2549,18 @@ async function startLiveVoice(): Promise<void> {
       if (!liveTransportOpen() || !liveSessionStarted) return;
       if (state.liveHalfDuplex && state.liveStatus === "speaking") return;
       if (liveTransportBufferedAmount() > 64 * 1024) return;
-      liveSeq++;
-      if (liveBinaryAudio) sendLiveBinary(encodeLiveAudioFrame(liveSeq, buffer));
-      else sendLiveJson({ type: "audio.chunk", seq: liveSeq, pcm: bytesToBase64(new Uint8Array(buffer)), sampleRate: 16000 });
+       liveSeq++;
+       if (liveSeq === 1 || liveSeq % 250 === 0) liveDiagEvent("debug", "audio.frame", { seq: liveSeq, bytes: buffer.byteLength, level, speech, binary: liveBinaryAudio, status: state.liveStatus });
+       if (liveBinaryAudio) sendLiveBinary(encodeLiveAudioFrame(liveSeq, buffer));
+       else sendLiveJson({ type: "audio.chunk", seq: liveSeq, pcm: bytesToBase64(new Uint8Array(buffer)), sampleRate: 16000 });
     };
     void acquireVoiceWakeLock();
     setupVoiceMediaSession();
+    liveDiagEvent("info", "live.start_transport_ready", { sessionId: liveSessionId, state: state.liveStatus, binary: liveBinaryAudio });
     render();
   } catch (error) {
+    liveDiagEvent("error", "live.start_failed", { error, sessionId: liveSessionId });
+    uploadLiveDiagnostics("start_failed");
     stopLiveVoice();
     toast(error instanceof Error ? error.message : "Не удалось запустить живой диалог", "error");
   }
@@ -3315,10 +3492,12 @@ function threadComposerModel(): ThreadComposerModel {
     livePartial: state.livePartial,
     liveMicLevel: state.liveMicLevel,
     liveHalfDuplex: state.liveHalfDuplex,
-    liveApproval: state.liveApproval,
-    liveToolStatus: state.liveToolStatus,
-    liveArtifact: state.liveArtifact,
-    voiceTimerLabel: state.voiceTimerLabel,
+ liveApproval: state.liveApproval,
+ liveToolStatus: state.liveToolStatus,
+ liveArtifact: state.liveArtifact,
+ liveDiagnostics: liveDiag.lines(80),
+ liveDiagnosticsCount: liveDiag.count(),
+ voiceTimerLabel: state.voiceTimerLabel,
     continuousVoiceActive: state.continuousVoice,
     continuousVoiceAvailable: state.meta?.features.continuousVoice === true,
     voiceActive: state.voiceActive,
@@ -4656,7 +4835,17 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
     }
     return;
   }
-  case "live-artifact-open": {
+  case "live-diag-copy": {
+   const text = liveDiag.text(200);
+   void navigator.clipboard?.writeText(text).then(() => toast("Диагностика скопирована"), () => toast("Не удалось скопировать диагностику", "error"));
+   return;
+ }
+ case "live-diag-upload": {
+   uploadLiveDiagnostics("manual");
+   toast("Диагностика отправлена инженеру");
+   return;
+ }
+ case "live-artifact-open": {
     const id = el.dataset.id ?? "";
     if (id) void showArtifact(id);
     return;

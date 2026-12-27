@@ -9,6 +9,7 @@ import { createWidgetRepository, type WidgetRepository } from "@griha/widgets";
 import { createSttProviderFromEnv, type SttProvider } from "@griha/stt";
 import { createTtsProviderFromEnv, type TtsProvider } from "@griha/tts";
 import { createStreamingSttProviderFromEnv, type StreamingSttProvider } from "./voice/live/streaming-stt.js";
+import { LiveDiagnostics } from "./voice/live/diagnostics.js";
 import { resolveSecretaryConfig, type SecretaryAppConfig, type SecretaryConfigOverrides } from "./config.js";
 import { AppError, appErrorResponse } from "./errors.js";
 import { requireAppSession, appUser } from "./auth/middleware.js";
@@ -97,6 +98,7 @@ export interface SecretaryRuntimeOptions {
   repositories?: RepositoryOverrides;
   secretVault?: AppSecretVault;
   evolutionSink?: EvolutionSink;
+  liveDiagnostics?: LiveDiagnostics;
   /** Shared assistant style (Mini App settings) exposed to the PWA settings screen. */
   miniProvider?: MiniAppProvider;
 }
@@ -115,6 +117,8 @@ export interface SecretaryRuntime {
   secretVault: AppSecretVault;
   noteMedia: NoteMediaService;
   kernel: ApiKernel;
+  evolutionSink?: EvolutionSink;
+  liveDiagnostics: LiveDiagnostics;
 }
 
 export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): SecretaryRuntime {
@@ -137,6 +141,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   const evolutionSink =
     options.evolutionSink ??
     createEvolutionSinkFromEnv({ ...process.env, EVOLUTION_SERVICE: "api" });
+  const liveDiagnostics = options.liveDiagnostics ?? new LiveDiagnostics();
   const worker = new TurnWorker(
     store,
     providers,
@@ -365,7 +370,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/permissions", createPermissionRoutes(store, { providers }));
   routes.route("/plugins", createPluginRoutes(store));
   routes.route("/progress", createProgressRoutes(store));
-  routes.route("/voice-live", createVoiceLiveRoutes({ store, config, ...(streamingStt ? { streamingStt } : {}), ...(tts ? { tts } : {}), worker }));
+  routes.route("/voice-live", createVoiceLiveRoutes({ store, config, ...(streamingStt ? { streamingStt } : {}), ...(tts ? { tts } : {}), worker, liveDiagnostics, ...(evolutionSink ? { evolutionSink } : {}) }));
   routes.route("/url-context", createUrlContextRoutes(store));
   routes.route("/acp", createAcpRoutes(store));
   routes.route("/subagents", createSubagentRoutes(store));
@@ -564,7 +569,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   if (config.autoStartWorker) worker.start();
 
   void noteMedia.recover();
-  return { routes, worker, store, config, providers, connectors, repositories, secretVault, noteMedia, kernel, ...(streamingStt ? { streamingStt } : {}), ...(stt ? { stt } : {}), ...(tts ? { tts } : {}) };
+  return { routes, worker, store, config, providers, connectors, repositories, secretVault, noteMedia, kernel, liveDiagnostics, ...(evolutionSink ? { evolutionSink } : {}), ...(streamingStt ? { streamingStt } : {}), ...(stt ? { stt } : {}), ...(tts ? { tts } : {}) };
 }
 
 export type { User };

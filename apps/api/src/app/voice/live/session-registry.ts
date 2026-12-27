@@ -4,11 +4,15 @@ import type { TtsProvider } from "@griha/tts";
 import type { LiveServerMessage } from "./protocol.js";
 import type { StreamingSttProvider } from "./streaming-stt.js";
 import { LiveVoiceSession } from "./live-session.js";
+import type { LiveDiagnostics } from "./diagnostics.js";
+import type { EvolutionSink } from "@griha/core";
 
 export interface LiveSessionRegistryDeps {
   readonly store: SecretaryStore;
   readonly stt: StreamingSttProvider;
   readonly tts?: TtsProvider;
+  readonly diagnostics?: LiveDiagnostics;
+  readonly evolutionSink?: EvolutionSink;
   readonly now?: () => Date;
 }
 
@@ -39,12 +43,16 @@ export class LiveSessionRegistry {
   private readonly store: SecretaryStore;
   private readonly stt: StreamingSttProvider;
   private readonly tts?: TtsProvider;
+  private readonly diagnostics?: LiveDiagnostics;
+  private readonly evolutionSink?: EvolutionSink;
   private readonly now: () => Date;
 
   constructor(deps: LiveSessionRegistryDeps) {
     this.store = deps.store;
     this.stt = deps.stt;
     this.tts = deps.tts;
+    this.diagnostics = deps.diagnostics;
+    this.evolutionSink = deps.evolutionSink;
     this.now = deps.now ?? (() => new Date());
   }
 
@@ -62,6 +70,8 @@ export class LiveSessionRegistry {
       user: input.user,
       stt: this.stt,
       ...(this.tts ? { tts: this.tts } : {}),
+      ...(this.diagnostics ? { diagnostics: this.diagnostics } : {}),
+      ...(this.evolutionSink ? { evolutionSink: this.evolutionSink } : {}),
       send: input.send,
       transport: input.transport,
       ...(input.initialEventSeq !== undefined ? { initialEventSeq: input.initialEventSeq } : {}),

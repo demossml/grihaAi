@@ -69,11 +69,17 @@ function redactString(value: unknown): unknown {
     .replace(SECRET_RE, "$1<REDACTED>");
 }
 
+function isSecretKey(key: string): boolean {
+  const normalized = key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+  return /(?:^|_)(?:secret|token|password|authorization|cookie|credential)$/.test(normalized)
+    || /(?:^|_)(?:api_key|master_key|secret_key|private_key)$/.test(normalized);
+}
+
 function redactRecord(value: Record<string, unknown> | undefined): Record<string, unknown> {
   if (!value) return {};
   const out: Record<string, unknown> = {};
   for (const [key, raw] of Object.entries(value)) {
-    if (/secret|token|password|authorization|api[_-]?key/i.test(key)) out[key] = "<REDACTED>";
+    if (isSecretKey(key)) out[key] = "<REDACTED>";
     else if (Array.isArray(raw)) out[key] = raw.map((item) => (item && typeof item === "object" && !Array.isArray(item) ? redactRecord(item as Record<string, unknown>) : redactString(item)));
     else if (raw && typeof raw === "object") out[key] = redactRecord(raw as Record<string, unknown>);
     else out[key] = redactString(raw);

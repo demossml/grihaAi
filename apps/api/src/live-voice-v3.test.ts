@@ -78,6 +78,7 @@ describe("live voice protocol v3 and resume", () => {
   let runtime: SecretaryRuntime;
   let server: HttpServer;
   let wsUrl = "";
+  let httpBase = "";
   let cookie = "";
 
   before(async () => {
@@ -102,6 +103,7 @@ describe("live voice protocol v3 and resume", () => {
     await new Promise<void>((resolve) => server.once("listening", () => resolve()));
     const address = server.address() as AddressInfo;
     wsUrl = `ws://127.0.0.1:${address.port}/api/app/voice/live`;
+    httpBase = `http://127.0.0.1:${address.port}/api/app`;
   });
 
   after(async () => {
@@ -136,6 +138,10 @@ describe("live voice protocol v3 and resume", () => {
     await sendSpeech(ws, 0);
     const created = await turnPromise;
     assert.equal(created.v, 3);
+    const diagStages = runtime.liveDiagnostics.snapshot(500, sessionId).map((entry) => entry.stage);
+    assert.ok(diagStages.includes("session.started"));
+    assert.ok(diagStages.includes("stt.final"));
+    assert.ok(diagStages.includes("turn.commit"));
     lastSeq = Math.max(lastSeq, Number(created.seq ?? lastSeq));
     const turnId = String(created.turnId);
     ws.close();
@@ -253,5 +259,34 @@ describe("live voice protocol v3 and resume", () => {
     await resumed.session.close("test_restart_done");
     store3.close();
     fs.rmSync(home3, { recursive: true, force: true });
+  });
+
+  it("exposes sanitized live diagnostics and accepts client diagnostic batches", async () => {
+    const upload = await fetch(`${httpBase}/voice-live/client-diagnostics`, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({
+        clientId: "pwa_test_diag",
+        sessionId: "lv_test_diag",
+        reason: "manual",
+        entries: [
+          { ts: new Date().toISOString(), level: "error", event: "ws.error", data: { message: "Authorization: Bearer top-secret-token", token: "sk-123456789012345678901234", count: 1 } },
+        ],
+      }),
+    });
+    assert.equal(upload.status, 200);
+    const uploadBody = await upload.json() as { ok: boolean; recorded: number };
+    assert.equal(uploadBody.ok, true);
+    assert.equal(uploadBody.recorded, 1);
+
+    const diag = await fetch(`${httpBase}/voice-live/diagnostics?limit=100`, { headers: { cookie } });
+    assert.equal(diag.status, 200);
+    const raw = await diag.text();
+    assert.ok(!raw.includes("top-secret-token"));
+    assert.ok(!raw.includes("sk-123456789012345678901234"));
+    const body = JSON.parse(raw) as { ok: boolean; recent: Array<{ stage: string; data: Record<string, unknown> }>; health: Record<string, unknown> };
+    assert.equal(body.ok, true);
+    assert.ok(body.recent.some((entry) => entry.stage === "client.ws.error"));
+    assert.ok(body.health.streamingStt);
   });
 });

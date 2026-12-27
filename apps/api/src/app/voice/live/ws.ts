@@ -5,7 +5,8 @@ import { WebSocket, WebSocketServer } from "ws";
 import { hasCapability, type User } from "@griha/secretary-core";
 import type { SecretaryRuntime } from "../../index.js";
 import { APP_SESSION_COOKIE } from "../../auth/middleware.js";
-import { LiveProtocolError, decodeLiveAudioFrame, parseLiveClientMessage, LIVE_SAMPLE_RATE, type LiveServerMessage } from "./protocol.js";
+import { LiveProtocolError, decodeLiveAudioFrame, parseLiveClientMessage, LIVE_SAMPLE_RATE, type LiveClientMessage, type LiveServerMessage } from "./protocol.js";
+import { resolveLiveTransportConfig } from "./transport.js";
 import { LiveVoiceSession } from "./live-session.js";
 import { getLiveSessionRegistry } from "./session-registry.js";
 
@@ -81,10 +82,13 @@ export function attachLiveVoiceWebSocket(
   const maxSessions = Math.max(1, options.maxSessions ?? (Number(process.env.GRIHA_LIVE_MAX_SESSIONS ?? 4) || 4));
   const activeByUser = new Map<string, Set<string>>();
   const activeSessions = new Set<string>();
+  const diag = runtime.liveDiagnostics;
   const registry = getLiveSessionRegistry({
     store: runtime.store,
     stt: runtime.streamingStt!,
     ...(runtime.tts ? { tts: runtime.tts } : {}),
+    ...(diag ? { diagnostics: diag } : {}),
+    ...(runtime.evolutionSink ? { evolutionSink: runtime.evolutionSink } : {}),
   });
   const wss = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024 });
 
@@ -97,47 +101,77 @@ export function attachLiveVoiceWebSocket(
       return;
     }
     if (!paths.has(url.pathname)) return;
+    const reject = (status: number, message: string, reason: string, extra: Record<string, unknown> = {}): void => {
+      diag?.warn("ws.upgrade_rejected", {
+        status,
+        message,
+        reason,
+        path: url.pathname,
+        originPresent: Boolean(req.headers.origin),
+        originHost: req.headers.origin ? (() => { try { return new URL(req.headers.origin).host; } catch { return "invalid"; } })() : null,
+        host: req.headers.host ?? null,
+        forwardedHost: req.headers["x-forwarded-host"] ?? null,
+        cookiePresent: Boolean(req.headers.cookie),
+        sttPresent: Boolean(runtime.streamingStt),
+        sttHealth: runtime.streamingStt?.healthCheck?.() ?? null,
+        workerStarted: runtime.worker.isStarted(),
+        realtimeVoice: runtime.config.realtimeVoice,
+        activeSessions: activeSessions.size,
+        maxSessions,
+        ...extra,
+      });
+      rejectUpgrade(socket, status, message);
+    };
     if (!runtime.config.realtimeVoice) {
-      rejectUpgrade(socket, 404, "Not Found");
+      reject(404, "Not Found", "realtime_voice_disabled");
       return;
     }
     if (!runtime.streamingStt || !(runtime.streamingStt.healthCheck?.().ok ?? true)) {
-      rejectUpgrade(socket, 503, "Service Unavailable");
+      reject(503, "Service Unavailable", "streaming_stt_unavailable");
       return;
     }
     if (runtime.config.autoStartWorker && !runtime.worker.isStarted()) {
-      rejectUpgrade(socket, 503, "Service Unavailable");
+      reject(503, "Service Unavailable", "worker_not_started");
       return;
     }
     if (!originAllowed(req)) {
-      rejectUpgrade(socket, 403, "Forbidden");
+      reject(403, "Forbidden", "origin_not_allowed");
       return;
     }
     const cookies = parseCookies(req.headers.cookie);
     const token = cookies[APP_SESSION_COOKIE];
     const found = token ? runtime.store.getSession(token) : null;
     if (!found) {
-      rejectUpgrade(socket, 401, "Unauthorized");
+      reject(401, "Unauthorized", "unauthenticated");
       return;
     }
     if (!hasCapability(found.user.role, "voice")) {
-      rejectUpgrade(socket, 403, "Forbidden");
+      reject(403, "Forbidden", "voice_capability_denied", { role: found.user.role });
       return;
     }
     if (activeSessions.size >= maxSessions) {
-      rejectUpgrade(socket, 429, "Too Many Requests");
+      reject(429, "Too Many Requests", "global_session_limit");
       return;
     }
     const sessions = activeByUser.get(found.user.id) ?? new Set<string>();
     if (sessions.size >= maxSessionsPerUser) {
-      rejectUpgrade(socket, 429, "Too Many Requests");
+      reject(429, "Too Many Requests", "user_session_limit");
       return;
     }
+    diag?.info("ws.upgrade_accepted", {
+      path: url.pathname,
+      userId: found.user.id,
+      role: found.user.role,
+      activeSessions: activeSessions.size,
+      userSessions: sessions.size,
+      transport: resolveLiveTransportConfig(process.env).transport,
+    });
     const sessionId = `lv_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
     sessions.add(sessionId);
     activeSessions.add(sessionId);
     activeByUser.set(found.user.id, sessions);
 
+    diag?.info("ws.connection", { sessionId, userId: found.user.id, role: found.user.role });
     wss.handleUpgrade(req, socket, head, (ws) => {
       wss.emit("connection", ws, req, sessionId, found.user);
       ws.on("close", () => {
@@ -161,6 +195,7 @@ export function attachLiveVoiceWebSocket(
       if (ws.bufferedAmount > maxBufferedBytes) {
         if (!closing) {
           closing = true;
+          diag?.warn("ws.client_too_slow", { sessionId: session.getSessionId(), bufferedAmount: ws.bufferedAmount, maxBufferedBytes }, session.getSessionId());
           try {
             ws.close(1013, "client_too_slow");
           } catch {
@@ -169,7 +204,11 @@ export function attachLiveVoiceWebSocket(
         }
         return;
       }
-      ws.send(JSON.stringify(message));
+      try {
+        ws.send(JSON.stringify(message));
+      } catch (error) {
+        diag?.error("ws.send_failed", { sessionId: session.getSessionId(), error }, session.getSessionId());
+      }
     };
     let sessionTransportToken = 1;
     let session: LiveVoiceSession = registry.create({
@@ -185,6 +224,7 @@ export function attachLiveVoiceWebSocket(
     });
     sessionTransportToken = session.getTransportToken();
     const startTimer = setTimeout(() => {
+      diag?.warn("ws.start_timeout", { sessionId: session.getSessionId() }, session.getSessionId());
       if (!session.isClosed()) void session.close("start_timeout");
     }, 10_000);
     startTimer.unref?.();
@@ -192,6 +232,7 @@ export function attachLiveVoiceWebSocket(
     const heartbeat = setInterval(() => {
       if (ws.readyState !== WebSocket.OPEN) return;
       if (Date.now() - lastPongAt > 30_000) {
+        diag?.warn("ws.heartbeat_timeout", { sessionId: session.getSessionId() }, session.getSessionId());
         void session.close("heartbeat_timeout");
         try {
           ws.close(1001, "heartbeat_timeout");
@@ -207,6 +248,7 @@ export function attachLiveVoiceWebSocket(
     const maxSessionRaw = Number(process.env.GRIHA_LIVE_MAX_SESSION_MS ?? "");
     const maxSessionMs = Number.isFinite(maxSessionRaw) && maxSessionRaw > 0 ? Math.floor(maxSessionRaw) : 30 * 60_000;
     const maxSessionTimer = setTimeout(() => {
+      diag?.warn("ws.session_time_limit", { sessionId: session.getSessionId() }, session.getSessionId());
       if (!session.isClosed()) void session.close("session_time_limit");
     }, maxSessionMs);
     maxSessionTimer.unref?.();
@@ -216,10 +258,17 @@ export function attachLiveVoiceWebSocket(
         if (isBinary) {
           const buffer = Array.isArray(raw) ? Buffer.concat(raw) : Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
           if (buffer.length > 128 * 1024) {
+            diag?.warn("ws.binary_too_large", { sessionId: session.getSessionId(), bytes: buffer.length }, session.getSessionId());
             send({ type: "error", code: "message_too_large", retryable: false });
             return;
           }
-          const frame = decodeLiveAudioFrame(buffer);
+          let frame: { seq: number; pcm: Buffer; flags: number };
+          try {
+            frame = decodeLiveAudioFrame(buffer);
+          } catch (error) {
+            diag?.warn("ws.binary_invalid", { sessionId: session.getSessionId(), bytes: buffer.length, error }, session.getSessionId());
+            throw error;
+          }
           await session.handleMessage({
             type: "audio.chunk",
             seq: frame.seq,
@@ -230,10 +279,17 @@ export function attachLiveVoiceWebSocket(
         }
         const text = typeof raw === "string" ? raw : Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw);
         if (text.length > 128 * 1024) {
+          diag?.warn("ws.text_too_large", { sessionId: session.getSessionId(), bytes: text.length }, session.getSessionId());
           send({ type: "error", code: "message_too_large", retryable: false });
           return;
         }
-        const message = parseLiveClientMessage(text);
+        let message: LiveClientMessage;
+        try {
+          message = parseLiveClientMessage(text);
+        } catch (error) {
+          diag?.warn("ws.message_invalid", { sessionId: session.getSessionId(), bytes: text.length, error }, session.getSessionId());
+          throw error;
+        }
         if (message.type === "session.start") clearTimeout(startTimer);
         if (message.type === "pong") {
           lastPongAt = Date.now();
@@ -268,6 +324,7 @@ export function attachLiveVoiceWebSocket(
         }
         await session.handleMessage(message);
       } catch (error) {
+        diag?.warn("ws.message_error", { sessionId: session.getSessionId(), error }, session.getSessionId());
         send({
           type: "error",
           code: error instanceof LiveProtocolError ? error.code : "live_voice_error",
@@ -285,6 +342,7 @@ export function attachLiveVoiceWebSocket(
       clearTimeout(startTimer);
       clearInterval(heartbeat);
       clearTimeout(maxSessionTimer);
+      diag?.info("ws.cleanup", { sessionId: session.getSessionId(), reason, attached: session.isAttached(), closed: session.isClosed(), transportVersion: sessionTransportToken }, session.getSessionId());
       if (!session.isClosed()) {
         if (reason === "socket_closed" || reason === "socket_error") registry.detach(session, sessionTransportToken);
         else void registry.close(session.getSessionId(), reason);
