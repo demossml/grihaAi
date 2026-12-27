@@ -4955,7 +4955,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const rows = this.db
       .prepare(
         `SELECT m.*, u.display_name, u.telegram_id FROM space_members m
-         LEFT JOIN users u ON u.id = m.user_id WHERE m.space_id = ? ORDER BY m.created_at ASC`,
+         JOIN users u ON u.id = m.user_id WHERE m.space_id = ? ORDER BY m.created_at ASC`,
       )
       .all(spaceId) as Array<Record<string, unknown>>;
     return rows.map(rowToSpaceMember);
