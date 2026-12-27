@@ -84,6 +84,18 @@ test("EvolutionTelemetry emits v2 envelopes with correlations, lifecycle and red
       correction: "User corrected the date",
       rubricId: "date_accuracy",
     });
+    const delegation = telemetry.startDelegation({
+      correlation: turn,
+      agentRunId: "run_1",
+      role: "researcher",
+    });
+    telemetry.finishDelegation({
+      correlation: delegation,
+      agentRunId: "run_1",
+      ok: true,
+      durationMs: 40,
+      summary: "Delegated task completed",
+    });
     const names = captured.map((event) => event.event_name);
     assert.ok(names.includes("turn.started"));
     assert.ok(names.includes("task.started"));
@@ -94,6 +106,8 @@ test("EvolutionTelemetry emits v2 envelopes with correlations, lifecycle and red
     assert.ok(names.includes("task.completed"));
     assert.ok(names.includes("task.verified"));
     assert.ok(names.includes("user.feedback.corrected"));
+    assert.ok(names.includes("agent.delegation.started"));
+    assert.ok(names.includes("agent.delegation.completed"));
     const taskCompleted = captured.find((event) => event.event_name === "task.completed");
     assert.equal(taskCompleted?.schema_version, "2.0");
     assert.equal((taskCompleted?.attributes as Record<string, unknown>)?.outcome, "success");

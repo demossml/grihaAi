@@ -480,6 +480,16 @@ export class TurnWorker {
       }
       const role = String(run.role ?? "assistant");
       const prompt = String(run.prompt ?? "").trim() || `Выполни поручение в роли ${role}. Верни краткий результат.`;
+      const delegationCorrelation: TelemetryCorrelation = {
+        task_id: String(run.id),
+        ...(run.conversation_id ? { conversation_id: String(run.conversation_id) } : {}),
+      };
+      const delegationStartedAt = Date.now();
+      const delegation = this.telemetry?.startDelegation({
+        correlation: delegationCorrelation,
+        agentRunId: String(run.id),
+        role,
+      });
       try {
         const timeoutMs = Number.isFinite(Number(run.timeout_ms)) ? Math.max(1000, Math.min(300_000, Number(run.timeout_ms))) : 120_000;
         const call = await runProviderCall({
@@ -505,8 +515,28 @@ export class TurnWorker {
           },
         });
         this.store.updateSubagentRun(String(run.id), tenantId, { status: "completed", resultSummary: call.text.slice(0, 4000) });
+        if (this.telemetry && delegation) {
+          this.telemetry.finishDelegation({
+            correlation: delegation,
+            agentRunId: String(run.id),
+            ok: true,
+            durationMs: Date.now() - delegationStartedAt,
+            summary: call.text.slice(0, 300),
+          });
+        }
       } catch (error) {
-        this.store.updateSubagentRun(String(run.id), tenantId, { status: "failed", error: error instanceof Error ? error.message : "subagent_failed" });
+        const message = error instanceof Error ? error.message : "subagent_failed";
+        this.store.updateSubagentRun(String(run.id), tenantId, { status: "failed", error: message });
+        if (this.telemetry && delegation) {
+          this.telemetry.finishDelegation({
+            correlation: delegation,
+            agentRunId: String(run.id),
+            ok: false,
+            durationMs: Date.now() - delegationStartedAt,
+            reasonCategory: error instanceof ProviderError && error.causeCode === "rate_limit" ? "external_service_failure" : "execution_failure",
+            summary: message.slice(0, 300),
+          });
+        }
       }
       processed += 1;
     }
