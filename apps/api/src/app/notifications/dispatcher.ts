@@ -2,6 +2,7 @@ import * as webPush from "web-push";
 import { loadConfig } from "@griha/config";
 import type { NotificationRecord, PushSubscriptionRecord } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
+import { resolveVapidConfig } from "../push/vapid.js";
 
 export interface TelegramNotificationSender {
   send(input: { telegramId: string; text: string }): Promise<{
@@ -97,25 +98,24 @@ function createDefaultTelegramSender(fetchImpl: typeof fetch = fetch): TelegramN
   };
 }
 
-function createDefaultWebPushSender(): WebPushNotificationSender | undefined {
-  const publicKey = process.env.GRIHA_VAPID_PUBLIC_KEY?.trim();
-  const privateKey = process.env.GRIHA_VAPID_PRIVATE_KEY?.trim();
-  if (!publicKey || !privateKey) return undefined;
-  const subject = process.env.GRIHA_VAPID_SUBJECT?.trim() || "mailto:griha@localhost";
+function createDefaultWebPushSender(store?: SecretaryStore): WebPushNotificationSender | undefined {
+  const vapid = resolveVapidConfig(store);
+  if (!vapid.configured) return undefined;
   try {
-    webPush.setVapidDetails(subject, publicKey, privateKey);
+    webPush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
   } catch {
     return undefined;
   }
   return {
     async send({ subscription, payload }) {
       try {
+        const body = JSON.stringify(trimPushPayload(payload));
         await webPush.sendNotification(
           {
             endpoint: subscription.endpoint,
             keys: { p256dh: subscription.p256dh, auth: subscription.auth },
           },
-          JSON.stringify(payload),
+          body,
           { TTL: 3600, urgency: "normal", timeout: Number(process.env.GRIHA_WEBPUSH_TIMEOUT_MS ?? 10_000) },
         );
         return { ok: true };
@@ -135,6 +135,17 @@ function createDefaultWebPushSender(): WebPushNotificationSender | undefined {
   };
 }
 
+/** Keep Web Push payload under the 4KB protocol limit; large data stays in the app. */
+function trimPushPayload(payload: NotificationRecord["payload"]): NotificationRecord["payload"] {
+  const text = (value: string, max: number): string => (value.length > max ? `${value.slice(0, max - 1)}…` : value);
+  return {
+    title: text(String(payload.title ?? "Гриша"), 120),
+    body: text(String(payload.body ?? ""), 500),
+    ...(payload.url ? { url: text(String(payload.url), 500) } : {}),
+    ...(payload.tag ? { tag: text(String(payload.tag), 120) } : {}),
+  };
+}
+
 export class NotificationDispatcher {
   private readonly telegram?: TelegramNotificationSender;
   private readonly webpush?: WebPushNotificationSender;
@@ -147,7 +158,7 @@ export class NotificationDispatcher {
     private readonly now: () => Date = () => new Date(),
   ) {
     this.telegram = options.telegram ?? createDefaultTelegramSender(options.fetchImpl);
-    this.webpush = options.webpush ?? createDefaultWebPushSender();
+    this.webpush = options.webpush ?? createDefaultWebPushSender(store);
     this.maxAttempts = Math.max(1, options.maxAttempts ?? 3);
     this.retryDelayMs = Math.max(1000, options.retryDelayMs ?? 60_000);
   }

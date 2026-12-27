@@ -25,7 +25,15 @@ export interface SettingsModel {
   meta: { version?: string; appBaseUrl?: string; features: { serverTts?: boolean; push?: boolean } } | null;
   voiceSettings: { voice?: string; speed?: number; voices: string[]; defaultVoice?: string };
   pushSubscribed: boolean;
-  notifications: Array<{ id: string; payload: { title: string }; status: string }>;
+  pushStatus?: { configured: boolean; source?: string; subject?: string; subscriptions?: number } | null;
+  pushClient?: {
+    ios: boolean;
+    standalone: boolean;
+    permission: "default" | "granted" | "denied" | "unsupported";
+    supported: boolean;
+    secureContext: boolean;
+  };
+  notifications: Array<{ id: string; payload: { title: string }; status: string; error?: string | null }>;
   origin: string;
   builtinAi?: { prompt: boolean; summarizer: boolean; translator: boolean; languageDetector: boolean };
   assistantStyle?: AssistantStyle | null;
@@ -169,31 +177,44 @@ function voiceCard(input: SettingsModel): string {
 
 function notificationsCard(input: SettingsModel): string {
   const pushAvailable = Boolean(input.meta?.features?.push);
+  const client = input.pushClient;
+  const iosHint = client?.ios && !client.standalone
+    ? `<div class="tiny" style="margin-top:6px;color:var(--warn,#b45309)">На iPhone уведомления работают только у приложения, добавленного на экран «Домой»: откройте меню Safari → «Поделиться» → «На экран «Домой»», затем запустите Гришу оттуда.</div>`
+    : "";
   let body: string;
   if (!pushAvailable) {
-    body = `<div class="tiny">Уведомления пока не настроены на сервере. Это делает администратор — загляните сюда позже.</div>`;
+    body = `<div class="tiny">Уведомления пока не настроены на сервере${input.pushStatus?.source === "invalid" ? " (ошибка VAPID-ключей)" : ""}. Это делает администратор — проверьте GRIHA_VAPID_* или повторно примените миграцию.</div>`;
+  } else if (client?.permission === "denied") {
+    body = `<div class="kv-line"><span>Присылать уведомления</span><span>Запрещены</span></div>
+      <div class="tiny" style="margin-top:6px">Разрешите уведомления для этого сайта в настройках браузера/телефона, затем нажмите «Переподключить».</div>
+      <div class="btn-row" style="margin-top:8px"><button class="btn small sec" data-action="push-enable">Переподключить</button></div>`;
   } else if (input.pushSubscribed) {
     body = `<div class="kv-line"><span>Присылать уведомления</span><span>Включены</span></div>
       <div class="btn-row" style="margin-top:8px">
+        <button class="btn small" data-action="push-test">Проверить уведомление</button>
         <button class="btn small sec" data-action="push-disable">Выключить</button>
         <button class="btn small sec" data-action="push-enable">Переподключить</button>
       </div>`;
   } else {
+    const disabled = client && (!client.supported || !client.secureContext || (client.ios && !client.standalone));
     body = `<div class="kv-line"><span>Присылать уведомления</span><span>Выключены</span></div>
+      ${client && !client.secureContext ? `<div class="tiny" style="margin-top:6px">Нужен HTTPS-адрес.</div>` : ""}
+      ${client && !client.supported && !(client.ios && !client.standalone) ? `<div class="tiny" style="margin-top:6px">Этот браузер не поддерживает Web Push.</div>` : ""}
       <div class="btn-row" style="margin-top:8px">
-        <button class="btn small" data-action="push-enable">Включить уведомления</button>
+        <button class="btn small" data-action="push-enable"${disabled ? " disabled" : ""}>Включить уведомления</button>
       </div>`;
   }
   const history = input.notifications.length
     ? `<details style="margin-top:10px"><summary class="tiny">Последние уведомления</summary>${input.notifications
         .slice(0, 5)
-        .map((n) => `<div class="kv-line"><span>${esc(n.payload.title)}</span><span>${esc(n.status)}</span></div>`)
+        .map((n) => `<div class="kv-line"><span>${esc(n.payload.title)}</span><span>${esc(n.status)}${n.error ? ` · ${esc(n.error)}` : ""}</span></div>`)
         .join("")}</details>`
     : "";
   return `
     <div class="card">
       <div class="card-title">Уведомления</div>
       ${body}
+      ${iosHint}
       <div class="tiny" style="margin-top:6px">Напомним о задаче и сообщим о важном в комнатах.</div>
       ${history}
     </div>`;

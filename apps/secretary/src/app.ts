@@ -85,7 +85,7 @@ import { digestScreenHtml, searchScreenHtml } from "./screens/search.js";
 import { providersScreenHtml, widgetsScreenHtml } from "./screens/providers.js";
 import { connectorsScreenHtml, environmentsScreenHtml } from "./screens/connectors.js";
 import { assignmentsScreenHtml, membersScreenHtml } from "./screens/members.js";
-import { settingsScreenHtml } from "./screens/settings.js";
+import { settingsScreenHtml, type SettingsModel } from "./screens/settings.js";
 import { roomsScreenHtml } from "./screens/rooms.js";
 import type { PeopleScreenModel } from "./screens/people.js";
 import { automationsScreenHtml, governanceScreenHtml, plansScreenHtml, workspaceOpsScreenHtml } from "./screens/control.js";
@@ -4305,12 +4305,14 @@ async function loadAssistantStyle(): Promise<void> {
 }
 
 async function loadPushState(): Promise<void> {
-  const [subs, notes] = await Promise.all([
+  const [subs, notes, status] = await Promise.all([
     apiFetch<{ subscriptions: Array<{ id: string }> }>("/push/subscriptions"),
     apiFetch<{ notifications: AppNotification[] }>("/push/notifications"),
+    apiFetch<NonNullable<AppState["pushStatus"]>>("/push/status").catch(() => null),
   ]);
   state.pushSubscribed = subs.subscriptions.length > 0;
   state.notifications = notes.notifications;
+  state.pushStatus = status;
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
@@ -4322,52 +4324,123 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   return output;
 }
 
+function pushClientInfo(): NonNullable<SettingsModel["pushClient"]> {
+  const nav = navigator as Navigator & { standalone?: boolean };
+  const ua = navigator.userAgent;
+  const ios = /iPad|iPhone|iPod/.test(ua) || (ua.includes("Macintosh") && navigator.maxTouchPoints > 1);
+  const standalone = window.matchMedia?.("(display-mode: standalone)").matches === true || nav.standalone === true;
+  const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const permission = "Notification" in window ? Notification.permission : "unsupported";
+  return { ios, standalone, permission, supported, secureContext: window.isSecureContext };
+}
+
+async function getPushRegistration(): Promise<ServiceWorkerRegistration> {
+  if (!("serviceWorker" in navigator)) throw new Error("Service Worker недоступен");
+  if (!navigator.serviceWorker.controller) {
+    await navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => undefined);
+  }
+  const timeout = Promise.withResolvers<never>();
+  const timer = window.setTimeout(() => timeout.reject(new Error("Service Worker не запустился. Обновите страницу и попробуйте снова.")), 15_000);
+  try {
+    return await Promise.race([navigator.serviceWorker.ready, timeout.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function enablePush(): Promise<void> {
-  if (!state.meta?.features.push) {
-    toast("Push не настроен на сервере (нужен VAPID)", "error");
-    return;
+  try {
+    if (!state.meta?.features.push) {
+      toast(state.pushStatus?.source === "invalid" ? "Push: ошибка VAPID-ключей на сервере" : "Push не настроен на сервере (нужен VAPID)", "error");
+      return;
+    }
+    const client = pushClientInfo();
+    if (!client.secureContext) {
+      toast("Уведомления работают только по HTTPS", "error");
+      return;
+    }
+    if (!client.supported) {
+      toast("Браузер не поддерживает Web Push", "error");
+      return;
+    }
+    if (client.ios && !client.standalone) {
+      toast("На iPhone добавьте приложение на экран «Домой» и откройте его оттуда", "error");
+      return;
+    }
+    if (client.permission === "denied") {
+      toast("Уведомления запрещены в настройках браузера/телефона", "error");
+      return;
+    }
+    const permission = client.permission === "granted" ? "granted" : await Notification.requestPermission();
+    if (permission !== "granted") {
+      toast("Разрешите уведомления в браузере", "error");
+      return;
+    }
+    const registration = await getPushRegistration();
+    const keyRes = await apiFetch<{ publicKey: string }>("/push/vapid-public-key");
+    const applicationServerKey = urlBase64ToUint8Array(keyRes.publicKey);
+    let existing = await registration.pushManager.getSubscription();
+    if (existing?.options?.applicationServerKey) {
+      const raw: unknown = existing.options.applicationServerKey;
+      const currentBytes = raw instanceof ArrayBuffer
+        ? new Uint8Array(raw)
+        : raw && typeof raw === "object" && "buffer" in raw
+          ? new Uint8Array((raw as ArrayBufferView).buffer, (raw as ArrayBufferView).byteOffset, (raw as ArrayBufferView).byteLength)
+          : null;
+      const sameKey = currentBytes !== null && currentBytes.length === applicationServerKey.length && currentBytes.every((value, index) => value === applicationServerKey[index]);
+      if (!sameKey) {
+        await existing.unsubscribe();
+        existing = null;
+      }
+    }
+    const subscription = existing ?? (await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey,
+    }));
+    const json = subscription.toJSON();
+    const keys = json.keys;
+    if (!json.endpoint || !keys?.p256dh || !keys.auth) throw new Error("push_subscription_invalid");
+    await apiFetch("/push/subscriptions", {
+      method: "POST",
+      body: JSON.stringify({ endpoint: json.endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth }, userAgent: navigator.userAgent }),
+    });
+    await loadPushState();
+    render();
+    toast("Push подключён");
+  } catch (error) {
+    toast(error instanceof Error ? error.message : "Не удалось включить уведомления", "error");
   }
-  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
-    toast("Браузер не поддерживает Web Push", "error");
-    return;
+}
+
+async function testPush(): Promise<void> {
+  try {
+    const result = await apiFetch<{ ok: boolean; status?: string; error?: string | null }>("/push/test", { method: "POST" });
+    await loadPushState();
+    render();
+    if (result.ok) toast("Тестовое уведомление отправлено");
+    else toast(`Уведомление не доставлено: ${result.error ?? result.status ?? "ошибка"}`, "error");
+  } catch (error) {
+    toast(error instanceof Error ? error.message : "Не удалось отправить тестовое уведомление", "error");
   }
-  const permission = await Notification.requestPermission();
-  if (permission !== "granted") {
-    toast("Разрешите уведомления в браузере", "error");
-    return;
-  }
-  const registration = await navigator.serviceWorker.ready;
-  const keyRes = await apiFetch<{ publicKey: string }>("/push/vapid-public-key");
-  const existing = await registration.pushManager.getSubscription();
-  const subscription = existing ?? (await registration.pushManager.subscribe({
-    userVisibleOnly: true,
-    applicationServerKey: urlBase64ToUint8Array(keyRes.publicKey),
-  }));
-  const json = subscription.toJSON();
-  const keys = json.keys;
-  if (!json.endpoint || !keys?.p256dh || !keys.auth) throw new Error("push_subscription_invalid");
-  await apiFetch("/push/subscriptions", {
-    method: "POST",
-    body: JSON.stringify({ endpoint: json.endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth }, userAgent: navigator.userAgent }),
-  });
-  await loadPushState();
-  render();
-  toast("Push подключён");
 }
 
 async function disablePush(): Promise<void> {
-  if ("serviceWorker" in navigator && "PushManager" in window) {
-    const registration = await navigator.serviceWorker.ready;
-    const subscription = await registration.pushManager.getSubscription();
-    if (subscription) await subscription.unsubscribe();
+  try {
+    if ("serviceWorker" in navigator && "PushManager" in window) {
+      const registration = await getPushRegistration();
+      const subscription = await registration.pushManager.getSubscription();
+      if (subscription) await subscription.unsubscribe();
+    }
+    const res = await apiFetch<{ subscriptions: Array<{ id: string }> }>("/push/subscriptions");
+    for (const item of res.subscriptions) {
+      await apiFetch(`/push/subscriptions/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+    }
+    await loadPushState();
+    render();
+    toast("Push отключён");
+  } catch (error) {
+    toast(error instanceof Error ? error.message : "Не удалось отключить уведомления", "error");
   }
-  const res = await apiFetch<{ subscriptions: Array<{ id: string }> }>("/push/subscriptions");
-  for (const item of res.subscriptions) {
-    await apiFetch(`/push/subscriptions/${encodeURIComponent(item.id)}`, { method: "DELETE" });
-  }
-  await loadPushState();
-  render();
-  toast("Push отключён");
 }
 
 async function loadMembers(): Promise<void> {
@@ -4515,6 +4588,8 @@ function screenBodyHtml(): string {
         meta: state.meta,
         voiceSettings: state.voiceSettings,
         pushSubscribed: state.pushSubscribed,
+        pushStatus: state.pushStatus,
+        pushClient: pushClientInfo(),
         notifications: state.notifications,
         origin: location.origin,
         builtinAi: detectBuiltinAi(),
@@ -4700,11 +4775,25 @@ function workspaceActionContext() {
     loadWidgets,
     enablePush,
     disablePush,
+    testPush,
   };
 }
 
 async function handleAction(action: string, el: HTMLElement): Promise<void> {
   try {
+    // Push permission must be requested while the user gesture is still active (iOS Safari).
+    if (action === "push-enable") {
+      await enablePush();
+      return;
+    }
+    if (action === "push-disable") {
+      await disablePush();
+      return;
+    }
+    if (action === "push-test") {
+      await testPush();
+      return;
+    }
     if (await handleControlAction(action, el, { apiFetch, render, toast, readValue, loadCurrent })) return;
     if (await handleAdminAction(action, el, adminActionContext())) return;
     if (await handleRoomsAction(action, el, roomsActionContext())) return;

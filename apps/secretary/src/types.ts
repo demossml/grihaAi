@@ -281,6 +281,13 @@ export interface AppState {
   dailyTokenBudget: number;
   assistantStyle: AssistantStyle | null;
   pushSubscribed: boolean;
+  pushStatus: {
+    configured: boolean;
+    source?: string;
+    subject?: string;
+    subscriptions?: number;
+    recent?: Array<{ id: string; kind: string; status: string; attempts: number; error?: string | null; createdAt: string }>;
+  } | null;
   notifications: AppNotification[];
   members: MemberSummary[];
   assignments: AssignmentSummary[];

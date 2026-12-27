@@ -68,7 +68,26 @@ describe("settings screen", () => {
     assert.match(off, /Включить уведомления/);
     const on = settingsScreenHtml(model({ meta: { version: "0.1.0", features: { push: true } }, pushSubscribed: true }));
     assert.match(on, /data-action="push-disable"/);
+    assert.match(on, /data-action="push-test"/);
     assert.match(on, /Переподключить/);
+  });
+
+  it("explains the iPhone home-screen requirement and denied permission", () => {
+    const ios = settingsScreenHtml(
+      model({
+        meta: { version: "0.1.0", features: { push: true } },
+        pushClient: { ios: true, standalone: false, permission: "default", supported: true, secureContext: true },
+      }),
+    );
+    assert.match(ios, /экран «Домой»/);
+    assert.match(ios, /disabled/);
+    const denied = settingsScreenHtml(
+      model({
+        meta: { version: "0.1.0", features: { push: true } },
+        pushClient: { ios: false, standalone: true, permission: "denied", supported: true, secureContext: true },
+      }),
+    );
+    assert.match(denied, /Запрещены/);
   });
 
   it("offers light/dark/system theme, timezone detection and current timezone option", () => {

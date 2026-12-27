@@ -82,6 +82,7 @@ import { createMemberRoutes } from "../routes/app/members.js";
 import { createAssignmentRoutes } from "../routes/app/assignments.js";
 import { createGrantRoutes } from "../routes/app/grants.js";
 import { NotificationDispatcher, type NotificationDispatcherOptions } from "./notifications/dispatcher.js";
+import { resolveVapidConfig } from "./push/vapid.js";
 import type { MiniAppProvider } from "../mini-app/provider.js";
 
 export interface SecretaryRuntimeOptions {
@@ -178,7 +179,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         pwa: true,
         voice: true,
         providers: true,
-        push: Boolean(process.env.GRIHA_VAPID_PUBLIC_KEY),
+        push: resolveVapidConfig(store).configured,
         widgets: true,
         dialogueMode: true,
         tokenUsage: true,
@@ -419,7 +420,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   });
   routes.route("/", createTaskRoutes(store));
   routes.route("/widgets", createAppWidgetRoutes(store, widgetRepo));
-  routes.route("/push", createPushRoutes(store));
+  routes.route("/push", createPushRoutes(store, { notifications }));
   routes.route("/approvals", createApprovalRoutes(store, repositories, kernel));
   routes.route("/inbox", createInboxRoutes(store));
   routes.route("/tool-sets", createToolSetRoutes(store));

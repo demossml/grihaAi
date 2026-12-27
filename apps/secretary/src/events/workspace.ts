@@ -34,6 +34,7 @@ export interface WorkspaceActionContext {
   loadWidgets: () => Promise<void>;
   enablePush: () => Promise<void>;
   disablePush: () => Promise<void>;
+  testPush: () => Promise<void>;
 }
 
 export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx: WorkspaceActionContext): Promise<boolean> {
@@ -68,6 +69,7 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
     loadWidgets,
     enablePush,
     disablePush,
+    testPush,
   } = ctx;
   switch (action) {
     case "open-working-chat": {
@@ -383,6 +385,10 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
     }
     case "push-disable": {
       await disablePush();
+      return true;
+    }
+    case "push-test": {
+      await testPush();
       return true;
     }
     case "logout": {

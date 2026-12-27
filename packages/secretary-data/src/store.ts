@@ -1991,6 +1991,20 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.migrateLiveVoiceV1();
     this.migratePiPatternsV1();
     this.migrateApiSkillsV1();
+    this.migratePushConfigV1();
+  }
+
+  private migratePushConfigV1(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS push_vapid_keys (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        public_key TEXT NOT NULL,
+        private_key TEXT NOT NULL,
+        subject TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
   }
 
   private migrateApiSkillsV1(): void {
@@ -6873,12 +6887,34 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const existing = this.db
       .prepare(`SELECT * FROM push_subscriptions WHERE user_id = ? AND endpoint = ?`)
       .get(input.userId, input.endpoint) as Record<string, unknown> | undefined;
-    if (existing) return this.mapPush(existing);
+    if (existing) {
+      this.db
+        .prepare(`UPDATE push_subscriptions SET p256dh = ?, auth = ?, user_agent = ? WHERE id = ?`)
+        .run(input.p256dh, input.auth, input.userAgent ?? null, String(existing.id));
+      return this.mapPush(this.db.prepare(`SELECT * FROM push_subscriptions WHERE id = ?`).get(String(existing.id)) as Record<string, unknown>);
+    }
     const id = shortId("push");
     this.db
       .prepare(`INSERT INTO push_subscriptions (id, tenant_id, user_id, endpoint, p256dh, auth, user_agent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, input.tenantId, input.userId, input.endpoint, input.p256dh, input.auth, input.userAgent ?? null, this.nowIso);
     return this.mapPush(this.db.prepare(`SELECT * FROM push_subscriptions WHERE id = ?`).get(id) as Record<string, unknown>);
+  }
+
+  getPushVapidKeys(): { publicKey: string; privateKey: string; subject?: string; createdAt: string } | null {
+    const row = this.db.prepare(`SELECT * FROM push_vapid_keys WHERE id = 1`).get() as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      publicKey: String(row.public_key),
+      privateKey: String(row.private_key),
+      ...(row.subject ? { subject: String(row.subject) } : {}),
+      createdAt: String(row.created_at),
+    };
+  }
+
+  insertPushVapidKeysIfAbsent(input: { publicKey: string; privateKey: string; subject?: string }): void {
+    this.db
+      .prepare(`INSERT OR IGNORE INTO push_vapid_keys (id, public_key, private_key, subject, created_at, updated_at) VALUES (1, ?, ?, ?, ?, ?)`)
+      .run(input.publicKey, input.privateKey, input.subject ?? null, this.nowIso, this.nowIso);
   }
 
   private mapPush(row: Record<string, unknown>): PushSubscriptionRecord {

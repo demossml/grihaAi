@@ -49,6 +49,7 @@ export const state: AppState = {
   dailyTokenBudget: 0,
   assistantStyle: null,
   pushSubscribed: false,
+  pushStatus: null,
   notifications: [],
   members: [],
   assignments: [],

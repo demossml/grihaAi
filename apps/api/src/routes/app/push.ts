@@ -3,6 +3,8 @@ import { z } from "zod";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
+import type { NotificationDispatcher } from "../../app/notifications/dispatcher.js";
+import { publicVapidStatus, resolveVapidConfig } from "../../app/push/vapid.js";
 
 /** R-31: only well-known Web Push endpoints are accepted (no arbitrary URLs → no SSRF via push). */
 const DEFAULT_PUSH_HOSTS = [
@@ -28,13 +30,85 @@ export function isAllowedPushEndpoint(endpoint: string, env: NodeJS.ProcessEnv =
   return extra.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
 }
 
-export function createPushRoutes(store: SecretaryStore): Hono {
+export interface PushRouteDeps {
+  notifications?: NotificationDispatcher;
+}
+
+export function createPushRoutes(store: SecretaryStore, deps: PushRouteDeps = {}): Hono {
   const app = new Hono();
 
   app.get("/vapid-public-key", (c) => {
-    const key = process.env.GRIHA_VAPID_PUBLIC_KEY?.trim();
-    if (!key) return c.json({ ok: false, error: "push_not_configured" }, 404);
-    return c.json({ ok: true, publicKey: key });
+    const vapid = resolveVapidConfig(store);
+    if (!vapid.configured) {
+      return c.json({ ok: false, error: vapid.error ?? "push_not_configured" }, 404);
+    }
+    return c.json({ ok: true, publicKey: vapid.publicKey, subject: vapid.subject });
+  });
+
+  app.get("/status", (c) => {
+    try {
+      const user = appUser(c);
+      const vapid = resolveVapidConfig(store);
+      const subscriptions = store.listPushSubscriptions(user.id).length;
+      const recent = store.listNotifications(user.tenantId, user.id, 5).map((item) => ({
+        id: item.id,
+        kind: item.kind,
+        status: item.status,
+        attempts: item.attempts,
+        error: item.error ?? null,
+        createdAt: item.createdAt,
+      }));
+      return c.json({
+        ok: true,
+        configured: vapid.configured,
+        source: vapid.source,
+        subject: vapid.subject,
+        subscriptions,
+        recent,
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/test", async (c) => {
+    try {
+      const user = appUser(c);
+      const vapid = resolveVapidConfig(store);
+      if (!vapid.configured) {
+        return c.json({ ok: false, error: vapid.error ?? "push_not_configured" }, 503);
+      }
+      if (store.listPushSubscriptions(user.id).length === 0) {
+        return c.json({ ok: false, status: "failed", error: "no_push_subscriptions" });
+      }
+      if (!deps.notifications) {
+        return c.json({ ok: false, error: "push_dispatcher_unavailable" }, 503);
+      }
+      const created = store.createNotification({
+        tenantId: user.tenantId,
+        userId: user.id,
+        kind: "system",
+        channels: ["webpush"],
+        payload: {
+          title: "Гриша",
+          body: "Тестовое уведомление — push работает.",
+          url: "/app/?tab=settings",
+          tag: "griha-push-test",
+        },
+        idempotencyKey: `push-test:${user.id}:${Date.now()}`,
+      });
+      await deps.notifications.dispatchDue(20);
+      const updated = store.getNotification(created.notification.id);
+      const delivered = updated?.status === "delivered";
+      return c.json({
+        ok: delivered,
+        status: updated?.status ?? "unknown",
+        error: updated?.error ?? null,
+        notificationId: created.notification.id,
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
   });
 
   app.post("/subscriptions", async (c) => {
