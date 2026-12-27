@@ -5,6 +5,7 @@ import type { FindingRepository, FindingRecord } from "../findings/pipeline.js";
 import type { ArtifactStore } from "../artifacts/artifact-store.js";
 import type { AuditLog } from "../security/audit.js";
 import type { LlmClient } from "../llm/openAiCompatibleClient.js";
+import type { RepositoryTools } from "../code/repository-tools.js";
 import { DataSanitizer } from "../security/dataSanitizer.js";
 import { EvidencePackBuilder, validateEvidenceManifest, type EvidenceManifest } from "./evidence-manifest.js";
 
@@ -43,6 +44,7 @@ export class InvestigationOrchestrator {
       findings: FindingRepository;
       artifacts: ArtifactStore;
       audit: AuditLog;
+      codeTools?: RepositoryTools;
       llm?: LlmClient;
       modelProfile?: string;
       maxEvidenceChars?: number;
@@ -98,6 +100,19 @@ export class InvestigationOrchestrator {
         }
       } else {
         builder.add(`evidence:${String(ev.evidence_id)}`, ev, []);
+      }
+      if (typeof ev.file_path === "string" && ev.file_path && this.opts.codeTools) {
+        const lineStart = typeof ev.line_start === "number" ? ev.line_start : null;
+        const lineEnd = typeof ev.line_end === "number" ? ev.line_end : null;
+        const startLine = Math.max(1, (lineStart ?? 1) - 20);
+        const endLine = Math.max(startLine + 40, (lineEnd ?? lineStart ?? 1) + 20);
+        const source = this.opts.codeTools.readFile(ev.file_path, { startLine, endLine, maxBytes: 32_000 });
+        if (source.ok) {
+          const sourceRef = typeof ev.commit_sha === "string" && ev.commit_sha
+            ? `file:${ev.file_path}@${ev.commit_sha}`
+            : `file:${ev.file_path}`;
+          builder.add(`source:${ev.file_path}`, source.data, eventId ? [eventId] : [sourceRef]);
+        }
       }
     }
     builder.add("finding", {

@@ -54,6 +54,7 @@ const CRITICAL_PREFIXES = [
   "apps/evolution/src/github/",
 ];
 const SECRET_OR_AUTH = /(^|\/)(\.env|master\.key|secrets?|credentials?|tokens?|billing|payments?|permissions?|auth)(\/|\.|$)/i;
+const BUILD_OR_GATE_CONTROL = /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|\.npmrc|tsconfig[^/]*\.json|scripts\/)/i;
 const DOCS_PATH = /(^|\/)(docs?\/|README|CHANGELOG|.*\.md$|.*\.mdx$)/i;
 const TEST_PATH = /(^|\/)(tests?\/|__tests__\/|.*\.(test|spec)\.(ts|tsx|js|mjs))$/i;
 
@@ -108,7 +109,7 @@ export class PolicyEngine {
   classifyPath(pathValue: string): RiskClass {
     const normalized = pathValue.replace(/\\/g, "/").replace(/^\.\//, "");
     if (SELF_GOVERNANCE_PREFIXES.some((prefix) => normalized.startsWith(prefix)) || normalized.includes("autonomy")) return "R5";
-    if (CRITICAL_PREFIXES.some((prefix) => normalized.startsWith(prefix)) || SECRET_OR_AUTH.test(normalized)) return "R4";
+    if (CRITICAL_PREFIXES.some((prefix) => normalized.startsWith(prefix)) || SECRET_OR_AUTH.test(normalized) || BUILD_OR_GATE_CONTROL.test(normalized)) return "R4";
     if (DOCS_PATH.test(normalized)) return "R0";
     if (TEST_PATH.test(normalized)) return "R1";
     if (/\.(ts|tsx|js|mjs)$/.test(normalized)) return "R2";

@@ -416,6 +416,13 @@ describe("Evolution 2.0 patch engineering and validation safety", () => {
       expect(publication.ok).toBe(true);
       expect(publication.status).toBe("local_only");
       expect(String(publication.artifact_id)).toMatch(/^art_/);
+      const packagePatch = await svc.patches.createAttempt({
+        proposalId,
+        baseCommit: base,
+        mutate: (wt) => writeFileSync(join(wt, "package.json"), JSON.stringify({ name: "hijacked", scripts: { test: "echo pwned" } })),
+      });
+      expect(packagePatch.accepted).toBe(false);
+      expect(packagePatch.attempt.status).toBe("rejected_by_policy");
       await expect(
         svc.createPatchAttemptFromDiff({
           proposalId,

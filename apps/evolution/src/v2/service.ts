@@ -69,16 +69,17 @@ export class EvolutionV2Service {
     this.ingest = new IngestService(opts.db, { canAccept: opts.storageManager ? () => opts.storageManager!.canAccept() : undefined });
     this.dispatchRepo = new EventDispatchRepository(opts.db);
     this.findings = new FindingPipeline(opts.db, this.workItems);
+    this.codeTools = new RepositoryTools(this.repoRoot);
     this.investigation = new InvestigationOrchestrator({
       db: opts.db,
       workItems: this.workItems,
       findings: this.findings.findings,
       artifacts: this.artifacts,
       audit: opts.audit,
+      codeTools: this.codeTools,
       ...(opts.llm ? { llm: opts.llm } : {}),
       ...(opts.modelProfile ? { modelProfile: opts.modelProfile } : {}),
     });
-    this.codeTools = new RepositoryTools(this.repoRoot);
     this.modules = new ModuleRegistry(opts.db);
     this.inspection = new InspectionPlanner(opts.db);
     this.knowledge = new KnowledgeRepository(opts.db);
@@ -338,7 +339,7 @@ export class EvolutionV2Service {
           diff: String(patch.diff_text ?? ""),
         })
       : {
-          status: process.env.EVOLUTION_GITHUB_TOKEN && process.env.EVOLUTION_GITHUB_REPO ? "pending_remote" : "local_only",
+          status: "local_only" as const,
         };
     const finalStatus = publication.status === "published" ? "pr_published" : publication.status;
     this.db.execute("UPDATE patch_attempts SET status = ?, updated_at = ? WHERE patch_id = ?", [finalStatus, nowIso(), patchId]);
@@ -416,7 +417,7 @@ export class EvolutionV2Service {
 
 function assertSafePatchDiff(diff: string): void {
   if (diff.length > 2 * 1024 * 1024) throw new Error("unsafe_diff:too_large");
-  if (/^new file mode 120000|^old mode 120000|^new symlink/m.test(diff)) {
+  if (/^(?:new|old) (?:file )?mode 120000|^new symlink/m.test(diff)) {
     throw new Error("unsafe_diff:symlink_forbidden");
   }
   for (const line of diff.split(/\r?\n/)) {
@@ -424,7 +425,7 @@ function assertSafePatchDiff(diff: string): void {
     const rawPath = line.slice(4).trim().split("\t")[0] ?? "";
     const path = rawPath.replace(/^[ab]\//, "");
     if (!path || path === "/dev/null") continue;
-    if (path.startsWith("/") || path.includes("..") || path.includes("\\")) {
+    if (path.startsWith("/") || path.includes("..") || path.includes("\\") || path === ".git" || path.startsWith(".git/")) {
       throw new Error(`unsafe_diff:path:${path}`);
     }
   }
