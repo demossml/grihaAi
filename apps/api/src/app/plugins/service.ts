@@ -5,6 +5,7 @@ import { Worker } from "node:worker_threads";
 import { pathToFileURL } from "node:url";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { PluginBoundary, type PluginManifest as KernelPluginManifest } from "@griha/agent-kernel";
+import { validatePluginManifestV2, type PluginContractDefinition, type PluginHost } from "./contracts.js";
 
 export interface PluginManifest {
   name: string;
@@ -28,6 +29,8 @@ export interface PluginManifest {
   uninstall?: { command: string; args: readonly string[] };
   rollback?: { command: string; args: readonly string[] };
   deferEnable?: boolean;
+  facets?: Partial<Record<PluginHost, string>>;
+  contracts?: PluginContractDefinition[];
 }
 
 const WORKER_CODE = `
@@ -72,6 +75,15 @@ export function installLocalPlugin(store: SecretaryStore, input: { tenantId: str
     capabilities: Array.isArray(parsed.capabilities) ? parsed.capabilities.map(String) : [],
     hooks: Array.isArray(parsed.hooks) ? parsed.hooks.map(String) : [],
   };
+  const v2 = validatePluginManifestV2({
+    name: manifest.name,
+    version: manifest.version,
+    ...(parsed.facets ? { facets: parsed.facets } : {}),
+    ...(Array.isArray(parsed.contracts) ? { contracts: parsed.contracts } : {}),
+  });
+  if (!v2.ok) throw new Error(`plugin_manifest_invalid:${v2.errors.join(",")}`);
+  if (parsed.facets) manifest.facets = parsed.facets;
+  if (Array.isArray(parsed.contracts)) manifest.contracts = parsed.contracts.map((contract) => ({ id: contract.id, version: contract.version, ...(contract.accepts ? { accepts: contract.accepts } : {}) }));
   const entryBytes = fs.readFileSync(entryPath);
   const checksum = createHash("sha256").update(entryBytes).digest("hex");
   let kernelManifest: KernelPluginManifest | undefined;

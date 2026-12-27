@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { getConfigDir } from "@griha/config";
 import { BoundaryGuard } from "@griha/core";
-import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, capToolResultContent, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, pruneToolMessages, resolveToolOutputPolicy, toolApprovalDecision, type BackgroundJob, type Conversation, type PermissionMode, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
+import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, capToolResultContent, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, pruneToolMessages, resolveToolOutputPolicy, resolveToolSwitches, toolApprovalDecision, type BackgroundJob, type Conversation, type PermissionMode, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, buildFeedbackCandidates, type SecretaryStore, type TurnFeedbackCandidateRecord } from "@griha/secretary-data";
 import {
   ProviderError,
@@ -198,6 +198,7 @@ export class TurnWorker {
   private readonly traceWriter = new TraceWriter();
   private readonly telemetry?: EvolutionTelemetry;
   private readonly telemetryCorrelations = new Map<string, TelemetryCorrelation>();
+  private readonly turnSessionStates = new Map<string, { sessionId: string; incarnation: number }>();
   private kernelExecutor: RunExecutor | null = null;
   private kernelRecovery: RunRecovery | null = null;
 
@@ -227,6 +228,58 @@ export class TurnWorker {
     const correlation: TelemetryCorrelation = { turn_id: turn.id, conversation_id: turn.conversationId, task_id: turn.id };
     this.telemetryCorrelations.set(turn.id, correlation);
     return correlation;
+  }
+
+  private beginSessionState(turn: Turn): void {
+    try {
+      const sessionId = turn.sessionId ?? `pwa:${turn.conversationId}`;
+      const existing = this.store.getSessionState(sessionId, turn.tenantId);
+      const sameWorker = existing && String(existing.worker_id ?? "") === this.workerId;
+      const incarnation = existing
+        ? sameWorker
+          ? Number(existing.incarnation ?? 1)
+          : Number(existing.incarnation ?? 0) + 1
+        : 1;
+      this.store.upsertSessionState({
+        sessionId,
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        conversationId: turn.conversationId,
+        ...(existing ? {} : { desired: { mode: turn.mode ?? "auto", stop: false } }),
+        status: "running",
+        workerId: this.workerId,
+        incarnation,
+      });
+      this.turnSessionStates.set(turn.id, { sessionId, incarnation });
+    } catch {
+      // Session tracking is observational and must not block a turn.
+    }
+  }
+
+  private finishSessionState(turn: Turn): void {
+    try {
+      const tracked = this.turnSessionStates.get(turn.id);
+      if (!tracked) return;
+      const current = this.store.getSessionState(tracked.sessionId, turn.tenantId);
+      if (!current) return;
+      const fresh = this.store.getTurn(turn.id);
+      const status = String(fresh?.status ?? "completed");
+      this.store.recordSessionObservation({
+        sessionId: tracked.sessionId,
+        tenantId: turn.tenantId,
+        workerId: this.workerId,
+        incarnation: tracked.incarnation,
+        seq: Number(current.report_seq ?? 0) + 1,
+        observed: {
+          lastTurnId: turn.id,
+          turnStatus: status,
+          finishedAt: fresh?.finishedAt ?? null,
+        },
+        status: status === "cancelled" ? "cancelled" : status === "waiting_approval" ? "waiting_approval" : "idle",
+      });
+    } catch {
+      // Session tracking is observational.
+    }
   }
 
   start(intervalMs = 200): void {
@@ -971,6 +1024,9 @@ export class TurnWorker {
       context.selectedToolNames = context.selectedToolNames.filter((name) => !blockedHttp(name));
       context.advertisedToolNames = context.advertisedToolNames.filter((name) => !blockedHttp(name));
     }
+    const switched = new Set(this.applyWorkspaceToolSwitches(turn, [...new Set([...context.selectedToolNames, ...context.advertisedToolNames])]));
+    context.selectedToolNames = context.selectedToolNames.filter((name) => switched.has(name));
+    context.advertisedToolNames = context.advertisedToolNames.filter((name) => switched.has(name));
     return context;
   }
 
@@ -2493,6 +2549,32 @@ export class TurnWorker {
     return createPwaToolRegistry(mergedPwaToolCatalog(cliDescriptors));
   }
 
+  private applyWorkspaceToolSwitches(turn: Turn, names: readonly string[]): string[] {
+    const conversation = this.store.getConversation(turn.conversationId);
+    const chain = [conversation?.spaceId, turn.conversationId].filter((value): value is string => typeof value === "string" && value.length > 0);
+    const sets = this.store.listToolSets(turn.tenantId).map((row) => ({
+      id: String(row.id),
+      workspaceId: row.workspace_id ? String(row.workspace_id) : null,
+      tools: Array.isArray(row.tools) ? row.tools.map(String) : [],
+    }));
+    const switches = this.store.listToolSwitches(turn.tenantId).map((row) => ({
+      workspaceId: row.workspace_id ? String(row.workspace_id) : null,
+      userId: row.user_id ? String(row.user_id) : null,
+      tool: String(row.tool),
+      enabled: Number(row.enabled) === 1,
+      ...(row.reason ? { reason: String(row.reason) } : {}),
+    }));
+    const resolved = resolveToolSwitches({
+      toolSets: sets,
+      switches,
+      workspaceChain: chain,
+      userId: turn.userId,
+      baseTools: names,
+    });
+    const allowed = new Set(resolved.tools);
+    return names.filter((name) => allowed.has(name));
+  }
+
   private async createAutoCheckpoint(turn: Turn, workspace: { id: string; path: string }): Promise<void> {
     try {
       const root = path.join(getConfigDir(), "workspaces", turn.tenantId, workspace.id);
@@ -3008,13 +3090,19 @@ export class TurnWorker {
   }
 
   private async executeTurnWithTrace(turn: Turn): Promise<void> {
+    this.beginSessionState(turn);
     try {
-      await this.executeTurn(turn);
-    } catch (error) {
+      try {
+        await this.executeTurn(turn);
+      } catch (error) {
+        this.persistTurnTrace(turn);
+        throw error;
+      }
       this.persistTurnTrace(turn);
-      throw error;
+    } finally {
+      this.finishSessionState(turn);
+      this.turnSessionStates.delete(turn.id);
     }
-    this.persistTurnTrace(turn);
   }
 
   private traceStatusForTurn(status: Turn["status"]): TraceWriteStatus {

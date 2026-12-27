@@ -1989,6 +1989,71 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.migrateAuditFixesV1();
     this.migrateAgentKernelV1();
     this.migrateLiveVoiceV1();
+    this.migratePiPatternsV1();
+  }
+
+  private migratePiPatternsV1(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS agent_requests (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        conversation_id TEXT,
+        turn_id TEXT,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'pending',
+        priority TEXT NOT NULL DEFAULT 'P2',
+        source TEXT NOT NULL DEFAULT 'agent',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        resolved_at TEXT,
+        resolved_by TEXT,
+        response_json TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_requests_user_status ON agent_requests(tenant_id, user_id, status, created_at DESC);
+      CREATE TABLE IF NOT EXISTS tool_sets (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        workspace_id TEXT,
+        name TEXT NOT NULL,
+        tools_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_tool_sets_tenant_workspace ON tool_sets(tenant_id, workspace_id);
+      CREATE TABLE IF NOT EXISTS tool_switches (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        workspace_id TEXT,
+        user_id TEXT,
+        tool TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        reason TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_tool_switches_unique ON tool_switches(tenant_id, COALESCE(workspace_id, ''), COALESCE(user_id, ''), tool);
+      CREATE TABLE IF NOT EXISTS session_states (
+        session_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        conversation_id TEXT,
+        desired_json TEXT NOT NULL DEFAULT '{}',
+        observed_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'idle',
+        worker_id TEXT,
+        incarnation INTEGER NOT NULL DEFAULT 0,
+        report_seq INTEGER NOT NULL DEFAULT 0,
+        heartbeat_at TEXT,
+        stopped_at TEXT,
+        stop_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_session_states_user ON session_states(tenant_id, user_id, status, updated_at DESC);
+    `);
   }
 
   private migrateLiveVoiceV1(): void {
@@ -10673,6 +10738,178 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       WHERE session_id = ? AND seq > ?
       ORDER BY seq ASC LIMIT ?
     `).all(sessionId, afterSeq, capped) as Array<Record<string, unknown>>;
+  }
+
+  createAgentRequest(input: {
+    tenantId: string;
+    userId: string;
+    conversationId?: string | null;
+    turnId?: string | null;
+    kind: string;
+    title: string;
+    body?: Record<string, unknown>;
+    priority?: string;
+    source?: string;
+  }): Record<string, unknown> {
+    const id = shortId("req");
+    const now = this.nowIso;
+    this.db.prepare(`
+      INSERT INTO agent_requests (id, tenant_id, user_id, conversation_id, turn_id, kind, title, body_json, status, priority, source, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+    `).run(
+      id, input.tenantId, input.userId, input.conversationId ?? null, input.turnId ?? null,
+      input.kind, input.title, JSON.stringify(input.body ?? {}), input.priority ?? "P2", input.source ?? "agent", now, now,
+    );
+    return this.getAgentRequest(id, input.tenantId)!;
+  }
+
+  getAgentRequest(id: string, tenantId: string): Record<string, unknown> | null {
+    const row = this.db.prepare(`SELECT * FROM agent_requests WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    let body: unknown = {};
+    try { body = JSON.parse(String(row.body_json ?? "{}")); } catch { body = {}; }
+    let response: unknown = undefined;
+    if (row.response_json) {
+      try { response = JSON.parse(String(row.response_json)); } catch { response = undefined; }
+    }
+    const { body_json: _body, response_json: _response, ...rest } = row;
+    return { ...rest, body, ...(response !== undefined ? { response } : {}) };
+  }
+
+  listAgentRequests(input: { tenantId: string; userId: string; status?: string; limit?: number }): Array<Record<string, unknown>> {
+    const limit = Math.min(200, Math.max(1, Math.floor(input.limit ?? 50)));
+    const rows = input.status
+      ? this.db.prepare(`SELECT id FROM agent_requests WHERE tenant_id = ? AND user_id = ? AND status = ? ORDER BY created_at DESC LIMIT ?`).all(input.tenantId, input.userId, input.status, limit) as Array<{ id: string }>
+      : this.db.prepare(`SELECT id FROM agent_requests WHERE tenant_id = ? AND user_id = ? ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT ?`).all(input.tenantId, input.userId, limit) as Array<{ id: string }>;
+    return rows.map((row) => this.getAgentRequest(row.id, input.tenantId)).filter((row): row is Record<string, unknown> => row !== null);
+  }
+
+  answerAgentRequest(input: {
+    id: string;
+    tenantId: string;
+    userId: string;
+    status: "answered" | "approved" | "rejected" | "declined" | "cancelled";
+    response?: Record<string, unknown>;
+  }): Record<string, unknown> | null {
+    const current = this.getAgentRequest(input.id, input.tenantId);
+    if (!current || current.user_id !== input.userId) return null;
+    if (String(current.status) !== "pending") return current;
+    const now = this.nowIso;
+    this.db.prepare(`
+      UPDATE agent_requests SET status = ?, response_json = ?, resolved_at = ?, resolved_by = ?, updated_at = ?
+      WHERE id = ? AND tenant_id = ? AND status = 'pending'
+    `).run(input.status, JSON.stringify(input.response ?? {}), now, input.userId, now, input.id, input.tenantId);
+    return this.getAgentRequest(input.id, input.tenantId);
+  }
+
+  countPendingAgentRequests(tenantId: string, userId: string): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS c FROM agent_requests WHERE tenant_id = ? AND user_id = ? AND status = 'pending'`).get(tenantId, userId) as { c?: number } | undefined;
+    return Number(row?.c ?? 0);
+  }
+
+  upsertToolSet(input: { tenantId: string; workspaceId?: string | null; name: string; tools: string[]; id?: string }): Record<string, unknown> {
+    const id = input.id ?? shortId("tset");
+    const now = this.nowIso;
+    this.db.prepare(`
+      INSERT INTO tool_sets (id, tenant_id, workspace_id, name, tools_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET name = excluded.name, workspace_id = excluded.workspace_id, tools_json = excluded.tools_json, updated_at = excluded.updated_at
+    `).run(id, input.tenantId, input.workspaceId ?? null, input.name, JSON.stringify([...new Set(input.tools)]), now, now);
+    const row = this.db.prepare(`SELECT * FROM tool_sets WHERE id = ? AND tenant_id = ?`).get(id, input.tenantId) as Record<string, unknown>;
+    const { tools_json, ...rest } = row;
+    let tools: string[] = [];
+    try { const parsed: unknown = JSON.parse(String(tools_json ?? "[]")); if (Array.isArray(parsed)) tools = parsed.map(String); } catch { tools = []; }
+    return { ...rest, tools };
+  }
+
+  listToolSets(tenantId: string, workspaceId?: string): Array<Record<string, unknown>> {
+    const rows = workspaceId
+      ? this.db.prepare(`SELECT * FROM tool_sets WHERE tenant_id = ? AND (workspace_id IS NULL OR workspace_id = ?) ORDER BY workspace_id IS NULL DESC, name ASC`).all(tenantId, workspaceId)
+      : this.db.prepare(`SELECT * FROM tool_sets WHERE tenant_id = ? ORDER BY workspace_id IS NULL DESC, name ASC`).all(tenantId);
+    return (rows as Array<Record<string, unknown>>).map((row) => {
+      const { tools_json, ...rest } = row;
+      let tools: string[] = [];
+      try { const parsed: unknown = JSON.parse(String(tools_json ?? "[]")); if (Array.isArray(parsed)) tools = parsed.map(String); } catch { tools = []; }
+      return { ...rest, tools };
+    });
+  }
+
+  deleteToolSet(id: string, tenantId: string): boolean {
+    return this.db.prepare(`DELETE FROM tool_sets WHERE id = ? AND tenant_id = ?`).run(id, tenantId).changes > 0;
+  }
+
+  setToolSwitch(input: { tenantId: string; workspaceId?: string | null; userId?: string | null; tool: string; enabled: boolean; reason?: string }): Record<string, unknown> {
+    const now = this.nowIso;
+    this.db.prepare(`
+      INSERT INTO tool_switches (id, tenant_id, workspace_id, user_id, tool, enabled, reason, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(tenant_id, COALESCE(workspace_id, ''), COALESCE(user_id, ''), tool) DO UPDATE SET enabled = excluded.enabled, reason = excluded.reason, updated_at = excluded.updated_at
+    `).run(shortId("tsw"), input.tenantId, input.workspaceId ?? null, input.userId ?? null, input.tool, input.enabled ? 1 : 0, input.reason ?? null, now, now);
+    return this.db.prepare(`
+      SELECT * FROM tool_switches WHERE tenant_id = ? AND COALESCE(workspace_id, '') = ? AND COALESCE(user_id, '') = ? AND tool = ?
+    `).get(input.tenantId, input.workspaceId ?? "", input.userId ?? "", input.tool) as Record<string, unknown>;
+  }
+
+  listToolSwitches(tenantId: string, workspaceId?: string): Array<Record<string, unknown>> {
+    return workspaceId
+      ? this.db.prepare(`SELECT * FROM tool_switches WHERE tenant_id = ? AND (workspace_id IS NULL OR workspace_id = ?) ORDER BY workspace_id IS NULL DESC, tool ASC`).all(tenantId, workspaceId) as Array<Record<string, unknown>>
+      : this.db.prepare(`SELECT * FROM tool_switches WHERE tenant_id = ? ORDER BY tool ASC`).all(tenantId) as Array<Record<string, unknown>>;
+  }
+
+  upsertSessionState(input: { sessionId: string; tenantId: string; userId: string; conversationId?: string | null; desired?: Record<string, unknown>; observed?: Record<string, unknown>; status?: string; workerId?: string | null; incarnation?: number }): Record<string, unknown> {
+    const now = this.nowIso;
+    const existing = this.db.prepare(`SELECT * FROM session_states WHERE session_id = ? AND tenant_id = ?`).get(input.sessionId, input.tenantId) as Record<string, unknown> | undefined;
+    if (!existing) {
+      this.db.prepare(`
+        INSERT INTO session_states (session_id, tenant_id, user_id, conversation_id, desired_json, observed_json, status, worker_id, incarnation, report_seq, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+      `).run(input.sessionId, input.tenantId, input.userId, input.conversationId ?? null, JSON.stringify(input.desired ?? {}), JSON.stringify(input.observed ?? {}), input.status ?? "idle", input.workerId ?? null, input.incarnation ?? 0, now, now);
+    } else {
+      const desired = input.desired ?? JSON.parse(String(existing.desired_json ?? "{}"));
+      const observed = input.observed ?? JSON.parse(String(existing.observed_json ?? "{}"));
+      this.db.prepare(`
+        UPDATE session_states SET conversation_id = COALESCE(?, conversation_id), desired_json = ?, observed_json = ?, status = ?, worker_id = COALESCE(?, worker_id), incarnation = COALESCE(?, incarnation), updated_at = ?
+        WHERE session_id = ? AND tenant_id = ?
+      `).run(input.conversationId ?? null, JSON.stringify(desired), JSON.stringify(observed), input.status ?? String(existing.status ?? "idle"), input.workerId ?? null, input.incarnation ?? null, now, input.sessionId, input.tenantId);
+    }
+    return this.getSessionState(input.sessionId, input.tenantId)!;
+  }
+
+  getSessionState(sessionId: string, tenantId: string): Record<string, unknown> | null {
+    const row = this.db.prepare(`SELECT * FROM session_states WHERE session_id = ? AND tenant_id = ?`).get(sessionId, tenantId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const { desired_json, observed_json, ...rest } = row;
+    let desired: unknown = {};
+    let observed: unknown = {};
+    try { desired = JSON.parse(String(desired_json ?? "{}")); } catch { desired = {}; }
+    try { observed = JSON.parse(String(observed_json ?? "{}")); } catch { observed = {}; }
+    return { ...rest, desired, observed };
+  }
+
+  recordSessionObservation(input: { sessionId: string; tenantId: string; workerId: string; incarnation: number; seq: number; observed: Record<string, unknown>; status?: string }): { ok: boolean; reason?: string; state?: Record<string, unknown> } {
+    const current = this.getSessionState(input.sessionId, input.tenantId);
+    if (!current) return { ok: false, reason: "session_not_found" };
+    if (Number(current.incarnation) !== input.incarnation || String(current.worker_id ?? "") !== input.workerId) {
+      return { ok: false, reason: "stale_worker" };
+    }
+    if (input.seq <= Number(current.report_seq ?? 0)) return { ok: false, reason: "stale_seq" };
+    const now = this.nowIso;
+    this.db.prepare(`
+      UPDATE session_states SET observed_json = ?, status = COALESCE(?, status), report_seq = ?, heartbeat_at = ?, updated_at = ?
+      WHERE session_id = ? AND tenant_id = ? AND incarnation = ? AND worker_id = ?
+    `).run(JSON.stringify(input.observed), input.status ?? null, input.seq, now, now, input.sessionId, input.tenantId, input.incarnation, input.workerId);
+    return { ok: true, state: this.getSessionState(input.sessionId, input.tenantId)! };
+  }
+
+  markSessionStopped(input: { sessionId: string; tenantId: string; userId: string }): Record<string, unknown> | null {
+    const current = this.getSessionState(input.sessionId, input.tenantId);
+    if (!current || current.user_id !== input.userId) return null;
+    const now = this.nowIso;
+    this.db.prepare(`
+      UPDATE session_states SET desired_json = '{"stop":true}', status = 'stopped', stopped_at = ?, stop_count = stop_count + 1, worker_id = NULL, incarnation = incarnation + 1, updated_at = ?
+      WHERE session_id = ? AND tenant_id = ?
+    `).run(now, now, input.sessionId, input.tenantId);
+    return this.getSessionState(input.sessionId, input.tenantId);
   }
 
   deleteExpiredLiveSessions(cutoffIso: string): number {

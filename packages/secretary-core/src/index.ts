@@ -857,6 +857,7 @@ export function nowIso(now: () => Date = () => new Date()): string {
   return now().toISOString();
 }
 
+export * from "./access.js";
 export * from "./canonical-json.js";
 export * from "./mode-limit.js";
 export * from "./time.js";

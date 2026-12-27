@@ -5,6 +5,7 @@ import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 import { installLocalPlugin, invokePluginHook } from "../../app/plugins/service.js";
+import { planPluginApply } from "../../app/plugins/contracts.js";
 
 const InstallSchema = z.object({ sourcePath: z.string().min(1).max(1000) });
 const InvokeSchema = z.object({ hook: z.string().min(1).max(100), payload: z.record(z.string(), z.unknown()).default({}), scopeType: z.string().max(40).optional(), scopeId: z.string().max(120).optional() });
@@ -63,6 +64,21 @@ export function createPluginRoutes(store: SecretaryStore): Hono {
       if (!parsed.success) throw new AppError(400, "validation_error");
       store.setPluginSetting({ tenantId: user.tenantId, scopeType: parsed.data.scopeType, scopeId: parsed.data.scopeId, pluginName: c.req.param("name"), enabled: parsed.data.enabled });
       return c.json({ ok: true });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/:name/apply", async (c) => {
+    try {
+      const user = appUser(c);
+      requireManage(user);
+      if (!store.getPlugin(c.req.param("name"), user.tenantId)) throw new AppError(404, "plugin_not_found");
+      const body = await c.req.json().catch(() => ({})) as { changedPaths?: unknown };
+      const changedPaths = Array.isArray(body.changedPaths) ? body.changedPaths.map(String) : [];
+      const plan = planPluginApply(changedPaths);
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "plugin.apply", targetType: "plugin", targetId: c.req.param("name"), meta: { action: plan.action, facets: plan.facets } });
+      return c.json({ ok: true, plan });
     } catch (error) {
       return appErrorResponse(error);
     }

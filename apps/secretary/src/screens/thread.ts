@@ -1,5 +1,6 @@
 /** Thread mode: app bar, composer, timeline, room panels and thread panel (pure renderers). */
 import { esc, fmtDate, icon } from "../lib/html.js";
+import { normalizeTranscriptParts, transcriptPartsHtml } from "../ui/transcript-parts.js";
 import type { LiveVoiceStatus, RoomAgentExample } from "../types.js";
 
 export interface ThreadConversation {
@@ -53,6 +54,7 @@ export interface ThreadChatMessage {
   attachments?: ThreadAttachment[];
   deletedAt?: string;
   ui?: unknown;
+  parts?: unknown;
 }
 
 export interface ThreadApprovalRow {
@@ -481,6 +483,8 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
         ? `<div class="reply-quote">${icon("reply")}<span>${esc(quoted ? quoted.content.slice(0, 120) : "сообщение")}</span></div>`
         : "";
       const widget = m.ui ? `<div class="griha-ui-mount" data-griha-ui="${esc(JSON.stringify(m.ui))}"></div>` : "";
+      const parts = normalizeTranscriptParts(m.parts);
+      const partsHtml = parts.length > 0 ? transcriptPartsHtml(parts) : "";
       const replyButton = !isDeleted && (isRoom || role === "user")
         ? `<button type="button" data-action="reply" data-index="${idx}" aria-label="Ответить в ветке" title="Ответить">${icon("reply")}</button>`
         : "";
@@ -502,7 +506,7 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
       if (isDeleted) {
         return `<div class="msg ${role} deleted" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content"><span class="deleted-label">Сообщение удалено</span></div><div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span></div></div>`;
       }
-      const contentHtml = `${authorLabel}${quote}${m.content ? `<span class="msg-text">${esc(m.content)}</span>` : ""}${widget}`;
+      const contentHtml = `${authorLabel}${quote}${partsHtml}${!partsHtml && m.content ? `<span class="msg-text">${esc(m.content)}</span>` : ""}${widget}`;
       if (hasPhoto) {
         return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""} media${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><div class="msg-content msg-content-media">${attachments}<div class="photo-overlay">${contentHtml ? `<div class="photo-caption">${contentHtml}</div>` : ""}${metaHtml}${actionBar}</div></div></div>`;
       }

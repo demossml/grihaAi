@@ -18,6 +18,7 @@ export interface AdminActionContext {
   loadEnvironments: () => Promise<void>;
   loadSkills: () => Promise<void>;
   loadApprovals: () => Promise<void>;
+  loadInbox: () => Promise<void>;
   loadUsage: () => Promise<void>;
   loadSearch: () => Promise<void>;
   loadDigest: () => Promise<void>;
@@ -51,6 +52,7 @@ export async function handleAdminAction(action: string, el: HTMLElement, ctx: Ad
     loadEnvironments,
     loadSkills,
     loadApprovals,
+    loadInbox,
     loadUsage,
     loadSearch,
     loadDigest,
@@ -282,6 +284,22 @@ export async function handleAdminAction(action: string, el: HTMLElement, ctx: Ad
       if (!id) return true;
       await loadTrace(id);
       render();
+      return true;
+    }
+    case "inbox-tab": {
+      const tab = el.dataset.tab;
+      if (tab === "pending" || tab === "history") state.inboxFilter = tab;
+      render();
+      return true;
+    }
+    case "inbox-answer": {
+      const id = el.dataset.id;
+      const status = el.dataset.status;
+      if (!id || !status) return true;
+      await apiFetch(`/inbox/${encodeURIComponent(id)}/answer`, { method: "POST", body: JSON.stringify({ status, response: {} }) });
+      await loadInbox();
+      render();
+      toast("Ответ отправлен");
       return true;
     }
     case "approval-approve": {

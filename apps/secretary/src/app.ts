@@ -74,6 +74,7 @@ import { tasksScreenHtml } from "./screens/tasks.js";
 import { financeScreenHtml } from "./screens/finance.js";
 import { hostScreenHtml, workflowsScreenHtml } from "./screens/host.js";
 import { moreScreenHtml } from "./screens/more.js";
+import { inboxScreenHtml } from "./screens/inbox.js";
 import { memoryScreenHtml } from "./screens/memory.js";
 import { approvalsScreenHtml, devicesScreenHtml, jobsScreenHtml } from "./screens/ops.js";
 import { actionCenterScreenHtml, artifactPreviewHtml } from "./screens/action-center.js";
@@ -668,6 +669,7 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "providers") await loadProviders();
     else if (state.screen === "widgets") await loadWidgets();
     else if (state.screen === "approvals") await loadApprovals();
+    else if (state.screen === "inbox") await loadInbox();
     else if (state.screen === "action-center") await loadActionCenter();
     else if (state.screen === "run-detail") { if (state.selectedRunId) await loadRunDetail(state.selectedRunId); }
     else if (state.screen === "artifacts") await loadArtifactsList();
@@ -3090,7 +3092,22 @@ async function loadProviders(): Promise<void> {
 async function loadApprovals(): Promise<void> {
   const res = await apiFetch<{ approvals: ApprovalItem[] }>("/approvals");
   state.approvals = res.approvals;
-  void setAppBadge(state.approvals.filter((item) => item.status === "pending").length);
+  void setAppBadge(Math.max(
+    state.approvals.filter((item) => item.status === "pending").length,
+    state.inboxCounts.pendingRequests + state.inboxCounts.pendingApprovals,
+  ));
+}
+
+async function loadInbox(): Promise<void> {
+  const res = await apiFetch<{
+    items: AppState["inboxItems"];
+    approvals: AppState["inboxApprovals"];
+    counts: AppState["inboxCounts"];
+  }>("/inbox");
+  state.inboxItems = res.items;
+  state.inboxApprovals = res.approvals;
+  state.inboxCounts = res.counts;
+  void setAppBadge(res.counts.pendingRequests + res.counts.pendingApprovals);
 }
 
 let actionCenterClient: ActionCenterClient | null = null;
@@ -3296,7 +3313,7 @@ function navButtonsHtml(placement: "bottom" | "sidebar" = "bottom"): string {
     const active =
       (state.screen === item.screen && !(placement === "sidebar" && peopleActive)) ||
       (item.screen === "more" &&
-        ["providers", "widgets", "approvals", "jobs", "connectors", "environments", "skills", "finance", "members", "assignments", "search", "digest", "traces", "automations", "plans", "governance", "workspace-ops", "devices", "host", "workflows", "action-center", "run-detail", "artifacts"].includes(state.screen));
+        ["providers", "widgets", "approvals", "inbox", "jobs", "connectors", "environments", "skills", "finance", "members", "assignments", "search", "digest", "traces", "automations", "plans", "governance", "workspace-ops", "devices", "host", "workflows", "action-center", "run-detail", "artifacts"].includes(state.screen));
     return { screen: item.screen, html: `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>` };
   });
   if (placement === "sidebar" && isTenantAdminUser() && canUse("rooms")) {
@@ -3367,6 +3384,7 @@ function screenTitle(): string {
     providers: "Провайдеры",
     widgets: "Виджеты",
     approvals: "Подтверждения",
+    inbox: "Входящие запросы",
     "action-center": "Центр действий",
     "run-detail": "Запуск",
     artifacts: "Артефакты",
@@ -4400,6 +4418,13 @@ function screenBodyHtml(): string {
       return widgetsScreenHtml({ widgets: state.widgets, widgetDoc: state.widgetDoc });
     case "approvals":
       return approvalsScreenHtml({ approvals: state.approvals });
+    case "inbox":
+      return inboxScreenHtml({
+        items: state.inboxItems,
+        approvals: state.inboxApprovals,
+        counts: state.inboxCounts,
+        filter: state.inboxFilter,
+      });
     case "action-center":
       return actionCenterScreenHtml({ snapshot: state.actionCenter, loading: state.actionCenterLoading, tab: state.actionCenterTab });
     case "run-detail":
@@ -4587,6 +4612,7 @@ function adminActionContext() {
     loadEnvironments,
     loadSkills,
     loadApprovals,
+    loadInbox,
     loadUsage,
     loadSearch,
     loadDigest,
