@@ -30,6 +30,30 @@
 4. Если `stt.final` идёт > 2 с или `rtf >= 1`: `GRIHA_STT_LIVE_MODEL=tiny`,
    `GRIHA_STT_PARTIAL_ENABLED=0` и повторный замер.
 
+## Второй фикс: VAD больше не режет фразу на куски (2026-12-27)
+
+После включения partial-фикса подтвердилось: `speechThreshold=0.02` на микрофоне MacBook с шумом
+~0.02 RMS даёт ложные срабатывания и дробит одну фразу на 5 utterance.
+
+Изменено:
+- `DEFAULT_VAD_CONFIG` в `audio.ts`: `speechThreshold=0.035`, `minSpeechMs=180`,
+  `endpointSilenceMs=800`, `noiseFloorMax=0.08`;
+- добавлен `resolveLiveVadConfig(env)`: `GRIHA_LIVE_VAD_SPEECH_THRESHOLD`,
+  `GRIHA_LIVE_VAD_MIN_SPEECH_MS`, `GRIHA_LIVE_VAD_ENDPOINT_MS`,
+  `GRIHA_LIVE_VAD_NOISE_MULTIPLIER`, `GRIHA_LIVE_VAD_NOISE_FLOOR_MAX`;
+- `live-session.ts` больше не перезаписывает endpoint silence на 500ms после первого utterance.
+
+Проверка:
+1. После деплоя с `GRIHA_STT_PARTIAL_ENABLED=0`: «Живой» → фраза → должна получиться
+   **одна** последовательность `vad.speech_started` → `vad.speech_stopped` → `stt.final` →
+   `turn.created` → `assistant.*` → `tts.*`.
+2. Затем включить `GRIHA_STT_PARTIAL_ENABLED=1` (non-blocking worker уже в коде):
+   partial должен обновляться во время речи, а `stt.final` — приходить сразу после тишины,
+   без зависания. Если на этом хосте final задерживается > 2 с — оставить
+   `GRIHA_STT_PARTIAL_ENABLED=0` и `GRIHA_STT_LIVE_MODEL=tiny`.
+3. Если фраза всё ещё дробится: поднять `GRIHA_LIVE_VAD_ENDPOINT_MS` до 900–1000,
+   `GRIHA_LIVE_VAD_SPEECH_THRESHOLD` до 0.04–0.05.
+
 ## Что уже есть в коде
 
 - Backend: `GET /api/app/voice-live/diagnostics?limit=200` (capabilities, health STT/TTS, worker, transport, последние 800 структурированных событий в памяти).

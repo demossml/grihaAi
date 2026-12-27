@@ -25,8 +25,8 @@ export interface VadConfig {
 }
 
 export const DEFAULT_VAD_CONFIG: VadConfig = {
-  speechThreshold: 0.02,
-  minSpeechMs: 120,
+  speechThreshold: 0.035,
+  minSpeechMs: 180,
   endpointSilenceMs: 800,
   minUtteranceMs: 250,
   maxUtteranceMs: 60_000,
@@ -34,8 +34,33 @@ export const DEFAULT_VAD_CONFIG: VadConfig = {
   postRollMs: 250,
   partialIntervalMs: 500,
   noiseFloorMultiplier: 2.5,
-  noiseFloorMax: 0.06,
+  noiseFloorMax: 0.08,
 };
+
+/** Environment overrides for the live VAD; explicit constructor config still wins. */
+export function resolveLiveVadConfig(env: NodeJS.ProcessEnv = process.env): Partial<VadConfig> {
+  const numberEnv = (names: string[], fallback: number, min: number, max: number, integer = false): number => {
+    for (const name of names) {
+      const raw = env[name];
+      if (raw === undefined || raw.trim() === "") continue;
+      const value = Number(raw);
+      if (Number.isFinite(value)) {
+        const bounded = Math.min(max, Math.max(min, value));
+        return integer ? Math.floor(bounded) : bounded;
+      }
+    }
+    return fallback;
+  };
+  return {
+    speechThreshold: numberEnv(["GRIHA_LIVE_VAD_SPEECH_THRESHOLD"], DEFAULT_VAD_CONFIG.speechThreshold, 0.005, 0.5),
+    minSpeechMs: numberEnv(["GRIHA_LIVE_VAD_MIN_SPEECH_MS", "GRIHA_VOICE_MIN_SPEECH_MS"], DEFAULT_VAD_CONFIG.minSpeechMs, 40, 1000, true),
+    endpointSilenceMs: numberEnv(["GRIHA_LIVE_VAD_ENDPOINT_MS", "GRIHA_VOICE_TURN_SILENCE_MS"], DEFAULT_VAD_CONFIG.endpointSilenceMs, 300, 3000, true),
+    minUtteranceMs: numberEnv(["GRIHA_LIVE_VAD_MIN_UTTERANCE_MS"], DEFAULT_VAD_CONFIG.minUtteranceMs, 50, 5000, true),
+    partialIntervalMs: numberEnv(["GRIHA_LIVE_VAD_PARTIAL_INTERVAL_MS"], DEFAULT_VAD_CONFIG.partialIntervalMs, 100, 5000, true),
+    noiseFloorMultiplier: numberEnv(["GRIHA_LIVE_VAD_NOISE_MULTIPLIER"], DEFAULT_VAD_CONFIG.noiseFloorMultiplier, 1, 10),
+    noiseFloorMax: numberEnv(["GRIHA_LIVE_VAD_NOISE_FLOOR_MAX"], DEFAULT_VAD_CONFIG.noiseFloorMax, 0.01, 1),
+  };
+}
 
 export function pcm16Rms(frame: Buffer): number {
   if (frame.length < 2) return 0;

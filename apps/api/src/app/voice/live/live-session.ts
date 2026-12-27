@@ -12,7 +12,7 @@ import {
   type LiveClientMessage,
   type LiveServerMessage,
 } from "./protocol.js";
-import { PcmNormalizer, VadSegmenter, type VadConfig } from "./audio.js";
+import { PcmNormalizer, VadSegmenter, resolveLiveVadConfig, type VadConfig } from "./audio.js";
 import type { FinalTranscript, StreamingSttProvider, StreamingSttSession } from "./streaming-stt.js";
 import { TurnController, resolveLiveTurnOptions, STOP_PHRASE } from "./turn/index.js";
 import { LiveDiagnostics, sanitizeString } from "./diagnostics.js";
@@ -129,7 +129,7 @@ export class LiveVoiceSession {
     this.sink = options.send;
     this.closeSink = options.onClose;
     this.send = (message) => this.emit(message);
-    this.vadConfig = options.vad ?? {};
+    this.vadConfig = { ...resolveLiveVadConfig(), ...(options.vad ?? {}) };
     this.now = options.now ?? (() => new Date());
     this.fillerText = process.env.GRIHA_LIVE_FILLER_TEXT?.trim() || "Слушаю, думаю...";
     this.transport = options.transport ?? "ws";
@@ -700,7 +700,6 @@ export class LiveVoiceSession {
           this.diag("vad.speech_stopped", { utteranceId, speechStartAt: this.speechStartAt });
           this.send({ type: "vad.speech_stopped" });
           this.turnController.onSpeechEnd(this.now().getTime());
-          this.vad?.setEndpointSilenceMs(this.turnController.endpointing.minDelay);
           void this.sttSession?.endUtterance(utteranceId).then((result) => {
             if (!result && !this.finalizedUtterances.has(utteranceId)) {
               this.send({ type: "endpoint", utteranceId });
