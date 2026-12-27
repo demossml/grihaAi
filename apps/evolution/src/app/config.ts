@@ -118,6 +118,33 @@ const EvolutionSchema = z.object({
       format: z.string().default("json"),
     })
     .prefault({}),
+  pipeline: z
+    .object({
+      ingest_v2: z.boolean().default(true),
+      task_lifecycle: z.boolean().default(true),
+      unified_findings: z.boolean().default(true),
+      legacy_analysis_enabled: z.boolean().default(true),
+    })
+    .prefault({}),
+  inspection: z
+    .object({
+      enabled: z.boolean().default(true),
+      llm_deep_review: z.boolean().default(false),
+    })
+    .prefault({}),
+  engineering: z
+    .object({
+      code_generation: z.boolean().default(false),
+      sandbox_execution: z.boolean().default(false),
+      github_pr: z.boolean().default(false),
+    })
+    .prefault({}),
+  autonomy: z
+    .object({
+      max_level: z.enum(["A0", "A1", "A2", "A3", "A4", "A5", "A6"]).default("A1"),
+      default_decision: z.string().default("deny"),
+    })
+    .prefault({}),
 });
 
 export type EvolutionSettings = z.infer<typeof EvolutionSchema>;

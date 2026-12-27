@@ -32,6 +32,7 @@ import { GitHubPublisher } from "../github/publisher.js";
 import { AuditLog } from "../security/audit.js";
 import { EvolutionApiServer } from "../api/server.js";
 import { assertHttpConfig, getHttpConfig } from "../api/config.js";
+import { EvolutionV2Service } from "../v2/service.js";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -67,6 +68,7 @@ export class EvolutionApp {
   investigationRepo!: InvestigationRepository;
   investigationWorker!: InvestigationWorker;
   investigationTrigger!: InvestigationTrigger;
+  v2!: EvolutionV2Service;
 
   constructor(configPath?: string) {
     this.settings = getSettings(configPath);
@@ -112,7 +114,7 @@ export class EvolutionApp {
       maintenanceIntervalMs: storageCfg.maintenance_interval_seconds * 1000,
     });
     this.logQuery = new LogQueryService(this.db, this.eventRepo);
-    const llmApiKey = process.env.EVOLUTION_LLM_API_KEY ?? process.env.DEEPSEEK_API_KEY ?? "";
+    const llmApiKey = evo.llm.enabled ? (process.env.EVOLUTION_LLM_API_KEY ?? process.env.DEEPSEEK_API_KEY ?? "") : "";
     const llmBaseUrl = process.env.EVOLUTION_LLM_BASE_URL ?? evo.llm.base_url;
     const llmModel = process.env.EVOLUTION_LLM_MODEL ?? evo.llm.model;
     const llmTimeoutSeconds = Number(
@@ -195,6 +197,22 @@ export class EvolutionApp {
       repository: evo.github.repository,
       localMirror: resolve(ROOT, "data/github_mirror"),
     });
+    this.v2 = new EvolutionV2Service({
+      db: this.db,
+      audit: this.audit,
+      storageManager: this.storageManager,
+      ...(this.llmClient.configured ? { llm: this.llmClient } : {}),
+      repoRoot: resolve(ROOT, "../.."),
+      artifactsRoot: resolve(ROOT, "data/artifacts"),
+      autonomyLevel: (() => {
+        const raw = (process.env.EVOLUTION_AUTONOMY_LEVEL ?? "").toUpperCase();
+        return raw === "A0" || raw === "A1" || raw === "A2" || raw === "A3" || raw === "A4" || raw === "A5" || raw === "A6"
+          ? raw
+          : evo.autonomy.max_level;
+      })(),
+      modelProfile: evo.llm.model,
+    });
+    this.v2.modules.seedDefaults(this.v2.codeTools.snapshot().data?.base_commit ?? "unknown");
 
     this.bus.subscribe((e) => this.observer.handle(e));
     this.bus.subscribe((e) => this.investigationTrigger.handle(e));
@@ -206,6 +224,7 @@ export class EvolutionApp {
       maxQueueSize: evo.queue.max_size,
     });
     await this.collector.start();
+    this.v2.start();
 
     this.stopFlag = false;
     this.scheduleAnalysisLoop();
@@ -246,6 +265,7 @@ export class EvolutionApp {
     clearTimeout(this.analysisTimer ?? undefined);
     clearInterval(this.retentionTimer ?? undefined);
     clearInterval(this.storageTimer ?? undefined);
+    this.v2?.stop();
     await this.investigationWorker?.stop();
     await this.collector.stop();
     this.audit.record("system_stopped");
@@ -320,6 +340,7 @@ export class EvolutionApp {
         used_today: used,
         daily_limit: this.settings.evolution.llm.token_budget.daily,
       },
+      v2: this.v2 ? { health: this.v2.health(), metrics: this.v2.metrics() } : null,
     };
   }
 

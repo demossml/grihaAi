@@ -74,6 +74,49 @@ test("EvolutionSink delivers events with bearer auth and clears outbox", async (
   }
 });
 
+test("EvolutionSink applies per-event ACK, retryable rejects and dead-letters permanent rejects", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "evo-sink-v2-"));
+  const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    await readBody(req);
+    res.writeHead(202, { "content-type": "application/json" });
+    res.end(JSON.stringify({
+      ok: true,
+      request_id: "req_1",
+      accepted_event_ids: ["evt_accepted"],
+      duplicate_event_ids: ["evt_duplicate"],
+      rejected: [
+        { event_id: "evt_permanent", code: "invalid_event", retryable: false },
+        { event_id: "evt_retry", code: "storage_full", retryable: true },
+      ],
+    }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const sink = new EvolutionSink({
+    enabled: true,
+    url: `http://127.0.0.1:${address.port}`,
+    token: "secret-token",
+    outboxPath: join(dir, "outbox.db"),
+  });
+  try {
+    for (const id of ["evt_accepted", "evt_duplicate", "evt_permanent", "evt_retry"]) {
+      sink.emit({ event_id: id, event_type: "runtime_error", turn_id: id });
+    }
+    await sink.flush();
+    assert.equal(sink.sent, 2);
+    assert.equal(sink.deadLettered, 1);
+    assert.equal(sink.outboxDepth, 1);
+    assert.equal(sink.metrics.dead_lettered, 1);
+  } finally {
+    sink.stop();
+    server.close();
+    await once(server, "close");
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("EvolutionSink keeps events in outbox when Evolution is unavailable", async () => {
   const dir = mkdtempSync(join(tmpdir(), "evo-sink-"));
   const sink = new EvolutionSink({

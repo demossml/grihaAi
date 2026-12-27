@@ -19,7 +19,7 @@ import { cleanupOrphanVoiceFiles } from "../voice/cleanup.js";
 import { dispatchRoomTelegramOutbox } from "../rooms/telegram-bridge.js";
 import { TraceWriter, type TraceWriteStep, type TraceWriteStatus, type TraceWriteTrace } from "../observability/trace-writer.js";
 import type { ConnectorService } from "../connectors/service.js";
-import { createEvolutionClientFromEnv, createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, emptyResponseText, evaluateToolPolicy, MAX_DELEGATION_PROMPT_CHARS, parseEvolutionCommand, requiredHostScope, resolveHostPath as resolvePolicyHostPath, sanitizeHostEnv, scopeAllowsHostTool, runTurnLoop, type EvolutionClient, type EvolutionSink } from "@griha/core";
+import { createEvolutionClientFromEnv, createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, emptyResponseText, evaluateToolPolicy, EvolutionTelemetry, MAX_DELEGATION_PROMPT_CHARS, parseEvolutionCommand, requiredHostScope, resolveHostPath as resolvePolicyHostPath, sanitizeHostEnv, scopeAllowsHostTool, runTurnLoop, type EvolutionClient, type EvolutionSink, type TelemetryCorrelation } from "@griha/core";
 import { enforceDecisionRouter, isForbiddenModelTool, toolManifestFor } from "@griha/decision-core";
 import { TOOL_CATALOG } from "@griha/tool-catalog";
 import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
@@ -32,7 +32,7 @@ import { buildDialogueContext, type DialogueContext } from "./context-builder.js
 import { TOOL_PACKS } from "./tool-packs.js";
 import { compactConversation } from "./compaction.js";
 import { TOKEN_EFFICIENCY_FLAGS, resolveProviderRoleForTurn, tokenEfficiencyFlag } from "./token-efficiency.js";
-import { estimateInputTokens, runProviderCall, ProviderLimitError } from "./provider-call.js";
+import { estimateInputTokens, runProviderCall, ProviderLimitError, type ProviderCallResult } from "./provider-call.js";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection } from "../security/prompt-guard.js";
 import { executeWebFetch, executeWebSearch } from "../tools/web-tools.js";
 import { discoverSkillsSync, filterSkillsForCapabilities, isSkillEnabledForTurn, readSkillBody, readSkillResource } from "@griha/skills";
@@ -196,6 +196,8 @@ export class TurnWorker {
   private readonly pendingUi = new Map<string, unknown>();
   private readonly liveTurnTools = new Map<string, { tools: ToolDefinition[]; names: Set<string>; advertised: string[]; gate: Set<string>; toolPolicy?: EffectiveToolPolicy }>();
   private readonly traceWriter = new TraceWriter();
+  private readonly telemetry?: EvolutionTelemetry;
+  private readonly telemetryCorrelations = new Map<string, TelemetryCorrelation>();
   private kernelExecutor: RunExecutor | null = null;
   private kernelRecovery: RunRecovery | null = null;
 
@@ -214,6 +216,17 @@ export class TurnWorker {
   ) {
     this.secretVault = secretVault ?? new AppSecretVault(store);
     this.kernel = kernel ?? ensureApiKernel(store, resolveSecretaryConfig());
+    this.telemetry = this.evolution?.isEnabled
+      ? new EvolutionTelemetry({ sink: this.evolution, service: "api", environment: process.env.NODE_ENV ?? "production" })
+      : undefined;
+  }
+
+  private correlationForTurn(turn: Pick<Turn, "id" | "conversationId">): TelemetryCorrelation {
+    const existing = this.telemetryCorrelations.get(turn.id);
+    if (existing) return existing;
+    const correlation: TelemetryCorrelation = { turn_id: turn.id, conversation_id: turn.conversationId, task_id: turn.id };
+    this.telemetryCorrelations.set(turn.id, correlation);
+    return correlation;
   }
 
   start(intervalMs = 200): void {
@@ -2320,6 +2333,10 @@ export class TurnWorker {
     signal?: AbortSignal,
   ): Promise<{ result: unknown; ok: boolean; replayed: boolean }> {
     const argsSummary = summarizeToolArgs(tc.name, args);
+    const telemetryCorrelation = this.telemetry ? this.correlationForTurn(turn) : null;
+    if (this.telemetry && telemetryCorrelation) {
+      this.telemetry.startToolCall({ correlation: telemetryCorrelation, toolCallId: tc.id, toolName: tc.name, argsSummary });
+    }
     const existing = this.store.getToolEffect(turn.id, tc.id);
     if (existing) {
       const stored = existing.result as Record<string, unknown> | null;
@@ -2335,6 +2352,16 @@ export class TurnWorker {
         error_message: error,
         metadata: { tool_call_id: tc.id, replayed: true, args_summary: argsSummary },
       });
+      if (this.telemetry && telemetryCorrelation) {
+        this.telemetry.finishToolCall({
+          correlation: telemetryCorrelation,
+          toolCallId: tc.id,
+          toolName: tc.name,
+          ok,
+          replayed: true,
+          ...(error ? { errorMessage: error } : {}),
+        });
+      }
       return { result: existing.result, ok, replayed: true };
     }
     const kernelConfig = this.kernel.config;
@@ -2358,10 +2385,16 @@ export class TurnWorker {
         } else if (claim.outcome === "replay") {
           const replayResult = claim.record.result;
           this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: true, argsDigest: digest, replayed: true, kernelEffect: true });
+          if (this.telemetry && telemetryCorrelation) {
+            this.telemetry.finishToolCall({ correlation: telemetryCorrelation, toolCallId: tc.id, toolName: tc.name, ok: true, replayed: true });
+          }
           return { result: replayResult, ok: true, replayed: true };
         } else if (claim.outcome === "manual_review" || claim.outcome === "in_progress" || claim.outcome === "conflict") {
           const blocked = { ok: false, error: claim.outcome === "conflict" ? "side_effect_conflict" : claim.outcome === "manual_review" ? "side_effect_manual_review" : "side_effect_in_progress", effectId: claim.record.effectId };
           this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "side_effect_conflict" });
+          if (this.telemetry && telemetryCorrelation) {
+            this.telemetry.finishToolCall({ correlation: telemetryCorrelation, toolCallId: tc.id, toolName: tc.name, ok: false, errorMessage: String(blocked.error) });
+          }
           return { result: blocked, ok: false, replayed: false };
         }
       }
@@ -2410,6 +2443,18 @@ export class TurnWorker {
       error_message: error,
       metadata: { tool_call_id: tc.id, replayed: false, args_summary: argsSummary, duration_ms: durationMs },
     });
+    if (this.telemetry && telemetryCorrelation) {
+      this.telemetry.finishToolCall({
+        correlation: telemetryCorrelation,
+        toolCallId: tc.id,
+        toolName: tc.name,
+        ok,
+        durationMs,
+        replayed: false,
+        ...(error ? { errorMessage: error } : {}),
+        ...(artifactId ? { artifactId } : {}),
+      });
+    }
     return { result, ok, replayed: false };
   }
 
@@ -3258,6 +3303,20 @@ export class TurnWorker {
         model: modelName,
         metadata: { requested_mode: context.requestedMode, selected_tools: selectedToolNames },
       });
+      if (this.telemetry) {
+        const correlation = this.telemetry.startTurn({
+          conversationId: turn.conversationId,
+          turnId: turn.id,
+          channel: "pwa",
+          mode: context.mode,
+          provider: runtime.config.kind,
+          model: modelName,
+          requestedMode: context.requestedMode,
+          selectedTools: selectedToolNames,
+        });
+        this.telemetryCorrelations.set(turn.id, correlation);
+        this.telemetry.startTask({ correlation, taskKind: "turn", expectedContractId: "turn.complete.v1" });
+      }
     }
     const selectedTools = this.toolRegistryForTurn(turn, context.cliToolDescriptors).definitionsFor(advertisedToolNames);
     const toolSchemaTokens = selectedTools.length ? Math.max(context.breakdown.toolSchemaTokens, Math.ceil(JSON.stringify(selectedTools).length / 4)) : 0;
@@ -3327,7 +3386,19 @@ export class TurnWorker {
           const modelMessages = tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.contextCompactionV2)
             ? pruneToolMessages(currentMessages, toolOutputPolicy).messages
             : currentMessages;
-          const call = await runProviderCall({
+          const telemetryCorrelation = this.telemetry ? this.correlationForTurn(turn) : null;
+          if (this.telemetry && telemetryCorrelation) {
+            this.telemetry.startProviderCall({
+              correlation: telemetryCorrelation,
+              provider: runtime.config.kind,
+              model: visionModelOverride ?? providerModelName,
+              operation: "chat",
+            });
+          }
+          const providerStartedAt = Date.now();
+          let call: ProviderCallResult;
+          try {
+            call = await runProviderCall({
             providers: this.providers,
             store: this.store,
             config: runtime.config,
@@ -3373,7 +3444,33 @@ export class TurnWorker {
             onToolCall: (toolCall) => {
               toolCalls.push(toolCall);
             },
-          });
+            });
+          } catch (error) {
+            if (this.telemetry && telemetryCorrelation) {
+              this.telemetry.finishProviderCall({
+                correlation: telemetryCorrelation,
+                provider: runtime.config.kind,
+                model: visionModelOverride ?? providerModelName,
+                ok: false,
+                durationMs: Date.now() - providerStartedAt,
+                ...(error instanceof ProviderError && error.errorClass ? { errorClass: error.errorClass } : {}),
+                errorMessage: error instanceof Error ? error.message : String(error),
+              });
+            }
+            throw error;
+          }
+          if (this.telemetry && telemetryCorrelation) {
+            this.telemetry.finishProviderCall({
+              correlation: telemetryCorrelation,
+              provider: runtime.config.kind,
+              model: visionModelOverride ?? providerModelName,
+              ok: true,
+              durationMs: Date.now() - providerStartedAt,
+              tokensIn: call.usage.inputTokens,
+              tokensOut: call.usage.outputTokens,
+              estimated: false,
+            });
+          }
           flushDelta();
           return { text: call.text, toolCalls };
         },
@@ -3487,6 +3584,43 @@ export class TurnWorker {
         tokens_out: undefined,
         metadata: { status: "completed", budget_stopped: budgetStopped, iterations: iterationsRun, had_tool_calls: hadToolCalls },
       });
+      if (this.telemetry) {
+        const correlation = this.correlationForTurn(turn);
+        const checks = [
+          { name: "assistant_message_saved", required: true, ok: Boolean(saved.id) },
+          { name: "non_empty_response", required: true, ok: content.trim().length > 0 },
+        ];
+        this.telemetry.finishTask({
+          taskId: turn.id,
+          correlation,
+          outcome: checks.every((check) => check.ok) ? "success" : "partial",
+          ...(checks.every((check) => check.ok) ? {} : { reasonCategory: "execution_failure" }),
+          durationMs: Date.now() - startedAt,
+          taskKind: "turn",
+          expectedContractId: "turn.complete.v1",
+          actualResultRef: `message:${saved.id}`,
+          safeSummary: content.slice(0, 300),
+          checks,
+        });
+        this.telemetry.verifyTask({
+          taskId: turn.id,
+          correlation,
+          contractId: "turn.complete.v1",
+          verified: checks.every((check) => check.ok),
+          outcome: checks.every((check) => check.ok) ? "success" : "partial",
+          checks,
+        });
+        this.telemetry.finishTurn({
+          correlation,
+          status: "completed",
+          durationMs: Date.now() - startedAt,
+          mode: context.mode,
+          provider: runtime.config.kind,
+          budgetStopped,
+          iterations: iterationsRun,
+          hadToolCalls,
+        });
+      }
     } catch (error) {
       if (this.store.getTurn(turn.id)?.status === "cancelled") return;
       if (
@@ -3542,6 +3676,27 @@ export class TurnWorker {
         duration_ms: Date.now() - startedAt,
         metadata: { status: "failed", error_message: message, ...(causeCode ? { cause_code: causeCode } : {}) },
       });
+      if (this.telemetry) {
+        const correlation = this.correlationForTurn(turn);
+        this.telemetry.finishTask({
+          taskId: turn.id,
+          correlation,
+          outcome: "failed",
+          reasonCategory: causeCode === "rate_limit" ? "external_service_failure" : "execution_failure",
+          durationMs: Date.now() - startedAt,
+          taskKind: "turn",
+          expectedContractId: "turn.complete.v1",
+          safeSummary: message.slice(0, 300),
+        });
+        this.telemetry.finishTurn({
+          correlation,
+          status: "failed",
+          durationMs: Date.now() - startedAt,
+          mode: context.mode,
+          provider: runtime.config.kind,
+          errorMessage: message,
+        });
+      }
       if (error instanceof ProviderError) {
         this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "turn.failed", targetType: "turn", targetId: turn.id, meta: { errorClass: error.errorClass } });
       }

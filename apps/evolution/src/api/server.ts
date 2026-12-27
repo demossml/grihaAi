@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import type { EvolutionApp } from "../app/main.js";
 import type { EvolutionHttpConfig } from "./config.js";
 import { buildOpenApi } from "./openapi.js";
+import { IngestStorageFullError } from "../v2/service.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -155,6 +156,20 @@ export class EvolutionApiServer {
       if (method !== "POST") throw new HttpError(405, "method_not_allowed");
       this.requireToken(req, this.config.ingestToken);
       await this.ingest(req, res);
+      return;
+    }
+
+    if (path === "/api/v2/events:ingest") {
+      if (method !== "POST") throw new HttpError(405, "method_not_allowed");
+      this.requireToken(req, this.config.ingestToken);
+      await this.ingestV2(req, res);
+      return;
+    }
+
+    if (path.startsWith("/api/v2/")) {
+      this.requireToken(req, this.config.agentToken);
+      this.enforceRateLimit(req);
+      await this.handleV2(req, res, url, method, path);
       return;
     }
 
@@ -345,6 +360,186 @@ export class EvolutionApiServer {
       return;
     }
 
+    throw new HttpError(404, "not_found");
+  }
+
+  private async ingestV2(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const body = await readJson(req, this.config.maxBodyBytes);
+    const rawEvents = Array.isArray(body.events) ? body.events : [body];
+    const requestId = typeof body.request_id === "string" ? body.request_id : undefined;
+    let response;
+    try {
+      response = this.app.v2.ingestBatch(rawEvents, requestId);
+    } catch (err) {
+      if (err instanceof IngestStorageFullError) throw new HttpError(507, "storage_full");
+      throw err;
+    }
+    sendJson(res, 202, {
+      request_id: response.request_id,
+      accepted_event_ids: response.accepted_event_ids,
+      duplicate_event_ids: response.duplicate_event_ids,
+      rejected: response.rejected,
+      accepted: response.accepted_event_ids.length,
+      rejected_count: response.rejected.length,
+    });
+  }
+
+  private async handleV2(req: IncomingMessage, res: ServerResponse, url: URL, method: string, path: string): Promise<void> {
+    const v2 = this.app.v2;
+    if (method === "GET" && path === "/api/v2/health") {
+      sendJson(res, 200, v2.health());
+      return;
+    }
+    if (method === "GET" && path === "/api/v2/metrics") {
+      sendJson(res, 200, { ok: true, metrics: v2.metrics() });
+      return;
+    }
+    if (method === "GET" && path.startsWith("/api/v2/events/")) {
+      const eventId = decodeURIComponent(path.slice("/api/v2/events/".length));
+      const event = v2.getEvent(eventId);
+      if (!event) throw new HttpError(404, "event_not_found");
+      sendJson(res, 200, { ok: true, event });
+      return;
+    }
+    if (method === "POST" && path === "/api/v2/findings") {
+      const body = await readJson(req, this.config.maxBodyBytes);
+      const created = v2.createManualFinding(body);
+      if (!created) throw new HttpError(400, "invalid_finding_signal");
+      await v2.pollOnce();
+      this.audit("v2.finding.manual", { request_id: created.response.request_id });
+      sendJson(res, 202, { ok: true, ...created.response });
+      return;
+    }
+    if (method === "GET" && path === "/api/v2/findings") {
+      const items = v2.findings.findings.list({
+        ...(url.searchParams.get("status") ? { status: url.searchParams.get("status")! } : {}),
+        ...(url.searchParams.get("category") ? { category: url.searchParams.get("category")! } : {}),
+        ...(url.searchParams.get("severity") ? { severity: url.searchParams.get("severity")! } : {}),
+        limit: parseLimit(url.searchParams.get("limit"), 100),
+      });
+      sendJson(res, 200, { ok: true, items });
+      return;
+    }
+    if (method === "GET" && path.startsWith("/api/v2/findings/") && !path.endsWith("/investigations") && !path.endsWith("/proposals")) {
+      const findingId = decodeURIComponent(path.slice("/api/v2/findings/".length));
+      const detail = v2.getFindingDetail(findingId);
+      if (!detail) throw new HttpError(404, "finding_not_found");
+      sendJson(res, 200, { ok: true, item: detail });
+      return;
+    }
+    if (method === "POST" && path.startsWith("/api/v2/findings/") && path.endsWith("/investigations")) {
+      const findingId = decodeURIComponent(path.slice("/api/v2/findings/".length, -"/investigations".length));
+      const body = await readJson(req, this.config.maxBodyBytes);
+      const created = v2.investigation.createRun({
+        findingId,
+        trigger: typeof body.trigger === "string" ? body.trigger : "manual",
+        ...(typeof body.base_commit === "string" ? { baseCommit: body.base_commit } : {}),
+        ...(body.budget && typeof body.budget === "object" && !Array.isArray(body.budget) ? { budget: body.budget as Record<string, unknown> } : {}),
+      });
+      this.audit("v2.investigation.start", { finding_id: findingId, run_id: created.run.run_id });
+      sendJson(res, 202, { ok: true, item: created.run, work_id: created.workId });
+      return;
+    }
+    if (method === "GET" && path.startsWith("/api/v2/investigations/")) {
+      const runId = decodeURIComponent(path.slice("/api/v2/investigations/".length));
+      const item = v2.investigation.getRun(runId);
+      if (!item) throw new HttpError(404, "investigation_not_found");
+      sendJson(res, 200, { ok: true, item });
+      return;
+    }
+    if (method === "POST" && path.startsWith("/api/v2/findings/") && path.endsWith("/proposals")) {
+      const findingId = decodeURIComponent(path.slice("/api/v2/findings/".length, -"/proposals".length));
+      const body = await readJson(req, this.config.maxBodyBytes);
+      const finding = v2.findings.findings.get(findingId);
+      if (!finding) throw new HttpError(404, "finding_not_found");
+      const proposal = body.plan === true || Object.keys(body).length === 0
+        ? v2.planProposal(findingId)
+        : v2.createProposal({
+            finding_id: findingId,
+            title: String(body.title ?? `Fix ${findingId}`),
+            design: body.design as never,
+            risk_level: (typeof body.risk_level === "string" ? body.risk_level : "R2") as never,
+            affected_paths: Array.isArray(body.affected_paths) ? body.affected_paths.map(String) : [],
+            acceptance_criteria: Array.isArray(body.acceptance_criteria) ? body.acceptance_criteria.map(String) : [],
+          });
+      sendJson(res, 201, { ok: true, item: proposal });
+      return;
+    }
+    if (method === "GET" && path.startsWith("/api/v2/proposals/")) {
+      const proposalId = decodeURIComponent(path.slice("/api/v2/proposals/".length));
+      const item = v2.proposals.get(proposalId);
+      if (!item) throw new HttpError(404, "proposal_not_found");
+      sendJson(res, 200, { ok: true, item });
+      return;
+    }
+    if (method === "POST" && path.startsWith("/api/v2/proposals/") && path.endsWith("/patch-attempts")) {
+      const proposalId = decodeURIComponent(path.slice("/api/v2/proposals/".length, -"/patch-attempts".length));
+      const body = await readJson(req, this.config.maxBodyBytes);
+      const baseCommit = typeof body.base_commit === "string" ? body.base_commit : (v2.codeTools.snapshot().data?.base_commit ?? "");
+      if (!baseCommit) throw new HttpError(409, "base_commit_unknown");
+      const result = await v2.createPatchAttemptFromDiff({
+        proposalId,
+        baseCommit,
+        diff: typeof body.diff === "string" ? body.diff : "",
+        ...(typeof body.agent_profile === "string" ? { agentProfile: body.agent_profile } : {}),
+      });
+      sendJson(res, 201, { ok: true, item: result });
+      return;
+    }
+    if (method === "GET" && path.startsWith("/api/v2/patches/")) {
+      const patchId = decodeURIComponent(path.slice("/api/v2/patches/".length));
+      const patch = v2.patches.get(patchId);
+      if (!patch) throw new HttpError(404, "patch_not_found");
+      const validations = v2.db.all("SELECT * FROM validation_runs WHERE patch_id = ? ORDER BY started_at ASC", [patchId]);
+      sendJson(res, 200, { ok: true, item: { ...patch, validation_runs: validations, publish: v2.patches.canPublishPatch(patchId) } });
+      return;
+    }
+    if (method === "POST" && path.startsWith("/api/v2/patches/") && path.endsWith("/validate")) {
+      const patchId = decodeURIComponent(path.slice("/api/v2/patches/".length, -"/validate".length));
+      const result = await v2.validatePatch(patchId);
+      sendJson(res, 200, { ok: true, ...result });
+      return;
+    }
+    if (method === "POST" && path.startsWith("/api/v2/patches/") && path.endsWith("/publish")) {
+      const patchId = decodeURIComponent(path.slice("/api/v2/patches/".length, -"/publish".length));
+      const result = await v2.publishPatch(patchId);
+      if (result.ok !== true) throw new HttpError(409, typeof result.reason === "string" ? result.reason : "publish_denied");
+      sendJson(res, 200, { ok: true, ...result });
+      return;
+    }
+    if (method === "GET" && path.startsWith("/api/v2/validation-runs/")) {
+      const validationId = decodeURIComponent(path.slice("/api/v2/validation-runs/".length));
+      const item = v2.db.get("SELECT * FROM validation_runs WHERE validation_id = ?", [validationId]);
+      if (!item) throw new HttpError(404, "validation_not_found");
+      sendJson(res, 200, { ok: true, item });
+      return;
+    }
+    if (method === "GET" && path === "/api/v2/inspections") {
+      sendJson(res, 200, { ok: true, scopes: v2.inspection.listScopes(), runs: v2.inspection.listRuns(parseLimit(url.searchParams.get("limit"), 100)) });
+      return;
+    }
+    if (method === "POST" && path === "/api/v2/inspections") {
+      const body = await readJson(req, this.config.maxBodyBytes);
+      const baseCommit = typeof body.base_commit === "string" ? body.base_commit : (v2.codeTools.snapshot().data?.base_commit ?? "");
+      if (!baseCommit) throw new HttpError(409, "base_commit_unknown");
+      let scopeId = typeof body.scope_id === "string" ? body.scope_id : "";
+      if (!scopeId) {
+        if (typeof body.path_glob !== "string" || !body.path_glob.trim()) throw new HttpError(400, "scope_id_or_path_glob_required");
+        const scope = v2.registerScope({
+          pathGlob: body.path_glob,
+          ...(typeof body.purpose === "string" ? { purpose: body.purpose } : {}),
+          ...(typeof body.criticality === "string" ? { criticality: body.criticality as never } : {}),
+        });
+        scopeId = scope.scopeId;
+      }
+      const run = await v2.runInspection({
+        scopeId,
+        baseCommit,
+        ...(Array.isArray(body.changed_paths) ? { changedPaths: body.changed_paths.map(String) } : {}),
+      });
+      sendJson(res, 202, { ok: true, item: run });
+      return;
+    }
     throw new HttpError(404, "not_found");
   }
 
