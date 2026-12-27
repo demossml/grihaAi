@@ -7,6 +7,7 @@ import type { SecretaryRuntime } from "../../index.js";
 import { APP_SESSION_COOKIE } from "../../auth/middleware.js";
 import { LiveProtocolError, decodeLiveAudioFrame, parseLiveClientMessage, LIVE_SAMPLE_RATE, type LiveServerMessage } from "./protocol.js";
 import { LiveVoiceSession } from "./live-session.js";
+import { getLiveSessionRegistry } from "./session-registry.js";
 
 export interface LiveVoiceWebSocketOptions {
   paths?: string[];
@@ -80,6 +81,11 @@ export function attachLiveVoiceWebSocket(
   const maxSessions = Math.max(1, options.maxSessions ?? (Number(process.env.GRIHA_LIVE_MAX_SESSIONS ?? 4) || 4));
   const activeByUser = new Map<string, Set<string>>();
   const activeSessions = new Set<string>();
+  const registry = getLiveSessionRegistry({
+    store: runtime.store,
+    stt: runtime.streamingStt!,
+    ...(runtime.tts ? { tts: runtime.tts } : {}),
+  });
   const wss = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024 });
 
   server.on("upgrade", (req, socket, head) => {
@@ -165,19 +171,19 @@ export function attachLiveVoiceWebSocket(
       }
       ws.send(JSON.stringify(message));
     };
-    const session = new LiveVoiceSession({
+    let sessionTransportToken = 1;
+    let session: LiveVoiceSession = registry.create({
       sessionId,
-      store: runtime.store,
       user,
-      stt: runtime.streamingStt!,
-      ...(runtime.tts ? { tts: runtime.tts } : {}),
       send,
+      transport: "ws",
       onClose: (reason) => {
         if (closing) return;
         closing = true;
         if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close(1000, reason.slice(0, 120));
       },
     });
+    sessionTransportToken = session.getTransportToken();
     const startTimer = setTimeout(() => {
       if (!session.isClosed()) void session.close("start_timeout");
     }, 10_000);
@@ -233,6 +239,33 @@ export function attachLiveVoiceWebSocket(
           lastPongAt = Date.now();
           return;
         }
+        if (message.type === "session.resume") {
+          clearTimeout(startTimer);
+          const resumed = await registry.resume({
+            sessionId: message.sessionId,
+            user,
+            send,
+            transport: "ws",
+            lastSeq: message.lastSeq,
+            onClose: (reason) => {
+              if (closing) return;
+              closing = true;
+              if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close(1000, reason.slice(0, 120));
+            },
+          });
+          if ("error" in resumed) {
+            send({ type: "error", code: resumed.error, retryable: false });
+            return;
+          }
+          if (resumed.session !== session) {
+            session.detachTransport(sessionTransportToken);
+            const previous = session;
+            session = resumed.session;
+            void registry.close(previous.getSessionId(), "replaced_by_resume");
+          }
+          sessionTransportToken = session.getTransportToken();
+          return;
+        }
         await session.handleMessage(message);
       } catch (error) {
         send({
@@ -252,7 +285,10 @@ export function attachLiveVoiceWebSocket(
       clearTimeout(startTimer);
       clearInterval(heartbeat);
       clearTimeout(maxSessionTimer);
-      void session.close(reason);
+      if (!session.isClosed()) {
+        if (reason === "socket_closed" || reason === "socket_error") registry.detach(session, sessionTransportToken);
+        else void registry.close(session.getSessionId(), reason);
+      }
     };
     ws.on("close", () => cleanup("socket_closed"));
     ws.on("error", () => cleanup("socket_error"));

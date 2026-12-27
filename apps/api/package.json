@@ -19,6 +19,7 @@
     "@griha/decision-core": "*",
     "@griha/generative-ui": "*",
     "@griha/http-client": "*",
+    "@griha/live-protocol": "*",
     "@griha/policy": "*",
     "@griha/providers": "*",
     "@griha/runtime": "*",

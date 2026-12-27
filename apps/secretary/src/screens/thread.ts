@@ -286,6 +286,9 @@ export interface ThreadComposerModel {
   livePartial: string;
   liveMicLevel: number;
   liveHalfDuplex: boolean;
+  liveApproval?: { approvalId: string; turnId: string; action: string; reason: string; risk?: string } | null;
+  liveToolStatus?: string | null;
+  liveArtifact?: { artifactId: string; turnId: string; summary?: string; kind?: string } | null;
   voiceTimerLabel: string;
   continuousVoiceActive: boolean;
   continuousVoiceAvailable: boolean;
@@ -353,11 +356,21 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
     listening: "Слушаю…",
     thinking: "Думаю…",
     speaking: "Отвечаю…",
+    waiting_approval: "Жду подтверждения…",
     reconnecting: "Переподключаюсь…",
     error: "Ошибка голоса",
   };
+  const liveApprovalHtml = input.liveVoice && input.liveApproval
+    ? `<div class="card flat live-approval" id="live-approval"><div class="row between"><b>Нужно подтверждение: ${esc(input.liveApproval.action)}</b><span class="chip warn">${esc(input.liveApproval.risk ?? "medium")}</span></div><div class="tiny">${esc(input.liveApproval.reason)}</div><div class="row-actions"><button class="btn small" type="button" data-action="live-approval-approve" data-id="${esc(input.liveApproval.approvalId)}">Разрешить</button><button class="btn small sec" type="button" data-action="live-approval-reject" data-id="${esc(input.liveApproval.approvalId)}">Отклонить</button></div></div>`
+    : "";
+  const liveToolHtml = input.liveVoice && input.liveToolStatus
+    ? `<div class="tiny live-tool-status" id="live-tool-status">${esc(input.liveToolStatus)}</div>`
+    : "";
+  const liveArtifactHtml = input.liveVoice && input.liveArtifact
+    ? `<div class="card flat live-artifact"><div class="tiny">Артефакт: ${esc(input.liveArtifact.summary ?? input.liveArtifact.kind ?? input.liveArtifact.artifactId)}</div><button class="btn small sec" type="button" data-action="live-artifact-open" data-id="${esc(input.liveArtifact.artifactId)}">Открыть</button></div>`
+    : "";
   const liveStatusHtml = input.liveVoice
-    ? `<div class="recording-strip listening live live-${input.liveStatus}" id="live-status"><span class="voice-orb live-${input.liveStatus}" aria-hidden="true"></span><span id="live-status-text">${esc(liveLabels[input.liveStatus])}</span><span class="live-meter" aria-hidden="true"><span class="live-meter-fill" id="live-meter-fill"></span></span>${input.liveHalfDuplex ? `<span class="tiny">полудуплекс</span>` : ""}${input.liveStatus === "speaking" ? `<button class="btn small sec" type="button" data-action="barge-in-live">Перебить</button>` : ""}</div><div class="live-partial" id="live-partial">${esc(input.livePartial)}</div>`
+    ? `<div class="recording-strip listening live live-${input.liveStatus}" id="live-status"><span class="voice-orb live-${input.liveStatus}" aria-hidden="true"></span><span id="live-status-text">${esc(liveLabels[input.liveStatus])}</span><span class="live-meter" aria-hidden="true"><span class="live-meter-fill" id="live-meter-fill"></span></span>${input.liveHalfDuplex ? `<span class="tiny">полудуплекс</span>` : ""}${input.liveStatus === "speaking" ? `<button class="btn small sec" type="button" data-action="barge-in-live">Перебить</button>` : ""}</div><div class="live-partial" id="live-partial">${esc(input.livePartial)}</div>${liveToolHtml}${liveApprovalHtml}${liveArtifactHtml}`
     : "";
   const voiceStatus = input.liveVoice
     ? liveStatusHtml

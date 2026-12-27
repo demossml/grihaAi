@@ -28,6 +28,7 @@ jobs:
         run: |
           npm test -w @griha/agent-kernel
           npm test -w @griha/browser-worker
+          npm test -w @griha/live-protocol
           npm test -w @griha/secretary-core
           npm test -w @griha/secretary-data
           npm test -w @griha/providers
@@ -86,6 +87,7 @@ jobs:
           npx tsx scripts/eval-run-graph.ts
           npx tsx scripts/eval-memory.ts
           npx tsx scripts/eval-cost.ts
+          npx tsx scripts/eval-live-voice.ts
           npx tsx scripts/agent-chaos.ts
           npx tsx scripts/chaos-runner.ts
           test -s evals/agent-baseline.json || { echo "Agent kernel evals must not add unbounded output/duplicate effects" >&2; exit 1; }

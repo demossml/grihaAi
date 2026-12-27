@@ -116,6 +116,7 @@ export interface VadCallbacks {
   onFrame: (utteranceId: string, frame: Buffer) => void;
   onPartial: (utteranceId: string) => void;
   onUtteranceEnd: (utteranceId: string, pcm: Buffer, durationMs: number) => void;
+  onUtteranceDropped?: (utteranceId: string) => void;
 }
 
 /**
@@ -128,7 +129,7 @@ export class VadSegmenter {
   private readonly now: () => number;
   private readonly preRollFrames: number;
   private readonly minSpeechFrames: number;
-  private readonly endpointSilenceFrames: number;
+  private endpointSilenceFrames: number;
   private readonly maxUtteranceFrames: number;
   private readonly partialIntervalFrames: number;
 
@@ -142,7 +143,6 @@ export class VadSegmenter {
   private utteranceId: string | null = null;
   private sequence = 0;
   private lastPartialFrame = 0;
-  private lastSpeechDetectedAt = 0;
   private noiseFloor = 0;
 
   constructor(config: Partial<VadConfig>, callbacks: VadCallbacks, now: () => number = () => Date.now()) {
@@ -163,11 +163,6 @@ export class VadSegmenter {
     if (!speech && !this.active) {
       this.noiseFloor = this.noiseFloor === 0 ? rms : this.noiseFloor * 0.95 + rms * 0.05;
     }
-    if (speech) {
-      const now = this.now();
-      if (now - this.lastSpeechDetectedAt > 250) this.callbacks.onSpeechDetected();
-      this.lastSpeechDetectedAt = now;
-    }
     if (!this.active) {
       if (!speech) {
         this.preRoll.push(frame);
@@ -181,6 +176,7 @@ export class VadSegmenter {
       if (this.candidateSpeechFrames < this.minSpeechFrames) return;
 
       this.active = true;
+      this.callbacks.onSpeechDetected();
       this.sequence++;
       this.utteranceId = `u_${this.sequence}_${this.now().toString(36)}`;
       this.activeFrames = [...this.preRoll, ...this.candidate];
@@ -233,6 +229,11 @@ export class VadSegmenter {
     return this.noiseFloor;
   }
 
+  setEndpointSilenceMs(ms: number): void {
+    const bounded = Math.max(100, Math.min(5000, Math.floor(ms)));
+    this.endpointSilenceFrames = Math.max(1, Math.ceil(bounded / LIVE_FRAME_MS));
+  }
+
   activeUtteranceId(): string | null {
     return this.active ? this.utteranceId : null;
   }
@@ -253,6 +254,8 @@ export class VadSegmenter {
     this.candidateSpeechFrames = 0;
     if (durationMs >= this.config.minUtteranceMs) {
       this.callbacks.onUtteranceEnd(utteranceId, Buffer.concat(frames), durationMs);
+    } else {
+      this.callbacks.onUtteranceDropped?.(utteranceId);
     }
   }
 }

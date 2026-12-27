@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import type { DialogueMode, Turn, User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import type { StreamingTtsProvider, TtsProvider } from "@griha/tts";
 import {
   LIVE_PROTOCOL_VERSION,
+  LIVE_PROTOCOL_VERSION_V2,
   LIVE_SAMPLE_RATE,
   LiveProtocolError,
   parseLiveAudioConfig,
@@ -12,6 +14,7 @@ import {
 } from "./protocol.js";
 import { PcmNormalizer, VadSegmenter, type VadConfig } from "./audio.js";
 import type { FinalTranscript, StreamingSttProvider, StreamingSttSession } from "./streaming-stt.js";
+import { TurnController, resolveLiveTurnOptions, STOP_PHRASE } from "./turn/index.js";
 
 export interface LiveVoiceSessionOptions {
   sessionId: string;
@@ -23,10 +26,9 @@ export interface LiveVoiceSessionOptions {
   onClose?: (reason: string) => void;
   vad?: Partial<VadConfig>;
   now?: () => Date;
+  transport?: "ws" | "webrtc";
+  initialEventSeq?: number;
 }
-
-const STOP_PHRASE = /^(стоп|остановись|отмена|хватит|stop|cancel)\b/i;
-const BACKCHANNEL_PHRASE = /^(ага|угу|ок|окей|хорошо|понятно|да|ну|мм+|ok|okay|yeah|yep|uh-huh)\b/i;
 
 function splitSentences(input: string): { sentences: string[]; rest: string } {
   const sentences: string[] = [];
@@ -48,11 +50,30 @@ export class LiveVoiceSession {
   private readonly sessionId: string;
   private readonly stt: StreamingSttProvider;
   private readonly tts?: TtsProvider;
+  private sink: (message: LiveServerMessage) => void;
+  private closeSink?: (reason: string) => void;
   private readonly send: (message: LiveServerMessage) => void;
-  private readonly onClose?: (reason: string) => void;
   private readonly vadConfig: Partial<VadConfig>;
   private readonly now: () => Date;
   private readonly fillerText: string;
+  private readonly transport: "ws" | "webrtc";
+  private readonly turnController: TurnController;
+  private attached = true;
+  private transportToken = 1;
+  private eventSeq = 0;
+  private readonly eventHistory: Array<{ seq: number; message: LiveServerMessage }> = [];
+  private reconnectCount = 0;
+  private lastSessionTouchAt = 0;
+  private deferredTimer: ReturnType<typeof setTimeout> | null = null;
+  private deferredUtteranceId: string | null = null;
+  private lastAssistantAt: number | null = null;
+  private assistantAskedQuestion = false;
+  private roomMode = false;
+  private sessionMode: "hands_free" | "push_to_talk" | "addressed" = "hands_free";
+  private pushToTalkLatched = false;
+  private pausedTts: { items: Array<{ turnId: string; text: string; generation: number; segmentId: string }>; turnId?: string; at: number } | null = null;
+  private currentTtsItem: { turnId: string; text: string; generation: number; segmentId: string } | null = null;
+  private speechActive = false;
 
   private started = false;
   private closed = false;
@@ -98,18 +119,156 @@ export class LiveVoiceSession {
     this.user = options.user;
     this.stt = options.stt;
     this.tts = options.tts;
-    this.send = options.send;
-    this.onClose = options.onClose;
+    this.sink = options.send;
+    this.closeSink = options.onClose;
+    this.send = (message) => this.emit(message);
     this.vadConfig = options.vad ?? {};
     this.now = options.now ?? (() => new Date());
     this.fillerText = process.env.GRIHA_LIVE_FILLER_TEXT?.trim() || "Слушаю, думаю...";
+    this.transport = options.transport ?? "ws";
+    this.eventSeq = options.initialEventSeq ?? 0;
+    this.turnController = new TurnController(resolveLiveTurnOptions(), {
+      onUserIdle: () => {
+        if (!this.closed) this.send({ type: "user_idle", timeoutMs: this.turnController.options.idle.userIdleTimeoutMs });
+      },
+      onUserWaiting: () => {
+        if (!this.closed) this.send({ type: "user_waiting", timeoutMs: this.turnController.options.idle.userWaitingTimeoutMs });
+      },
+      onFalseInterruptionTimeout: (turnId) => this.handleFalseInterruptionTimeout(turnId),
+    });
   }
 
   isClosed(): boolean {
     return this.closed;
   }
 
-  private sendState(status: "idle" | "listening" | "thinking" | "speaking" | "reconnecting", turnId?: string): void {
+  getSessionId(): string {
+    return this.sessionId;
+  }
+
+  getUserId(): string {
+    return this.user.id;
+  }
+
+  getTenantId(): string {
+    return this.user.tenantId;
+  }
+
+  /** Reattach a resumable session to a new socket/data-channel sink and replay missed events. */
+  attachTransport(send: (message: LiveServerMessage) => void, onClose?: (reason: string) => void, lastSeq?: number): number {
+    this.sink = send;
+    this.closeSink = onClose;
+    this.attached = true;
+    this.transportToken += 1;
+    let replayed = 0;
+    if (lastSeq !== undefined && this.protocolVersion >= LIVE_PROTOCOL_VERSION) {
+      this.reconnectCount += 1;
+      const cursor = Math.max(0, Math.min(Math.floor(lastSeq), this.eventSeq));
+      const bySeq = new Map<number, LiveServerMessage>();
+      for (const item of this.eventHistory) {
+        if (
+          item.seq > cursor &&
+          item.message.type !== "tts.chunk" &&
+          item.message.type !== "session.resumed" &&
+          item.message.type !== "session.ready"
+        ) {
+          bySeq.set(item.seq, item.message);
+        }
+      }
+      try {
+        for (const row of this.store.listLiveSessionEvents(this.sessionId, cursor, 2000)) {
+          const seq = Number(row.seq);
+          if (!Number.isFinite(seq) || seq <= cursor || bySeq.has(seq)) continue;
+          const type = String(row.type ?? "");
+          if (type === "tts.chunk" || type === "session.resumed" || type === "session.ready") continue;
+          const payload = JSON.parse(String(row.payload_json ?? "{}")) as LiveServerMessage;
+          bySeq.set(seq, payload);
+        }
+      } catch {
+        // In-memory replay still works even if persistence is unavailable.
+      }
+      for (const seq of [...bySeq.keys()].sort((a, b) => a - b)) {
+        const payload = bySeq.get(seq)!;
+        send(payload);
+        replayed += 1;
+      }
+      this.send({ type: "session.resumed", sessionId: this.sessionId, lastSeq: cursor, replayed });
+    }
+    return replayed;
+  }
+
+  detachTransport(expectedToken?: number): boolean {
+    if (expectedToken !== undefined && expectedToken !== this.transportToken) return false;
+    this.attached = false;
+    this.closeSink = undefined;
+    return true;
+  }
+
+  getTransportToken(): number {
+    return this.transportToken;
+  }
+
+  isAttached(): boolean {
+    return this.attached;
+  }
+
+  private emit(message: LiveServerMessage): void {
+    if (this.closed && message.type !== "session.closed") return;
+    let payload: LiveServerMessage = message;
+    if (this.protocolVersion >= LIVE_PROTOCOL_VERSION && message.type !== "pong") {
+      const seq = ++this.eventSeq;
+      payload = {
+        ...message,
+        v: this.protocolVersion,
+        seq,
+        eventId: `evt_${randomUUID().replace(/-/g, "").slice(0, 16)}`,
+        sessionId: this.sessionId,
+        ts: this.now().toISOString(),
+      } as LiveServerMessage;
+      if (message.type !== "tts.chunk" && message.type !== "audio.normalized") {
+        this.eventHistory.push({ seq, message: payload });
+        if (this.eventHistory.length > 3000) this.eventHistory.splice(0, this.eventHistory.length - 3000);
+      }
+      if (this.shouldPersistEvent(message.type)) {
+        try {
+          this.store.appendLiveSessionEvent({
+            sessionId: this.sessionId,
+            seq,
+            eventId: String(payload.eventId ?? `evt_${seq}`),
+            type: message.type,
+            payload: payload as unknown as Record<string, unknown>,
+            createdAt: this.now().toISOString(),
+          });
+        } catch {
+          // Durable event logging must never break an active voice session.
+        }
+      }
+      if (message.type !== "tts.chunk" && message.type !== "audio.normalized") {
+        const nowMs = this.now().getTime();
+        if (nowMs - this.lastSessionTouchAt >= 1000) {
+          this.lastSessionTouchAt = nowMs;
+          try {
+            this.store.updateLiveSession(this.sessionId, { lastActivityAt: this.now().toISOString() });
+          } catch {
+            // ignore activity update failures
+          }
+        }
+      }
+    }
+    if (this.attached) {
+      try {
+        this.sink(payload);
+      } catch {
+        this.attached = false;
+      }
+    }
+  }
+
+  private shouldPersistEvent(type: LiveServerMessage["type"]): boolean {
+    return type !== "tts.chunk" && type !== "audio.normalized" && type !== "pong" && type !== "ping" && type !== "metrics";
+  }
+
+  private sendState(status: "idle" | "listening" | "thinking" | "speaking" | "waiting_approval" | "reconnecting", turnId?: string): void {
     if (this.closed) return;
     const key = `${status}:${turnId ?? ""}`;
     if (this.lastState === key) return;
@@ -128,6 +287,7 @@ export class LiveVoiceSession {
       ...(this.firstTokenAt !== null && this.finalAt !== null ? { firstTokenMs: Math.max(0, this.firstTokenAt - this.finalAt) } : {}),
       ...(this.firstAudioAt !== null && this.finalAt !== null ? { firstAudioMs: Math.max(0, this.firstAudioAt - this.finalAt) } : {}),
       ...(this.interruptAt !== null && this.speechStartAt !== null ? { interruptMs: Math.max(0, this.interruptAt - this.speechStartAt) } : {}),
+      ...(this.reconnectCount > 0 ? { reconnectCount: this.reconnectCount } : {}),
     };
     this.send({ type: "metrics", metrics });
   }
@@ -215,13 +375,81 @@ export class LiveVoiceSession {
         }
         return;
       case "barge_in": {
+        if (message.reason === "backchannel") {
+          this.send({ type: "bot.false_interruption", ...(this.speakingTurnId ? { turnId: this.speakingTurnId } : {}), resumed: false });
+          return;
+        }
         const active = this.findActiveTurn();
         this.bargeInRequested = Boolean(active);
-        this.interruptAt = this.now().getTime();
-        this.markInterrupted(active?.id ?? this.speakingTurnId ?? undefined);
+        const nowMs = this.now().getTime();
+        this.interruptAt = nowMs;
+        const turnId = active?.id ?? this.speakingTurnId ?? undefined;
+        this.markInterrupted(turnId);
+        this.turnController.forceInterrupt(nowMs, turnId ?? null);
+        if (message.reason === "speech" || message.reason === undefined) {
+          this.turnController.markInterrupted(turnId ?? null, nowMs);
+        }
         this.stopTts("barge_in");
+        if (message.reason === "manual" || message.reason === "stop_phrase") this.pausedTts = null;
+        this.send({ type: "bot.interrupted", ...(turnId ? { turnId } : {}), reason: message.reason ?? "manual", generation: this.ttsGeneration });
         this.sendState("listening");
         this.emitMetrics();
+        return;
+      }
+      case "push_to_talk.start": {
+        this.pushToTalkLatched = true;
+        this.turnController.setPushToTalk(true);
+        this.sendState("listening");
+        return;
+      }
+      case "push_to_talk.end": {
+        this.turnController.setPushToTalk(false);
+        if (!this.speechActive && !this.turnController.isDeferredPending()) this.pushToTalkLatched = false;
+        return;
+      }
+      case "turn.commit": {
+        const flushed = this.turnController.flushDeferred(Number.MAX_SAFE_INTEGER);
+        if (flushed) {
+          this.clearDeferredTimer();
+          await this.commitFinalText(flushed.utteranceId, flushed.text);
+        }
+        return;
+      }
+      case "turn.cancel": {
+        const active = this.findActiveTurn();
+        if (active) {
+          this.markInterrupted(active.id);
+          this.store.cancelTurn(active.id);
+          this.stopTts("turn_cancelled");
+          this.send({ type: "turn.cancelled", turnId: active.id, reason: message.reason ?? "client_cancel" });
+        }
+        this.sendState("listening");
+        return;
+      }
+      case "approval.decision": {
+        await this.handleApprovalDecision(message.approvalId, message.decision);
+        return;
+      }
+      case "config.update": {
+        if (message.mode) {
+          this.sessionMode = message.mode;
+          this.turnController.setPushToTalk(message.mode === "push_to_talk");
+          this.turnController.configure({ addressed: { mode: message.mode === "push_to_talk" ? "push_to_talk" : message.addressedSpeech === false ? "automatic" : "addressed" } });
+        } else if (typeof message.addressedSpeech === "boolean") {
+          this.turnController.configure({ addressed: { mode: message.addressedSpeech ? "addressed" : "automatic" } });
+        }
+        if (typeof message.bargeIn === "boolean") {
+          this.clientFeatures = { ...this.clientFeatures, bargeIn: message.bargeIn };
+          this.turnController.configure({ interruption: { enabled: message.bargeIn } });
+        }
+        return;
+      }
+      case "session.resume": {
+        if (message.sessionId !== this.sessionId) {
+          this.send({ type: "error", code: "session_resume_mismatch", retryable: false });
+          return;
+        }
+        this.attachTransport(this.sink, this.closeSink, message.lastSeq);
         return;
       }
       case "tts.played": {
@@ -264,9 +492,34 @@ export class LiveVoiceSession {
       return;
     }
     this.dialogueMode = message.dialogueMode ?? "auto";
-    this.protocolVersion = message.protocolVersion && message.protocolVersion >= 2 ? LIVE_PROTOCOL_VERSION : 1;
+    this.protocolVersion = message.protocolVersion && message.protocolVersion >= 3 ? LIVE_PROTOCOL_VERSION : message.protocolVersion && message.protocolVersion >= 2 ? LIVE_PROTOCOL_VERSION_V2 : 1;
     this.clientFeatures = message.clientFeatures ?? {};
+    this.sessionMode = message.mode ?? "hands_free";
+    this.turnController.setPushToTalk(this.sessionMode === "push_to_talk");
     this.conversationId = this.resolveConversation(message.conversationId);
+    const conversation = this.store.getConversation(this.conversationId);
+    this.roomMode = conversation?.kind === "group";
+    try {
+      this.store.createLiveSession({
+        sessionId: this.sessionId,
+        tenantId: this.user.tenantId,
+        userId: this.user.id,
+        conversationId: this.conversationId,
+        transport: this.transport,
+        protocolVersion: this.protocolVersion,
+        state: {
+          conversationId: this.conversationId,
+          dialogueMode: this.dialogueMode,
+          audioConfig: this.audioConfig,
+          protocolVersion: this.protocolVersion,
+          mode: this.sessionMode,
+          roomMode: this.roomMode,
+        },
+        createdAt: this.now().toISOString(),
+      });
+    } catch {
+      // Session persistence is best-effort; live voice still works without it.
+    }
     this.sttSession = this.stt.createSession(
       {
         onPartial: (utteranceId, text) => {
@@ -292,23 +545,37 @@ export class LiveVoiceSession {
         ...(process.env.GRIHA_STT_LANGUAGE?.trim() ? { language: process.env.GRIHA_STT_LANGUAGE.trim() } : {}),
       },
     );
+    const initialVadConfig = {
+      ...this.vadConfig,
+      ...(this.vadConfig.endpointSilenceMs === undefined
+        ? { endpointSilenceMs: this.turnController.endpointing.minDelay }
+        : {}),
+    };
     this.vad = new VadSegmenter(
-      this.vadConfig,
+      initialVadConfig,
       {
         onSpeechDetected: () => {
+          if (this.speechActive) return;
+          this.speechActive = true;
           const active = this.findActiveTurn();
           const now = this.now().getTime();
+          this.clearDeferredTimer();
           if (!active) {
             this.resetTurnMetrics();
             this.speechStartAt = now;
           } else if (this.speechStartAt === null) {
             this.speechStartAt = now;
           }
-          this.bargeInRequested = Boolean(active);
-          if (active || this.ttsDraining || this.ttsQueue.length > 0) {
+          this.send({ type: "vad.speech_started" });
+          this.turnController.onSpeechStart(now, active?.id ?? this.speakingTurnId ?? undefined);
+          this.bargeInRequested = Boolean(active) && this.turnController.interruption.config.enabled;
+          if ((active || this.ttsDraining || this.ttsQueue.length > 0) && this.turnController.interruption.config.enabled) {
             this.interruptAt = now;
-            this.markInterrupted(active?.id ?? this.speakingTurnId ?? undefined);
+            const turnId = active?.id ?? this.speakingTurnId ?? undefined;
+            this.markInterrupted(turnId);
+            this.turnController.markInterrupted(turnId ?? null, now);
             this.stopTts("barge_in");
+            this.send({ type: "bot.interrupted", ...(turnId ? { turnId } : {}), reason: "speech", generation: this.ttsGeneration });
             this.sendState("listening");
           }
         },
@@ -324,13 +591,23 @@ export class LiveVoiceSession {
           void this.sttSession?.partial();
         },
         onUtteranceEnd: (utteranceId) => {
+          this.speechActive = false;
+          this.send({ type: "vad.speech_stopped" });
+          this.turnController.onSpeechEnd(this.now().getTime());
+          this.vad?.setEndpointSilenceMs(this.turnController.endpointing.minDelay);
           void this.sttSession?.endUtterance().then((result) => {
             if (!result && !this.finalizedUtterances.has(utteranceId)) {
               this.send({ type: "endpoint", utteranceId });
+              if (this.turnController.isDeferredPending()) this.scheduleDeferredEndpoint(this.turnController.options.endpointing.maxDelay);
             }
           }).catch((error: unknown) => {
             this.send({ type: "error", code: "stt_final_failed", message: error instanceof Error ? error.message : "stt_final_failed" });
           });
+        },
+        onUtteranceDropped: () => {
+          this.speechActive = false;
+          this.turnController.onSpeechEnd(this.now().getTime());
+          if (this.turnController.isDeferredPending()) this.scheduleDeferredEndpoint(this.turnController.options.endpointing.maxDelay);
         },
       },
       () => this.now().getTime(),
@@ -350,7 +627,10 @@ export class LiveVoiceSession {
         vad: true,
         binaryAudio: this.protocolVersion >= 2,
         bargeIn: true,
-        turnModel: false,
+        turnModel: true,
+        semanticTurn: true,
+        reconnect: this.protocolVersion >= 3,
+        addressedSpeech: true,
         echoMode: "full",
       },
     });
@@ -405,45 +685,116 @@ export class LiveVoiceSession {
       this.store.cancelTurn(active.id);
       this.stopTts("turn_cancelled");
       this.send({ type: "turn.created", turnId: active.id, conversationId: this.conversationId, mode: "interrupt", queued: false });
+      this.send({ type: "turn.cancelled", turnId: active.id, reason: "stop_phrase" });
       this.sendState("listening");
       this.emitMetrics();
-      this.bargeInRequested = false;
-      return;
-    }
-    if (active && BACKCHANNEL_PHRASE.test(text)) {
-      this.bargeInRequested = false;
-      this.sendState("listening");
-      this.emitMetrics();
-      return;
-    }
-    const minInterruptWords = (() => {
-      const raw = Number(process.env.GRIHA_LIVE_MIN_INTERRUPT_WORDS ?? "2");
-      return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 2;
-    })();
-    if (active && this.bargeInRequested && text.split(/\s+/).filter(Boolean).length < minInterruptWords) {
-      this.bargeInRequested = false;
-      this.sendState("listening");
-      this.emitMetrics();
-      return;
-    }
-
-    if (active && this.bargeInRequested) {
-      const steer = this.store.addSteering(active.id, this.user.id, text);
-      this.store.appendEvent(active.id, "steer.queued", { id: steer.id, text });
-      this.store.appendAudit({ tenantId: this.user.tenantId, userId: this.user.id, action: "turn.steered", targetType: "turn", targetId: active.id });
-      this.send({ type: "turn.created", turnId: active.id, conversationId: this.conversationId, mode: "steer", queued: true });
-      this.sendState("thinking", active.id);
       this.bargeInRequested = false;
       return;
     }
 
+    const activeInterrupt = Boolean(active) && (this.bargeInRequested || Boolean(this.speakingTurnId) || this.ttsDraining);
+    const decision = this.turnController.evaluateFinalTranscript({
+      utteranceId: result.utteranceId,
+      text,
+      activeTurn: activeInterrupt,
+      isRoom: this.roomMode,
+      pushToTalk: this.pushToTalkLatched,
+    });
+    if (decision.action === "stop") {
+      if (active) {
+        this.markInterrupted(active.id);
+        this.store.cancelTurn(active.id);
+        this.stopTts("turn_cancelled");
+        this.send({ type: "turn.cancelled", turnId: active.id, reason: "stop_phrase" });
+      }
+      this.turnController.markSpeechConsumed();
+      this.bargeInRequested = false;
+      this.sendState("listening");
+      this.emitMetrics();
+      return;
+    }
+    if (decision.action === "backchannel") {
+      if (decision.resumeFalseInterruption) this.resumeFalseInterruption(active?.id ?? this.speakingTurnId ?? undefined);
+      else this.send({ type: "bot.false_interruption", ...(active?.id ? { turnId: active.id } : {}), resumed: false });
+      if (this.turnController.isDeferredPending()) this.scheduleDeferredEndpoint(this.turnController.options.endpointing.maxDelay);
+      this.turnController.markSpeechConsumed();
+      this.bargeInRequested = false;
+      this.sendState("listening");
+      this.emitMetrics();
+      return;
+    }
+    if (decision.action === "ignored") {
+      this.send({ type: "turn.ignored", utteranceId: result.utteranceId, reason: decision.reason });
+      if (this.pausedTts && this.pausedTts.items.length > 0) this.resumeFalseInterruption(active?.id ?? this.speakingTurnId ?? undefined);
+      if (this.turnController.isDeferredPending()) this.scheduleDeferredEndpoint(this.turnController.options.endpointing.maxDelay);
+      this.turnController.markSpeechConsumed();
+      this.bargeInRequested = false;
+      this.sendState("listening");
+      this.emitMetrics();
+      return;
+    }
+    if (decision.action === "interrupt") {
+      if (active) {
+        const steer = this.store.addSteering(active.id, this.user.id, decision.text);
+        this.store.appendEvent(active.id, "steer.queued", { id: steer.id, text: decision.text });
+        this.store.appendAudit({ tenantId: this.user.tenantId, userId: this.user.id, action: "turn.steered", targetType: "turn", targetId: active.id });
+        this.send({ type: "turn.created", turnId: active.id, conversationId: this.conversationId, mode: "steer", queued: true });
+        this.sendState("thinking", active.id);
+      }
+      this.turnController.markSpeechConsumed();
+      this.bargeInRequested = false;
+      this.pausedTts = null;
+      return;
+    }
+    if (decision.action === "defer") {
+      this.send({ type: "endpoint", utteranceId: result.utteranceId, decision: decision.completion.kind });
+      this.scheduleDeferredEndpoint(decision.deadlineMs);
+      this.turnController.markSpeechConsumed();
+      this.bargeInRequested = false;
+      this.sendState("listening");
+      this.emitMetrics();
+      return;
+    }
+    this.turnController.markSpeechConsumed();
+    this.bargeInRequested = false;
+    this.pushToTalkLatched = false;
+    this.turnController.setPushToTalk(this.sessionMode === "push_to_talk");
+    await this.commitFinalText(decision.utteranceId, decision.text);
+  }
+
+  private scheduleDeferredEndpoint(delayMs: number): void {
+    this.clearDeferredTimer();
+    this.deferredUtteranceId = null;
+    this.deferredTimer = setTimeout(() => {
+      this.deferredTimer = null;
+      const flushed = this.turnController.flushDeferred(Number.MAX_SAFE_INTEGER);
+      this.deferredUtteranceId = null;
+      if (flushed && !this.closed) {
+        void this.commitFinalText(flushed.utteranceId, flushed.text);
+      }
+    }, Math.max(100, delayMs));
+    this.deferredTimer.unref?.();
+  }
+
+  private clearDeferredTimer(): void {
+    if (this.deferredTimer) {
+      clearTimeout(this.deferredTimer);
+      this.deferredTimer = null;
+    }
+    this.deferredUtteranceId = null;
+  }
+
+  private async commitFinalText(utteranceId: string, text: string): Promise<void> {
+    if (this.closed || !this.conversationId) return;
+    this.clearDeferredTimer();
+    const active = this.findActiveTurn();
     const mode: "turn" | "queue" = active ? "queue" : "turn";
     const created = this.store.createTurn({
       conversationId: this.conversationId,
       userId: this.user.id,
       tenantId: this.user.tenantId,
       channel: "voice",
-      idempotencyKey: `live:${this.sessionId}:${result.utteranceId}`,
+      idempotencyKey: `live:${this.sessionId}:${utteranceId}`,
       mode: this.dialogueMode,
     });
     if (created.created) {
@@ -462,20 +813,84 @@ export class LiveVoiceSession {
       });
       this.store.appendAudit({ tenantId: this.user.tenantId, userId: this.user.id, action: "turn.created", targetType: "turn", targetId: created.turn.id, meta: { channel: "voice_live" } });
     }
-    this.send({
-      type: "turn.created",
-      turnId: created.turn.id,
-      conversationId: this.conversationId,
-      mode,
-      queued: Boolean(active),
-    });
+    this.turnController.confirmSpeculation();
+    this.send({ type: "turn.committed", turnId: created.turn.id, utteranceId, text });
+    this.send({ type: "turn.created", turnId: created.turn.id, conversationId: this.conversationId, mode, queued: Boolean(active) });
     this.sendState("thinking", created.turn.id);
     this.send({ type: "assistant.filler", turnId: created.turn.id, text: this.fillerText });
-    if (this.tts && process.env.GRIHA_LIVE_FILLER_TTS !== "0") {
-      this.enqueueTts(created.turn.id, this.fillerText);
-    }
-    this.bargeInRequested = false;
+    if (this.tts && process.env.GRIHA_LIVE_FILLER_TTS !== "0") this.enqueueTts(created.turn.id, this.fillerText);
+    this.pausedTts = null;
     this.watchTurn(created.turn.id);
+  }
+
+  private resumeFalseInterruption(turnId?: string): void {
+    if (!this.pausedTts || this.pausedTts.items.length === 0) {
+      this.send({ type: "bot.false_interruption", ...(turnId ? { turnId } : {}), resumed: false });
+      return;
+    }
+    const snapshot = this.pausedTts;
+    this.pausedTts = null;
+    for (const item of snapshot.items) {
+      const segmentId = `tts_${this.sessionId}_${++this.ttsSegmentCounter}`;
+      this.ttsSegments.set(segmentId, { turnId: item.turnId, text: item.text });
+      this.ttsQueue.push({ ...item, segmentId, generation: this.ttsGeneration });
+    }
+    this.send({ type: "bot.false_interruption", ...(turnId ? { turnId } : {}), resumed: true });
+    this.sendState("speaking", snapshot.turnId ?? turnId);
+    void this.drainTts();
+  }
+
+  private handleFalseInterruptionTimeout(turnId: string | null): void {
+    if (this.closed) return;
+    if (this.pausedTts && this.pausedTts.items.length > 0) {
+      this.resumeFalseInterruption(turnId ?? undefined);
+      return;
+    }
+    this.send({ type: "bot.false_interruption", ...(turnId ? { turnId } : {}), resumed: false });
+  }
+
+  private async handleApprovalDecision(approvalId: string, decision: "approve" | "reject"): Promise<void> {
+    const approval = this.store.getApproval(approvalId);
+    if (!approval || approval.tenantId !== this.user.tenantId || approval.userId !== this.user.id) {
+      this.send({ type: "error", code: "approval_not_found", retryable: false });
+      return;
+    }
+    if (approval.status !== "pending") {
+      this.send({ type: "approval.updated", approvalId, status: approval.status });
+      this.send({ type: "error", code: "approval_not_pending", retryable: false });
+      return;
+    }
+    const updated = this.store.decideApproval(approvalId, this.user.tenantId, this.user.id, decision, undefined, this.user.id);
+    if (!updated) {
+      this.send({ type: "error", code: "approval_decide_failed", retryable: false });
+      return;
+    }
+    this.store.appendAudit({
+      tenantId: this.user.tenantId,
+      userId: this.user.id,
+      action: "approval.decide",
+      targetType: "approval",
+      targetId: approvalId,
+      meta: { decision, channel: "voice_live" },
+    });
+    if (approval.turnId) {
+      this.store.appendEvent(approval.turnId, "approval.resolved", {
+        approvalId: approval.id,
+        status: updated.status,
+        decision,
+      });
+    }
+    this.send({ type: "approval.updated", approvalId, status: updated.status, decidedBy: this.user.id });
+    if (approval.turnId) this.sendState(decision === "approve" ? "thinking" : "listening", approval.turnId);
+  }
+
+  /** Reattach watchers for a turn that was already running before a process/session restore. */
+  resumeActiveTurnWatcher(): void {
+    const active = this.findActiveTurn();
+    if (!active) return;
+    this.watchTurn(active.id);
+    if (active.status === "waiting_approval") this.sendState("waiting_approval", active.id);
+    else this.sendState("thinking", active.id);
   }
 
   private watchTurn(turnId: string): void {
@@ -500,9 +915,10 @@ export class LiveVoiceSession {
     while (!this.closed) {
       const turn = this.store.getTurn(turnId);
       if (!turn) return;
-      const events = this.store.listEvents(turnId, lastSeq);
-      for (const event of events) {
+    const events = this.store.listEvents(turnId, lastSeq);
+    for (const event of events) {
         lastSeq = event.seq;
+        const eventType: string = event.type;
         if (event.type === "message.delta" && typeof event.payload.text === "string") {
           const text = event.payload.text;
           finalText += text;
@@ -528,15 +944,110 @@ export class LiveVoiceSession {
           completedSent = true;
           continue;
         }
+        if (event.type === "tool.started") {
+          const toolCallId = typeof event.payload.id === "string" ? event.payload.id : `tool_${event.seq}`;
+          const name = typeof event.payload.name === "string" ? event.payload.name : "tool";
+          const argsSummary = event.payload.argsSummary && typeof event.payload.argsSummary === "object" && !Array.isArray(event.payload.argsSummary)
+            ? (event.payload.argsSummary as Record<string, unknown>)
+            : undefined;
+          this.turnController.onToolStarted(turnId, toolCallId);
+          this.send({ type: "tool.started", turnId, toolCallId, name, ...(argsSummary ? { argsSummary } : {}) });
+          this.sendState("thinking", turnId);
+          continue;
+        }
+        if (eventType === "tool.progress" || eventType === "tool.progress.updated") {
+          const toolCallId = typeof event.payload.id === "string" ? event.payload.id : undefined;
+          const name = typeof event.payload.name === "string" ? event.payload.name : undefined;
+          const status = typeof event.payload.status === "string" ? event.payload.status : "running";
+          const detail = typeof event.payload.detail === "string" ? event.payload.detail : undefined;
+          this.send({
+            type: "tool.progress",
+            turnId,
+            ...(toolCallId ? { toolCallId } : {}),
+            ...(name ? { name } : {}),
+            status,
+            ...(detail ? { detail } : {}),
+          });
+          continue;
+        }
+        if (event.type === "tool.finished") {
+          const toolCallId = typeof event.payload.id === "string" ? event.payload.id : undefined;
+          const name = typeof event.payload.name === "string" ? event.payload.name : undefined;
+          this.turnController.onToolFinished(turnId, toolCallId ?? `tool_${event.seq}`);
+          const ok = event.payload.ok === true;
+          if (ok) {
+            const artifactId = typeof event.payload.artifactId === "string" ? event.payload.artifactId : undefined;
+            const summary = typeof event.payload.summary === "string" ? event.payload.summary : undefined;
+            this.send({
+              type: "tool.completed",
+              turnId,
+              ...(toolCallId ? { toolCallId } : {}),
+              ...(name ? { name } : {}),
+              ...(summary ? { summary } : {}),
+              ...(artifactId ? { artifactId } : {}),
+            });
+            if (artifactId) {
+              this.send({ type: "artifact.created", turnId, artifactId, ...(summary ? { summary } : {}) });
+            }
+          } else {
+            const error = typeof event.payload.error === "string" ? event.payload.error : "tool_failed";
+            this.send({ type: "tool.failed", turnId, ...(toolCallId ? { toolCallId } : {}), ...(name ? { name } : {}), error });
+          }
+          this.sendState("thinking", turnId);
+          continue;
+        }
+        if (event.type === "approval.required") {
+          const approvalId = typeof event.payload.approvalId === "string" ? event.payload.approvalId : "";
+          const action = typeof event.payload.toolName === "string" ? event.payload.toolName : "tool";
+          const risk = typeof event.payload.risk === "string" ? event.payload.risk : "medium";
+          const approval = approvalId ? this.store.getApproval(approvalId) : null;
+          this.turnController.onBackgroundWorkStarted(`approval:${turnId}:${approvalId}`);
+          this.send({
+            type: "approval.required",
+            turnId,
+            approvalId,
+            action,
+            reason: "Требуется подтверждение действия",
+            risk,
+            ...(approval?.expiresAt ? { expiresAt: approval.expiresAt } : {}),
+          });
+          this.sendState("waiting_approval", turnId);
+          continue;
+        }
+        if (event.type === "approval.resolved" || event.type === "approval.expired") {
+          const approvalId = typeof event.payload.approvalId === "string" ? event.payload.approvalId : "";
+          const status = event.type === "approval.expired"
+            ? "expired"
+            : event.payload.status === "approved" || event.payload.status === "rejected" || event.payload.status === "consumed" || event.payload.status === "cancelled"
+              ? event.payload.status
+              : event.payload.decision === "approve" ? "approved" : "rejected";
+          this.turnController.onBackgroundWorkFinished(`approval:${turnId}:${approvalId}`);
+          this.send({ type: "approval.updated", approvalId, status });
+          this.sendState("thinking", turnId);
+          continue;
+        }
+        if (eventType === "artifact.created") {
+          const artifactId = typeof event.payload.artifactId === "string" ? event.payload.artifactId : "";
+          if (artifactId) {
+            this.send({
+              type: "artifact.created",
+              turnId,
+              artifactId,
+              ...(typeof event.payload.kind === "string" ? { kind: event.payload.kind } : {}),
+              ...(typeof event.payload.mime === "string" ? { mime: event.payload.mime } : {}),
+              ...(typeof event.payload.summary === "string" ? { summary: event.payload.summary } : {}),
+              ...(typeof event.payload.url === "string" ? { url: event.payload.url } : {}),
+            });
+          }
+          continue;
+        }
         if (event.type === "turn.failed") {
           const error = typeof event.payload.error === "string" ? event.payload.error : "turn_failed";
           this.send({ type: "error", code: "turn_failed", message: error, retryable: false });
+          this.send({ type: "turn.completed", turnId, status: "failed" });
           this.stopTts("turn_cancelled");
+          this.turnController.onAgentSpeechEnd(this.now().getTime());
           return;
-        }
-        if (event.type === "approval.required") {
-          this.send({ type: "error", code: "approval_required", message: "Требуется подтверждение в PWA", retryable: false });
-          continue;
         }
         if (event.type === "done") {
           if (ttsBuffer.trim()) this.enqueueTts(turnId, ttsBuffer.trim());
@@ -544,13 +1055,22 @@ export class LiveVoiceSession {
             const content = typeof event.payload.content === "string" ? event.payload.content : finalText;
             this.send({ type: "assistant.completed", turnId, text: content });
           }
-          if (!this.tts || process.env.GRIHA_LIVE_TTS === "0") this.sendState("listening");
+          const status = typeof event.payload.status === "string" ? event.payload.status : "completed";
+          this.send({ type: "turn.completed", turnId, status });
+          this.lastAssistantAt = this.now().getTime();
+          this.assistantAskedQuestion = /\?\s*$/u.test(finalText);
+          const ttsActive = Boolean(this.tts && process.env.GRIHA_LIVE_TTS !== "0" && (this.ttsDraining || this.ttsQueue.length > 0 || this.speakingTurnId));
+          if (!ttsActive) {
+            this.turnController.onAgentSpeechEnd(this.now().getTime(), this.assistantAskedQuestion);
+            this.sendState("listening");
+          }
           this.emitMetrics();
           return;
         }
       }
       if (turn.status === "completed" || turn.status === "failed" || turn.status === "cancelled" || turn.status === "interrupted") {
         if (!completedSent && finalText) this.send({ type: "assistant.completed", turnId, text: finalText });
+        this.send({ type: "turn.completed", turnId, status: turn.status });
         if (!this.tts || process.env.GRIHA_LIVE_TTS === "0") this.sendState("listening");
         this.emitMetrics();
         return;
@@ -593,6 +1113,7 @@ export class LiveVoiceSession {
       while (this.ttsQueue.length > 0 && !this.closed) {
         const item = this.ttsQueue.shift()!;
         if (item.generation !== this.ttsGeneration) continue;
+        this.currentTtsItem = item;
         lastTurnId = item.turnId;
         try {
           const prefs = this.store.getVoiceSettings(this.user.id);
@@ -608,6 +1129,9 @@ export class LiveVoiceSession {
           const streaming = this.tts as Partial<StreamingTtsProvider>;
           const emit = (mime: string, audio: Buffer): void => {
             if (this.closed || item.generation !== this.ttsGeneration || controller.signal.aborted) return;
+            if (!sentAny) {
+              this.turnController.onAgentSpeechStart(this.now().getTime());
+            }
             sentAny = true;
             if (this.firstAudioAt === null) this.firstAudioAt = this.now().getTime();
             this.sendState("speaking", item.turnId);
@@ -634,7 +1158,9 @@ export class LiveVoiceSession {
             emit(result.mime, result.audio);
           }
           if (this.ttsAbortController === controller) this.ttsAbortController = null;
+          if (this.currentTtsItem?.segmentId === item.segmentId) this.currentTtsItem = null;
         } catch (error) {
+          if (this.currentTtsItem?.segmentId === item.segmentId) this.currentTtsItem = null;
           if (!this.closed && item.generation === this.ttsGeneration && !(error instanceof Error && error.name === "AbortError")) {
             this.send({
               type: "error",
@@ -653,6 +1179,7 @@ export class LiveVoiceSession {
       }
       if (sentAny && !this.closed) {
         this.speakingTurnId = null;
+        this.turnController.onAgentSpeechEnd(this.now().getTime(), this.assistantAskedQuestion);
         this.send({ type: "tts.done", ...(lastTurnId ? { turnId: lastTurnId } : {}), generation: this.ttsGeneration });
         this.sendState("listening");
         this.emitMetrics();
@@ -661,6 +1188,21 @@ export class LiveVoiceSession {
   }
 
   private stopTts(reason: "barge_in" | "turn_cancelled" | "session_closed"): void {
+    if (reason === "barge_in") {
+      const items: Array<{ turnId: string; text: string; generation: number; segmentId: string }> = [];
+      if (this.currentTtsItem) items.push(this.currentTtsItem);
+      items.push(...this.ttsQueue);
+      if (items.length > 0) {
+        this.pausedTts = {
+          items,
+          ...(this.currentTtsItem?.turnId ?? this.speakingTurnId ? { turnId: this.currentTtsItem?.turnId ?? this.speakingTurnId ?? undefined } : {}),
+          at: this.now().getTime(),
+        };
+      }
+    } else {
+      this.pausedTts = null;
+    }
+    this.currentTtsItem = null;
     this.ttsGeneration++;
     this.ttsAbortController?.abort();
     this.ttsAbortController = null;
@@ -671,11 +1213,26 @@ export class LiveVoiceSession {
   async close(reason = "closed"): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.clearDeferredTimer();
+    this.turnController.reset();
     this.stopTts("session_closed");
     await this.sttSession?.close().catch(() => undefined);
     this.normalizer?.reset();
     this.vad = null;
-    this.send({ type: "session.closed", reason });
-    this.onClose?.(reason);
+    try {
+      this.store.updateLiveSession(this.sessionId, {
+        status: "closed",
+        closedAt: this.now().toISOString(),
+        closeReason: reason,
+        lastActivityAt: this.now().toISOString(),
+      });
+    } catch {
+      // ignore persistence failures on shutdown
+    }
+    this.send({ type: "session.closed", reason, recoverable: false });
+    const sink = this.closeSink;
+    this.closeSink = undefined;
+    this.attached = false;
+    sink?.(reason);
   }
 }

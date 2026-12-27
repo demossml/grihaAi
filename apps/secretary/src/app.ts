@@ -1697,6 +1697,11 @@ let liveSeq = 0;
 let liveSessionStarted = false;
 let liveBinaryAudio = false;
 let livePingTimer: number | null = null;
+let liveSessionId: string | null = null;
+let liveLastSeq = 0;
+let liveReconnectTimer: number | null = null;
+let liveReconnectAttempts = 0;
+let liveExplicitStop = false;
 let voiceWakeLock: WakeLockSentinel | null = null;
 let perfSamples: PerfSample[] = [];
 const livePlayback = new LivePlayback();
@@ -1734,6 +1739,7 @@ const LIVE_STATUS_LABELS = {
   listening: "Слушаю…",
   thinking: "Думаю…",
   speaking: "Отвечаю…",
+  waiting_approval: "Жду подтверждения…",
   reconnecting: "Переподключаюсь…",
   error: "Ошибка голоса",
 } as const;
@@ -1745,6 +1751,8 @@ function updateLiveDom(): void {
   if (partial) partial.textContent = state.livePartial;
   const meter = document.getElementById("live-meter-fill");
   if (meter) meter.style.transform = `scaleX(${Math.max(0.02, Math.min(1, state.liveMicLevel))})`;
+  const tool = document.getElementById("live-tool-status");
+  if (tool) tool.textContent = state.liveToolStatus ?? "";
 }
 
 function liveTransportOpen(): boolean {
@@ -1770,7 +1778,8 @@ function sendLiveBinary(frame: ArrayBuffer): void {
 function liveSessionStartPayload(): Record<string, unknown> {
   return {
     type: "session.start",
-    protocolVersion: 2,
+    protocolVersion: 3,
+    mode: "hands_free",
     clientFeatures: { localVad: true, bargeIn: true, binaryAudio: true },
     ...(state.conversationId ? { conversationId: state.conversationId } : {}),
     dialogueMode: state.dialogueMode,
@@ -1795,10 +1804,23 @@ function triggerLiveBargeIn(reason: "speech" | "manual" = "speech"): void {
 function stopLiveVoice(): void {
   const wasActive = state.liveVoice;
   const hadTurnState = state.sending || state.turnId !== null;
+  liveExplicitStop = true;
+  if (liveReconnectTimer !== null) {
+    clearTimeout(liveReconnectTimer);
+    liveReconnectTimer = null;
+  }
+  liveReconnectAttempts = 0;
   state.liveVoice = false;
   state.liveStatus = "idle";
   state.livePartial = "";
   state.liveMicLevel = 0;
+  state.liveApproval = null;
+  state.liveToolStatus = null;
+  state.liveArtifact = null;
+  state.liveSessionId = null;
+  state.liveLastSeq = 0;
+  liveSessionId = null;
+  liveLastSeq = 0;
   releaseVoiceWakeLock();
   liveSessionStarted = false;
   liveBinaryAudio = false;
@@ -1852,6 +1874,7 @@ function stopLiveVoice(): void {
     livePlayback.attach(null);
     try { void ctx.close(); } catch { /* ignore */ }
   }
+  liveExplicitStop = false;
   if (wasActive || hadTurnState) {
     updateStreamingDOM();
     render();
@@ -1870,25 +1893,46 @@ function handleLiveMessage(raw: string): void {
     return;
   }
   if (type === "pong") return;
+  const recordSeq = typeof record.seq === "number" ? record.seq : null;
+  if (recordSeq !== null && type !== "session.ready" && type !== "session.resumed") {
+    if (recordSeq <= liveLastSeq) return;
+    liveLastSeq = recordSeq;
+    state.liveLastSeq = recordSeq;
+  }
   if (type === "state" && typeof record.status === "string") {
     const status = record.status;
-    if (status === "idle" || status === "listening" || status === "thinking" || status === "speaking" || status === "reconnecting") {
+    if (status === "idle" || status === "listening" || status === "thinking" || status === "speaking" || status === "waiting_approval" || status === "reconnecting") {
       const changed = state.liveStatus !== status;
       state.liveStatus = status;
       if (changed) {
         updateLiveDom();
-        if (status === "speaking" || status === "listening") render();
+        if (status === "speaking" || status === "listening" || status === "waiting_approval") render();
       }
     }
     return;
   }
   if (type === "session.ready") {
     liveSessionStarted = true;
+    liveExplicitStop = false;
+    if (liveReconnectTimer !== null) {
+      clearTimeout(liveReconnectTimer);
+      liveReconnectTimer = null;
+    }
+    liveReconnectAttempts = 0;
     const features = record.features && typeof record.features === "object" ? record.features as Record<string, unknown> : {};
     liveBinaryAudio = features.binaryAudio === true;
+    liveSessionId = typeof record.sessionId === "string" ? record.sessionId : liveSessionId;
+    state.liveSessionId = liveSessionId;
+    if (recordSeq !== null && recordSeq > liveLastSeq) {
+      liveLastSeq = recordSeq;
+      state.liveLastSeq = recordSeq;
+    }
     state.liveVoice = true;
     state.liveStatus = "listening";
     state.livePartial = "";
+    state.liveApproval = null;
+    state.liveToolStatus = null;
+    state.liveArtifact = null;
     state.activity = "Живой диалог: слушаю…";
     if (livePingTimer !== null) clearInterval(livePingTimer);
     livePingTimer = window.setInterval(() => sendLiveJson({ type: "ping" }), 15_000);
@@ -1896,9 +1940,32 @@ function handleLiveMessage(raw: string): void {
     toast("Живой диалог включён");
     return;
   }
+  if (type === "session.resumed") {
+    liveSessionStarted = true;
+    liveReconnectAttempts = 0;
+    if (liveReconnectTimer !== null) {
+      clearTimeout(liveReconnectTimer);
+      liveReconnectTimer = null;
+    }
+    if (typeof record.sessionId === "string") {
+      liveSessionId = record.sessionId;
+      state.liveSessionId = record.sessionId;
+    }
+    if (recordSeq !== null) {
+      liveLastSeq = recordSeq;
+      state.liveLastSeq = liveLastSeq;
+    }
+    state.liveVoice = true;
+    state.liveStatus = state.liveApproval ? "waiting_approval" : "listening";
+    state.activity = "Живой диалог: соединение восстановлено";
+    updateLiveDom();
+    render();
+    toast("Живой диалог восстановлен");
+    return;
+  }
   if (type === "transcript.partial" && typeof record.text === "string") {
     state.livePartial = record.text;
-    state.liveStatus = "listening";
+    state.liveStatus = state.liveApproval ? "waiting_approval" : "listening";
     state.activity = `Распознаю: ${record.text}`;
     updateLiveDom();
     return;
@@ -1920,6 +1987,7 @@ function handleLiveMessage(raw: string): void {
     state.turnId = record.turnId;
     state.sending = true;
     state.liveStatus = "thinking";
+    state.liveToolStatus = null;
     updateLiveDom();
     return;
   }
@@ -1959,30 +2027,279 @@ function handleLiveMessage(raw: string): void {
   if (type === "tts.stop") {
     livePlayback.stop(60);
     if (typeof record.generation === "number") livePlayback.confirmStop(record.generation);
-    state.liveStatus = "listening";
+    state.liveStatus = state.liveApproval ? "waiting_approval" : "listening";
     state.livePartial = "";
     updateLiveDom();
     render();
     return;
   }
   if (type === "tts.done") {
-    state.liveStatus = "listening";
+    state.liveStatus = state.liveApproval ? "waiting_approval" : "listening";
     state.activity = "Живой диалог: слушаю…";
     updateLiveDom();
     render();
     return;
   }
+  if (type === "tool.started") {
+    const name = typeof record.name === "string" ? record.name : "инструмент";
+    state.liveToolStatus = `Выполняю: ${name}`;
+    state.activity = `Инструмент: ${name}`;
+    updateLiveDom();
+    render();
+    return;
+  }
+  if (type === "tool.progress") {
+    const name = typeof record.name === "string" ? record.name : state.liveToolStatus ?? "инструмент";
+    const status = typeof record.status === "string" ? record.status : "работаю";
+    state.liveToolStatus = `${name}: ${status}`;
+    updateLiveDom();
+    return;
+  }
+  if (type === "tool.completed") {
+    const name = typeof record.name === "string" ? record.name : "инструмент";
+    state.liveToolStatus = `Готово: ${name}`;
+    updateLiveDom();
+    render();
+    return;
+  }
+  if (type === "tool.failed") {
+    const name = typeof record.name === "string" ? record.name : "инструмент";
+    const error = typeof record.error === "string" ? record.error : "ошибка";
+    state.liveToolStatus = `Ошибка ${name}: ${error}`;
+    toast(state.liveToolStatus, "error");
+    updateLiveDom();
+    render();
+    return;
+  }
+  if (type === "approval.required") {
+    const approvalId = typeof record.approvalId === "string" ? record.approvalId : "";
+    if (approvalId) {
+      state.liveApproval = {
+        approvalId,
+        turnId: typeof record.turnId === "string" ? record.turnId : "",
+        action: typeof record.action === "string" ? record.action : "tool",
+        reason: typeof record.reason === "string" ? record.reason : "Требуется подтверждение",
+        ...(typeof record.risk === "string" ? { risk: record.risk } : {}),
+      };
+      state.liveStatus = "waiting_approval";
+      state.activity = "Живой диалог: жду подтверждения";
+      updateLiveDom();
+      render();
+    }
+    return;
+  }
+  if (type === "approval.updated") {
+    const approvalId = typeof record.approvalId === "string" ? record.approvalId : "";
+    if (!approvalId || state.liveApproval?.approvalId === approvalId) {
+      state.liveApproval = null;
+      if (state.liveStatus === "waiting_approval") state.liveStatus = "listening";
+      updateLiveDom();
+      render();
+    }
+    return;
+  }
+  if (type === "artifact.created") {
+    const artifactId = typeof record.artifactId === "string" ? record.artifactId : "";
+    if (artifactId) {
+      state.liveArtifact = {
+        artifactId,
+        turnId: typeof record.turnId === "string" ? record.turnId : "",
+        ...(typeof record.summary === "string" ? { summary: record.summary } : {}),
+        ...(typeof record.kind === "string" ? { kind: record.kind } : {}),
+      };
+      render();
+    }
+    return;
+  }
+  if (type === "bot.interrupted") {
+    state.activity = "Живой диалог: перебито";
+    state.liveStatus = "listening";
+    updateLiveDom();
+    render();
+    return;
+  }
+  if (type === "bot.false_interruption") {
+    state.liveStatus = record.resumed === true ? "speaking" : "listening";
+    state.activity = record.resumed === true ? "Живой диалог: продолжаю" : "Живой диалог: слушаю…";
+    updateLiveDom();
+    render();
+    return;
+  }
+  if (type === "turn.ignored" || type === "turn.cancelled") {
+    state.liveStatus = "listening";
+    state.liveToolStatus = null;
+    updateLiveDom();
+    render();
+    return;
+  }
+  if (type === "user_idle") {
+    state.activity = "Живой диалог: ожидаю";
+    return;
+  }
+  if (type === "user_waiting") {
+    state.activity = "Живой диалог: жду выполнения";
+    return;
+  }
   if (type === "metrics") return;
   if (type === "error") {
-    const message = typeof record.message === "string" ? record.message : typeof record.code === "string" ? record.code : "Ошибка живого диалога";
+    const code = typeof record.code === "string" ? record.code : "";
+    const message = typeof record.message === "string" ? record.message : code || "Ошибка живого диалога";
     toast(message, "error");
-    state.liveStatus = "error";
-    updateLiveDom();
+    if (code === "session_not_found" || code === "session_expired" || code === "session_forbidden") {
+      stopLiveVoice();
+      return;
+    }
+    if (code !== "approval_not_pending" && code !== "approval_not_found" && code !== "session_not_started") {
+      state.liveStatus = "error";
+      updateLiveDom();
+    }
     return;
   }
   if (type === "session.closed") {
     stopLiveVoice();
   }
+}
+
+function closeLiveTransportOnly(): void {
+  if (liveSocket) {
+    const ws = liveSocket;
+    liveSocket = null;
+    ws.onmessage = null;
+    ws.onclose = null;
+    ws.onerror = null;
+    try { ws.close(); } catch { /* ignore */ }
+  }
+  if (liveRtcDc) {
+    const dc = liveRtcDc;
+    liveRtcDc = null;
+    dc.onopen = null;
+    dc.onmessage = null;
+    dc.onclose = null;
+    try { dc.close(); } catch { /* ignore */ }
+  }
+  if (liveRtcPc) {
+    const pc = liveRtcPc;
+    liveRtcPc = null;
+    pc.onconnectionstatechange = null;
+    try { pc.close(); } catch { /* ignore */ }
+  }
+}
+
+function handleLiveTransportLost(): void {
+  if (!state.liveVoice || liveExplicitStop) return;
+  liveSessionStarted = false;
+  if (!liveSessionId) {
+    stopLiveVoice();
+    return;
+  }
+  if (liveReconnectTimer !== null) return;
+  state.liveStatus = "reconnecting";
+  state.activity = "Живой диалог: переподключаюсь…";
+  updateLiveDom();
+  render();
+  const attempt = liveReconnectAttempts;
+  if (attempt >= 5) {
+    stopLiveVoice();
+    toast("Не удалось восстановить живой диалог", "error");
+    return;
+  }
+  liveReconnectAttempts += 1;
+  const delay = Math.min(5000, 400 * 2 ** attempt);
+  liveReconnectTimer = window.setTimeout(() => {
+    liveReconnectTimer = null;
+    if (!state.liveVoice || !liveSessionId || liveExplicitStop) return;
+    closeLiveTransportOnly();
+    void openLiveTransport(true).catch(() => {
+      if (state.liveVoice) handleLiveTransportLost();
+    });
+  }, delay);
+}
+
+async function openLiveTransport(resume: boolean): Promise<void> {
+  const useWebRtc = Boolean(state.meta?.features.webrtcVoice && typeof RTCPeerConnection !== "undefined");
+  const resumePayload = resume && liveSessionId
+    ? { type: "session.resume", sessionId: liveSessionId, lastSeq: liveLastSeq }
+    : liveSessionStartPayload();
+  if (useWebRtc) {
+    const capabilities = await apiFetch<{ iceServers?: RTCIceServer[] }>("/voice-live/capabilities").catch(() => ({ iceServers: [] }));
+    const pc = new RTCPeerConnection({ iceServers: capabilities.iceServers ?? [] });
+    liveRtcPc = pc;
+    const dc = pc.createDataChannel("griha-live", { ordered: true });
+    liveRtcDc = dc;
+    const open = Promise.withResolvers<void>();
+    const timeout = window.setTimeout(() => open.reject(new Error("WebRTC канал не открылся")), 10_000);
+    dc.onopen = () => {
+      clearTimeout(timeout);
+      liveBinaryAudio = true;
+      sendLiveJson(resumePayload);
+      open.resolve();
+    };
+    dc.onmessage = (event) => {
+      if (typeof event.data === "string") handleLiveMessage(event.data);
+    };
+    dc.onclose = () => {
+      if (liveRtcDc === dc) {
+        liveRtcDc = null;
+        handleLiveTransportLost();
+      }
+    };
+    pc.onconnectionstatechange = () => {
+      if ((pc.connectionState === "failed" || pc.connectionState === "closed") && liveRtcPc === pc) {
+        liveRtcPc = null;
+        liveRtcDc = null;
+        handleLiveTransportLost();
+      }
+    };
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    const iceReady = Promise.withResolvers<void>();
+    if (pc.iceGatheringState === "complete") {
+      iceReady.resolve();
+    } else {
+      const timer = window.setTimeout(iceReady.resolve, 2500);
+      pc.addEventListener("icegatheringstatechange", () => {
+        if (pc.iceGatheringState === "complete") {
+          clearTimeout(timer);
+          iceReady.resolve();
+        }
+      }, { once: true });
+    }
+    await iceReady.promise;
+    const res = await apiFetch<{ sdp: string }>("/voice-live/webrtc/offer", {
+      method: "POST",
+      body: JSON.stringify({
+        type: "offer",
+        sdp: pc.localDescription?.sdp ?? "",
+        ...(state.conversationId ? { conversationId: state.conversationId } : {}),
+        dialogueMode: state.dialogueMode,
+      }),
+    });
+    await pc.setRemoteDescription({ type: "answer", sdp: res.sdp });
+    await open.promise;
+    return;
+  }
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${protocol}//${location.host}${API_BASE}/voice/live`);
+  liveSocket = ws;
+  const open = Promise.withResolvers<void>();
+  const timeout = window.setTimeout(() => open.reject(new Error("Сервер живого голоса не ответил")), 5000);
+  ws.addEventListener("open", () => {
+    clearTimeout(timeout);
+    ws.send(JSON.stringify(resumePayload));
+    open.resolve();
+  }, { once: true });
+  ws.addEventListener("error", () => {
+    clearTimeout(timeout);
+    open.reject(new Error("Ошибка соединения живого голоса"));
+  }, { once: true });
+  ws.onmessage = (event) => { if (typeof event.data === "string") handleLiveMessage(event.data); };
+  ws.onclose = () => {
+    if (liveSocket === ws) {
+      liveSocket = null;
+      handleLiveTransportLost();
+    }
+  };
+  await open.promise;
 }
 
 async function startLiveVoice(): Promise<void> {
@@ -2016,77 +2333,23 @@ async function startLiveVoice(): Promise<void> {
     liveSocket = null;
     liveRtcPc = null;
     liveRtcDc = null;
-    const useWebRtc = Boolean(state.meta?.features.webrtcVoice && typeof RTCPeerConnection !== "undefined");
-    if (useWebRtc) {
-      const capabilities = await apiFetch<{ iceServers?: RTCIceServer[] }>("/voice-live/capabilities").catch(() => ({ iceServers: [] }));
-      const pc = new RTCPeerConnection({ iceServers: capabilities.iceServers ?? [] });
-      liveRtcPc = pc;
-      const dc = pc.createDataChannel("griha-live", { ordered: true });
-      liveRtcDc = dc;
-      const open = Promise.withResolvers<void>();
-      const timeout = window.setTimeout(() => open.reject(new Error("WebRTC канал не открылся")), 10_000);
-      dc.onopen = () => {
-        clearTimeout(timeout);
-        liveBinaryAudio = true;
-        sendLiveJson(liveSessionStartPayload());
-        open.resolve();
-      };
-      dc.onmessage = (event) => {
-        if (typeof event.data === "string") handleLiveMessage(event.data);
-      };
-      dc.onclose = () => {
-        if (state.liveVoice || liveRtcDc === dc) stopLiveVoice();
-      };
-      pc.onconnectionstatechange = () => {
-        if ((pc.connectionState === "failed" || pc.connectionState === "closed") && liveRtcPc === pc) stopLiveVoice();
-      };
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      const iceReady = Promise.withResolvers<void>();
-      if (pc.iceGatheringState === "complete") {
-        iceReady.resolve();
-      } else {
-        const timer = window.setTimeout(iceReady.resolve, 2500);
-        pc.addEventListener("icegatheringstatechange", () => {
-          if (pc.iceGatheringState === "complete") {
-            clearTimeout(timer);
-            iceReady.resolve();
-          }
-        }, { once: true });
-      }
-      await iceReady.promise;
-      const res = await apiFetch<{ sdp: string }>("/voice-live/webrtc/offer", {
-        method: "POST",
-        body: JSON.stringify({
-          type: "offer",
-          sdp: pc.localDescription?.sdp ?? "",
-          ...(state.conversationId ? { conversationId: state.conversationId } : {}),
-          dialogueMode: state.dialogueMode,
-        }),
-      });
-      await pc.setRemoteDescription({ type: "answer", sdp: res.sdp });
-      await open.promise;
-    } else {
-      const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-      const ws = new WebSocket(`${protocol}//${location.host}${API_BASE}/voice/live`);
-      liveSocket = ws;
-      const open = Promise.withResolvers<void>();
-      const timeout = window.setTimeout(() => open.reject(new Error("Сервер живого голоса не ответил")), 5000);
-      ws.addEventListener("open", () => {
-        clearTimeout(timeout);
-        ws.send(JSON.stringify(liveSessionStartPayload()));
-        open.resolve();
-      }, { once: true });
-      ws.addEventListener("error", () => {
-        clearTimeout(timeout);
-        open.reject(new Error("Ошибка соединения живого голоса"));
-      }, { once: true });
-      ws.onmessage = (event) => { if (typeof event.data === "string") handleLiveMessage(event.data); };
-      ws.onclose = () => { if (state.liveVoice || liveSocket === ws) stopLiveVoice(); };
-      await open.promise;
-    }
+    liveSessionId = null;
+    liveLastSeq = 0;
+    liveReconnectAttempts = 0;
+    liveExplicitStop = false;
+    state.liveApproval = null;
+    state.liveToolStatus = null;
+    state.liveArtifact = null;
+    state.liveSessionId = null;
+    state.liveLastSeq = 0;
+    state.liveVoice = true;
+    state.liveStatus = "connecting";
+    state.activity = "Живой диалог: подключаюсь…";
+    await openLiveTransport(false);
+    if (!state.liveVoice) return;
     const workletUrl = new URL("live-pcm-worklet.js", location.href).href;
     await ctx.audioWorklet.addModule(workletUrl);
+    if (!state.liveVoice) return;
     const source = ctx.createMediaStreamSource(stream);
     const node = new AudioWorkletNode(ctx, "live-pcm-processor", { processorOptions: { targetRate: 16000 } });
     const mute = ctx.createGain();
@@ -2117,9 +2380,6 @@ async function startLiveVoice(): Promise<void> {
       if (liveBinaryAudio) sendLiveBinary(encodeLiveAudioFrame(liveSeq, buffer));
       else sendLiveJson({ type: "audio.chunk", seq: liveSeq, pcm: bytesToBase64(new Uint8Array(buffer)), sampleRate: 16000 });
     };
-    state.liveVoice = true;
-    state.liveStatus = "connecting";
-    state.activity = "Живой диалог: подключаюсь…";
     void acquireVoiceWakeLock();
     setupVoiceMediaSession();
     render();
@@ -3055,6 +3315,9 @@ function threadComposerModel(): ThreadComposerModel {
     livePartial: state.livePartial,
     liveMicLevel: state.liveMicLevel,
     liveHalfDuplex: state.liveHalfDuplex,
+    liveApproval: state.liveApproval,
+    liveToolStatus: state.liveToolStatus,
+    liveArtifact: state.liveArtifact,
     voiceTimerLabel: state.voiceTimerLabel,
     continuousVoiceActive: state.continuousVoice,
     continuousVoiceAvailable: state.meta?.features.continuousVoice === true,
@@ -4383,6 +4646,19 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
   }
   case "barge-in-live": {
     triggerLiveBargeIn("manual");
+    return;
+  }
+  case "live-approval-approve":
+  case "live-approval-reject": {
+    const approvalId = el.dataset.id ?? "";
+    if (approvalId) {
+      sendLiveJson({ type: "approval.decision", approvalId, decision: action === "live-approval-approve" ? "approve" : "reject" });
+    }
+    return;
+  }
+  case "live-artifact-open": {
+    const id = el.dataset.id ?? "";
+    if (id) void showArtifact(id);
     return;
   }
   case "toggle-live-echo-mode": {

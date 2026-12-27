@@ -41,10 +41,90 @@ before(async () => {
 after(() => {
   delete process.env.GRIHA_VOICE_TRANSPORT;
   delete process.env.GRIHA_WEBRTC_ICE_GATHER_TIMEOUT_MS;
+  delete process.env.GRIHA_LIVE_SESSION_GRACE_MS;
   delete process.env.GRISH_AI_HOME;
   store?.close();
   fs.rmSync(home, { recursive: true, force: true });
 });
+
+async function openPeer(): Promise<{
+  pc: InstanceType<typeof RTCPeerConnection>;
+  dc: ReturnType<InstanceType<typeof RTCPeerConnection>["createDataChannel"]>;
+  messages: Array<Record<string, unknown>>;
+  waitFor: (predicate: (message: Record<string, unknown>) => boolean, timeoutMs?: number) => Promise<Record<string, unknown>>;
+}> {
+  const pc = new RTCPeerConnection({ iceServers: [], iceUseDefaultStunServer: false, iceUseIpv4: true, iceUseIpv6: false });
+  const dc = pc.createDataChannel("griha-live", { ordered: true });
+  const messages: Array<Record<string, unknown>> = [];
+  const waiters: Array<{ predicate: (message: Record<string, unknown>) => boolean; resolve: (message: Record<string, unknown>) => void }> = [];
+  const waitFor = (predicate: (message: Record<string, unknown>) => boolean, timeoutMs = 5000): Promise<Record<string, unknown>> => {
+    const existing = messages.find(predicate);
+    if (existing) return Promise.resolve(existing);
+    const { promise, resolve, reject } = Promise.withResolvers<Record<string, unknown>>();
+    const waiter = {
+      predicate,
+      resolve: (message: Record<string, unknown>): void => {
+        clearTimeout(timer);
+        resolve(message);
+      },
+    };
+    const timer = setTimeout(() => {
+      const index = waiters.indexOf(waiter);
+      if (index >= 0) waiters.splice(index, 1);
+      reject(new Error("webrtc_message_timeout"));
+    }, timeoutMs);
+    waiters.push(waiter);
+    return promise;
+  };
+  dc.onMessage.subscribe((raw) => {
+    const text = typeof raw === "string" ? raw : raw.toString("utf8");
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+      const message = parsed as Record<string, unknown>;
+      messages.push(message);
+      for (const waiter of [...waiters]) {
+        if (!waiter.predicate(message)) continue;
+        waiters.splice(waiters.indexOf(waiter), 1);
+        waiter.resolve(message);
+      }
+    } catch {
+      // ignore non-JSON
+    }
+  });
+  const opened = Promise.withResolvers<void>();
+  dc.stateChange.subscribe((value) => {
+    if (value === "open") opened.resolve();
+  });
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  await new Promise<void>((resolve) => {
+    if (pc.iceGatheringState === "complete") {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(resolve, 1000);
+    pc.iceGatheringStateChange.subscribe((state) => {
+      if (state === "complete") {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+  });
+  const offerRes = await app.request("/api/app/voice-live/webrtc/offer", {
+    method: "POST",
+    headers: { Cookie: cookie, "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "offer", sdp: pc.localDescription?.sdp ?? "" }),
+  });
+  assert.equal(offerRes.status, 200);
+  const answer = (await offerRes.json()) as { sdp: string; sessionId: string; type: string };
+  await pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
+  await Promise.race([
+    opened.promise,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error("datachannel_open_timeout")), 5000)),
+  ]);
+  return { pc, dc, messages, waitFor };
+}
 
 describe("WebRTC live voice", () => {
   it("exchanges SDP answer and opens a DataChannel live session", async () => {
@@ -119,5 +199,34 @@ describe("WebRTC live voice", () => {
     dc.send(JSON.stringify({ type: "session.stop" }));
     dc.close();
     await pc.close();
+  });
+
+  it("resumes a v3 WebRTC DataChannel session through registry on a new peer", async () => {
+    process.env.GRIHA_LIVE_SESSION_GRACE_MS = "5000";
+    const first = await openPeer();
+    first.dc.send(JSON.stringify({
+      type: "session.start",
+      protocolVersion: 3,
+      dialogueMode: "auto",
+      audio: { format: "pcm_s16le", sampleRate: 16000, channels: 1, frameMs: 20 },
+    }));
+    const ready = await first.waitFor((message) => message.type === "session.ready");
+    assert.equal(ready.protocolVersion, 3);
+    const sessionId = String(ready.sessionId);
+    const lastSeq = Number(ready.seq);
+    first.dc.close();
+    await first.pc.close();
+
+    const second = await openPeer();
+    second.dc.send(JSON.stringify({ type: "session.resume", sessionId, lastSeq }));
+    const resumed = await second.waitFor((message) => message.type === "session.resumed");
+    assert.equal(resumed.sessionId, sessionId);
+    second.dc.send(JSON.stringify({ type: "ping" }));
+    const pong = await second.waitFor((message) => message.type === "pong");
+    assert.equal(pong.type, "pong");
+    second.dc.send(JSON.stringify({ type: "session.stop" }));
+    second.dc.close();
+    await second.pc.close();
+    delete process.env.GRIHA_LIVE_SESSION_GRACE_MS;
   });
 });

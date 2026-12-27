@@ -7,6 +7,7 @@ import type { SecretaryAppConfig } from "../../config.js";
 import type { StreamingSttProvider } from "./streaming-stt.js";
 import { LiveProtocolError, LIVE_SAMPLE_RATE, decodeLiveAudioFrame, parseLiveClientMessage, type LiveServerMessage } from "./protocol.js";
 import { LiveVoiceSession } from "./live-session.js";
+import { getLiveSessionRegistry, type LiveSessionRegistry } from "./session-registry.js";
 
 export interface WebRtcRuntimeDeps {
   store: SecretaryStore;
@@ -35,6 +36,7 @@ interface ActivePeer {
   dc: RTCDataChannel | null;
   session: LiveVoiceSession | null;
   sessionId: string;
+  transportToken: number;
   createdAt: number;
   closed: boolean;
   cleanup: () => void;
@@ -79,9 +81,15 @@ function maxNumber(name: string, fallback: number, min: number, max: number, env
 export class WebRtcVoiceTransport {
   private readonly active = new Map<string, ActivePeer>();
   private readonly env: NodeJS.ProcessEnv;
+  private readonly registry: LiveSessionRegistry;
 
   constructor(private readonly deps: WebRtcRuntimeDeps, env: NodeJS.ProcessEnv = process.env) {
     this.env = env;
+    this.registry = getLiveSessionRegistry({
+      store: deps.store,
+      stt: deps.streamingStt!,
+      ...(deps.tts ? { tts: deps.tts } : {}),
+    });
   }
 
   private canUse(user: User): void {
@@ -99,7 +107,8 @@ export class WebRtcVoiceTransport {
     if (peer.closed) return;
     peer.closed = true;
     peer.cleanup();
-    if (peer.session) void peer.session.close(reason);
+    if (peer.session && !peer.session.isClosed()) this.registry.detach(peer.session, peer.transportToken);
+    void reason;
     try { peer.dc?.close(); } catch { /* ignore */ }
     void peer.pc.close().catch(() => undefined);
     this.active.delete(peer.id);
@@ -124,16 +133,17 @@ export class WebRtcVoiceTransport {
       }
       channel.send(text);
     };
-    const session = new LiveVoiceSession({
+    let sessionTransportToken = 1;
+    let session = this.registry.create({
       sessionId: peer.sessionId,
-      store: this.deps.store,
       user,
-      stt: this.deps.streamingStt!,
-      ...(this.deps.tts ? { tts: this.deps.tts } : {}),
       send,
+      transport: "webrtc",
       onClose: (reason) => this.finish(peer, reason),
     });
     peer.session = session;
+    sessionTransportToken = session.getTransportToken();
+    peer.transportToken = sessionTransportToken;
     const startTimer = setTimeout(() => {
       if (!session.isClosed()) void session.close("start_timeout");
     }, 10_000);
@@ -160,6 +170,32 @@ export class WebRtcVoiceTransport {
         }
         const message = parseLiveClientMessage(raw);
         if (message.type === "session.start") clearTimeout(startTimer);
+        if (message.type === "session.resume") {
+          clearTimeout(startTimer);
+          const resumed = await this.registry.resume({
+            sessionId: message.sessionId,
+            user,
+            send,
+            transport: "webrtc",
+            lastSeq: message.lastSeq,
+            onClose: (reason) => this.finish(peer, reason),
+          });
+          if ("error" in resumed) {
+            send({ type: "error", code: resumed.error, retryable: false });
+            return;
+          }
+          if (resumed.session !== session) {
+            session.detachTransport(sessionTransportToken);
+            const previous = session;
+            session = resumed.session;
+            peer.session = session;
+            peer.transportToken = sessionTransportToken;
+            void this.registry.close(previous.getSessionId(), "replaced_by_resume");
+          }
+          sessionTransportToken = session.getTransportToken();
+          peer.transportToken = sessionTransportToken;
+          return;
+        }
         await session.handleMessage(message);
       } catch (error) {
         send({ type: "error", code: error instanceof LiveProtocolError ? error.code : "live_voice_error", message: error instanceof Error ? error.message : "live_voice_error", retryable: false });
@@ -204,6 +240,7 @@ export class WebRtcVoiceTransport {
       dc: null,
       session: null,
       sessionId,
+      transportToken: 1,
       createdAt: Date.now(),
       closed: false,
       cleanup: () => undefined,

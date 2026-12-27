@@ -1988,6 +1988,37 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.migrateW8WorkspaceToolsV1();
     this.migrateAuditFixesV1();
     this.migrateAgentKernelV1();
+    this.migrateLiveVoiceV1();
+  }
+
+  private migrateLiveVoiceV1(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS live_sessions (
+        session_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        conversation_id TEXT,
+        transport TEXT NOT NULL,
+        protocol_version INTEGER NOT NULL DEFAULT 2,
+        status TEXT NOT NULL DEFAULT 'active',
+        state_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        last_activity_at TEXT NOT NULL,
+        closed_at TEXT,
+        close_reason TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_live_sessions_user ON live_sessions(tenant_id, user_id, status, last_activity_at DESC);
+      CREATE TABLE IF NOT EXISTS live_session_events (
+        session_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        event_id TEXT NOT NULL,
+        type TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (session_id, seq)
+      );
+      CREATE INDEX IF NOT EXISTS idx_live_session_events_session ON live_session_events(session_id, seq);
+    `);
   }
 
   private migrateAgentKernelV1(): void {
@@ -10541,6 +10572,123 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     }
     values.push(Math.min(1000, Math.max(1, filter.limit ?? 200)));
     return this.db.prepare(`SELECT * FROM kernel_memory_records WHERE ${where.join(" AND ")} ORDER BY updated_at DESC LIMIT ?`).all(...values) as Array<Record<string, unknown>>;
+  }
+
+  createLiveSession(input: {
+    sessionId: string;
+    tenantId: string;
+    userId: string;
+    conversationId?: string;
+    transport: string;
+    protocolVersion?: number;
+    state?: Record<string, unknown>;
+    createdAt?: string;
+  }): Record<string, unknown> {
+    const nowIso = input.createdAt ?? this.nowIso;
+    this.db.prepare(`
+      INSERT OR REPLACE INTO live_sessions
+        (session_id, tenant_id, user_id, conversation_id, transport, protocol_version, status, state_json, created_at, last_activity_at, closed_at, close_reason)
+      VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, NULL, NULL)
+    `).run(
+      input.sessionId,
+      input.tenantId,
+      input.userId,
+      input.conversationId ?? null,
+      input.transport,
+      input.protocolVersion ?? 2,
+      JSON.stringify(input.state ?? {}),
+      nowIso,
+      nowIso,
+    );
+    return this.getLiveSession(input.sessionId)!;
+  }
+
+  getLiveSession(sessionId: string): Record<string, unknown> | null {
+    const row = this.db.prepare(`SELECT * FROM live_sessions WHERE session_id = ?`).get(sessionId) as Record<string, unknown> | undefined;
+    return row ?? null;
+  }
+
+  updateLiveSession(sessionId: string, patch: {
+    status?: string;
+    state?: Record<string, unknown>;
+    conversationId?: string;
+    protocolVersion?: number;
+    lastActivityAt?: string;
+    closedAt?: string;
+    closeReason?: string;
+  }): boolean {
+    const columns: string[] = [];
+    const values: unknown[] = [];
+    const mapping: Record<string, string> = {
+      status: "status",
+      state: "state_json",
+      conversationId: "conversation_id",
+      protocolVersion: "protocol_version",
+      lastActivityAt: "last_activity_at",
+      closedAt: "closed_at",
+      closeReason: "close_reason",
+    };
+    for (const [key, column] of Object.entries(mapping)) {
+      if (key in patch) {
+        columns.push(`${column} = ?`);
+        const value = patch[key as keyof typeof patch];
+        values.push(key === "state" ? JSON.stringify(value ?? {}) : value === undefined ? null : value);
+      }
+    }
+    if (columns.length === 0) return false;
+    values.push(sessionId);
+    return this.db.prepare(`UPDATE live_sessions SET ${columns.join(", ")} WHERE session_id = ?`).run(...values).changes > 0;
+  }
+
+  appendLiveSessionEvent(input: {
+    sessionId: string;
+    seq: number;
+    eventId: string;
+    type: string;
+    payload: Record<string, unknown>;
+    createdAt?: string;
+  }): boolean {
+    return this.db.prepare(`
+      INSERT OR IGNORE INTO live_session_events (session_id, seq, event_id, type, payload_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(
+      input.sessionId,
+      input.seq,
+      input.eventId,
+      input.type,
+      JSON.stringify(input.payload),
+      input.createdAt ?? this.nowIso,
+    ).changes > 0;
+  }
+
+  maxLiveSessionEventSeq(sessionId: string): number {
+    const row = this.db.prepare(`SELECT MAX(seq) AS max_seq FROM live_session_events WHERE session_id = ?`).get(sessionId) as { max_seq?: number | null } | undefined;
+    return Number(row?.max_seq ?? 0);
+  }
+
+  listLiveSessionEvents(sessionId: string, afterSeq = 0, limit = 500): Array<Record<string, unknown>> {
+    const capped = Math.min(2000, Math.max(1, limit));
+    return this.db.prepare(`
+      SELECT * FROM live_session_events
+      WHERE session_id = ? AND seq > ?
+      ORDER BY seq ASC LIMIT ?
+    `).all(sessionId, afterSeq, capped) as Array<Record<string, unknown>>;
+  }
+
+  deleteExpiredLiveSessions(cutoffIso: string): number {
+    this.db.prepare(`UPDATE live_sessions SET status = 'expired', closed_at = ?, close_reason = 'retention_expired' WHERE status = 'active' AND last_activity_at < ?`).run(this.nowIso, cutoffIso);
+    const ids = this.db.prepare(`SELECT session_id FROM live_sessions WHERE status IN ('closed','expired') AND last_activity_at < ?`).all(cutoffIso) as Array<{ session_id: string }>;
+    if (ids.length === 0) return 0;
+    const removeEvents = this.db.prepare(`DELETE FROM live_session_events WHERE session_id = ?`);
+    const removeSession = this.db.prepare(`DELETE FROM live_sessions WHERE session_id = ?`);
+    const tx = this.db.transaction(() => {
+      for (const row of ids) {
+        removeEvents.run(row.session_id);
+        removeSession.run(row.session_id);
+      }
+    });
+    tx();
+    return ids.length;
   }
 }
 

@@ -33,7 +33,7 @@
     "eval:feedback:prepare": "tsx scripts/promote-feedback.ts",
     "eval:feedback:apply": "tsx scripts/promote-feedback.ts --apply",
     "eval:quality": "tsx scripts/eval-quality.ts",
-    "test:all-on": "tsx --test apps/api/src/all-on-acceptance.test.ts packages/agent-kernel/src/kernel.test.ts packages/agent-kernel/src/regressions.test.ts packages/browser-worker/src/browser-worker.test.ts",
+    "test:all-on": "tsx --test apps/api/src/all-on-acceptance.test.ts apps/api/src/app/voice/live/turn/turn.test.ts packages/live-protocol/src/index.test.ts packages/agent-kernel/src/kernel.test.ts packages/agent-kernel/src/regressions.test.ts packages/browser-worker/src/browser-worker.test.ts",
     "remote-executor": "tsx scripts/remote-executor.ts"
   },
   "overrides": {

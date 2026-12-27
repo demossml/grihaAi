@@ -332,6 +332,9 @@ export class TurnWorker {
         this.store.cleanupRetention({ now: this.now() });
         this.store.cleanupPendingAttachments(this.now().toISOString(), 24 * 60 * 60_000);
         if (this.voiceDir) cleanupOrphanVoiceFiles({ voiceDir: this.voiceDir, store: this.store });
+        const retentionRaw = Number(process.env.GRIHA_LIVE_SESSION_RETENTION_MS ?? "");
+        const retentionMs = Number.isFinite(retentionRaw) && retentionRaw > 0 ? retentionRaw : 24 * 60 * 60_000;
+        this.store.deleteExpiredLiveSessions(new Date(nowMs - retentionMs).toISOString());
         this.store.checkpointWal();
       }
       this.maybeExportFeedbackCandidates(nowMs);
@@ -2386,11 +2389,18 @@ export class TurnWorker {
     this.store.recordToolEffect({ tenantId: turn.tenantId, turnId: turn.id, toolCallId: tc.id, toolName: tc.name, result });
     const ok = Boolean(result && typeof result === "object" && "ok" in result && typeof result.ok === "boolean" && result.ok === true);
     const error = !ok && result && typeof result === "object" && "error" in result && typeof result.error === "string" ? result.error : undefined;
+    const artifactId = ok && result && typeof result === "object" && "artifactId" in result && typeof result.artifactId === "string" ? result.artifactId : undefined;
+    const summary = ok && result && typeof result === "object" && "summary" in result && typeof result.summary === "string" ? result.summary : undefined;
     if (kernelEffectId) {
       if (ok) await this.kernel.effects.commit(kernelEffectId, result);
       else await this.kernel.effects.fail(kernelEffectId, error ?? "tool_failed");
     }
-    this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest, durationMs, ...(error ? { error } : {}) });
+    this.store.appendEvent(turn.id, "tool.finished", {
+      id: tc.id, name: tc.name, ok, argsDigest: digest, durationMs,
+      ...(error ? { error } : {}),
+      ...(artifactId ? { artifactId } : {}),
+      ...(summary ? { summary } : {}),
+    });
     this.evolution?.emit({
       event_type: ok ? "tool_call_finished" : "tool_call_failed",
       severity: ok ? "INFO" : "ERROR",

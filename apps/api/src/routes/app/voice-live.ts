@@ -5,6 +5,7 @@ import { appUser } from "../../app/auth/middleware.js";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { resolveLiveTransportConfig } from "../../app/voice/live/transport.js";
 import { defaultWebRtcIceServers, WebRtcVoiceTransport, type WebRtcRuntimeDeps } from "../../app/voice/live/webrtc.js";
+import { LIVE_PROTOCOL_VERSION } from "../../app/voice/live/protocol.js";
 
 const OfferSchema = z.object({
   type: z.literal("offer"),
@@ -20,7 +21,14 @@ export function createVoiceLiveRoutes(deps?: WebRtcRuntimeDeps): Hono {
   app.get("/capabilities", (c) => {
     try {
       appUser(c);
-      return c.json({ ok: true, transport: resolveLiveTransportConfig(process.env), iceServers: defaultWebRtcIceServers(process.env), webrtcAvailable: Boolean(webrtc && deps?.streamingStt) });
+      return c.json({
+        ok: true,
+        protocolVersion: LIVE_PROTOCOL_VERSION,
+        features: { semanticTurn: true, reconnect: true, addressedSpeech: true, preemptiveGeneration: true },
+        transport: resolveLiveTransportConfig(process.env),
+        iceServers: defaultWebRtcIceServers(process.env),
+        webrtcAvailable: Boolean(webrtc && deps?.streamingStt),
+      });
     } catch (error) {
       return appErrorResponse(error);
     }
