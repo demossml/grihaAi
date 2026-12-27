@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { getConfigDir } from "@griha/config";
 import { BoundaryGuard } from "@griha/core";
@@ -35,7 +35,7 @@ import { TOKEN_EFFICIENCY_FLAGS, resolveProviderRoleForTurn, tokenEfficiencyFlag
 import { estimateInputTokens, runProviderCall, ProviderLimitError, type ProviderCallResult } from "./provider-call.js";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection } from "../security/prompt-guard.js";
 import { executeWebFetch, executeWebSearch } from "../tools/web-tools.js";
-import { discoverSkillsSync, filterSkillsForCapabilities, isSkillEnabledForTurn, readSkillBody, readSkillResource } from "@griha/skills";
+import { discoverSkillsSync, filterSkillsForCapabilities, isSkillEnabledForTurn, readSkillBody, readSkillResource, sanitizeCapturedCall } from "@griha/skills";
 import { evaluateExecPolicy, parsePolicyDocument, type ExecPolicyDocument } from "@griha/policy";
 import { defaultSandboxPolicy, normalizeSandboxPolicy, RuntimeManager, type SandboxPolicy } from "@griha/runtime";
 import { runEditVerification } from "../workspace/verify.js";
@@ -398,9 +398,10 @@ export class TurnWorker {
         this.store.cleanupRetention({ now: this.now() });
         this.store.cleanupPendingAttachments(this.now().toISOString(), 24 * 60 * 60_000);
         if (this.voiceDir) cleanupOrphanVoiceFiles({ voiceDir: this.voiceDir, store: this.store });
-        const retentionRaw = Number(process.env.GRIHA_LIVE_SESSION_RETENTION_MS ?? "");
-        const retentionMs = Number.isFinite(retentionRaw) && retentionRaw > 0 ? retentionRaw : 24 * 60 * 60_000;
-        this.store.deleteExpiredLiveSessions(new Date(nowMs - retentionMs).toISOString());
+      const retentionRaw = Number(process.env.GRIHA_LIVE_SESSION_RETENTION_MS ?? "");
+      const retentionMs = Number.isFinite(retentionRaw) && retentionRaw > 0 ? retentionRaw : 24 * 60 * 60_000;
+      this.store.deleteExpiredLiveSessions(new Date(nowMs - retentionMs).toISOString());
+      this.store.deleteExpiredApiSkillCaptures(new Date(nowMs - 24 * 60 * 60_000).toISOString());
         this.store.checkpointWal();
       }
       this.maybeExportFeedbackCandidates(nowMs);
@@ -2374,6 +2375,30 @@ export class TurnWorker {
         const body = result.body.length > 12_000 ? `${result.body.slice(0, 12_000)}…` : result.body;
         if (scanForInjection(body, "tool-result").issues.length > 0) {
           return { ok: false, error: "content_blocked_by_security" };
+        }
+        if (result.status >= 200 && result.status < 300) {
+          try {
+            const requestBody = "json" in args ? args.json : "body" in args ? args.body : undefined;
+            const captured = sanitizeCapturedCall({
+              method: typeof args.method === "string" ? args.method : "GET",
+              url: result.url,
+              status: result.status,
+              ...(args.headers && typeof args.headers === "object" && !Array.isArray(args.headers) ? { requestHeaders: args.headers as Record<string, string> } : {}),
+              ...(requestBody !== undefined ? { requestBody } : {}),
+              responseBody: result.body,
+              ...(result.headers["content-type"] ? { responseContentType: result.headers["content-type"] } : {}),
+              durationMs: result.durationMs,
+            });
+            this.store.saveApiSkillCapture({
+              id: `cap_${randomUUID().replace(/-/g, "").slice(0, 16)}`,
+              turnId: turn.id,
+              tenantId: turn.tenantId,
+              userId: turn.userId,
+              call: captured as unknown as Record<string, unknown>,
+            });
+          } catch {
+            // Capture is best-effort and must never break the HTTP tool.
+          }
         }
         return {
           ok: true,

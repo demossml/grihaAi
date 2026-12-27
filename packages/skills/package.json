@@ -26,6 +26,7 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
-    "@griha/config": "*"
+    "@griha/config": "*",
+    "yaml": "^2.7.0"
   }
 }

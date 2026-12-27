@@ -5,6 +5,7 @@ import { extractTarGzSafe, normalizeArchivePath, SkillArchiveError } from "./arc
 import { parseFrontmatter, parseStringList } from "./parse.js";
 import { getImportedSkillsRoot } from "./paths.js";
 import { hasDangerousCapabilities, normalizeSkillCapabilities } from "./trust.js";
+import { parseToolManifest, validateApiSkillManifest } from "./api-skills.js";
 import type { SkillTrustTier } from "./types.js";
 
 export class SkillImportError extends Error {
@@ -184,6 +185,16 @@ export async function previewGitHubSkill(input: PreviewGitHubSkillInput): Promis
   const skillMd = entries.find((entry) => entry.path === "SKILL.md");
   if (!skillMd) throw new SkillImportError("skill_md_missing", "SKILL.md missing", 400);
   const meta = parseSkillMarkdown(skillMd.data.toString("utf8"));
+  const toolEntry = entries.find((entry) => entry.path === "tool.yaml");
+  if (toolEntry) {
+    try {
+      const manifest = parseToolManifest(toolEntry.data.toString("utf8"));
+      if (manifest.name !== meta.name) throw new Error("tool.yaml name must match SKILL.md name");
+      validateApiSkillManifest(manifest);
+    } catch (error) {
+      throw new SkillImportError("skill_manifest_invalid", error instanceof Error ? error.message : "invalid tool.yaml", 400);
+    }
+  }
   const scripts = entries.filter((entry) => entry.path.startsWith("scripts/")).map((entry) => entry.path).sort();
   const planFiles: SkillImportPlanFile[] = entries
     .sort((a, b) => a.path.localeCompare(b.path))
@@ -249,6 +260,13 @@ export function applySkillImportPlan(options: ApplySkillPlanOptions): { targetPa
     for (const file of plan.files) {
       const rel = normalizeArchivePath(file.path);
       if (rel.startsWith("scripts/") && options.allowScripts !== true) continue;
+      if (rel === "tool.yaml") {
+        try {
+          validateApiSkillManifest(parseToolManifest(Buffer.from(file.contentBase64, "base64").toString("utf8")));
+        } catch (error) {
+          throw new SkillImportError("skill_manifest_invalid", error instanceof Error ? error.message : "invalid tool.yaml", 400);
+        }
+      }
       const dest = path.join(staging, rel);
       if (!path.resolve(dest).startsWith(`${path.resolve(staging)}${path.sep}`)) {
         throw new SkillImportError("skill_archive_unsafe", "file escapes staging directory", 400);

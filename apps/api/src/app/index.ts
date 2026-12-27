@@ -399,7 +399,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/assignments", createAssignmentRoutes(store));
   routes.route("/grants", createGrantRoutes(store));
   routes.route("/attachments", createAttachmentRoutes(store, config, repositories, { noteMedia }));
-  routes.route("/skills", createSkillRoutes(store, { ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}), now }));
+  routes.route("/skills", createSkillRoutes(store, { secretVault, ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}), now }));
   routes.route("/security", createSecurityRoutes(store, { now }));
   routes.route("/observability", createObservabilityRoutes(store));
   routes.route("/chat", createFeedbackRoutes(store));

@@ -1990,6 +1990,65 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.migrateAgentKernelV1();
     this.migrateLiveVoiceV1();
     this.migratePiPatternsV1();
+    this.migrateApiSkillsV1();
+  }
+
+  private migrateApiSkillsV1(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS api_skill_versions (
+        skill_name TEXT NOT NULL,
+        version TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        tool_yaml TEXT NOT NULL,
+        skill_md TEXT NOT NULL,
+        cases_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'draft',
+        created_by TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (skill_name, version)
+      );
+      CREATE INDEX IF NOT EXISTS idx_api_skill_versions_active ON api_skill_versions(skill_name, status, created_at DESC);
+      CREATE TABLE IF NOT EXISTS api_skill_proposals (
+        proposal_id TEXT PRIMARY KEY,
+        skill_name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        version TEXT NOT NULL,
+        draft_json TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        approval_id TEXT,
+        tenant_id TEXT NOT NULL DEFAULT '',
+        created_by TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_api_skill_proposals_name ON api_skill_proposals(skill_name, status, created_at DESC);
+      CREATE TABLE IF NOT EXISTS api_skill_runs (
+        run_id TEXT PRIMARY KEY,
+        skill_name TEXT NOT NULL,
+        version TEXT NOT NULL,
+        operation_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        http_status INTEGER,
+        latency_ms INTEGER NOT NULL DEFAULT 0,
+        error_code TEXT,
+        tenant_id TEXT NOT NULL DEFAULT '',
+        created_by TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_api_skill_runs_name ON api_skill_runs(skill_name, created_at DESC);
+      CREATE TABLE IF NOT EXISTS api_skill_captures (
+        capture_id TEXT PRIMARY KEY,
+        turn_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        call_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_api_skill_captures_turn ON api_skill_captures(turn_id, user_id, created_at ASC);
+    `);
+    this.ensureColumn("api_skill_proposals", "tenant_id", "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn("api_skill_runs", "tenant_id", "TEXT NOT NULL DEFAULT ''");
   }
 
   private migratePiPatternsV1(): void {
@@ -10910,6 +10969,85 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       WHERE session_id = ? AND tenant_id = ?
     `).run(now, now, input.sessionId, input.tenantId);
     return this.getSessionState(input.sessionId, input.tenantId);
+  }
+
+  saveApiSkillCapture(input: { id: string; turnId: string; tenantId: string; userId: string; call: Record<string, unknown> }): void {
+    this.db.prepare(`INSERT INTO api_skill_captures (capture_id, turn_id, tenant_id, user_id, call_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`).run(
+      input.id, input.turnId, input.tenantId, input.userId, JSON.stringify(input.call), this.nowIso,
+    );
+  }
+
+  deleteExpiredApiSkillCaptures(cutoffIso: string): number {
+    return this.db.prepare(`DELETE FROM api_skill_captures WHERE created_at < ?`).run(cutoffIso).changes;
+  }
+
+  listApiSkillCaptures(turnId: string, tenantId: string, userId: string, limit = 50): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT capture_id, call_json, created_at FROM api_skill_captures WHERE turn_id = ? AND tenant_id = ? AND user_id = ? ORDER BY created_at ASC LIMIT ?`).all(
+      turnId, tenantId, userId, Math.min(100, Math.max(1, limit)),
+    ) as Array<Record<string, unknown>>;
+  }
+
+  createApiSkillProposal(input: { proposalId: string; tenantId?: string; skillName: string; kind: string; version: string; draft: Record<string, unknown>; reason: string; createdBy: string; approvalId?: string }): void {
+    this.db.prepare(`INSERT INTO api_skill_proposals (proposal_id, tenant_id, skill_name, kind, version, draft_json, reason, status, approval_id, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`).run(
+      input.proposalId, input.tenantId ?? "", input.skillName, input.kind, input.version, JSON.stringify(input.draft), input.reason, input.approvalId ?? null, input.createdBy, this.nowIso, this.nowIso,
+    );
+  }
+
+  getApiSkillProposal(proposalId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM api_skill_proposals WHERE proposal_id = ?`).get(proposalId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  listApiSkillProposals(skillName?: string, tenantId?: string): Array<Record<string, unknown>> {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (skillName) { clauses.push("skill_name = ?"); params.push(skillName); }
+    if (tenantId) { clauses.push("tenant_id = ?"); params.push(tenantId); }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    return this.db.prepare(`SELECT * FROM api_skill_proposals ${where} ORDER BY created_at DESC LIMIT 100`).all(...params) as Array<Record<string, unknown>>;
+  }
+
+  updateApiSkillProposalStatus(proposalId: string, status: string, approvalId?: string): boolean {
+    return this.db.prepare(`UPDATE api_skill_proposals SET status = ?, approval_id = COALESCE(?, approval_id), updated_at = ? WHERE proposal_id = ?`).run(status, approvalId ?? null, this.nowIso, proposalId).changes > 0;
+  }
+
+  upsertApiSkillVersion(input: { skillName: string; version: string; contentHash: string; toolYaml: string; skillMd: string; casesJson?: string; status: string; createdBy: string }): void {
+    this.db.prepare(`INSERT INTO api_skill_versions (skill_name, version, content_hash, tool_yaml, skill_md, cases_json, status, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(skill_name, version) DO UPDATE SET content_hash = excluded.content_hash, tool_yaml = excluded.tool_yaml, skill_md = excluded.skill_md, cases_json = excluded.cases_json, status = excluded.status`).run(
+      input.skillName, input.version, input.contentHash, input.toolYaml, input.skillMd, input.casesJson ?? "{}", input.status, input.createdBy, this.nowIso,
+    );
+  }
+
+  activateApiSkillVersion(skillName: string, version: string): boolean {
+    const tx = this.db.transaction(() => {
+      const exists = this.db.prepare(`SELECT 1 FROM api_skill_versions WHERE skill_name = ? AND version = ?`).get(skillName, version);
+      if (!exists) return false;
+      this.db.prepare(`UPDATE api_skill_versions SET status = 'superseded' WHERE skill_name = ? AND status = 'active' AND version != ?`).run(skillName, version);
+      this.db.prepare(`UPDATE api_skill_versions SET status = 'active' WHERE skill_name = ? AND version = ?`).run(skillName, version);
+      return true;
+    });
+    return tx();
+  }
+
+  getApiSkillVersion(skillName: string, version: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM api_skill_versions WHERE skill_name = ? AND version = ?`).get(skillName, version) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  getActiveApiSkillVersion(skillName: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM api_skill_versions WHERE skill_name = ? AND status = 'active' ORDER BY created_at DESC LIMIT 1`).get(skillName) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  listApiSkillVersions(skillName: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT skill_name, version, content_hash, status, created_by, created_at FROM api_skill_versions WHERE skill_name = ? ORDER BY created_at DESC LIMIT 100`).all(skillName) as Array<Record<string, unknown>>;
+  }
+
+  recordApiSkillRun(input: { runId: string; tenantId?: string; skillName: string; version: string; operationId: string; status: string; httpStatus?: number; latencyMs: number; errorCode?: string; createdBy: string }): void {
+    this.db.prepare(`INSERT INTO api_skill_runs (run_id, tenant_id, skill_name, version, operation_id, status, http_status, latency_ms, error_code, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      input.runId, input.tenantId ?? "", input.skillName, input.version, input.operationId, input.status, input.httpStatus ?? null, Math.round(input.latencyMs), input.errorCode ?? null, input.createdBy, this.nowIso,
+    );
+  }
+
+  listApiSkillRuns(skillName: string, limit = 50, tenantId?: string): Array<Record<string, unknown>> {
+    if (tenantId) return this.db.prepare(`SELECT * FROM api_skill_runs WHERE skill_name = ? AND tenant_id = ? ORDER BY created_at DESC LIMIT ?`).all(skillName, tenantId, Math.min(100, Math.max(1, limit))) as Array<Record<string, unknown>>;
+    return this.db.prepare(`SELECT * FROM api_skill_runs WHERE skill_name = ? ORDER BY created_at DESC LIMIT ?`).all(skillName, Math.min(100, Math.max(1, limit))) as Array<Record<string, unknown>>;
   }
 
   deleteExpiredLiveSessions(cutoffIso: string): number {

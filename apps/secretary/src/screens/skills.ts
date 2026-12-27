@@ -18,6 +18,7 @@ export interface SkillSummary {
   allowedTools?: string[];
   scripts?: string[];
   provenance?: { source?: string; repo?: string; commit?: string; path?: string; importedAt?: string };
+  api?: { risk: string; schemaVersion: number; operations: Array<{ id: string; method: string; path: string; risk: string }> };
 }
 
 export interface SkillPack {
@@ -118,6 +119,7 @@ export function skillsScreenHtml(model: SkillsScreenModel): string {
     ${skill.allowedTools?.length ? `<div class="tiny" style="margin-top:4px">Только инструменты: ${esc(skill.allowedTools.join(", "))}</div>` : ""}
     ${skill.scripts?.length ? `<div class="tiny warn" style="margin-top:4px">Содержит scripts: ${esc(skill.scripts.join(", "))}</div>` : ""}
     ${skill.commands?.length ? `<div class="tiny" style="margin-top:6px">Команды: ${esc(skill.commands.join(", "))}</div>` : ""}
+    ${skill.api ? `<div class="tiny" style="margin-top:6px">API-навык: ${esc(skill.api.risk)} · операций: ${skill.api.operations.length} (${esc(skill.api.operations.map((op) => `${op.method} ${op.path}`).join(", "))})</div>` : ""}
     ${skill.tags?.length ? `<div class="chips" style="margin-top:6px">${skill.tags.map((tag) => `<span class="chip">${esc(tag)}</span>`).join("")}</div>` : ""}
   </div>`;
   }).join("");
