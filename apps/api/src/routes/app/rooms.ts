@@ -749,6 +749,7 @@ export function createRoomRoutes(
         userId: user.id,
         ...(parsed.data.seq !== undefined ? { seq: parsed.data.seq } : {}),
       });
+      store.markNotificationsReadForRoom(user.tenantId, user.id, access.room.id);
       return c.json({ ok: true, lastReadSeq: state.lastReadSeq });
     } catch (error) {
       return appErrorResponse(error);

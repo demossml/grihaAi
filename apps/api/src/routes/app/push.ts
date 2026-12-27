@@ -16,6 +16,7 @@ const NotificationPreferencesSchema = z.object({
   digests: z.boolean().optional(),
   invites: z.boolean().optional(),
   system: z.boolean().optional(),
+  repeatImportant: z.boolean().optional(),
 });
 
 const DEFAULT_PUSH_HOSTS = [
@@ -214,6 +215,51 @@ export function createPushRoutes(store: SecretaryStore, deps: PushRouteDeps = {}
     try {
       const user = appUser(c);
       return c.json({ ok: true, notifications: store.listNotifications(user.tenantId, user.id) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/summary", (c) => {
+    try {
+      const user = appUser(c);
+      const unread = store.listUnreadNotifications(user.tenantId, user.id, 1000);
+      const unreadRoomMessages = store
+        .listSpacesForUser(user.tenantId, user.id)
+        .reduce((sum, space) => sum + space.unreadCount, 0);
+      const unreadOther = unread.filter((item) => {
+        const roomId = item.payload.data?.roomId;
+        return !(item.kind === "chat" && typeof roomId === "string" && roomId.length > 0);
+      }).length;
+      const badgeCount = unreadRoomMessages + unreadOther;
+      return c.json({
+        ok: true,
+        badgeCount,
+        unread: badgeCount,
+        unreadNotifications: unread.length,
+        unreadRoomMessages,
+        unreadOther,
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/notifications/:id/read", (c) => {
+    try {
+      const user = appUser(c);
+      const updated = store.markNotificationRead(c.req.param("id"), user.tenantId, user.id);
+      return c.json({ ok: true, updated, badgeCount: store.countUnreadNotifications(user.tenantId, user.id) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/notifications/read-all", (c) => {
+    try {
+      const user = appUser(c);
+      const updated = store.markAllNotificationsRead(user.tenantId, user.id);
+      return c.json({ ok: true, updated, badgeCount: 0 });
     } catch (error) {
       return appErrorResponse(error);
     }

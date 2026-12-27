@@ -145,6 +145,21 @@ describe("web push VAPID and diagnostics", () => {
     assert.equal(afterBody.preferences.roomMessages, "muted");
   });
 
+  it("exposes unread notification badge summary and marks notifications read", async () => {
+    await authed("/api/app/push/notifications/read-all", { method: "POST", body: "{}" });
+    const test = await authed("/api/app/push/test", { method: "POST", body: "{}" });
+    assert.equal(test.status, 200);
+    const summary = await authed("/api/app/push/summary");
+    assert.equal(summary.status, 200);
+    const summaryBody = (await summary.json()) as { badgeCount: number; unreadNotifications: number };
+    assert.ok(summaryBody.unreadNotifications >= 1);
+    assert.ok(summaryBody.badgeCount >= 1);
+    const readAll = await authed("/api/app/push/notifications/read-all", { method: "POST", body: "{}" });
+    assert.equal(readAll.status, 200);
+    const after = (await (await authed("/api/app/push/summary")).json()) as { badgeCount: number };
+    assert.equal(after.badgeCount, 0);
+  });
+
   it("updates keys when the same browser endpoint is re-subscribed", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "griha-push-upsert-"));
     const store = openSecretaryStore(path.join(dir, "secretary.sqlite"));

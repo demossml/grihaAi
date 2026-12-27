@@ -475,6 +475,14 @@ async function boot(): Promise<void> {
     state.dailyTokenBudget = me.dailyTokenBudget ?? 0;
     state.authError = null;
     state.booting = false;
+    const notificationId = new URLSearchParams(location.search).get("notificationId");
+    if (notificationId) {
+      void markNotificationRead(notificationId);
+      const clean = new URL(location.href);
+      clean.searchParams.delete("notificationId");
+      history.replaceState(null, "", clean.toString());
+    }
+    void refreshNotificationBadge();
     ensureAllowedScreen();
     if (state.inviteCode) {
       try {
@@ -929,6 +937,7 @@ async function loadActiveRoom(): Promise<void> {
       method: "POST",
       body: JSON.stringify(messagesRes.lastEventSeq !== undefined ? { seq: messagesRes.lastEventSeq } : {}),
     });
+    void refreshNotificationBadge();
   } catch { /* best effort */ }
   subscribeConversation(roomId);
   if (state.online) void flushOutbox();
@@ -3089,13 +3098,16 @@ async function loadProviders(): Promise<void> {
   state.providers = res.providers;
 }
 
+function refreshAppBadge(): void {
+  const pendingApprovals = state.approvals.filter((item) => item.status === "pending").length;
+  const inbox = state.inboxCounts.pendingRequests + state.inboxCounts.pendingApprovals;
+  void setAppBadge(Math.max(pendingApprovals, inbox, state.notificationBadgeCount));
+}
+
 async function loadApprovals(): Promise<void> {
   const res = await apiFetch<{ approvals: ApprovalItem[] }>("/approvals");
   state.approvals = res.approvals;
-  void setAppBadge(Math.max(
-    state.approvals.filter((item) => item.status === "pending").length,
-    state.inboxCounts.pendingRequests + state.inboxCounts.pendingApprovals,
-  ));
+  refreshAppBadge();
 }
 
 async function loadInbox(): Promise<void> {
@@ -3107,7 +3119,37 @@ async function loadInbox(): Promise<void> {
   state.inboxItems = res.items;
   state.inboxApprovals = res.approvals;
   state.inboxCounts = res.counts;
-  void setAppBadge(res.counts.pendingRequests + res.counts.pendingApprovals);
+  refreshAppBadge();
+}
+
+async function refreshNotificationBadge(): Promise<void> {
+  try {
+    const res = await apiFetch<{ badgeCount: number }>("/push/summary");
+    state.notificationBadgeCount = Number.isFinite(res.badgeCount) ? Math.max(0, Math.floor(res.badgeCount)) : 0;
+    refreshAppBadge();
+  } catch {
+    // Badge is best-effort; keep the previous value.
+  }
+}
+
+async function markNotificationRead(id: string): Promise<void> {
+  try {
+    await apiFetch(`/push/notifications/${encodeURIComponent(id)}/read`, { method: "POST" });
+  } catch {
+    // best effort
+  }
+  await refreshNotificationBadge();
+  render();
+}
+
+async function markAllNotificationsRead(): Promise<void> {
+  try {
+    await apiFetch("/push/notifications/read-all", { method: "POST" });
+  } catch {
+    // best effort
+  }
+  await refreshNotificationBadge();
+  render();
 }
 
 let actionCenterClient: ActionCenterClient | null = null;
@@ -4305,16 +4347,19 @@ async function loadAssistantStyle(): Promise<void> {
 }
 
 async function loadPushState(): Promise<void> {
-  const [subs, notes, status, prefs] = await Promise.all([
+  const [subs, notes, status, prefs, summary] = await Promise.all([
     apiFetch<{ subscriptions: Array<{ id: string }> }>("/push/subscriptions"),
     apiFetch<{ notifications: AppNotification[] }>("/push/notifications"),
     apiFetch<NonNullable<AppState["pushStatus"]>>("/push/status").catch(() => null),
     apiFetch<{ preferences: AppState["notificationPreferences"] }>("/push/preferences").catch(() => null),
+    apiFetch<{ badgeCount: number }>("/push/summary").catch(() => null),
   ]);
   state.pushSubscribed = subs.subscriptions.length > 0;
   state.notifications = notes.notifications;
   state.pushStatus = status;
   if (prefs?.preferences) state.notificationPreferences = prefs.preferences;
+  if (summary) state.notificationBadgeCount = Math.max(0, Math.floor(summary.badgeCount));
+  refreshAppBadge();
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
@@ -4423,6 +4468,7 @@ async function savePushPreferences(): Promise<void> {
       method: "PUT",
       body: JSON.stringify({
         roomMessages,
+        repeatImportant: checked("notify-repeat-important"),
         personalMessages: checked("notify-personal-messages"),
         reminders: checked("notify-reminders"),
         approvals: checked("notify-approvals"),
@@ -4827,6 +4873,10 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       await savePushPreferences();
       return;
     }
+    if (action === "push-read-all") {
+      await markAllNotificationsRead();
+      return;
+    }
     if (await handleControlAction(action, el, { apiFetch, render, toast, readValue, loadCurrent })) return;
     if (await handleAdminAction(action, el, adminActionContext())) return;
     if (await handleRoomsAction(action, el, roomsActionContext())) return;
@@ -5226,7 +5276,10 @@ document.addEventListener("submit", (event) => {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && state.recording) toggleVoice();
   if (document.hidden && noteRecorder && (state.noteRecording || state.noteCameraOpen)) noteRecorder.cancel();
-  if (!document.hidden) refreshPeopleIfVisible();
+  if (!document.hidden) {
+    refreshPeopleIfVisible();
+    void refreshNotificationBadge();
+  }
 });
 
 function refreshPeopleIfVisible(): void {
@@ -5264,6 +5317,18 @@ observeWebVitals((sample) => {
 });
 
 if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    const data = event.data && typeof event.data === "object" ? event.data as Record<string, unknown> : null;
+    if (!data) return;
+    if (data.type === "griha-badge" && typeof data.badgeCount === "number") {
+      state.notificationBadgeCount = Math.max(0, Math.floor(data.badgeCount));
+      refreshAppBadge();
+    } else if (data.type === "griha-notification-click" && typeof data.notificationId === "string") {
+      void markNotificationRead(data.notificationId);
+    } else if (data.type === "griha-push") {
+      void refreshNotificationBadge();
+    }
+  });
   window.addEventListener("load", () => {
     swUpdates = setupServiceWorkerUpdates({
       swUrl: "./sw.js",

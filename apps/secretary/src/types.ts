@@ -290,6 +290,7 @@ export interface AppState {
     recent?: Array<{ id: string; kind: string; status: string; attempts: number; error?: string | null; createdAt: string }>;
   } | null;
   notifications: AppNotification[];
+  notificationBadgeCount: number;
   members: MemberSummary[];
   assignments: AssignmentSummary[];
   assignmentEvents: AssignmentEvent[] | null;

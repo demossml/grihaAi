@@ -25,6 +25,7 @@ export interface NotificationPreferences {
   digests: boolean;
   invites: boolean;
   system: boolean;
+  repeatImportant?: boolean;
 }
 
 export interface SettingsModel {
@@ -45,7 +46,8 @@ export interface SettingsModel {
     supported: boolean;
     secureContext: boolean;
   };
-  notifications: Array<{ id: string; payload: { title: string }; status: string; error?: string | null }>;
+  notifications: Array<{ id: string; payload: { title: string }; status: string; error?: string | null; readAt?: string | null }>;
+  unreadNotificationCount?: number;
   origin: string;
   builtinAi?: { prompt: boolean; summarizer: boolean; translator: boolean; languageDetector: boolean };
   assistantStyle?: AssistantStyle | null;
@@ -219,6 +221,7 @@ function notificationsCard(input: SettingsModel): string {
   const prefs = input.notificationPreferences;
   const roomMode = prefs?.roomMessages ?? "all";
   const prefItems: Array<[string, string, boolean | undefined]> = [
+    ["notify-repeat-important", "Повторять важные уведомления, пока не прочитаю", prefs?.repeatImportant],
     ["notify-personal-messages", "Личные чаты и ответы Гриши", prefs?.personalMessages],
     ["notify-reminders", "Напоминания", prefs?.reminders],
     ["notify-approvals", "Подтверждения действий", prefs?.approvals],
@@ -237,7 +240,7 @@ function notificationsCard(input: SettingsModel): string {
         </select>
         <div class="tiny" style="margin-top:4px">«Все сообщения» — push о каждом новом сообщении в комнатах, где вы состоите. Отдельное правило конкретной комнаты важнее.</div>
         ${prefItems.map(([id, label, checked]) => `<label style="display:flex;align-items:center;gap:8px;margin-top:6px"><input type="checkbox" id="${id}"${checked === false ? "" : " checked"}> <span>${label}</span></label>`).join("")}
-        <div class="btn-row" style="margin-top:8px"><button class="btn small" type="button" data-action="push-save-prefs">Сохранить уведомления</button></div>
+        <div class="btn-row" style="margin-top:8px"><button class="btn small" type="button" data-action="push-save-prefs">Сохранить уведомления</button>${(input.unreadNotificationCount ?? 0) > 0 ? `<button class="btn small sec" type="button" data-action="push-read-all">Отметить прочитанными (${input.unreadNotificationCount})</button>` : ""}</div>
       </div>`
     : "";
   const history = input.notifications.length

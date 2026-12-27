@@ -4,6 +4,8 @@ export interface PushNotificationPayload {
   url?: string;
   tag?: string;
   actions?: Array<{ action: string; title: string }>;
+  renotify?: boolean;
+  data?: Record<string, unknown>;
 }
 
 export function normalizePushPayload(raw: unknown): PushNotificationPayload {
@@ -13,6 +15,8 @@ export function normalizePushPayload(raw: unknown): PushNotificationPayload {
     body: typeof record.body === "string" ? record.body.slice(0, 500) : "Новое уведомление",
     ...(typeof record.url === "string" ? { url: record.url } : {}),
     ...(typeof record.tag === "string" ? { tag: record.tag.slice(0, 120) } : {}),
+    ...(record.renotify === true ? { renotify: true } : {}),
+    ...(record.data && typeof record.data === "object" && !Array.isArray(record.data) ? { data: record.data as Record<string, unknown> } : {}),
     ...(Array.isArray(record.actions) ? {
       actions: record.actions
         .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object" && !Array.isArray(item))

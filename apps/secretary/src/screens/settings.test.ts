@@ -76,7 +76,8 @@ describe("settings screen", () => {
     const html = settingsScreenHtml(
       model({
         meta: { version: "0.1.0", features: { push: true } },
-        notificationPreferences: { roomMessages: "all", personalMessages: true, reminders: false, approvals: true, tasks: true, digests: false, invites: true, system: true },
+        notificationPreferences: { roomMessages: "all", repeatImportant: true, personalMessages: true, reminders: false, approvals: true, tasks: true, digests: false, invites: true, system: true },
+        unreadNotificationCount: 2,
       }),
     );
     assert.match(html, /id="notify-room-mode"/);
@@ -84,6 +85,8 @@ describe("settings screen", () => {
     assert.match(html, /id="notify-reminders"/);
     assert.match(html, /id="notify-personal-messages" checked/);
     assert.match(html, /data-action="push-save-prefs"/);
+    assert.match(html, /id="notify-repeat-important"/);
+    assert.match(html, /data-action="push-read-all"/);
   });
 
   it("explains the iPhone home-screen requirement and denied permission", () => {

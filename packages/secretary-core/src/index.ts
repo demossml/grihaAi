@@ -112,6 +112,8 @@ export interface NotificationPreferences {
   digests: boolean;
   invites: boolean;
   system: boolean;
+  /** Repeat important unread notifications (web push) until acknowledged. */
+  repeatImportant: boolean;
 }
 export type MessageAuthorType = "user" | "assistant" | "system" | "tool" | "telegram";
 
@@ -536,12 +538,15 @@ export interface NotificationRecord {
   userId: string;
   kind: "reminder" | "approval" | "task" | "digest" | "system" | "chat";
   channels: Array<"telegram" | "webpush">;
-  payload: { title: string; body: string; url?: string; tag?: string; data?: Record<string, unknown> };
+  payload: { title: string; body: string; url?: string; tag?: string; renotify?: boolean; data?: Record<string, unknown> };
   status: "pending" | "sending" | "delivered" | "partial" | "failed" | "cancelled";
   attempts: number;
   nextAttemptAt?: string;
   deliveredAt?: string;
   error?: string;
+  readAt?: string;
+  nextReminderAt?: string;
+  reminderCount?: number;
   idempotencyKey: string;
   createdAt: string;
 }

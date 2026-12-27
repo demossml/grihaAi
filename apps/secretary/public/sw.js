@@ -1,4 +1,4 @@
-const CACHE = "griha-secretary-v33";
+const CACHE = "griha-secretary-v34";
 const SHELL = [
   "./",
   "./index.html",
@@ -57,6 +57,7 @@ const SHELL = [
   "./manifest.webmanifest",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
+  "./icons/apple-touch-icon.png",
 ];
 
 self.addEventListener("install", (event) => {
@@ -113,26 +114,53 @@ self.addEventListener("push", (event) => {
   const actions = Array.isArray(data.actions)
     ? data.actions.filter((item) => item && typeof item.action === "string" && typeof item.title === "string").slice(0, 2)
     : undefined;
-  event.waitUntil(
+  const notificationId = typeof data.notificationId === "string"
+    ? data.notificationId
+    : data.data && typeof data.data.notificationId === "string"
+      ? data.data.notificationId
+      : "";
+  const badgeCount = typeof data.badgeCount === "number"
+    ? data.badgeCount
+    : data.data && typeof data.data.badgeCount === "number"
+      ? data.data.badgeCount
+      : undefined;
+  const tagValue = typeof data.tag === "string" && data.tag ? data.tag : notificationId || "griha";
+  const renotify = (data.renotify === true || data.reminder === true || data.data?.reminder === true) && Boolean(tagValue);
+  event.waitUntil(Promise.all([
     self.registration.showNotification(data.title, {
       body: data.body,
       icon: "./icons/icon-192.png",
       badge: "./icons/icon-192.png",
-      tag: data.tag,
+      tag: tagValue,
+      ...(renotify ? { renotify: true } : {}),
+      ...((data.requireInteraction === true || data.reminder === true || data.data?.reminder === true) ? { requireInteraction: true } : {}),
       ...(actions?.length ? { actions } : {}),
-      data: { url: data.url || "./", actions },
+      data: { url: data.url || "./", actions, notificationId, badgeCount },
     }),
-  );
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        client.postMessage({ type: "griha-push", badgeCount, notificationId });
+      }
+    }),
+  ]));
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const action = event.action || "";
   const base = event.notification.data?.url || "./";
-  const target = action === "approve" ? `${base}${base.includes("?") ? "&" : "?"}approval=approve` : action === "reject" ? `${base}${base.includes("?") ? "&" : "?"}approval=reject` : base;
-  event.waitUntil(
+  const notificationId = typeof event.notification.data?.notificationId === "string" ? event.notification.data.notificationId : "";
+  const baseTarget = action === "approve" ? `${base}${base.includes("?") ? "&" : "?"}approval=approve` : action === "reject" ? `${base}${base.includes("?") ? "&" : "?"}approval=reject` : base;
+  const target = notificationId ? `${baseTarget}${baseTarget.includes("?") ? "&" : "?"}notificationId=${encodeURIComponent(notificationId)}` : baseTarget;
+  const scopePath = new URL(self.registration.scope).pathname.replace(/\/app\/?$/, "");
+  const markRead = notificationId
+    ? fetch(`${scopePath}/api/app/push/notifications/${encodeURIComponent(notificationId)}/read`, { method: "POST", credentials: "include" }).catch(() => undefined)
+    : Promise.resolve();
+  event.waitUntil(Promise.all([
+    markRead,
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
+        if (notificationId) client.postMessage({ type: "griha-notification-click", notificationId });
         if ("focus" in client) {
           client.navigate(target);
           return client.focus();
@@ -140,5 +168,5 @@ self.addEventListener("notificationclick", (event) => {
       }
       return self.clients.openWindow(target);
     }),
-  );
+  ]));
 });

@@ -141,11 +141,22 @@ function createDefaultWebPushSender(store?: SecretaryStore): WebPushNotification
 /** Keep Web Push payload under the 4KB protocol limit; large data stays in the app. */
 function trimPushPayload(payload: NotificationRecord["payload"]): NotificationRecord["payload"] {
   const text = (value: string, max: number): string => (value.length > max ? `${value.slice(0, max - 1)}…` : value);
+  const rawData = payload.data ?? {};
+  const fullData = JSON.stringify(rawData);
+  const data = fullData.length <= 1800
+    ? rawData
+    : Object.fromEntries(
+        ["badgeCount", "notificationId", "roomId", "messageId", "spaceId", "reminder"]
+          .filter((key) => key in rawData)
+          .map((key) => [key, rawData[key]]),
+      );
   return {
     title: text(String(payload.title ?? "Гриша"), 120),
     body: text(String(payload.body ?? ""), 500),
     ...(payload.url ? { url: text(String(payload.url), 500) } : {}),
     ...(payload.tag ? { tag: text(String(payload.tag), 120) } : {}),
+    ...(payload.renotify ? { renotify: true } : {}),
+    ...(Object.keys(data).length > 0 ? { data } : {}),
   };
 }
 
@@ -212,6 +223,7 @@ export class NotificationDispatcher {
         if (notification.channels.length > 0 && okCount >= requiredChannels.length && (requiredChannels.length > 0 || alreadyDelivered.length > 0)) {
           this.store.finishNotification(notification.id, "delivered");
           summary.delivered += 1;
+          this.scheduleReminderIfNeeded(notification);
         } else if (okCount > 0) {
           const retryablePartial = results.some((result) => !result.ok && result.retryable);
           if (retryablePartial && notification.attempts < this.maxAttempts) {
@@ -313,7 +325,19 @@ export class NotificationDispatcher {
       let anyRetryable = false;
       let lastError = "webpush_failed";
       for (const subscription of subscriptions) {
-        const result = await this.webpush.send({ subscription, payload: notification.payload });
+        const result = await this.webpush.send({
+        subscription,
+        payload: {
+          ...notification.payload,
+          ...(notification.reminderCount && notification.reminderCount > 0 ? { renotify: true } : {}),
+          data: {
+            ...(notification.payload.data ?? {}),
+            notificationId: notification.id,
+            badgeCount: this.store.countUnreadNotifications(notification.tenantId, user.id) + 1,
+            ...(notification.reminderCount && notification.reminderCount > 0 ? { reminder: true } : {}),
+          },
+        },
+      });
         if (result.ok) {
           sent += 1;
           continue;
@@ -332,5 +356,26 @@ export class NotificationDispatcher {
       });
     }
     return results;
+  }
+
+  private scheduleReminderIfNeeded(notification: NotificationRecord): void {
+    if (notification.payload.tag === "griha-push-test") return;
+    if (notification.kind === "digest") return;
+    const prefs = this.store.getNotificationPreferences(notification.userId);
+    if (prefs.repeatImportant === false) return;
+    const intervalRaw = Number(process.env.GRIHA_PUSH_REMINDER_INTERVAL_MS ?? "");
+    const intervalMs = Number.isFinite(intervalRaw) && intervalRaw > 0 ? intervalRaw : 10 * 60_000;
+    const maxRaw = Number(process.env.GRIHA_PUSH_REMINDER_MAX ?? "");
+    const maxReminders = Number.isFinite(maxRaw) && maxRaw >= 0 ? Math.floor(maxRaw) : 12;
+    const current = this.store.getNotification(notification.id);
+    if (!current || current.readAt) return;
+    if ((current.reminderCount ?? 0) >= maxReminders) {
+      this.store.scheduleNotificationReminder(notification.id, null);
+      return;
+    }
+    this.store.scheduleNotificationReminder(
+      notification.id,
+      new Date(this.now().getTime() + intervalMs).toISOString(),
+    );
   }
 }

@@ -1518,6 +1518,9 @@ function rowToNotification(row: Record<string, unknown>): NotificationRecord {
     ...(row.next_attempt_at ? { nextAttemptAt: String(row.next_attempt_at) } : {}),
     ...(row.delivered_at ? { deliveredAt: String(row.delivered_at) } : {}),
     ...(row.error ? { error: String(row.error) } : {}),
+    ...(row.read_at ? { readAt: String(row.read_at) } : {}),
+    ...(row.next_reminder_at ? { nextReminderAt: String(row.next_reminder_at) } : {}),
+    reminderCount: Number(row.reminder_count ?? 0),
     idempotencyKey: String(row.idempotency_key),
     createdAt: String(row.created_at),
   };
@@ -1942,6 +1945,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.ensureColumn("finance_expenses", "source_key", "TEXT");
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_finance_expenses_source_key ON finance_expenses(tenant_id, user_id, source_key) WHERE source_key IS NOT NULL");
     this.ensureColumn("notifications", "delivered_channels_json", "TEXT");
+    this.ensureColumn("notifications", "read_at", "TEXT");
+    this.ensureColumn("notifications", "next_reminder_at", "TEXT");
+    this.ensureColumn("notifications", "reminder_count", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("user_settings", "notify_repeat_important", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("provider_configs", "api_key_hint", "TEXT");
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_idempotency ON messages(conversation_id, idempotency_key) WHERE idempotency_key IS NOT NULL");
     this.ensureColumn("reminders", "conversation_id", "TEXT");
@@ -6849,24 +6856,132 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   claimDueNotifications(nowIso: string, limit = 20): NotificationRecord[] {
     const leaseUntil = new Date(Date.parse(nowIso) + 120_000).toISOString();
     const claim = this.db.transaction((now: string, max: number) => {
-      const rows = this.db
+      const pendingRows = this.db
         .prepare(
-          `SELECT * FROM notifications WHERE status = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY created_at ASC LIMIT ?`,
+          `SELECT * FROM notifications WHERE status = 'pending' AND read_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY created_at ASC LIMIT ?`,
         )
         .all(now, max) as Array<Record<string, unknown>>;
-      for (const row of rows) {
+      for (const row of pendingRows) {
         this.db
           .prepare(`UPDATE notifications SET status = 'sending', attempts = attempts + 1, next_attempt_at = ?, error = NULL WHERE id = ? AND status = 'pending'`)
           .run(leaseUntil, String(row.id));
       }
-      return rows.map((row) => ({
+      const claimed: NotificationRecord[] = pendingRows.map((row) => ({
         ...rowToNotification(row),
         status: "sending" as const,
         attempts: Number(row.attempts ?? 0) + 1,
         nextAttemptAt: leaseUntil,
       }));
+      const remaining = max - claimed.length;
+      if (remaining <= 0) return claimed;
+      const reminderRows = this.db
+        .prepare(
+          `SELECT * FROM notifications
+           WHERE status = 'delivered' AND read_at IS NULL
+             AND next_reminder_at IS NOT NULL AND next_reminder_at <= ?
+           ORDER BY next_reminder_at ASC LIMIT ?`,
+        )
+        .all(now, remaining) as Array<Record<string, unknown>>;
+      for (const row of reminderRows) {
+        this.db
+          .prepare(
+            `UPDATE notifications
+             SET status = 'sending', attempts = attempts + 1, next_attempt_at = ?,
+                 next_reminder_at = NULL, reminder_count = reminder_count + 1,
+                 delivered_channels_json = NULL, error = NULL
+             WHERE id = ? AND status = 'delivered' AND read_at IS NULL`,
+          )
+          .run(leaseUntil, String(row.id));
+      }
+      for (const row of reminderRows) {
+        claimed.push({
+          ...rowToNotification(row),
+          status: "sending" as const,
+          attempts: Number(row.attempts ?? 0) + 1,
+          reminderCount: Number(row.reminder_count ?? 0) + 1,
+          nextAttemptAt: leaseUntil,
+        });
+      }
+      return claimed;
     });
     return claim(nowIso, Math.max(1, Math.min(limit, 200)));
+  }
+
+  countUnreadNotifications(tenantId: string, userId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM notifications
+         WHERE tenant_id = ? AND user_id = ? AND read_at IS NULL
+           AND status IN ('delivered', 'partial')`,
+      )
+      .get(tenantId, userId) as { c?: number } | undefined;
+    return Number(row?.c ?? 0);
+  }
+
+  listUnreadNotifications(tenantId: string, userId: string, limit = 500): NotificationRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM notifications
+         WHERE tenant_id = ? AND user_id = ? AND read_at IS NULL
+           AND status IN ('delivered', 'partial')
+         ORDER BY created_at DESC LIMIT ?`,
+      )
+      .all(tenantId, userId, Math.min(1000, Math.max(1, limit))) as Array<Record<string, unknown>>;
+    return rows.map(rowToNotification);
+  }
+
+  markNotificationRead(id: string, tenantId: string, userId: string): boolean {
+    const ts = this.nowIso;
+    const info = this.db
+      .prepare(
+        `UPDATE notifications
+         SET read_at = ?, next_reminder_at = NULL,
+             status = CASE WHEN status IN ('pending', 'sending') THEN 'cancelled' ELSE status END
+         WHERE id = ? AND tenant_id = ? AND user_id = ? AND read_at IS NULL`,
+      )
+      .run(ts, id, tenantId, userId);
+    return info.changes > 0;
+  }
+
+  markAllNotificationsRead(tenantId: string, userId: string): number {
+    const ts = this.nowIso;
+    return this.db
+      .prepare(
+        `UPDATE notifications
+         SET read_at = ?, next_reminder_at = NULL,
+             status = CASE WHEN status = 'pending' THEN 'cancelled' ELSE status END
+         WHERE tenant_id = ? AND user_id = ? AND read_at IS NULL`,
+      )
+      .run(ts, tenantId, userId).changes;
+  }
+
+  markNotificationsReadForRoom(tenantId: string, userId: string, roomId: string): number {
+    const rows = this.db
+      .prepare(`SELECT id, payload_json FROM notifications WHERE tenant_id = ? AND user_id = ? AND read_at IS NULL`)
+      .all(tenantId, userId) as Array<{ id: string; payload_json: string }>;
+    const ids = rows
+      .filter((row) => {
+        const payload = parseJson<{ data?: Record<string, unknown> }>(row.payload_json, {});
+        return payload.data?.roomId === roomId;
+      })
+      .map((row) => row.id);
+    if (ids.length === 0) return 0;
+    const ts = this.nowIso;
+    const update = this.db.prepare(
+      `UPDATE notifications
+       SET read_at = ?, next_reminder_at = NULL,
+           status = CASE WHEN status IN ('pending', 'sending') THEN 'cancelled' ELSE status END
+       WHERE id = ? AND tenant_id = ? AND user_id = ? AND read_at IS NULL`,
+    );
+    return this.runInTransaction(() => {
+      let changed = 0;
+      for (const id of ids) changed += update.run(ts, id, tenantId, userId).changes;
+      return changed;
+    });
+  }
+
+  scheduleNotificationReminder(id: string, nextReminderAt: string | null): void {
+    this.db.prepare(`UPDATE notifications SET next_reminder_at = ? WHERE id = ? AND read_at IS NULL`).run(nextReminderAt, id);
   }
 
   /** R-28: channels already delivered for a notification (per-channel retry of partial deliveries). */
@@ -6884,14 +6999,18 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const ts = this.nowIso;
     this.db
       .prepare(
-        `UPDATE notifications SET status = ?, error = ?, next_attempt_at = ?, delivered_at = CASE WHEN ? = 'delivered' THEN ? ELSE delivered_at END WHERE id = ?`,
+        `UPDATE notifications
+         SET status = ?, error = ?, next_attempt_at = ?,
+             next_reminder_at = CASE WHEN ? = 'delivered' THEN next_reminder_at ELSE NULL END,
+             delivered_at = CASE WHEN ? = 'delivered' THEN ? ELSE delivered_at END
+         WHERE id = ?`,
       )
-      .run(status, error ?? null, nextAttemptAt ?? null, status, ts, id);
+      .run(status, error ?? null, nextAttemptAt ?? null, status, status, ts, id);
   }
 
   requeueStaleNotifications(nowIso: string): void {
     this.db
-      .prepare(`UPDATE notifications SET status = 'pending', next_attempt_at = NULL WHERE status = 'sending' AND next_attempt_at IS NOT NULL AND next_attempt_at <= ?`)
+      .prepare(`UPDATE notifications SET status = 'pending', next_attempt_at = NULL WHERE status = 'sending' AND read_at IS NULL AND next_attempt_at IS NOT NULL AND next_attempt_at <= ?`)
       .run(nowIso);
   }
 
@@ -6953,7 +7072,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
 
   getNotificationPreferences(userId: string): NotificationPreferences {
     const row = this.db
-      .prepare(`SELECT notify_room_mode, notify_personal_messages, notify_reminders, notify_approvals, notify_tasks, notify_digests, notify_invites, notify_system FROM user_settings WHERE user_id = ?`)
+      .prepare(`SELECT notify_room_mode, notify_personal_messages, notify_reminders, notify_approvals, notify_tasks, notify_digests, notify_invites, notify_system, notify_repeat_important FROM user_settings WHERE user_id = ?`)
       .get(userId) as Record<string, unknown> | undefined;
     const roomMode = row?.notify_room_mode === "mentions" || row?.notify_room_mode === "muted" ? row.notify_room_mode : "all";
     return {
@@ -6965,6 +7084,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       digests: Number(row?.notify_digests ?? 1) !== 0,
       invites: Number(row?.notify_invites ?? 1) !== 0,
       system: Number(row?.notify_system ?? 1) !== 0,
+      repeatImportant: Number(row?.notify_repeat_important ?? 1) !== 0,
     };
   }
 
@@ -6982,13 +7102,14 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       digests: patch.digests ?? current.digests,
       invites: patch.invites ?? current.invites,
       system: patch.system ?? current.system,
+      repeatImportant: patch.repeatImportant ?? current.repeatImportant,
     };
     this.db
       .prepare(
         `INSERT INTO user_settings (
            user_id, permission_mode, notify_room_mode, notify_personal_messages, notify_reminders,
-           notify_approvals, notify_tasks, notify_digests, notify_invites, notify_system, updated_at
-         ) VALUES (?, 'default', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           notify_approvals, notify_tasks, notify_digests, notify_invites, notify_system, notify_repeat_important, updated_at
+         ) VALUES (?, 'default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            notify_room_mode = excluded.notify_room_mode,
            notify_personal_messages = excluded.notify_personal_messages,
@@ -6998,6 +7119,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
            notify_digests = excluded.notify_digests,
            notify_invites = excluded.notify_invites,
            notify_system = excluded.notify_system,
+           notify_repeat_important = excluded.notify_repeat_important,
            updated_at = excluded.updated_at`,
       )
       .run(
@@ -7010,6 +7132,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         next.digests ? 1 : 0,
         next.invites ? 1 : 0,
         next.system ? 1 : 0,
+        next.repeatImportant ? 1 : 0,
         this.nowIso,
       );
     return next;

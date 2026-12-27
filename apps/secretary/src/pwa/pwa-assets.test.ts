@@ -14,8 +14,10 @@ describe("PWA installable contract", () => {
     assert.equal(manifest.launch_handler?.client_mode, "focus-existing");
     assert.ok(Array.isArray(manifest.shortcuts) && manifest.shortcuts.length >= 4);
     assert.equal(manifest.share_target?.method, "GET");
-    const icons = manifest.icons as Array<{ purpose?: string }>;
+    const icons = manifest.icons as Array<{ purpose?: string; src?: string }>;
     assert.ok(icons.some((icon) => icon.purpose?.includes("maskable")));
+    assert.ok(icons.some((icon) => icon.src === "icons/apple-touch-icon.png"));
+    assert.ok(fs.existsSync(path.join(root, "public/icons/apple-touch-icon.png")));
   });
 
   it("controls service worker updates and supports notification actions", () => {
