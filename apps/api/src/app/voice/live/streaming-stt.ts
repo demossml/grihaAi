@@ -40,6 +40,9 @@ export interface FinalTranscript {
   confidence?: number;
   startTime?: number;
   endTime?: number;
+  model?: string;
+  audioMs?: number;
+  durationMs?: number;
 }
 
 export interface StreamingSttCallbacks {
@@ -53,7 +56,7 @@ export interface StreamingSttSession {
   startUtterance(utteranceId: string): void;
   pushAudio(frame: Buffer): Promise<void> | void;
   partial(): Promise<void> | void;
-  endUtterance(): Promise<FinalTranscript | null>;
+  endUtterance(utteranceId?: string): Promise<FinalTranscript | null>;
   close(): Promise<void>;
 }
 
@@ -113,10 +116,10 @@ export class MockStreamingSttProvider implements StreamingSttProvider {
         partialSent = true;
         callbacks.onPartial(utteranceId, this.partialText);
       },
-      endUtterance: async () => {
+      endUtterance: async (explicitId?: string) => {
         if (!utteranceId) return null;
-        const current = utteranceId;
-        utteranceId = "";
+        const current = explicitId ?? utteranceId;
+        if (utteranceId === current) utteranceId = "";
         const result: FinalTranscript = {
           utteranceId: current,
           text: bytes > 0 ? this.finalText : "",
@@ -161,11 +164,11 @@ export class BufferedStreamingSttProvider implements StreamingSttProvider {
       partial: () => {
         // The buffered provider has no incremental decoder; final arrives at endpoint.
       },
-      endUtterance: async () => {
+      endUtterance: async (explicitId?: string) => {
         if (!utteranceId) return null;
-        const current = utteranceId;
+        const current = explicitId ?? utteranceId;
         const pcm = Buffer.concat(chunks);
-        utteranceId = "";
+        if (utteranceId === current) utteranceId = "";
         chunks = [];
         if (pcm.length === 0) {
           callbacks.onEndpoint(current);
@@ -276,7 +279,10 @@ export class LocalStreamingSttProvider implements StreamingSttProvider {
     }
 
     let currentUtteranceId = "";
-    let pendingFinal: PendingFinal | null = null;
+    const pendingFinals = new Map<string, PendingFinal>();
+    const seenFinalIds = new Set<string>();
+    let partialInFlight = false;
+    let lastPartialSentAt = 0;
     let closed = false;
     let failureReported = false;
     let stdoutBuffer = "";
@@ -286,10 +292,11 @@ export class LocalStreamingSttProvider implements StreamingSttProvider {
     readyTimer.unref?.();
     void ready.promise.catch(() => undefined);
 
-    const settlePending = (result: FinalTranscript | null, error?: Error): void => {
-      if (!pendingFinal) return;
-      const pending = pendingFinal;
-      pendingFinal = null;
+    const settlePending = (utteranceId: string | undefined, result: FinalTranscript | null, error?: Error): void => {
+      if (!utteranceId) return;
+      const pending = pendingFinals.get(utteranceId);
+      if (!pending) return;
+      pendingFinals.delete(utteranceId);
       clearTimeout(pending.timer);
       if (error) pending.reject(error);
       else pending.resolve(result);
@@ -303,7 +310,7 @@ export class LocalStreamingSttProvider implements StreamingSttProvider {
         failureReported = true;
         callbacks.onError(error);
       }
-      settlePending(null, error);
+      for (const [id] of [...pendingFinals]) settlePending(id, null, error);
     };
 
     child.stdin.on("error", (error: Error) => {
@@ -336,30 +343,43 @@ export class LocalStreamingSttProvider implements StreamingSttProvider {
           ready.resolve();
           continue;
         }
-        if (record.type === "partial" && typeof record.text === "string") {
-          const id = typeof record.utteranceId === "string" ? record.utteranceId : currentUtteranceId;
-          if (id && record.text.trim()) callbacks.onPartial(id, record.text.trim());
+        if (record.type === "partial") {
+          partialInFlight = false;
+          if (typeof record.text === "string") {
+            const id = typeof record.utteranceId === "string" ? record.utteranceId : currentUtteranceId;
+            if (id && record.text.trim()) callbacks.onPartial(id, record.text.trim());
+          }
           continue;
         }
         if (record.type === "final") {
+          partialInFlight = false;
           const id = typeof record.utteranceId === "string" ? record.utteranceId : currentUtteranceId;
+          if (seenFinalIds.has(id)) {
+            settlePending(id, null);
+            continue;
+          }
+          seenFinalIds.add(id);
           const text = typeof record.text === "string" ? record.text.trim() : "";
           const result: FinalTranscript = {
             utteranceId: id,
             text,
             ...(typeof record.language === "string" ? { language: record.language } : {}),
             ...(typeof record.confidence === "number" ? { confidence: record.confidence } : {}),
+            ...(typeof record.model === "string" ? { model: record.model } : {}),
+            ...(typeof record.audioMs === "number" ? { audioMs: record.audioMs } : {}),
+            ...(typeof record.durationMs === "number" ? { durationMs: record.durationMs } : {}),
           };
           if (text) callbacks.onFinal(result);
           callbacks.onEndpoint(id);
-          settlePending(result);
+          settlePending(id, result);
           continue;
         }
         if (record.type === "error") {
+          partialInFlight = false;
           const error = new Error(typeof record.error === "string" ? record.error : "stt_stream_error");
           ready.reject(error);
           callbacks.onError(error);
-          settlePending(null, error);
+          settlePending(typeof record.utteranceId === "string" ? record.utteranceId : undefined, null, error);
         }
       }
     });
@@ -370,7 +390,7 @@ export class LocalStreamingSttProvider implements StreamingSttProvider {
       const wrapped = new Error(`stt_stream_spawn_failed: ${error.message}`);
       ready.reject(wrapped);
       callbacks.onError(wrapped);
-      settlePending(null, wrapped);
+      for (const [id] of [...pendingFinals]) settlePending(id, null, wrapped);
     });
     child.on("close", (code) => {
       if (closed) return;
@@ -381,7 +401,7 @@ export class LocalStreamingSttProvider implements StreamingSttProvider {
         failureReported = true;
         callbacks.onError(error);
       }
-      settlePending(null, error);
+      for (const [id] of [...pendingFinals]) settlePending(id, null, error);
     });
 
     const send = (payload: Record<string, unknown>): void => {
@@ -405,14 +425,19 @@ export class LocalStreamingSttProvider implements StreamingSttProvider {
         send({ type: "audio", utteranceId: currentUtteranceId, pcm: frame.toString("base64") });
       },
       partial: async () => {
-        if (!currentUtteranceId) return;
+        if (!currentUtteranceId || partialInFlight) return;
+        const now = Date.now();
+        if (now - lastPartialSentAt < 750) return;
         await ready.promise.catch(() => undefined);
+        if (!currentUtteranceId || partialInFlight) return;
+        partialInFlight = true;
+        lastPartialSentAt = now;
         send({ type: "partial", utteranceId: currentUtteranceId });
       },
-      endUtterance: async () => {
-        if (!currentUtteranceId) return null;
-        const utteranceId = currentUtteranceId;
-        currentUtteranceId = "";
+      endUtterance: async (explicitId?: string) => {
+        const utteranceId = explicitId ?? currentUtteranceId;
+        if (!utteranceId) return null;
+        if (currentUtteranceId === utteranceId) currentUtteranceId = "";
         try {
           await ready.promise;
         } catch (error) {
@@ -420,10 +445,12 @@ export class LocalStreamingSttProvider implements StreamingSttProvider {
           callbacks.onEndpoint(utteranceId);
           return null;
         }
+        if (seenFinalIds.has(utteranceId)) return null;
         const deferred = Promise.withResolvers<FinalTranscript | null>();
         const timer = setTimeout(() => {
-          if (pendingFinal?.timer === timer) {
-            pendingFinal = null;
+          const pending = pendingFinals.get(utteranceId);
+          if (pending?.timer === timer) {
+            pendingFinals.delete(utteranceId);
             const error = new Error("stt_stream_final_timeout");
             callbacks.onError(error);
             callbacks.onEndpoint(utteranceId);
@@ -431,14 +458,14 @@ export class LocalStreamingSttProvider implements StreamingSttProvider {
           }
         }, timeoutMs);
         timer.unref?.();
-        pendingFinal = { resolve: deferred.resolve, reject: deferred.reject, timer };
+        pendingFinals.set(utteranceId, { resolve: deferred.resolve, reject: deferred.reject, timer });
         send({ type: "end", utteranceId });
         return deferred.promise.catch(() => null);
       },
       close: async () => {
         if (closed) return;
         closed = true;
-        settlePending(null, new Error("stt_stream_closed"));
+        for (const [id] of [...pendingFinals]) settlePending(id, null, new Error("stt_stream_closed"));
         try {
           child.stdin.end();
         } catch {

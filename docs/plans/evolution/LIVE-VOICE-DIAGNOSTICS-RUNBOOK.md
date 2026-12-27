@@ -1,5 +1,35 @@
 # Live voice diagnostics runbook
 
+## Разбор инцидента 2026-12-27: «живой» подключился, но ответа нет
+
+Симптомы из PWA-лога:
+- `session.ready` seq=1 пришёл, WebSocket и AudioWorklet работают;
+- идут `audio.normalized`, `vad.speech_started/stopped`, `transcript.partial`;
+- `transcript.final` / `turn.created` / `assistant.*` / `tts.*` отсутствуют;
+- все `transcript.partial` имеют один и тот же старый `utteranceId`.
+
+Причина: старый `stt_stream.py` синхронно читал JSONL и блокировался на каждом `partial`
+(faster-whisper на CPU). Сервер отправлял `partial` каждые 500 мс, очередь в stdin росла,
+`end` и новый `start` не обрабатывались, `final` не возвращался; аудио нового utterance
+отбрасывалось или попадало в старый буфер.
+
+Исправлено:
+- `stt_stream.py`: основной поток читает stdin без блокировки на инференсе; partials
+  объединяются (coalesce), у каждого `utteranceId` свой буфер; `final` имеет приоритет над
+  очередью partial; partial по умолчанию использует `tiny`, если live-модель другая;
+- `streaming-stt.ts`: несколько pending final по `utteranceId`, throttle partial (≤1 в полёте,
+  ≥750 мс между запросами), в `stt.final` логируются `model`, `audioMs`, `durationMs`, `rtf`;
+- `audio.normalized` больше не шлётся в PWA каждые 0.5 с; убран ложный `live.stop` при старте.
+
+Проверка после деплоя (обязательно):
+1. В `ready` от stt_stream: `model=base`, `partialModel=tiny`, `partialEnabled=true`.
+2. В `GET /api/app/voice-live/diagnostics` или journalctl: после речи есть `stt.final` с полями
+   `model`, `audioMs`, `durationMs`, `rtf`, затем `turn.commit` / `turn.created`.
+3. В PWA-диагностике: `stt.final` и `turn.created` приходят; partial больше не повторяет старый
+   `utteranceId` после нового `vad.speech_started`.
+4. Если `stt.final` идёт > 2 с или `rtf >= 1`: `GRIHA_STT_LIVE_MODEL=tiny`,
+   `GRIHA_STT_PARTIAL_ENABLED=0` и повторный замер.
+
 ## Что уже есть в коде
 
 - Backend: `GET /api/app/voice-live/diagnostics?limit=200` (capabilities, health STT/TTS, worker, transport, последние 800 структурированных событий в памяти).

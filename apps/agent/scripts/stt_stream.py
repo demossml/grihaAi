@@ -12,14 +12,20 @@ Protocol (JSON lines on stdin/stdout):
   <- {"type":"final","utteranceId":"u1","text":"...","language":"ru","durationMs":...}
   <- {"type":"error","error":"..."}
 
-The model is loaded once at startup and reused for all utterances in a session.
+The model is loaded once at startup and reused for all utterances. Input is read
+without blocking on inference; partial requests are coalesced and final
+transcription has priority over queued partials, so a slow CPU cannot build an
+unbounded backlog behind stale partials.
 """
 
 import argparse
 import base64
+import itertools
 import json
 import os
+import queue
 import sys
+import threading
 import time
 
 def env_int(name, default, minimum=0):
@@ -41,11 +47,14 @@ DEFAULT_PROMPT = os.getenv(
 )
 PARTIAL_WINDOW_SEC = max(1, env_int("GRIHA_STT_PARTIAL_WINDOW_SEC", 4, 1))
 PARTIAL_WINDOW_BYTES = 16_000 * 2 * PARTIAL_WINDOW_SEC
+_EMIT_LOCK = threading.Lock()
 
 
 def emit(payload):
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
+    line = json.dumps(payload, ensure_ascii=False)
+    with _EMIT_LOCK:
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
 
 
 def transcribe_pcm(model, pcm: bytes, language, beam_size: int, partial: bool = False):
@@ -92,12 +101,103 @@ def main():
         model_kwargs["cpu_threads"] = cpu_threads
     model = WhisperModel(args.model, **model_kwargs)
     partial_model = model
-    if PARTIAL_MODEL_NAME and PARTIAL_MODEL_NAME != args.model:
-        partial_model = WhisperModel(PARTIAL_MODEL_NAME, **model_kwargs)
-    emit({"type": "ready", "model": args.model, "partialModel": PARTIAL_MODEL_NAME or args.model, "cpuThreads": cpu_threads})
+    partial_model_name = PARTIAL_MODEL_NAME or ("tiny" if args.model != "tiny" else args.model)
+    if PARTIAL_ENABLED and partial_model_name != args.model:
+        partial_model = WhisperModel(partial_model_name, **model_kwargs)
+    emit({
+        "type": "ready",
+        "model": args.model,
+        "partialModel": partial_model_name if PARTIAL_ENABLED else args.model,
+        "partialEnabled": PARTIAL_ENABLED,
+        "partialWindowSec": PARTIAL_WINDOW_SEC,
+        "cpuThreads": cpu_threads,
+    })
+
+    jobs = queue.PriorityQueue()
+    seq = itertools.count()
+    lock = threading.Lock()
+    buffers = {}
+    partial_requested = {}
+    partial_running = set()
+    final_pending = set()
+    last_partial_len = {}
     current_id = None
-    buffer = bytearray()
-    last_partial_len = -1
+    beam_size = env_int("GRIHA_STT_BEAM_SIZE", 1, 1)
+    partial_beam_size = max(1, env_int("GRIHA_STT_PARTIAL_BEAM_SIZE", 1, 1))
+
+    def enqueue_partial(uid):
+        if uid in partial_running:
+            partial_requested[uid] = True
+            return
+        partial_running.add(uid)
+        jobs.put((1, next(seq), ("partial", uid, None)))
+
+    def worker():
+        while True:
+            prio, _, job = jobs.get()
+            if job is None:
+                return
+            kind, uid, payload = job
+            if kind == "partial":
+                with lock:
+                    if uid in final_pending or not PARTIAL_ENABLED:
+                        partial_running.discard(uid)
+                        partial_requested.pop(uid, None)
+                        continue
+                    buf = buffers.get(uid)
+                    if not buf:
+                        partial_running.discard(uid)
+                        partial_requested.pop(uid, None)
+                        continue
+                    window = bytes(buf[-PARTIAL_WINDOW_BYTES:])
+                    if len(buf) == last_partial_len.get(uid):
+                        partial_running.discard(uid)
+                        partial_requested.pop(uid, None)
+                        continue
+                    last_partial_len[uid] = len(buf)
+                    partial_requested.pop(uid, None)
+                started = time.time()
+                try:
+                    text, detected = transcribe_pcm(partial_model, window, language, partial_beam_size, partial=True)
+                    emit({
+                        "type": "partial",
+                        "utteranceId": uid,
+                        "text": text,
+                        "language": detected,
+                        "model": partial_model_name if PARTIAL_ENABLED else args.model,
+                        "durationMs": int((time.time() - started) * 1000),
+                    })
+                except Exception as exc:  # noqa: BLE001
+                    emit({"type": "error", "error": str(exc), "utteranceId": uid, "stage": "partial"})
+                with lock:
+                    partial_running.discard(uid)
+                    if partial_requested.get(uid) and uid not in final_pending and uid in buffers:
+                        enqueue_partial(uid)
+                continue
+            # final job: always drain before any queued partial because priority 0.
+            pcm = payload or b""
+            started = time.time()
+            try:
+                text, detected = transcribe_pcm(model, pcm, language, beam_size)
+                emit({
+                    "type": "final",
+                    "utteranceId": uid,
+                    "text": text,
+                    "language": detected,
+                    "model": args.model,
+                    "audioMs": int(len(pcm) / 2 / 16_000 * 1000),
+                    "durationMs": int((time.time() - started) * 1000),
+                })
+            except Exception as exc:  # noqa: BLE001
+                emit({"type": "error", "error": str(exc), "utteranceId": uid, "stage": "final"})
+            with lock:
+                final_pending.discard(uid)
+                partial_requested.pop(uid, None)
+                last_partial_len.pop(uid, None)
+                buffers.pop(uid, None)
+
+    worker_thread = threading.Thread(target=worker, name="stt-worker", daemon=True)
+    worker_thread.start()
 
     for raw_line in sys.stdin:
         line = raw_line.strip()
@@ -112,50 +212,59 @@ def main():
         if msg_type == "close":
             break
         if msg_type == "start":
-            current_id = message.get("utteranceId") or "u"
-            buffer = bytearray()
-            last_partial_len = -1
+            uid = message.get("utteranceId") or "u"
+            with lock:
+                current_id = uid
+                buffers[uid] = bytearray()
+                partial_requested.pop(uid, None)
+                last_partial_len.pop(uid, None)
             continue
         if msg_type == "audio":
-            utterance_id = message.get("utteranceId")
-            if current_id is not None and utterance_id not in (None, current_id):
+            uid = message.get("utteranceId") or current_id
+            if not uid:
                 continue
             try:
-                buffer.extend(base64.b64decode(message.get("pcm", "")))
+                chunk = base64.b64decode(message.get("pcm", ""))
             except Exception:
-                emit({"type": "error", "error": "invalid_pcm", "utteranceId": utterance_id})
+                emit({"type": "error", "error": "invalid_pcm", "utteranceId": uid})
+                continue
+            with lock:
+                buf = buffers.get(uid)
+                if buf is not None:
+                    buf.extend(chunk)
             continue
         if msg_type == "partial":
-            utterance_id = message.get("utteranceId") or current_id
-            if not PARTIAL_ENABLED or not utterance_id or not buffer or len(buffer) == last_partial_len:
+            if not PARTIAL_ENABLED:
                 continue
-            last_partial_len = len(buffer)
-            try:
-                window = bytes(buffer[-PARTIAL_WINDOW_BYTES:])
-                text, detected = transcribe_pcm(partial_model, window, language, 1, partial=True)
-                emit({"type": "partial", "utteranceId": utterance_id, "text": text, "language": detected})
-            except Exception as exc:  # noqa: BLE001
-                emit({"type": "error", "error": str(exc), "utteranceId": utterance_id})
+            uid = message.get("utteranceId") or current_id
+            if not uid:
+                continue
+            with lock:
+                buf = buffers.get(uid)
+                if not buf or uid in final_pending or len(buf) == last_partial_len.get(uid):
+                    continue
+                partial_requested[uid] = True
+                enqueue_partial(uid)
             continue
         if msg_type == "end":
-            utterance_id = message.get("utteranceId") or current_id
-            started = time.time()
-            try:
-                pcm = bytes(buffer)
-                text, detected = transcribe_pcm(model, pcm, language, env_int("GRIHA_STT_BEAM_SIZE", 1, 1))
-                emit({
-                    "type": "final",
-                    "utteranceId": utterance_id,
-                    "text": text,
-                    "language": detected,
-                    "model": args.model,
-                    "audioMs": int(len(pcm) / 2 / 16_000 * 1000),
-                    "durationMs": int((time.time() - started) * 1000),
-                })
-            except Exception as exc:  # noqa: BLE001
-                emit({"type": "error", "error": str(exc), "utteranceId": utterance_id})
-            current_id = None
-            buffer = bytearray()
+            uid = message.get("utteranceId") or current_id
+            if not uid:
+                continue
+            with lock:
+                buf = buffers.pop(uid, None)
+                if buf is None:
+                    # Duplicate/late end: ignore instead of blocking a worker.
+                    continue
+                pcm = bytes(buf)
+                final_pending.add(uid)
+                partial_requested.pop(uid, None)
+                last_partial_len.pop(uid, None)
+                if current_id == uid:
+                    current_id = None
+            jobs.put((0, next(seq), ("final", uid, pcm)))
+            continue
+
+    jobs.put((0, next(seq), None))
     return 0
 
 

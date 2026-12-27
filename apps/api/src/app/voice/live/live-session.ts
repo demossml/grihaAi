@@ -212,7 +212,7 @@ export class LiveVoiceSession {
     this.closeSink = onClose;
     this.attached = true;
     this.transportToken += 1;
-    this.diag("transport.attached", { transport: this.transport, token: this.transportToken, lastSeq, eventSeq: this.eventSeq });
+    this.diag("transport.attached", { transport: this.transport, transportVersion: this.transportToken, lastSeq, eventSeq: this.eventSeq });
     let replayed = 0;
     if (lastSeq !== undefined && this.protocolVersion >= LIVE_PROTOCOL_VERSION) {
       this.reconnectCount += 1;
@@ -254,7 +254,7 @@ export class LiveVoiceSession {
     if (expectedToken !== undefined && expectedToken !== this.transportToken) return false;
     this.attached = false;
     this.closeSink = undefined;
-    this.diag("transport.detached", { transport: this.transport, token: this.transportToken, eventSeq: this.eventSeq });
+    this.diag("transport.detached", { transport: this.transport, transportVersion: this.transportToken, eventSeq: this.eventSeq });
     return true;
   }
 
@@ -273,7 +273,7 @@ export class LiveVoiceSession {
       if (record[key] !== undefined) summary[key] = record[key];
     }
     if (typeof record.text === "string") summary.textLength = record.text.length;
-    if (typeof record.text === "string" && ["transcript.final", "assistant.completed", "assistant.filler"].includes(message.type)) {
+    if (typeof record.text === "string" && ["transcript.partial", "transcript.final", "assistant.completed", "assistant.filler"].includes(message.type)) {
       summary.textPreview = sanitizeString(record.text, 160);
     }
     if (typeof record.audio === "string") summary.audioBytes = Math.ceil(record.audio.length * 0.75);
@@ -436,17 +436,6 @@ export class LiveVoiceSession {
           const result = this.normalizer.pushBase64(message.pcm, message.sampleRate);
           this.normalizedFrames += result.frames;
           this.normalizedBytes += result.bytes;
-          if (result.frames > 0 && this.normalizedFrames % 25 < result.frames) {
-            this.send({
-              type: "audio.normalized",
-              seq: message.seq,
-              frames: this.normalizedFrames,
-              bytes: this.normalizedBytes,
-              sampleRate: LIVE_SAMPLE_RATE,
-              channels: 1,
-              format: "pcm_s16le",
-            });
-          }
         } catch (error) {
           this.send({
             type: "error",
@@ -630,7 +619,17 @@ export class LiveVoiceSession {
         },
         onFinal: (result) => {
           if (this.closed) return;
-          this.diag("stt.final", { utteranceId: result.utteranceId, textLength: result.text.length, textPreview: sanitizeString(result.text, 200), confidence: result.confidence ?? null, language: result.language ?? null });
+          this.diag("stt.final", {
+            utteranceId: result.utteranceId,
+            textLength: result.text.length,
+            textPreview: sanitizeString(result.text, 200),
+            confidence: result.confidence ?? null,
+            language: result.language ?? null,
+            model: result.model ?? null,
+            audioMs: result.audioMs ?? null,
+            durationMs: result.durationMs ?? null,
+            rtf: result.audioMs && result.durationMs ? Number((result.durationMs / result.audioMs).toFixed(2)) : null,
+          });
           void this.handleFinalTranscript(result);
         },
         onEndpoint: (utteranceId) => {
@@ -702,7 +701,7 @@ export class LiveVoiceSession {
           this.send({ type: "vad.speech_stopped" });
           this.turnController.onSpeechEnd(this.now().getTime());
           this.vad?.setEndpointSilenceMs(this.turnController.endpointing.minDelay);
-          void this.sttSession?.endUtterance().then((result) => {
+          void this.sttSession?.endUtterance(utteranceId).then((result) => {
             if (!result && !this.finalizedUtterances.has(utteranceId)) {
               this.send({ type: "endpoint", utteranceId });
               if (this.turnController.isDeferredPending()) this.scheduleDeferredEndpoint(this.turnController.options.endpointing.maxDelay);

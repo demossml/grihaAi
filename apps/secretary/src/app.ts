@@ -1666,7 +1666,7 @@ function clearContinuousResume(): void {
 }
 
 function cleanupVoice(): void {
-  stopLiveVoice();
+  if (state.liveVoice || liveSessionId || liveSocket || liveRtcPc || liveAudioContext) stopLiveVoice();
   const rec = state.recognition;
   state.recognition = null;
   try { rec?.stop(); } catch { /* ignore */ }
