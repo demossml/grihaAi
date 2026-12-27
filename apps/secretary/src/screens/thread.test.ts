@@ -238,19 +238,28 @@ describe("thread image rendering", () => {
       modelLabel: "test",
     };
     const composer = threadComposerScreenHtml({ ...base, noteVoiceAvailable: true, noteVideoAvailable: true });
-    assert.match(composer, /data-action="hold-voice-note"/);
-    assert.match(composer, /data-mode="voice"/);
+    assert.match(composer, /id="send-btn"[^>]*data-action="send-message"/);
+    assert.match(composer, /id="send-btn"[^>]*data-mode="send"/);
+    assert.match(composer, /data-action="send-message"/);
     assert.match(composer, /data-action="record-video-note"/);
-    assert.match(composer, /data-action="toggle-voice"/);
+    assert.match(composer, /class="record-btn voice-input-btn[^"]*"[^>]*data-action="toggle-voice"/);
+    assert.match(composer, /data-action="toggle-voice"[^>]*aria-label="Голосовой ввод в текст"/);
+    assert.equal(composer.includes('data-action="hold-voice-note"'), false);
     assert.equal(composer.includes('data-action="record-voice-note"'), false);
 
     const voiceOnly = threadComposerScreenHtml({ ...base, noteVoiceAvailable: true, noteVideoAvailable: false });
-    assert.match(voiceOnly, /data-action="hold-voice-note"/);
+    assert.match(voiceOnly, /id="send-btn"[^>]*data-action="send-message"/);
+    assert.match(voiceOnly, /data-action="toggle-voice"/);
     assert.equal(voiceOnly.includes("record-video-note"), false);
 
     const withText = threadComposerScreenHtml({ ...base, noteVoiceAvailable: true, composerText: "Привет" });
-    assert.match(withText, /data-action="send-message"/);
-    assert.equal(withText.includes('data-action="hold-voice-note"'), false);
+    assert.match(withText, /id="send-btn"[^>]*data-action="send-message"/);
+    assert.match(withText, /id="send-btn"[^>]*data-mode="send"/);
+    assert.match(withText, /data-action="toggle-voice"/);
+
+    const noVoiceNotes = threadComposerScreenHtml({ ...base, noteVoiceAvailable: false, noteVideoAvailable: false });
+    assert.match(noVoiceNotes, /id="send-btn"[^>]*disabled/);
+    assert.equal(noVoiceNotes.includes('voice-hold'), false);
 
     const camera = threadComposerScreenHtml({ ...base, noteCameraOpen: true, noteCameraFacing: "user", noteElapsedMs: 0 });
     assert.match(camera, /id="note-camera-preview"/);

@@ -629,6 +629,7 @@ input:focus, select:focus, textarea:focus, .search:focus { border-color: var(--r
 .send-btn:disabled { opacity: .35; cursor: default; }
 .send-btn.stop { background: var(--destructive); border-color: var(--destructive); color: #fff; }
 .send-btn.voice { background: color-mix(in oklab, var(--primary) 12%, var(--background)); border-color: color-mix(in oklab, var(--primary) 35%, var(--border)); color: var(--primary); touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.send-btn.voice-hold { touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .send-btn.pressing { transform: scale(.96); }
 .send-btn.cancel { background: var(--destructive); border-color: var(--destructive); color: #fff; }
 .note-hold-hint { margin-top: 2px; }
