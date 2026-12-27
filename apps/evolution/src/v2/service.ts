@@ -265,6 +265,7 @@ export class EvolutionV2Service {
   }
 
   async createPatchAttemptFromDiff(input: { proposalId: string; baseCommit: string; diff: string; agentProfile?: string }): Promise<Record<string, unknown>> {
+    assertSafePatchDiff(input.diff);
     const result = await this.patches.createAttempt({
       proposalId: input.proposalId,
       baseCommit: input.baseCommit,
@@ -410,6 +411,22 @@ export class EvolutionV2Service {
     if (!row?.ts) return null;
     const parsed = Date.parse(row.ts);
     return Number.isFinite(parsed) ? Math.max(0, Date.now() - parsed) : null;
+  }
+}
+
+function assertSafePatchDiff(diff: string): void {
+  if (diff.length > 2 * 1024 * 1024) throw new Error("unsafe_diff:too_large");
+  if (/^new file mode 120000|^old mode 120000|^new symlink/m.test(diff)) {
+    throw new Error("unsafe_diff:symlink_forbidden");
+  }
+  for (const line of diff.split(/\r?\n/)) {
+    if (!line.startsWith("+++ ") && !line.startsWith("--- ")) continue;
+    const rawPath = line.slice(4).trim().split("\t")[0] ?? "";
+    const path = rawPath.replace(/^[ab]\//, "");
+    if (!path || path === "/dev/null") continue;
+    if (path.startsWith("/") || path.includes("..") || path.includes("\\")) {
+      throw new Error(`unsafe_diff:path:${path}`);
+    }
   }
 }
 

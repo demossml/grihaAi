@@ -477,12 +477,20 @@ export class EvolutionApiServer {
       const body = await readJson(req, this.config.maxBodyBytes);
       const baseCommit = typeof body.base_commit === "string" ? body.base_commit : (v2.codeTools.snapshot().data?.base_commit ?? "");
       if (!baseCommit) throw new HttpError(409, "base_commit_unknown");
-      const result = await v2.createPatchAttemptFromDiff({
-        proposalId,
-        baseCommit,
-        diff: typeof body.diff === "string" ? body.diff : "",
-        ...(typeof body.agent_profile === "string" ? { agentProfile: body.agent_profile } : {}),
-      });
+      let result;
+      try {
+        result = await v2.createPatchAttemptFromDiff({
+          proposalId,
+          baseCommit,
+          diff: typeof body.diff === "string" ? body.diff : "",
+          ...(typeof body.agent_profile === "string" ? { agentProfile: body.agent_profile } : {}),
+        });
+      } catch (error) {
+        if (error instanceof Error && error.message.startsWith("unsafe_diff:")) {
+          throw new HttpError(400, "unsafe_diff");
+        }
+        throw error;
+      }
       sendJson(res, 201, { ok: true, item: result });
       return;
     }

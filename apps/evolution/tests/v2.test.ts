@@ -187,6 +187,25 @@ describe("Evolution 2.0 ingest, evidence and queue", () => {
       attributes: { task_kind: "create_document", outcome: "success", checks: [{ name: "artifact_exists", required: true, ok: true }] },
     }));
     expect(normalized.ok).toBe(true);
+    const legacyFailedTurn = normalizeV2Event({
+      event_id: "evt_legacy_failed_turn",
+      event_type: "turn_finished",
+      source: "grisha_core",
+      severity: "ERROR",
+      timestamp: new Date().toISOString(),
+      error_message: "provider failed",
+    });
+    expect(legacyFailedTurn.ok).toBe(true);
+    if (legacyFailedTurn.ok) expect(legacyFailedTurn.event.envelope.event_name).toBe("turn.failed");
+    const perf = normalizeV2Event({
+      event_id: "evt_perf",
+      event_type: "performance_metric",
+      source: "grisha_core",
+      timestamp: new Date().toISOString(),
+      metadata: { anomaly: true, performance_regression: true },
+    });
+    expect(perf.ok).toBe(true);
+    if (perf.ok) expect(perf.event.envelope.event_name).toBe("performance.metric");
     if (normalized.ok) {
       const evaluation = evaluateTaskEvent(normalized.event.envelope, { registry });
       expect(evaluation.applicable).toBe(true);
@@ -397,6 +416,13 @@ describe("Evolution 2.0 patch engineering and validation safety", () => {
       expect(publication.ok).toBe(true);
       expect(publication.status).toBe("local_only");
       expect(String(publication.artifact_id)).toMatch(/^art_/);
+      await expect(
+        svc.createPatchAttemptFromDiff({
+          proposalId,
+          baseCommit: base,
+          diff: "diff --git a/../escape b/../escape\n+++ b/../escape\n",
+        }),
+      ).rejects.toThrow("unsafe_diff");
     } finally {
       svc.stop();
       db.close();

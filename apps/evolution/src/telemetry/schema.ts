@@ -14,7 +14,7 @@ export const KNOWN_V2_EVENTS = [
   "provider.request.started", "provider.request.completed", "provider.request.failed", "provider.retry", "provider.rate_limited",
   "agent.run.started", "agent.run.completed", "agent.run.failed", "agent.delegation.started", "agent.delegation.completed",
   "quality.evaluation.started", "quality.evaluation.passed", "quality.evaluation.failed", "user.feedback.corrected",
-  "runtime.exception", "runtime.config.changed", "runtime.service.started", "runtime.service.stopped",
+  "runtime.exception", "runtime.config.changed", "runtime.service.started", "runtime.service.stopped", "performance.metric",
   "evolution.finding.created", "evolution.investigation.started", "evolution.patch.created", "evolution.validation.completed",
 ] as const;
 export type KnownV2EventName = (typeof KNOWN_V2_EVENTS)[number];
@@ -285,7 +285,11 @@ function normalizeLegacyEvent(input: Record<string, unknown>): NormalizeResult {
   const eventId = stringValue(input.event_id) ?? newId("evt");
   const source = stringValue(input.source);
   if (!source) return { ok: false, rejection: { event_id: eventId, code: "missing_source", message: "source is required", retryable: false } };
-  const mapped = LEGACY_TO_V2[rawType] ?? (KNOWN_V2_EVENT_SET.has(rawType) ? rawType : "custom");
+  let mapped = LEGACY_TO_V2[rawType] ?? (KNOWN_V2_EVENT_SET.has(rawType) ? rawType : "custom");
+  const legacySeverity = (stringValue(input.severity) ?? Severity.INFO).toUpperCase();
+  const legacyFailed = legacySeverity === Severity.ERROR || legacySeverity === Severity.CRITICAL || legacySeverity === Severity.FATAL || Boolean(stringValue(input.error_message));
+  if (rawType === "turn_finished" && legacyFailed) mapped = "turn.failed";
+  if (rawType === "tool_call_finished" && legacyFailed) mapped = "tool.call.failed";
   const metadata = redactDeep(asRecord(input.metadata)) as Record<string, unknown>;
   const extra: Record<string, unknown> = {};
   const knownTop = new Set([

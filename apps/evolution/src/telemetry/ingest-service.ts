@@ -75,6 +75,9 @@ export class IngestService {
         `INSERT OR IGNORE INTO event_dispatch (dispatch_id, event_id, consumer, status, attempt, created_at)
          VALUES (?, ?, ?, 'pending', 0, ?)`,
       );
+      const insertFts = this.db.hasFts
+        ? this.db.raw().prepare("INSERT INTO events_fts (event_id, error_message, message_text) VALUES (?, ?, ?)")
+        : null;
       for (const result of normalized) {
         if (!result.ok) {
           rejected.push(result.rejection);
@@ -128,6 +131,13 @@ export class IngestService {
           row.redaction_version,
           row.payload,
         );
+        if (insertFts) {
+          insertFts.run(
+            row.event_id,
+            typeof row.error_message === "string" ? row.error_message : "",
+            typeof row.message_text === "string" ? row.message_text : "",
+          );
+        }
         for (const consumer of consumers) {
           insertDispatch.run(newId("dsp"), event.envelope.event_id, consumer, nowIso());
         }

@@ -2343,7 +2343,7 @@ export class TurnWorker {
       const ok = Boolean(stored && typeof stored === "object" && stored.ok === true);
       const error = stored && typeof stored === "object" && typeof stored.error === "string" ? stored.error : undefined;
       this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok, argsDigest: digest, replayed: true, ...(error ? { error } : {}) });
-      this.evolution?.emit({
+      if (!this.telemetry) this.evolution?.emit({
         event_type: ok ? "tool_call_finished" : "tool_call_failed",
         severity: ok ? "INFO" : "ERROR",
         conversation_id: turn.conversationId,
@@ -2401,7 +2401,7 @@ export class TurnWorker {
     }
     const startedAt = Date.now();
     this.store.appendEvent(turn.id, "tool.started", { id: tc.id, name: tc.name, argsDigest: digest, argsSummary });
-    this.evolution?.emit({
+    if (!this.telemetry) this.evolution?.emit({
       event_type: "tool_call_started",
       severity: "INFO",
       conversation_id: turn.conversationId,
@@ -2434,7 +2434,7 @@ export class TurnWorker {
       ...(artifactId ? { artifactId } : {}),
       ...(summary ? { summary } : {}),
     });
-    this.evolution?.emit({
+    if (!this.telemetry) this.evolution?.emit({
       event_type: ok ? "tool_call_finished" : "tool_call_failed",
       severity: ok ? "INFO" : "ERROR",
       conversation_id: turn.conversationId,
@@ -3293,7 +3293,7 @@ export class TurnWorker {
           decisionApprovalRequired: context.decisionPlan.approval.required,
         } : {}),
       });
-      this.evolution?.emit({
+      if (!this.telemetry) this.evolution?.emit({
         event_type: "turn_started",
         severity: "INFO",
         conversation_id: turn.conversationId,
@@ -3528,15 +3528,24 @@ export class TurnWorker {
           selectedTools: selectedToolNames,
           iterations: iterationsRun,
         });
-        this.evolution?.emit({
-          event_type: "turn_empty_response",
-          severity: "ERROR",
-          conversation_id: turn.conversationId,
-          turn_id: turn.id,
-          agent_mode: context.mode,
-          provider: runtime.config.kind,
-          metadata: { reason, selected_tools: selectedToolNames, iterations: iterationsRun },
-        });
+        if (this.telemetry) {
+          this.telemetry.emit({
+            eventName: "turn.empty_response",
+            severity: "ERROR",
+            correlation: this.correlationForTurn(turn),
+            attributes: { reason, agent_mode: context.mode, provider: runtime.config.kind, selected_tools: selectedToolNames, iterations: iterationsRun },
+          });
+        } else {
+          this.evolution?.emit({
+            event_type: "turn_empty_response",
+            severity: "ERROR",
+            conversation_id: turn.conversationId,
+            turn_id: turn.id,
+            agent_mode: context.mode,
+            provider: runtime.config.kind,
+            metadata: { reason, selected_tools: selectedToolNames, iterations: iterationsRun },
+          });
+        }
         content = emptyResponseText(hadToolCalls ? "tool_loop_exhausted" : "empty_model_response");
       }
       const pendingUi = this.pendingUi.get(turn.id);
@@ -3572,7 +3581,7 @@ export class TurnWorker {
       this.store.appendEvent(turn.id, "done", { status: "completed", ...(budgetStopped ? { budgetExceeded: true } : {}) });
       this.store.finishTurn(turn.id, "completed");
       this.recordAssignmentProgress(turn.id, "completed");
-      this.evolution?.emit({
+      if (!this.telemetry) this.evolution?.emit({
         event_type: "turn_finished",
         severity: "INFO",
         conversation_id: turn.conversationId,
@@ -3622,7 +3631,18 @@ export class TurnWorker {
         });
       }
     } catch (error) {
-      if (this.store.getTurn(turn.id)?.status === "cancelled") return;
+      if (this.store.getTurn(turn.id)?.status === "cancelled") {
+        if (this.telemetry) {
+          const correlation = this.correlationForTurn(turn);
+          this.telemetry.emit({
+            eventName: "task.cancelled",
+            correlation,
+            attributes: { outcome: "cancelled", reason_category: "user_cancelled", task_kind: "turn" },
+          });
+          this.telemetry.finishTurn({ correlation, status: "cancelled", durationMs: Date.now() - startedAt, mode: context.mode, provider: runtime.config.kind });
+        }
+        return;
+      }
       if (
         error instanceof ProviderError &&
         error.errorClass === "context_overflow" &&
@@ -3646,6 +3666,27 @@ export class TurnWorker {
         this.store.appendEvent(turn.id, "turn.failed", { error: error.limit });
         this.store.appendEvent(turn.id, "done", { status: "failed", error: error.limit });
         this.store.finishTurn(turn.id, "failed", error.limit);
+        if (this.telemetry) {
+          const correlation = this.correlationForTurn(turn);
+          this.telemetry.finishTask({
+            taskId: turn.id,
+            correlation,
+            outcome: "failed",
+            reasonCategory: "budget_exhausted",
+            durationMs: Date.now() - startedAt,
+            taskKind: "turn",
+            expectedContractId: "turn.complete.v1",
+            safeSummary: error.limit.slice(0, 300),
+          });
+          this.telemetry.finishTurn({
+            correlation,
+            status: "failed",
+            durationMs: Date.now() - startedAt,
+            mode: context.mode,
+            provider: runtime.config.kind,
+            errorMessage: error.limit,
+          });
+        }
         return;
       }
       const message = error instanceof ProviderError ? error.message : error instanceof Error ? error.message : "turn_failed";
@@ -3653,7 +3694,7 @@ export class TurnWorker {
       this.store.appendEvent(turn.id, "turn.failed", { error: message, ...(causeCode ? { causeCode } : {}) });
       this.store.appendEvent(turn.id, "done", { status: "failed", error: message });
       this.store.finishTurn(turn.id, "failed", message);
-      this.evolution?.emit({
+      if (!this.telemetry) this.evolution?.emit({
         event_type: "error",
         severity: "ERROR",
         conversation_id: turn.conversationId,
@@ -3666,7 +3707,7 @@ export class TurnWorker {
           ...(error instanceof ProviderError && error.details ? { details: error.details } : {}),
         },
       });
-      this.evolution?.emit({
+      if (!this.telemetry) this.evolution?.emit({
         event_type: "turn_finished",
         severity: "INFO",
         conversation_id: turn.conversationId,
@@ -3701,6 +3742,7 @@ export class TurnWorker {
         this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "turn.failed", targetType: "turn", targetId: turn.id, meta: { errorClass: error.errorClass } });
       }
     } finally {
+      this.telemetryCorrelations.delete(turn.id);
       this.liveTurnTools.delete(turn.id);
       flushDelta();
       clearInterval(cancelWatch);
