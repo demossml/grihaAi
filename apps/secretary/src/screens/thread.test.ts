@@ -30,6 +30,51 @@ describe("thread image rendering", () => {
     assert.equal(html.includes("/api/app/attachments/2?variant=thumb"), false);
   });
 
+  it("shows sender names clearly in room messages and thread panel", () => {
+    const base = {
+      active: { id: "c1", title: "Комната", kind: "group" } as never,
+      isRoom: true,
+      sending: false,
+      streamingText: "",
+      activity: null,
+      approvals: [],
+      turnFeedback: {},
+      currentUserId: "me",
+      currentUserDisplayName: "Я",
+      roomHasMore: false,
+      roomBefore: null,
+      error: null,
+      onboardingDismissed: true,
+      canDeleteAnyMessage: false,
+    };
+    const timeline = threadTimelineScreenHtml({
+      ...base,
+      messages: [
+        { id: "m1", role: "user", content: "Привет", createdAt: "2026-01-01T00:00:00.000Z", authorId: "u1", authorName: "Алиса" },
+        { id: "m2", role: "user", content: "Привет!", createdAt: "2026-01-01T00:00:01.000Z", authorId: "u2" },
+      ],
+    });
+    assert.match(timeline, /class="msg-author">Алиса</);
+    assert.match(timeline, /class="msg-author">Без имени</);
+    assert.equal(timeline.includes("Сотрудник"), false);
+    assert.equal(timeline.includes("color:var(--muted-foreground)"), false);
+
+    const thread = roomThreadScreenHtml({
+      thread: {
+        rootId: "m1",
+        root: { id: "m1", role: "user", content: "Корень", createdAt: "2026-01-01T00:00:00.000Z", authorId: "u1", authorName: "Алиса" },
+        replies: [
+          { id: "m2", role: "user", content: "Ответ", createdAt: "2026-01-01T00:00:01.000Z", authorId: "u2", authorName: "Борис" },
+        ],
+      },
+      currentUserId: "me",
+      currentUserDisplayName: "Я",
+    });
+    assert.match(thread, /class="thread-author-name">Алиса</);
+    assert.match(thread, /class="thread-author-name">Борис</);
+    assert.equal(thread.includes("Сотрудник"), false);
+  });
+
   it("hides auto-generated reply quotes on assistant replies but keeps explicit user replies", () => {
     const html = threadTimelineScreenHtml({
       active: { id: "c1", title: "Chat", kind: "direct" } as never,

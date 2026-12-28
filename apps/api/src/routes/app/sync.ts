@@ -50,6 +50,8 @@ export function createSyncRoutes(
       const limitRaw = Number(c.req.query("limit") ?? "100");
       const limit = Number.isFinite(limitRaw) ? Math.min(500, Math.max(1, Math.floor(limitRaw))) : 100;
       const rows = messages.list(conv.id, { limit }).map((message) => {
+        const stored = typeof message.authorName === "string" ? message.authorName.trim() : "";
+        if (stored) return { ...message, authorName: stored };
         if (!message.authorId) return message;
         const author = store.getUser(message.authorId);
         return author?.displayName ? { ...message, authorName: author.displayName } : message;

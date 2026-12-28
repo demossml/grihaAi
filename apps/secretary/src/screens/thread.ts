@@ -475,7 +475,9 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
       const isSelected = !isDeleted && input.selectedMessageId === m.id;
       const attachments = isDeleted ? "" : attachmentsHtml(m.attachments);
       const hasPhoto = !isDeleted && (m.attachments ?? []).some(isImageAttachment);
-      const authorLabel = role === "user" && (isRoom || (m.authorName && m.authorId !== input.currentUserId)) ? `<div class="tiny" style="margin-bottom:4px;color:var(--muted-foreground)">${esc(m.authorName || (m.authorId === input.currentUserId ? input.currentUserDisplayName || "Вы" : "Сотрудник"))}</div>` : "";
+      const authorLabel = role === "user" && (isRoom || (m.authorName && m.authorId !== input.currentUserId))
+        ? `<div class="msg-author">${esc(m.authorName?.trim() || (m.authorId === input.currentUserId ? input.currentUserDisplayName || "Вы" : "Без имени"))}</div>`
+        : "";
       // Assistant replies are automatically linked to the user message in storage for
       // threading/evidence; that auto-link must not render as a huge reply banner in chat.
       const quoted = role !== "assistant" && m.replyToMessageId ? input.messages.find((candidate) => candidate.id === m.replyToMessageId) : undefined;
@@ -695,7 +697,7 @@ export function roomThreadScreenHtml(input: RoomThreadModel): string {
     const attachments = isDeleted ? "" : attachmentsHtml(m.attachments);
     const hasPhoto = !isDeleted && (m.attachments ?? []).some(isImageAttachment);
     const isSelected = !isDeleted && input.selectedMessageId === m.id;
-    const author = m.authorName || (m.role === "assistant" ? "Гриша" : m.authorId === input.currentUserId ? input.currentUserDisplayName || "Вы" : "Сотрудник");
+    const author = m.authorName?.trim() || (m.role === "assistant" ? "Гриша" : m.authorId === input.currentUserId ? input.currentUserDisplayName || "Вы" : "Без имени");
     const selectButton = !isDeleted
       ? `<button type="button" class="msg-select-btn${isSelected ? " active" : ""}" data-action="select-message" data-id="${esc(m.id)}" aria-label="Выбрать сообщение" aria-pressed="${isSelected}" title="Выбрать">${icon("select")}</button>`
       : "";
@@ -703,7 +705,7 @@ export function roomThreadScreenHtml(input: RoomThreadModel): string {
     const actionBar = isSelected
       ? `<div class="msg-action-bar" role="toolbar" aria-label="Действия с сообщением">${canDelete ? `<button type="button" class="btn small danger" data-action="delete-message" data-id="${esc(m.id)}">${icon("trash")}<span>Удалить</span></button>` : ""}<button type="button" class="btn small sec" data-action="clear-selection" aria-label="Снять выделение">${icon("close")}</button></div>`
       : "";
-    const authorLine = `<div class="thread-author-row"><div class="tiny thread-author">${esc(author)} · ${esc(fmtDate(m.createdAt))}</div>${selectButton}</div>`;
+    const authorLine = `<div class="thread-author-row"><div class="tiny thread-author"><span class="thread-author-name">${esc(author)}</span><span class="thread-author-date"> · ${esc(fmtDate(m.createdAt))}</span></div>${selectButton}</div>`;
     if (isDeleted) {
       return `<div class="thread-msg ${root ? "root" : ""} deleted">${authorLine}<div class="deleted-label">Сообщение удалено</div></div>`;
     }

@@ -27,11 +27,11 @@ describe("room Grisha replies stay in the correct timeline", () => {
   let cookie = "";
   let spaceId = "";
 
-  async function request(pathname: string, init: RequestInit = {}): Promise<Response> {
+  async function request(pathname: string, init: RequestInit = {}, cookieValue = cookie): Promise<Response> {
     return app.request(pathname, {
       ...init,
       headers: {
-        Cookie: cookie,
+        Cookie: cookieValue,
         ...(init.body && typeof init.body === "string" ? { "Content-Type": "application/json" } : {}),
         ...(init.headers ?? {}),
       },
@@ -106,6 +106,61 @@ describe("room Grisha replies stay in the correct timeline", () => {
     assert.equal(thread.status, 200);
     const threadBody = (await thread.json()) as { replies: RoomMessageResponse[] };
     assert.equal(threadBody.replies.length, 0);
+  });
+
+  it("returns author names for room messages, thread replies and Telegram guests", async () => {
+    const owner = store.ensureOwner(OWNER, "Owner");
+    const alice = store.createUser({ tenantId: owner.tenantId, displayName: "Алиса", role: "member" });
+    store.addSpaceMember({ spaceId, tenantId: owner.tenantId, userId: alice.id, role: "member", addedBy: owner.id });
+    const aliceCookie = `griha_app_session=${store.createSession(alice.id).token}`;
+    const room = store.createRoom({
+      tenantId: owner.tenantId,
+      spaceId,
+      creatorId: owner.id,
+      title: "Names room",
+      aiMode: "off",
+      memberIds: [alice.id],
+    });
+    const posted = await request(`/api/app/rooms/${room.id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ text: "Привет от Алисы" }),
+    }, aliceCookie);
+    assert.equal(posted.status, 202);
+    const postedBody = (await posted.json()) as { message: { id: string; authorName?: string } };
+    assert.equal(postedBody.message.authorName, "Алиса");
+
+    const list = await request(`/api/app/rooms/${room.id}/messages?rootOnly=1`);
+    assert.equal(list.status, 200);
+    const listBody = (await list.json()) as { messages: Array<{ id: string; authorName?: string }> };
+    assert.equal(listBody.messages.find((message) => message.id === postedBody.message.id)?.authorName, "Алиса");
+
+    const replied = await request(`/api/app/rooms/${room.id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ text: "Ответ владельца", replyToMessageId: postedBody.message.id }),
+    });
+    assert.equal(replied.status, 202);
+    const thread = await request(`/api/app/rooms/${room.id}/messages/${postedBody.message.id}/thread`);
+    assert.equal(thread.status, 200);
+    const threadBody = (await thread.json()) as {
+      root: { authorName?: string };
+      replies: Array<{ authorName?: string }>;
+    };
+    assert.equal(threadBody.root.authorName, "Алиса");
+    assert.equal(threadBody.replies[0]?.authorName, "Owner");
+
+    const telegramMessage = store.appendMessage({
+      conversationId: room.id,
+      role: "user",
+      authorType: "telegram",
+      authorName: "Гость Telegram",
+      content: "Сообщение из Telegram",
+    });
+    const afterTelegram = await request(`/api/app/rooms/${room.id}/messages?rootOnly=1`);
+    const afterTelegramBody = (await afterTelegram.json()) as { messages: Array<{ id: string; authorName?: string }> };
+    assert.equal(
+      afterTelegramBody.messages.find((message) => message.id === telegramMessage.id)?.authorName,
+      "Гость Telegram",
+    );
   });
 
   it("keeps an answer to a thread prompt inside that thread", async () => {

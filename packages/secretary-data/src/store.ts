@@ -1372,6 +1372,7 @@ function rowToMessage(row: Record<string, unknown>): Message {
     role: row.role as Message["role"],
     kind: row.kind === "reminder" || row.kind === "system" ? row.kind : "text",
     ...(row.author_id ? { authorId: String(row.author_id) } : {}),
+    ...(row.author_name ? { authorName: String(row.author_name) } : {}),
     authorType,
     content: deletedAt ? "" : String(row.content),
     ...(Number(row.addressed_to_ai ?? 0) !== 0 ? { addressedToAi: true } : {}),
@@ -2014,6 +2015,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.migrateApiSkillsV1();
     this.migratePushConfigV1();
     this.migrateUnreadV2();
+    this.ensureColumn("messages", "author_name", "TEXT");
   }
 
   private migrateUnreadV2(): void {
@@ -6156,6 +6158,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     role: Message["role"];
     kind?: Message["kind"];
     authorId?: string;
+    authorName?: string;
     authorType?: MessageAuthorType;
     content: string;
     addressedToAi?: boolean;
@@ -6203,7 +6206,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const ts = this.nowIso;
     this.db
       .prepare(
-        `INSERT INTO messages (id, conversation_id, turn_id, role, kind, author_id, author_type, content, addressed_to_ai, reply_to_message_id, thread_root_id, attachments_json, ui_json, idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO messages (id, conversation_id, turn_id, role, kind, author_id, author_name, author_type, content, addressed_to_ai, reply_to_message_id, thread_root_id, attachments_json, ui_json, idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -6212,6 +6215,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         input.role,
         input.kind ?? "text",
         input.authorId ?? null,
+        input.authorName?.trim() || null,
         authorType,
         input.content,
         input.addressedToAi ? 1 : 0,

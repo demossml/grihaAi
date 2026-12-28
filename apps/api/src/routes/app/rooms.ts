@@ -87,10 +87,25 @@ function mapStoreError(error: unknown): never {
   throw error;
 }
 
-function toRoomMessage(message: Message, mentionedUserIds?: string[]): RoomMessage {
+function resolveAuthorName(store: SecretaryStore, message: Message): string | undefined {
+  const stored = typeof message.authorName === "string" ? message.authorName.trim() : "";
+  if (stored) return stored;
+  if (message.authorId) {
+    const author = store.getUser(message.authorId);
+    const name = author?.displayName?.trim();
+    if (name) return name;
+    if (message.authorId === "grisha") return "Гриша";
+  }
+  if (message.authorType === "assistant") return "Гриша";
+  return undefined;
+}
+
+function toRoomMessage(store: SecretaryStore, message: Message, mentionedUserIds?: string[]): RoomMessage {
+  const authorName = resolveAuthorName(store, message);
   return {
     ...message,
     authorType: message.authorType ?? "user",
+    ...(authorName ? { authorName } : {}),
     ...(mentionedUserIds?.length ? { mentionedUserIds } : {}),
   };
 }
@@ -225,6 +240,7 @@ export function createRoomRoutes(
         conversationId: room.id,
         role: "user",
         authorType: "telegram",
+        ...(parsed.data.authorName ? { authorName: parsed.data.authorName } : {}),
         content: parsed.data.text,
         addressedToAi: false,
         idempotencyKey,
@@ -239,10 +255,10 @@ export function createRoomRoutes(
       notifyRoomMessage(store, {
         tenantId: binding.tenantId,
         room,
-        message: toRoomMessage(saved),
+        message: toRoomMessage(store, saved),
         ...(parsed.data.authorName ? { actorDisplayName: parsed.data.authorName } : {}),
       });
-      return c.json({ ok: true, roomId: room.id, message: toRoomMessage(saved) }, 201);
+      return c.json({ ok: true, roomId: room.id, message: toRoomMessage(store, saved) }, 201);
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -527,7 +543,8 @@ export function createRoomRoutes(
       const lastEventSeq = store.latestConversationEventSeq(access.room.id);
       const fetched = store.listRoomMessages({ roomId: access.room.id, limit: limit + 1, ...(before ? { before } : {}), rootOnly });
       const hasMore = fetched.length > limit;
-      const messages = hasMore ? fetched.slice(fetched.length - limit) : fetched;
+      const messages = (hasMore ? fetched.slice(fetched.length - limit) : fetched)
+        .map((message) => toRoomMessage(store, message, message.mentionedUserIds));
       return c.json({ ok: true, messages, hasMore, lastEventSeq });
     } catch (error) {
       return appErrorResponse(error);
@@ -547,10 +564,11 @@ export function createRoomRoutes(
       const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(Math.floor(limitRaw), 1), 500) : 200;
       const fetched = store.listThreadRepliesForRoom(rootId, limit + 1);
       const hasMore = fetched.length > limit;
-      const replies = hasMore ? fetched.slice(0, limit) : fetched;
+      const replies = (hasMore ? fetched.slice(0, limit) : fetched)
+        .map((message) => toRoomMessage(store, message, message.mentionedUserIds));
       return c.json({
         ok: true,
-        root: toRoomMessage(root),
+        root: toRoomMessage(store, root),
         replies,
         hasMore,
         replyCount: store.countThreadReplies(rootId),
@@ -657,13 +675,13 @@ export function createRoomRoutes(
         notifyRoomMessage(store, {
           tenantId: user.tenantId,
           room: { ...writeAccess.room, tenantId: user.tenantId },
-          message: toRoomMessage(message, mentionedUserIds),
+          message: toRoomMessage(store, message, mentionedUserIds),
           actorUserId: user.id,
           ...(user.displayName ? { actorDisplayName: user.displayName } : {}),
           ...(message.threadRootId ? { threadRootId: message.threadRootId } : {}),
           mentionedUserIds,
         });
-        return c.json({ ok: true, stored: true, aiTriggered: false, conversationId: roomId, message: toRoomMessage(message, mentionedUserIds) }, 202);
+        return c.json({ ok: true, stored: true, aiTriggered: false, conversationId: roomId, message: toRoomMessage(store, message, mentionedUserIds) }, 202);
       }
       const result = store.runInTransaction(() => {
         const created = store.createTurn({
@@ -700,7 +718,7 @@ export function createRoomRoutes(
       notifyRoomMessage(store, {
         tenantId: user.tenantId,
         room: { ...writeAccess.room, tenantId: user.tenantId },
-        message: toRoomMessage(stored, mentionedUserIds),
+        message: toRoomMessage(store, stored, mentionedUserIds),
         actorUserId: user.id,
         ...(user.displayName ? { actorDisplayName: user.displayName } : {}),
         ...(stored.threadRootId ? { threadRootId: stored.threadRootId } : {}),
@@ -715,7 +733,7 @@ export function createRoomRoutes(
         status: created.turn.status,
         idempotent: !created.created,
         queued: Boolean(active && mode !== "interrupt"),
-        message: toRoomMessage(stored, mentionedUserIds),
+        message: toRoomMessage(store, stored, mentionedUserIds),
       }, 202);
     } catch (error) {
       try {

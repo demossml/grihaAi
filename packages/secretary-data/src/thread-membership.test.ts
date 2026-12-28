@@ -96,6 +96,31 @@ describe("message thread membership contract", () => {
     }
   });
 
+  it("persists stored authorName for users without authorId (e.g. Telegram bridge)", () => {
+    const store = openSecretaryStore(":memory:");
+    try {
+      const owner = store.ensureOwner("777000560", "Owner");
+      const conv = store.createConversation({
+        tenantId: owner.tenantId,
+        userId: owner.id,
+        channel: "pwa",
+        kind: "group",
+        title: "Telegram",
+      });
+      const saved = store.appendMessage({
+        conversationId: conv.id,
+        role: "user",
+        authorType: "telegram",
+        authorName: "Гость из Telegram",
+        content: "Привет из Telegram",
+      });
+      assert.equal(store.getMessage(saved.id)?.authorName, "Гость из Telegram");
+      assert.equal(store.listRoomMessages({ roomId: conv.id, rootOnly: true })[0]?.authorName, "Гость из Telegram");
+    } finally {
+      store.close();
+    }
+  });
+
   it("normalizes nested threadRootId and rejects cross-conversation or empty roots", () => {
     const store = openSecretaryStore(":memory:");
     try {

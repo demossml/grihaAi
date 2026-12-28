@@ -189,6 +189,8 @@ export function createChatRoutes(
   });
 
   const withAuthor = (message: Message) => {
+    const stored = typeof message.authorName === "string" ? message.authorName.trim() : "";
+    if (stored) return { ...message, authorName: stored };
     if (!message.authorId) return message;
     const author = store.getUser(message.authorId);
     return author?.displayName ? { ...message, authorName: author.displayName } : message;
