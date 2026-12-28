@@ -19,6 +19,13 @@ const NotificationPreferencesSchema = z.object({
   repeatImportant: z.boolean().optional(),
 });
 
+function delay(ms: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const timer = setTimeout(resolve, ms);
+  timer.unref?.();
+  return promise;
+}
+
 const DEFAULT_PUSH_HOSTS = [
   "fcm.googleapis.com",
   "updates.push.services.mozilla.com",
@@ -223,22 +230,69 @@ export function createPushRoutes(store: SecretaryStore, deps: PushRouteDeps = {}
   app.get("/summary", (c) => {
     try {
       const user = appUser(c);
-      const unread = store.listUnreadNotifications(user.tenantId, user.id, 1000);
-      const unreadRoomMessages = store
-        .listSpacesForUser(user.tenantId, user.id)
-        .reduce((sum, space) => sum + space.unreadCount, 0);
-      const unreadOther = unread.filter((item) => {
-        const roomId = item.payload.data?.roomId;
-        return !(item.kind === "chat" && typeof roomId === "string" && roomId.length > 0);
-      }).length;
-      const badgeCount = unreadRoomMessages + unreadOther;
+      const summary = store.getNotificationSummary(user.tenantId, user.id);
       return c.json({
         ok: true,
-        badgeCount,
-        unread: badgeCount,
-        unreadNotifications: unread.length,
-        unreadRoomMessages,
-        unreadOther,
+        badgeCount: summary.badgeCount,
+        unread: summary.badgeCount,
+        unreadNotifications: summary.unreadOtherNotifications,
+        unreadRoomMessages: summary.unreadMessages,
+        unreadOther: summary.unreadOtherNotifications,
+        rooms: summary.rooms,
+      });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/events", (c) => {
+    try {
+      const user = appUser(c);
+      const encoder = new TextEncoder();
+      let closed = false;
+      c.req.raw.signal.addEventListener("abort", () => {
+        closed = true;
+      }, { once: true });
+      let last = "";
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode("retry: 2000\n\n"));
+          let lastPing = Date.now();
+          const tick = async (): Promise<void> => {
+            while (!closed && !c.req.raw.signal.aborted) {
+              const summary = store.getNotificationSummary(user.tenantId, user.id);
+              const signature = JSON.stringify(summary);
+              if (signature !== last) {
+                last = signature;
+                controller.enqueue(encoder.encode(`event: summary.updated\ndata: ${JSON.stringify(summary)}\n\n`));
+                lastPing = Date.now();
+              } else if (Date.now() - lastPing >= 20_000) {
+                controller.enqueue(encoder.encode(": ping\n\n"));
+                lastPing = Date.now();
+              }
+              await delay(1000);
+            }
+            try {
+              controller.close();
+            } catch {
+              // stream already closed by the client
+            }
+          };
+          void tick().catch(() => {
+            try { controller.close(); } catch { /* ignore */ }
+          });
+        },
+        cancel() {
+          closed = true;
+        },
+      });
+      return new Response(stream, {
+        headers: {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache, no-transform",
+          "X-Accel-Buffering": "no",
+          Connection: "keep-alive",
+        },
       });
     } catch (error) {
       return appErrorResponse(error);
@@ -249,7 +303,8 @@ export function createPushRoutes(store: SecretaryStore, deps: PushRouteDeps = {}
     try {
       const user = appUser(c);
       const updated = store.markNotificationRead(c.req.param("id"), user.tenantId, user.id);
-      return c.json({ ok: true, updated, badgeCount: store.countUnreadNotifications(user.tenantId, user.id) });
+      const summary = store.getNotificationSummary(user.tenantId, user.id);
+      return c.json({ ok: true, updated, badgeCount: summary.badgeCount, summary });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -258,8 +313,9 @@ export function createPushRoutes(store: SecretaryStore, deps: PushRouteDeps = {}
   app.post("/notifications/read-all", (c) => {
     try {
       const user = appUser(c);
-      const updated = store.markAllNotificationsRead(user.tenantId, user.id);
-      return c.json({ ok: true, updated, badgeCount: 0 });
+      const read = store.markAllIncomingRead(user.tenantId, user.id);
+      const after = store.getNotificationSummary(user.tenantId, user.id);
+      return c.json({ ok: true, updated: read.notifications, rooms: read.rooms, messages: read.messages, badgeCount: after.badgeCount, summary: after });
     } catch (error) {
       return appErrorResponse(error);
     }

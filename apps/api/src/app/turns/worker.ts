@@ -3736,7 +3736,6 @@ export class TurnWorker {
             tenantId: turn.tenantId,
             room,
             message: { ...saved, authorType: "assistant" },
-            actorUserId: turn.userId,
             actorDisplayName: "Гриша",
             ...(threadRootId ? { threadRootId } : {}),
           });

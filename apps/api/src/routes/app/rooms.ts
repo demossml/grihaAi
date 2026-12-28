@@ -55,7 +55,12 @@ const InviteSchema = z.object({
   maxUses: z.number().int().min(1).max(1000).optional(),
   expiresInDays: z.number().int().min(1).max(365).optional(),
 });
-const ReadSchema = z.object({ seq: z.number().int().min(0).optional() });
+const ReadSchema = z.object({
+  seq: z.number().int().min(0).optional(),
+  upToSeq: z.number().int().min(0).optional(),
+  messageIds: z.array(z.string().min(1)).max(500).optional(),
+  source: z.enum(["room_open", "viewport", "push_click", "read_all", "thread_open", "telegram_open"]).optional(),
+});
 const NotificationSettingsSchema = z.object({ mode: z.enum(["all", "mentions", "muted"]) });
 const TelegramBindingSchema = z.object({
   chatId: z.string().trim().min(1).max(120).regex(/^(?:-?\d+|@[A-Za-z0-9_]{5,})$/, "invalid_chat_id"),
@@ -743,14 +748,16 @@ export function createRoomRoutes(
       const access = assertRoomAccess(store, user, c.req.param("id"), "read");
       const parsed = ReadSchema.safeParse(await c.req.json().catch(() => ({})));
       if (!parsed.success) throw new AppError(400, "validation_error");
+      const seq = parsed.data.upToSeq ?? parsed.data.seq;
       const state = store.markRoomRead({
         roomId: access.room.id,
         tenantId: user.tenantId,
         userId: user.id,
-        ...(parsed.data.seq !== undefined ? { seq: parsed.data.seq } : {}),
+        ...(seq !== undefined ? { seq } : {}),
+        ...(parsed.data.messageIds !== undefined ? { messageIds: parsed.data.messageIds } : {}),
+        ...(parsed.data.source ? { source: parsed.data.source } : {}),
       });
-      store.markNotificationsReadForRoom(user.tenantId, user.id, access.room.id);
-      return c.json({ ok: true, lastReadSeq: state.lastReadSeq });
+      return c.json({ ok: true, lastReadSeq: state.lastReadSeq, summary: store.getNotificationSummary(user.tenantId, user.id) });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -860,7 +867,11 @@ export function createRoomRoutes(
                   closed = true;
                   break;
                 }
-                controller.enqueue(encoder.encode(`id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event.payload)}\n\n`));
+                const isReadEvent = event.type === "room.read.updated";
+                const readUserId = typeof event.payload.userId === "string" ? event.payload.userId : "";
+                if (!isReadEvent || readUserId === user.id) {
+                  controller.enqueue(encoder.encode(`id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event.payload)}\n\n`));
+                }
                 seq = event.seq;
               }
               if (closed) break;

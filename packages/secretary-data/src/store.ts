@@ -1268,6 +1268,7 @@ function rowToRoomUserState(row: Record<string, unknown>): RoomUserState {
     notificationMode: (row.notification_mode === "mentions" || row.notification_mode === "muted" ? row.notification_mode : "all") as RoomNotificationMode,
     notificationModeExplicit: Number(row.notification_mode_explicit ?? 0) === 1,
     lastReadSeq: Number(row.last_read_seq ?? 0),
+    ...(row.last_read_at ? { lastReadAt: String(row.last_read_at) } : {}),
     updatedAt: String(row.updated_at),
   };
 }
@@ -1521,6 +1522,8 @@ function rowToNotification(row: Record<string, unknown>): NotificationRecord {
     ...(row.read_at ? { readAt: String(row.read_at) } : {}),
     ...(row.next_reminder_at ? { nextReminderAt: String(row.next_reminder_at) } : {}),
     reminderCount: Number(row.reminder_count ?? 0),
+    ...(row.room_id ? { roomId: String(row.room_id) } : {}),
+    ...(row.message_id ? { messageId: String(row.message_id) } : {}),
     idempotencyKey: String(row.idempotency_key),
     createdAt: String(row.created_at),
   };
@@ -2010,6 +2013,62 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.migratePiPatternsV1();
     this.migrateApiSkillsV1();
     this.migratePushConfigV1();
+    this.migrateUnreadV2();
+  }
+
+  private migrateUnreadV2(): void {
+    this.ensureColumn("room_user_state", "last_read_at", "TEXT");
+    this.ensureColumn("notifications", "room_id", "TEXT");
+    this.ensureColumn("notifications", "message_id", "TEXT");
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS message_reads (
+        tenant_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        read_at TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'room_open',
+        PRIMARY KEY (tenant_id, user_id, message_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_message_reads_room_user
+        ON message_reads(tenant_id, user_id, conversation_id, read_at);
+      CREATE INDEX IF NOT EXISTS idx_notifications_user_read
+        ON notifications(tenant_id, user_id, read_at, status);
+      CREATE INDEX IF NOT EXISTS idx_notifications_user_room
+        ON notifications(tenant_id, user_id, room_id, read_at);
+      CREATE INDEX IF NOT EXISTS idx_notifications_user_message
+        ON notifications(tenant_id, user_id, message_id);
+    `);
+    const baseline = this.db
+      .prepare(`SELECT value FROM schema_meta WHERE key = 'migration.unread_v2_baseline'`)
+      .get() as { value?: string } | undefined;
+    if (baseline?.value === "done") return;
+    const ts = this.nowIso;
+    this.runInTransaction(() => {
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO room_user_state (room_id, tenant_id, user_id, notification_mode, last_read_seq, created_at, updated_at)
+           SELECT c.id, c.tenant_id, cm.user_id, 'all',
+                  COALESCE((SELECT MAX(e.seq) FROM conversation_events e WHERE e.conversation_id = c.id), 0), ?, ?
+           FROM conversation_members cm
+           JOIN conversations c ON c.id = cm.conversation_id AND c.tenant_id = cm.tenant_id
+           WHERE c.kind = 'group'`,
+        )
+        .run(ts, ts);
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO room_user_state (room_id, tenant_id, user_id, notification_mode, last_read_seq, created_at, updated_at)
+           SELECT c.id, c.tenant_id, sm.user_id, 'all',
+                  COALESCE((SELECT MAX(e.seq) FROM conversation_events e WHERE e.conversation_id = c.id), 0), ?, ?
+           FROM space_members sm
+           JOIN conversations c ON c.space_id = sm.space_id AND c.tenant_id = sm.tenant_id
+           WHERE c.kind = 'group' AND c.room_visibility = 'space'`,
+        )
+        .run(ts, ts);
+      this.db
+        .prepare(`INSERT OR IGNORE INTO schema_meta (key, value, updated_at) VALUES ('migration.unread_v2_baseline', 'done', ?)`)
+        .run(ts);
+    });
   }
 
   private migratePushConfigV1(): void {
@@ -4572,9 +4631,18 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   private unreadEventSql(eventAlias: string, stateAlias: string): string {
     return `${eventAlias}.type = 'message.created'
       AND ${eventAlias}.seq > COALESCE(${stateAlias}.last_read_seq, 0)
-      AND (${eventAlias}.message_id IS NULL OR EXISTS (
-        SELECT 1 FROM messages unread_message
-        WHERE unread_message.id = ${eventAlias}.message_id AND unread_message.deleted_at IS NULL
+      AND (${eventAlias}.message_id IS NULL OR (
+        EXISTS (
+          SELECT 1 FROM messages unread_message
+          WHERE unread_message.id = ${eventAlias}.message_id AND unread_message.deleted_at IS NULL
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM message_reads mr
+          WHERE mr.conversation_id = ${eventAlias}.conversation_id
+            AND mr.tenant_id = ${stateAlias}.tenant_id
+            AND mr.user_id = ${stateAlias}.user_id
+            AND mr.message_id = ${eventAlias}.message_id
+        )
       ))`;
   }
 
@@ -5516,23 +5584,206 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const explicit = input.notificationMode !== undefined ? true : cur.notificationModeExplicit === true;
     const lastRead = Math.max(cur.lastReadSeq, input.lastReadSeq ?? cur.lastReadSeq);
     const ts = this.nowIso;
+    const lastReadAt = lastRead > cur.lastReadSeq || (lastRead > 0 && !cur.lastReadAt) ? ts : (cur.lastReadAt ?? null);
     this.db
       .prepare(
-        `INSERT INTO room_user_state (room_id, tenant_id, user_id, notification_mode, notification_mode_explicit, last_read_seq, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(room_id, user_id) DO UPDATE SET notification_mode = excluded.notification_mode, notification_mode_explicit = excluded.notification_mode_explicit, last_read_seq = excluded.last_read_seq, updated_at = excluded.updated_at`,
+        `INSERT INTO room_user_state (room_id, tenant_id, user_id, notification_mode, notification_mode_explicit, last_read_seq, last_read_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(room_id, user_id) DO UPDATE SET
+           notification_mode = excluded.notification_mode,
+           notification_mode_explicit = excluded.notification_mode_explicit,
+           last_read_seq = excluded.last_read_seq,
+           last_read_at = CASE WHEN excluded.last_read_seq > room_user_state.last_read_seq THEN excluded.last_read_at ELSE room_user_state.last_read_at END,
+           updated_at = excluded.updated_at`,
       )
-      .run(input.roomId, input.tenantId, input.userId, mode, explicit ? 1 : 0, lastRead, ts, ts);
-    return { roomId: input.roomId, tenantId: input.tenantId, userId: input.userId, notificationMode: mode, notificationModeExplicit: explicit, lastReadSeq: lastRead, updatedAt: ts };
+      .run(input.roomId, input.tenantId, input.userId, mode, explicit ? 1 : 0, lastRead, lastReadAt, ts, ts);
+    return {
+      roomId: input.roomId,
+      tenantId: input.tenantId,
+      userId: input.userId,
+      notificationMode: mode,
+      notificationModeExplicit: explicit,
+      lastReadSeq: lastRead,
+      ...(lastReadAt ? { lastReadAt } : {}),
+      updatedAt: ts,
+    };
   }
 
-  markRoomRead(input: { roomId: string; tenantId: string; userId: string; seq?: number }): RoomUserState {
+  markRoomRead(input: { roomId: string; tenantId: string; userId: string; seq?: number; messageIds?: string[]; source?: string }): RoomUserState {
     const latest = this.latestConversationEventSeq(input.roomId);
+    const current = this.getRoomUserState(input.roomId, input.tenantId, input.userId);
+    const messageOnly = input.messageIds !== undefined && input.seq === undefined;
     const requested = input.seq !== undefined ? Math.max(0, Math.floor(input.seq)) : latest;
-    const seq = Math.min(requested, latest);
-    const state = this.upsertRoomUserState({ roomId: input.roomId, tenantId: input.tenantId, userId: input.userId, lastReadSeq: seq });
-    this.appendConversationEvent(input.roomId, "room.read.updated", { roomId: input.roomId, userId: input.userId, lastReadSeq: state.lastReadSeq });
+    const seq = messageOnly ? current.lastReadSeq : Math.min(requested, latest);
+    const state = this.upsertRoomUserState({
+      roomId: input.roomId,
+      tenantId: input.tenantId,
+      userId: input.userId,
+      ...(messageOnly ? {} : { lastReadSeq: seq }),
+    });
+    if (input.messageIds?.length) {
+      this.markMessagesRead({
+        tenantId: input.tenantId,
+        userId: input.userId,
+        roomId: input.roomId,
+        messageIds: input.messageIds,
+        source: input.source ?? "room_open",
+      });
+    }
+    if (!messageOnly) this.markNotificationsReadForRoom(input.tenantId, input.userId, input.roomId, seq);
+    if (!messageOnly && state.lastReadSeq !== current.lastReadSeq) {
+      this.appendConversationEvent(input.roomId, "room.read.updated", {
+        roomId: input.roomId,
+        userId: input.userId,
+        lastReadSeq: state.lastReadSeq,
+        source: input.source ?? "room_open",
+      });
+    }
     return state;
+  }
+
+  markMessagesRead(input: {
+    tenantId: string;
+    userId: string;
+    roomId: string;
+    messageIds: string[];
+    source?: string;
+  }): number {
+    const ids = [...new Set(input.messageIds.filter((id) => typeof id === "string" && id.length > 0))].slice(0, 2000);
+    if (ids.length === 0) return 0;
+    const placeholders = ids.map(() => "?").join(",");
+    const rows = this.db
+      .prepare(
+        `SELECT id FROM messages
+         WHERE conversation_id = ? AND deleted_at IS NULL AND id IN (${placeholders})`,
+      )
+      .all(input.roomId, ...ids) as Array<{ id: string }>;
+    const valid = rows.map((row) => row.id);
+    if (valid.length === 0) return 0;
+    const ts = this.nowIso;
+    const insert = this.db.prepare(
+      `INSERT OR IGNORE INTO message_reads (tenant_id, conversation_id, user_id, message_id, read_at, source)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    let inserted = 0;
+    this.runInTransaction(() => {
+      this.upsertRoomUserState({ roomId: input.roomId, tenantId: input.tenantId, userId: input.userId });
+      for (const messageId of valid) {
+        inserted += insert.run(input.tenantId, input.roomId, input.userId, messageId, ts, input.source ?? "viewport").changes;
+      }
+    });
+    this.markNotificationsReadForMessages(input.tenantId, input.userId, valid);
+    return inserted;
+  }
+
+  markNotificationsReadForMessages(tenantId: string, userId: string, messageIds: string[]): number {
+    const ids = [...new Set(messageIds.filter((id) => typeof id === "string" && id.length > 0))];
+    if (ids.length === 0) return 0;
+    const rows = this.db
+      .prepare(`SELECT id, payload_json, message_id FROM notifications WHERE tenant_id = ? AND user_id = ? AND read_at IS NULL`)
+      .all(tenantId, userId) as Array<{ id: string; payload_json: string; message_id?: string | null }>;
+    const wanted = new Set(ids);
+    const matched = rows
+      .filter((row) => {
+        if (row.message_id && wanted.has(row.message_id)) return true;
+        const payload = parseJson<{ data?: Record<string, unknown> }>(row.payload_json, {});
+        const messageId = payload.data?.messageId;
+        return typeof messageId === "string" && wanted.has(messageId);
+      })
+      .map((row) => row.id);
+    if (matched.length === 0) return 0;
+    const ts = this.nowIso;
+    const update = this.db.prepare(
+      `UPDATE notifications
+       SET read_at = ?, next_reminder_at = NULL,
+           status = CASE WHEN status IN ('pending', 'sending') THEN 'cancelled' ELSE status END
+       WHERE id = ? AND tenant_id = ? AND user_id = ? AND read_at IS NULL`,
+    );
+    return this.runInTransaction(() => {
+      let changed = 0;
+      for (const id of matched) changed += update.run(ts, id, tenantId, userId).changes;
+      return changed;
+    });
+  }
+
+  markAllIncomingRead(tenantId: string, userId: string): { rooms: number; messages: number; notifications: number } {
+    const rooms = this.listAccessibleRoomIds(tenantId, userId);
+    let roomUpdates = 0;
+    let messages = 0;
+    let notifications = 0;
+    this.runInTransaction(() => {
+      for (const roomId of rooms) {
+        const before = this.getRoomUserState(roomId, tenantId, userId);
+        const latest = this.latestConversationEventSeq(roomId);
+        const after = this.upsertRoomUserState({ roomId, tenantId, userId, lastReadSeq: latest });
+        if (after.lastReadSeq !== before.lastReadSeq) {
+          roomUpdates += 1;
+          messages += this.countUnreadRoomEvents(roomId, before.lastReadSeq);
+          this.appendConversationEvent(roomId, "room.read.updated", {
+            roomId,
+            userId,
+            lastReadSeq: after.lastReadSeq,
+            source: "read_all",
+          });
+        }
+        notifications += this.markNotificationsReadForRoom(tenantId, userId, roomId);
+      }
+      notifications += this.markAllNotificationsRead(tenantId, userId);
+    });
+    return { rooms: roomUpdates, messages, notifications };
+  }
+
+  private listAccessibleRoomIds(tenantId: string, userId: string): string[] {
+    const access = this.conversationAccessSql("c", userId);
+    const rows = this.db
+      .prepare(`SELECT c.id FROM conversations c WHERE c.tenant_id = ? AND c.kind = 'group' AND ${access.sql}`)
+      .all(tenantId, ...access.params) as Array<{ id?: string }>;
+    return rows.map((row) => String(row.id ?? "")).filter(Boolean);
+  }
+
+  getNotificationSummary(tenantId: string, userId: string): {
+    badgeCount: number;
+    unreadMessages: number;
+    unreadOtherNotifications: number;
+    rooms: Array<{ roomId: string; unreadCount: number }>;
+  } {
+    const access = this.conversationAccessSql("c", userId);
+    const rows = this.db
+      .prepare(
+        `SELECT c.id AS room_id, COUNT(*) AS unread_count
+         FROM conversations c
+         JOIN conversation_events e ON e.conversation_id = c.id AND e.type = 'message.created'
+         JOIN messages m ON m.id = e.message_id AND m.deleted_at IS NULL
+         LEFT JOIN room_user_state rs ON rs.room_id = c.id AND rs.tenant_id = c.tenant_id AND rs.user_id = ?
+         WHERE c.tenant_id = ? AND c.kind = 'group'
+           AND ${access.sql}
+           AND e.seq > COALESCE(rs.last_read_seq, 0)
+           AND (m.author_id IS NULL OR m.author_id <> ?)
+           AND NOT EXISTS (
+             SELECT 1 FROM message_reads mr
+             WHERE mr.tenant_id = c.tenant_id AND mr.user_id = ? AND mr.message_id = m.id
+           )
+         GROUP BY c.id
+         ORDER BY unread_count DESC`,
+      )
+      .all(userId, tenantId, ...access.params, userId, userId) as Array<{ room_id: string; unread_count: number }>;
+    const rooms = rows.map((row) => ({ roomId: String(row.room_id), unreadCount: Number(row.unread_count ?? 0) })).filter((row) => row.unreadCount > 0);
+    const unreadMessages = rooms.reduce((sum, room) => sum + room.unreadCount, 0);
+    const other = this.db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM notifications
+         WHERE tenant_id = ? AND user_id = ? AND read_at IS NULL
+           AND status IN ('pending', 'sending', 'delivered', 'partial')
+           AND (kind <> 'chat' OR room_id IS NULL)`,
+      )
+      .get(tenantId, userId) as { c?: number } | undefined;
+    const unreadOtherNotifications = Number(other?.c ?? 0);
+    return {
+      badgeCount: unreadMessages + unreadOtherNotifications,
+      unreadMessages,
+      unreadOtherNotifications,
+      rooms,
+    };
   }
 
   countUnreadRoomEvents(roomId: string, lastReadSeq: number): number {
@@ -6791,12 +7042,14 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       .get(input.tenantId, input.idempotencyKey) as Record<string, unknown> | undefined;
     if (existing) return { notification: rowToNotification(existing), created: false };
     const id = shortId("notif");
+    const roomId = typeof input.payload.data?.roomId === "string" ? input.payload.data.roomId : null;
+    const messageId = typeof input.payload.data?.messageId === "string" ? input.payload.data.messageId : null;
     this.db
       .prepare(
-        `INSERT INTO notifications (id, tenant_id, user_id, kind, channels_json, payload_json, status, attempts, idempotency_key, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)`,
+        `INSERT INTO notifications (id, tenant_id, user_id, kind, channels_json, payload_json, status, attempts, idempotency_key, room_id, message_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)`,
       )
-      .run(id, input.tenantId, input.userId, input.kind, JSON.stringify(input.channels), JSON.stringify(input.payload), input.idempotencyKey, this.nowIso);
+      .run(id, input.tenantId, input.userId, input.kind, JSON.stringify(input.channels), JSON.stringify(input.payload), input.idempotencyKey, roomId, messageId, this.nowIso);
     const row = this.db.prepare(`SELECT * FROM notifications WHERE id = ?`).get(id) as Record<string, unknown>;
     return { notification: rowToNotification(row), created: true };
   }
@@ -6812,12 +7065,14 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     if (inputs.length === 0) return 0;
     const ts = this.nowIso;
     const insert = this.db.prepare(
-      `INSERT OR IGNORE INTO notifications (id, tenant_id, user_id, kind, channels_json, payload_json, status, attempts, idempotency_key, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)`,
+      `INSERT OR IGNORE INTO notifications (id, tenant_id, user_id, kind, channels_json, payload_json, status, attempts, idempotency_key, room_id, message_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)`,
     );
     return this.runInTransaction(() => {
       let created = 0;
       for (const input of inputs) {
+        const roomId = typeof input.payload.data?.roomId === "string" ? input.payload.data.roomId : null;
+        const messageId = typeof input.payload.data?.messageId === "string" ? input.payload.data.messageId : null;
         const info = insert.run(
           shortId("notif"),
           input.tenantId,
@@ -6826,6 +7081,8 @@ this.ensureColumn("messages", "ui_json", "TEXT");
           JSON.stringify(input.channels),
           JSON.stringify(input.payload),
           input.idempotencyKey,
+          roomId,
+          messageId,
           ts,
         );
         if (info.changes > 0) created++;
@@ -6931,6 +7188,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }
 
   markNotificationRead(id: string, tenantId: string, userId: string): boolean {
+    const current = this.db
+      .prepare(`SELECT * FROM notifications WHERE id = ? AND tenant_id = ? AND user_id = ?`)
+      .get(id, tenantId, userId) as Record<string, unknown> | undefined;
+    if (!current) return false;
     const ts = this.nowIso;
     const info = this.db
       .prepare(
@@ -6940,6 +7201,14 @@ this.ensureColumn("messages", "ui_json", "TEXT");
          WHERE id = ? AND tenant_id = ? AND user_id = ? AND read_at IS NULL`,
       )
       .run(ts, id, tenantId, userId);
+    if (info.changes > 0) {
+      const payload = parseJson<{ data?: Record<string, unknown> }>(String(current.payload_json ?? "{}"), {});
+      const roomId = typeof current.room_id === "string" ? current.room_id : typeof payload.data?.roomId === "string" ? payload.data.roomId : null;
+      const messageId = typeof current.message_id === "string" ? current.message_id : typeof payload.data?.messageId === "string" ? payload.data.messageId : null;
+      if (roomId && messageId) {
+        this.markMessagesRead({ tenantId, userId, roomId, messageIds: [messageId], source: "push_click" });
+      }
+    }
     return info.changes > 0;
   }
 
@@ -6955,14 +7224,25 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       .run(ts, tenantId, userId).changes;
   }
 
-  markNotificationsReadForRoom(tenantId: string, userId: string, roomId: string): number {
+  markNotificationsReadForRoom(tenantId: string, userId: string, roomId: string, upToSeq?: number): number {
     const rows = this.db
-      .prepare(`SELECT id, payload_json FROM notifications WHERE tenant_id = ? AND user_id = ? AND read_at IS NULL`)
-      .all(tenantId, userId) as Array<{ id: string; payload_json: string }>;
+      .prepare(`SELECT id, payload_json, room_id, message_id FROM notifications WHERE tenant_id = ? AND user_id = ? AND read_at IS NULL`)
+      .all(tenantId, userId) as Array<{ id: string; payload_json: string; room_id?: string | null; message_id?: string | null }>;
+    const latestSeq = upToSeq !== undefined ? this.latestConversationEventSeq(roomId) : 0;
+    const eventSeqStmt = this.db.prepare(
+      `SELECT MAX(seq) AS seq FROM conversation_events WHERE conversation_id = ? AND message_id = ?`,
+    );
     const ids = rows
       .filter((row) => {
         const payload = parseJson<{ data?: Record<string, unknown> }>(row.payload_json, {});
-        return payload.data?.roomId === roomId;
+        const rowRoomId = typeof row.room_id === "string" ? row.room_id : typeof payload.data?.roomId === "string" ? payload.data.roomId : null;
+        if (rowRoomId !== roomId) return false;
+        if (upToSeq === undefined) return true;
+        const messageId = typeof row.message_id === "string" ? row.message_id : typeof payload.data?.messageId === "string" ? payload.data.messageId : null;
+        if (!messageId) return upToSeq >= latestSeq;
+        const event = eventSeqStmt.get(roomId, messageId) as { seq?: number | null } | undefined;
+        const seq = Number(event?.seq ?? 0);
+        return seq > 0 && seq <= upToSeq;
       })
       .map((row) => row.id);
     if (ids.length === 0) return 0;
@@ -6982,6 +7262,16 @@ this.ensureColumn("messages", "ui_json", "TEXT");
 
   scheduleNotificationReminder(id: string, nextReminderAt: string | null): void {
     this.db.prepare(`UPDATE notifications SET next_reminder_at = ? WHERE id = ? AND read_at IS NULL`).run(nextReminderAt, id);
+  }
+
+  clearNotificationRemindersForRoom(tenantId: string, userId: string, roomId: string, exceptId: string): void {
+    this.db
+      .prepare(
+        `UPDATE notifications
+         SET next_reminder_at = NULL
+         WHERE tenant_id = ? AND user_id = ? AND room_id = ? AND id <> ? AND read_at IS NULL`,
+      )
+      .run(tenantId, userId, roomId, exceptId);
   }
 
   /** R-28: channels already delivered for a notification (per-channel retry of partial deliveries). */

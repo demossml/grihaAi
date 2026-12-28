@@ -63,6 +63,8 @@ export const state: AppState = {
   pushStatus: null,
   notifications: [],
   notificationBadgeCount: 0,
+  roomLastEventSeq: null,
+  notificationSummaryRooms: [],
   members: [],
   assignments: [],
   assignmentEvents: null,

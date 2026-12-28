@@ -298,7 +298,10 @@ export class NotificationDispatcher {
           results.push({ channel, ok: false, error: "telegram_not_configured", retryable: false });
           continue;
         }
-        const text = `${notification.payload.title}\n${notification.payload.body}`;
+        const baseUrl = (process.env.GRIHA_APP_URL ?? "").trim().replace(/\/+$/, "");
+        const rawUrl = notification.payload.url ?? "";
+        const absoluteUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : baseUrl && rawUrl ? `${baseUrl}${rawUrl.startsWith("/") ? "" : "/"}${rawUrl}` : "";
+        const text = `${notification.payload.title}\n${notification.payload.body}${absoluteUrl ? `\n${absoluteUrl}` : ""}`;
         const result = await this.telegram.send({ telegramId, text });
         results.push({
           channel,
@@ -324,16 +327,24 @@ export class NotificationDispatcher {
       let sent = 0;
       let anyRetryable = false;
       let lastError = "webpush_failed";
+      const summary = this.store.getNotificationSummary(notification.tenantId, user.id);
+      const roomId = notification.roomId ?? (typeof notification.payload.data?.roomId === "string" ? notification.payload.data.roomId : null);
+      const roomUnreadCount = roomId ? summary.rooms.find((room) => room.roomId === roomId)?.unreadCount ?? 0 : 0;
       for (const subscription of subscriptions) {
         const result = await this.webpush.send({
         subscription,
         payload: {
           ...notification.payload,
-          ...(notification.reminderCount && notification.reminderCount > 0 ? { renotify: true } : {}),
+          ...(notification.kind === "chat" && roomId ? {
+            tag: `room:${roomId}`,
+            ...(roomUnreadCount > 1 ? { body: `${roomUnreadCount} новых сообщений` } : {}),
+          } : {}),
+          ...(notification.reminderCount && notification.reminderCount > 0 ? { renotify: true, requireInteraction: true } : {}),
           data: {
             ...(notification.payload.data ?? {}),
             notificationId: notification.id,
-            badgeCount: this.store.countUnreadNotifications(notification.tenantId, user.id) + 1,
+            badgeCount: summary.badgeCount,
+            ...(roomId ? { roomId, roomUnreadCount } : {}),
             ...(notification.reminderCount && notification.reminderCount > 0 ? { reminder: true } : {}),
           },
         },
@@ -363,6 +374,10 @@ export class NotificationDispatcher {
     if (notification.kind === "digest") return;
     const prefs = this.store.getNotificationPreferences(notification.userId);
     if (prefs.repeatImportant === false) return;
+    const roomId = notification.roomId ?? (typeof notification.payload.data?.roomId === "string" ? notification.payload.data.roomId : null);
+    if (notification.kind === "chat" && roomId) {
+      this.store.clearNotificationRemindersForRoom(notification.tenantId, notification.userId, roomId, notification.id);
+    }
     const intervalRaw = Number(process.env.GRIHA_PUSH_REMINDER_INTERVAL_MS ?? "");
     const intervalMs = Number.isFinite(intervalRaw) && intervalRaw > 0 ? intervalRaw : 10 * 60_000;
     const maxRaw = Number(process.env.GRIHA_PUSH_REMINDER_MAX ?? "");

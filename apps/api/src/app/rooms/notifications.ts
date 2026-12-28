@@ -30,7 +30,7 @@ export function notifyRoomMessage(store: SecretaryStore, input: NotifyRoomMessag
   }
   const title = `${input.room.icon ?? "💬"} ${input.room.title}`;
   const actorName = input.actorDisplayName ?? (input.message.authorType === "assistant" ? "Гриша" : "Сотрудник");
-  const url = `/app/?space=${encodeURIComponent(input.room.spaceId)}&room=${encodeURIComponent(input.room.id)}${input.threadRootId ? `&thread=${encodeURIComponent(input.threadRootId)}` : ""}`;
+  const url = `/app/?space=${encodeURIComponent(input.room.spaceId)}&room=${encodeURIComponent(input.room.id)}&message=${encodeURIComponent(input.message.id)}${input.threadRootId ? `&thread=${encodeURIComponent(input.threadRootId)}` : ""}`;
   const notifications: Array<Parameters<SecretaryStore["createNotification"]>[0]> = [];
   for (const userId of recipients) {
     if (userId === input.actorUserId) continue;
@@ -52,7 +52,7 @@ export function notifyRoomMessage(store: SecretaryStore, input: NotifyRoomMessag
         title,
         body: `${actorName}: ${input.message.content.slice(0, 160)}`,
         url,
-        tag: `room:${input.room.id}:${input.message.id}`,
+        tag: `room:${input.room.id}`,
         data: {
           spaceId: input.room.spaceId,
           roomId: input.room.id,

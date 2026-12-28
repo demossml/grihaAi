@@ -147,6 +147,13 @@ let swUpdateAvailable = false;
 let paletteCommands: PaletteCommand[] = [];
 let paletteQuery = "";
 let pendingInviteShortcut = false;
+let notificationEvents: EventSource | null = null;
+let readBroadcast: BroadcastChannel | null = null;
+let roomReadObserver: IntersectionObserver | null = null;
+let pendingReadRoomId: string | null = null;
+let pendingReadMessageIds: Set<string> = new Set();
+let pendingReadTimer: number | null = null;
+let lastThreadReadKey = "";
 
 function applyTheme(): void {
   state.theme = applyDocumentTheme(readThemePreference());
@@ -483,6 +490,7 @@ async function boot(): Promise<void> {
       history.replaceState(null, "", clean.toString());
     }
     void refreshNotificationBadge();
+    setupNotificationSync();
     ensureAllowedScreen();
     if (state.inviteCode) {
       try {
@@ -932,13 +940,10 @@ async function loadActiveRoom(): Promise<void> {
   state.roomBefore = messagesRes.messages[0]?.createdAt ?? null;
   state.roomMembers = membersRes.members;
   state.chatPinnedToBottom = true;
-  try {
-    await apiFetch(`/rooms/${encodeURIComponent(roomId)}/read`, {
-      method: "POST",
-      body: JSON.stringify(messagesRes.lastEventSeq !== undefined ? { seq: messagesRes.lastEventSeq } : {}),
-    });
-    void refreshNotificationBadge();
-  } catch { /* best effort */ }
+  state.roomLastEventSeq = messagesRes.lastEventSeq ?? null;
+  lastThreadReadKey = "";
+  if (isReadingVisible()) void postRoomRead(roomId, { ...(messagesRes.lastEventSeq !== undefined ? { upToSeq: messagesRes.lastEventSeq } : {}), source: "room_open" });
+  else void refreshNotificationBadge();
   subscribeConversation(roomId);
   if (state.online) void flushOutbox();
 }
@@ -979,6 +984,7 @@ async function loadRoomThread(rootId: string): Promise<void> {
     if (state.activeRoomId !== conversationId) return;
     state.roomThread = { rootId, root: res.root, replies: res.replies };
     render();
+    markVisibleThreadRead();
     return;
   }
   const res = await apiFetch<{ root: ChatMessage; replies: ChatMessage[] }>(`/chat/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(rootId)}/thread`);
@@ -994,12 +1000,15 @@ async function loadMessages(): Promise<void> {
     return;
   }
   if (state.activeRoomId) {
-    const res = await apiFetch<{ messages: ChatMessage[]; hasMore?: boolean }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/messages?rootOnly=1&limit=100`);
+    const res = await apiFetch<{ messages: ChatMessage[]; hasMore?: boolean; lastEventSeq?: number }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/messages?rootOnly=1&limit=100`);
     if (state.activeRoomId !== conversationId) return;
     const hadMessages = state.messages.length > 0;
     const merged = mergeRoomMessages(res.messages, state.messages);
     state.roomMessages = merged;
     state.messages = merged;
+    if (res.lastEventSeq !== undefined) state.roomLastEventSeq = res.lastEventSeq;
+    if (isReadingVisible() && state.chatPinnedToBottom) markVisibleRoomReadIfNeeded();
+    else void refreshNotificationBadge();
     void loadTurnFeedbackForMessages(merged).then(() => {
       if (state.activeRoomId === conversationId) render();
     }).catch(() => {});
@@ -1096,6 +1105,9 @@ function subscribeConversation(conversationId: string | null): void {
             if (state.roomThread) await loadRoomThread(state.roomThread.rootId);
             render();
             if (state.chatPinnedToBottom) scrollThreadToBottom(false);
+            if (isReadingVisible() && state.chatPinnedToBottom) markVisibleRoomReadIfNeeded();
+            else void refreshNotificationBadge();
+            markVisibleThreadRead();
           })
           .catch(() => undefined);
       }, 200);
@@ -3099,9 +3111,7 @@ async function loadProviders(): Promise<void> {
 }
 
 function refreshAppBadge(): void {
-  const pendingApprovals = state.approvals.filter((item) => item.status === "pending").length;
-  const inbox = state.inboxCounts.pendingRequests + state.inboxCounts.pendingApprovals;
-  void setAppBadge(Math.max(pendingApprovals, inbox, state.notificationBadgeCount));
+  void setAppBadge(state.notificationBadgeCount);
 }
 
 async function loadApprovals(): Promise<void> {
@@ -3122,11 +3132,101 @@ async function loadInbox(): Promise<void> {
   refreshAppBadge();
 }
 
+interface PushSummaryResponse {
+  badgeCount: number;
+  unreadMessages?: number;
+  unreadOtherNotifications?: number;
+  rooms?: Array<{ roomId: string; unreadCount: number }>;
+}
+
+function applyNotificationSummary(summary: PushSummaryResponse, broadcast = true): void {
+  state.notificationBadgeCount = Number.isFinite(summary.badgeCount) ? Math.max(0, Math.floor(summary.badgeCount)) : 0;
+  const rooms = Array.isArray(summary.rooms) ? summary.rooms : null;
+  state.notificationSummaryRooms = rooms ?? [];
+  if (rooms) {
+    const byRoom = new Map(rooms.map((room) => [room.roomId, Math.max(0, Math.floor(room.unreadCount))]));
+    for (const room of state.rooms) {
+      room.unreadCount = byRoom.get(room.id) ?? 0;
+    }
+    if (state.activeRoom) state.activeRoom.unreadCount = byRoom.get(state.activeRoom.id) ?? 0;
+  }
+  refreshAppBadge();
+  if (broadcast) {
+    try {
+      readBroadcast?.postMessage({ type: "summary", summary });
+    } catch {
+      // BroadcastChannel is optional.
+    }
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.controller?.postMessage({ type: "griha-badge-update", badgeCount: state.notificationBadgeCount });
+    }
+  }
+}
+
+function setupNotificationSync(): void {
+  if ("BroadcastChannel" in window && !readBroadcast) {
+    try {
+      readBroadcast = new BroadcastChannel("griha-read-state");
+      readBroadcast.onmessage = (event: MessageEvent) => {
+        const data = event.data && typeof event.data === "object" ? event.data as Record<string, unknown> : null;
+        if (data?.type === "summary" && data.summary && typeof data.summary === "object") {
+          applyNotificationSummary(data.summary as PushSummaryResponse, false);
+        }
+      };
+    } catch {
+      readBroadcast = null;
+    }
+  }
+  if (!notificationEvents && state.online) {
+    try {
+      notificationEvents = new EventSource(`${API_BASE}/push/events`);
+      notificationEvents.addEventListener("summary.updated", (event) => {
+        try {
+          const summary = JSON.parse((event as MessageEvent).data) as PushSummaryResponse;
+          applyNotificationSummary(summary, false);
+        } catch {
+          // ignore malformed event
+        }
+      });
+      notificationEvents.onerror = () => {
+        // EventSource reconnects automatically; focus/visibility refresh remains a fallback.
+      };
+    } catch {
+      notificationEvents = null;
+    }
+  }
+}
+
+function isReadingVisible(): boolean {
+  return document.visibilityState === "visible" && document.hasFocus() && state.online;
+}
+
+async function postRoomRead(roomId: string, payload: { upToSeq?: number; messageIds?: string[]; source?: string }): Promise<void> {
+  try {
+    const res = await apiFetch<{ ok: boolean; lastReadSeq?: number; summary?: PushSummaryResponse }>(`/rooms/${encodeURIComponent(roomId)}/read`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    if (res.summary) applyNotificationSummary(res.summary);
+    else await refreshNotificationBadge();
+    const fullRead = payload.messageIds === undefined;
+    if (fullRead) {
+      if (state.activeRoom?.id === roomId) state.activeRoom.unreadCount = 0;
+      const room = state.rooms.find((item) => item.id === roomId);
+      if (room) room.unreadCount = 0;
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.controller?.postMessage({ type: "griha-close-notification", tag: `room:${roomId}` });
+      }
+    }
+  } catch {
+    // best effort; next visibility/focus refresh will retry
+  }
+}
+
 async function refreshNotificationBadge(): Promise<void> {
   try {
-    const res = await apiFetch<{ badgeCount: number }>("/push/summary");
-    state.notificationBadgeCount = Number.isFinite(res.badgeCount) ? Math.max(0, Math.floor(res.badgeCount)) : 0;
-    refreshAppBadge();
+    const res = await apiFetch<PushSummaryResponse>("/push/summary");
+    applyNotificationSummary(res);
   } catch {
     // Badge is best-effort; keep the previous value.
   }
@@ -3134,22 +3234,90 @@ async function refreshNotificationBadge(): Promise<void> {
 
 async function markNotificationRead(id: string): Promise<void> {
   try {
-    await apiFetch(`/push/notifications/${encodeURIComponent(id)}/read`, { method: "POST" });
+    const res = await apiFetch<{ ok: boolean; summary?: PushSummaryResponse }>(`/push/notifications/${encodeURIComponent(id)}/read`, { method: "POST" });
+    const item = state.notifications.find((notification) => notification.id === id);
+    if (item) item.readAt = new Date().toISOString();
+    if (res.summary) applyNotificationSummary(res.summary);
+    else await refreshNotificationBadge();
   } catch {
     // best effort
   }
-  await refreshNotificationBadge();
   render();
 }
 
 async function markAllNotificationsRead(): Promise<void> {
   try {
-    await apiFetch("/push/notifications/read-all", { method: "POST" });
+    const res = await apiFetch<{ ok: boolean; summary?: PushSummaryResponse }>("/push/notifications/read-all", { method: "POST" });
+    const now = new Date().toISOString();
+    for (const notification of state.notifications) notification.readAt = notification.readAt ?? now;
+    if (res.summary) applyNotificationSummary(res.summary);
+    else await refreshNotificationBadge();
+    if (state.activeRoom) state.activeRoom.unreadCount = 0;
+    for (const room of state.rooms) room.unreadCount = 0;
   } catch {
     // best effort
   }
-  await refreshNotificationBadge();
   render();
+}
+
+function markVisibleRoomReadIfNeeded(): void {
+  if (!state.activeRoomId || !isReadingVisible() || !state.chatPinnedToBottom) return;
+  const roomId = state.activeRoomId;
+  const seq = state.roomLastEventSeq;
+  void postRoomRead(roomId, { ...(seq !== null ? { upToSeq: seq } : {}), source: "room_open" });
+}
+
+function markVisibleThreadRead(): void {
+  if (!state.activeRoomId || !state.roomThread || !isReadingVisible()) return;
+  const currentUserId = state.me?.user.id;
+  const replyIds = state.roomThread.replies
+    .filter((reply) => reply.role !== "system" && reply.role !== "tool" && reply.authorId !== currentUserId)
+    .map((reply) => reply.id);
+  if (replyIds.length === 0) return;
+  const key = `${state.activeRoomId}:${state.roomThread.rootId}:${replyIds.join(",")}`;
+  if (key === lastThreadReadKey) return;
+  lastThreadReadKey = key;
+  void postRoomRead(state.activeRoomId, { messageIds: replyIds, source: "thread_open" });
+}
+
+function queueViewportRead(messageId: string): void {
+  if (!state.activeRoomId || !isReadingVisible()) return;
+  const message = state.messages.find((item) => item.id === messageId);
+  if (!message || message.authorId === state.me?.user.id || message.role === "system" || message.role === "tool") return;
+  if (pendingReadRoomId && pendingReadRoomId !== state.activeRoomId) {
+    pendingReadMessageIds = new Set();
+    pendingReadRoomId = null;
+  }
+  pendingReadRoomId = state.activeRoomId;
+  pendingReadMessageIds.add(messageId);
+  if (pendingReadTimer !== null) return;
+  pendingReadTimer = window.setTimeout(() => {
+    pendingReadTimer = null;
+    const roomId = pendingReadRoomId;
+    const ids = [...pendingReadMessageIds];
+    pendingReadRoomId = null;
+    pendingReadMessageIds = new Set();
+    if (!roomId || ids.length === 0 || !isReadingVisible() || state.activeRoomId !== roomId) return;
+    void postRoomRead(roomId, { messageIds: ids, source: "viewport" });
+  }, 350);
+}
+
+function setupRoomReadObserver(): void {
+  roomReadObserver?.disconnect();
+  roomReadObserver = null;
+  if (!state.activeRoomId || typeof IntersectionObserver === "undefined") return;
+  const elements = Array.from(document.querySelectorAll<HTMLElement>("#message-list .msg[data-message-id]"));
+  if (elements.length === 0) return;
+  roomReadObserver = new IntersectionObserver((entries) => {
+    if (!isReadingVisible()) return;
+    for (const entry of entries) {
+      if (entry.isIntersecting) {
+        const messageId = (entry.target as HTMLElement).dataset.messageId;
+        if (messageId) queueViewportRead(messageId);
+      }
+    }
+  }, { threshold: 0.5 });
+  for (const el of elements) roomReadObserver.observe(el);
 }
 
 let actionCenterClient: ActionCenterClient | null = null;
@@ -3748,6 +3916,7 @@ function afterThreadRender(): void {
       () => {
         state.chatPinnedToBottom = isThreadPinnedToBottom(scroll);
         updateThreadScrollButton();
+        if (state.chatPinnedToBottom) markVisibleRoomReadIfNeeded();
       },
       { passive: true },
     );
@@ -3755,6 +3924,8 @@ function afterThreadRender(): void {
   }
   updateComposerControlsDOM();
   updateThreadScrollButton();
+  setupRoomReadObserver();
+  markVisibleThreadRead();
   bindNoteMedia();
   attachNotePreview();
   window.GrihaWidgets?.mountAll();
@@ -4358,8 +4529,8 @@ async function loadPushState(): Promise<void> {
   state.notifications = notes.notifications;
   state.pushStatus = status;
   if (prefs?.preferences) state.notificationPreferences = prefs.preferences;
-  if (summary) state.notificationBadgeCount = Math.max(0, Math.floor(summary.badgeCount));
-  refreshAppBadge();
+  if (summary) applyNotificationSummary(summary);
+  else refreshAppBadge();
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
@@ -4666,6 +4837,7 @@ function screenBodyHtml(): string {
         pushStatus: state.pushStatus,
         pushClient: pushClientInfo(),
         notifications: state.notifications,
+        unreadNotificationCount: state.notificationBadgeCount,
         origin: location.origin,
         builtinAi: detectBuiltinAi(),
         assistantStyle: state.assistantStyle,
@@ -5279,7 +5451,23 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) {
     refreshPeopleIfVisible();
     void refreshNotificationBadge();
+    setupNotificationSync();
+    if (state.activeRoomId) {
+      markVisibleRoomReadIfNeeded();
+      markVisibleThreadRead();
+    }
   }
+});
+window.addEventListener("focus", () => {
+  if (!state.me || !isReadingVisible()) return;
+  void refreshNotificationBadge();
+  if (state.activeRoomId) {
+    markVisibleRoomReadIfNeeded();
+    markVisibleThreadRead();
+  }
+});
+window.addEventListener("pageshow", () => {
+  if (state.me) void refreshNotificationBadge();
 });
 
 function refreshPeopleIfVisible(): void {
@@ -5308,8 +5496,12 @@ installPrompt = createInstallPromptController({
 registerConnectivity((online) => {
   state.online = online;
   render();
-  if (online) void flushOutbox();
-  else void requestOutboxSync();
+  if (online) {
+    void flushOutbox();
+    void refreshNotificationBadge();
+    setupNotificationSync();
+    if (state.activeRoomId) markVisibleRoomReadIfNeeded();
+  } else void requestOutboxSync();
 });
 observeWebVitals((sample) => {
   perfSamples = [...perfSamples.slice(-19), sample];

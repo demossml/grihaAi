@@ -222,6 +222,7 @@ export interface AppNotification {
   payload: { title: string; body: string; url?: string; tag?: string };
   status: string;
   createdAt: string;
+  readAt?: string | null;
 }
 export interface BackgroundJob {
   id: string;
@@ -291,6 +292,8 @@ export interface AppState {
   } | null;
   notifications: AppNotification[];
   notificationBadgeCount: number;
+  roomLastEventSeq: number | null;
+  notificationSummaryRooms: Array<{ roomId: string; unreadCount: number }>;
   members: MemberSummary[];
   assignments: AssignmentSummary[];
   assignmentEvents: AssignmentEvent[] | null;

@@ -1,4 +1,4 @@
-const CACHE = "griha-secretary-v34";
+const CACHE = "griha-secretary-v35";
 const SHELL = [
   "./",
   "./index.html",
@@ -72,6 +72,19 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("message", (event) => {
   if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
+  if (event.data?.type === "griha-close-notification" && typeof event.data.tag === "string") {
+    const tag = event.data.tag;
+    event.waitUntil(self.registration.getNotifications({ tag }).then((items) => items.forEach((item) => item.close())).catch(() => undefined));
+  }
+  if (event.data?.type === "griha-badge-update" && typeof event.data.badgeCount === "number") {
+    const count = Math.max(0, Math.floor(event.data.badgeCount));
+    try {
+      if (count > 0) self.navigator?.setAppBadge?.(count);
+      else self.navigator?.clearAppBadge?.();
+    } catch {
+      /* Badging API is optional */
+    }
+  }
 });
 
 self.addEventListener("fetch", (event) => {
@@ -126,6 +139,14 @@ self.addEventListener("push", (event) => {
       : undefined;
   const tagValue = typeof data.tag === "string" && data.tag ? data.tag : notificationId || "griha";
   const renotify = (data.renotify === true || data.reminder === true || data.data?.reminder === true) && Boolean(tagValue);
+  try {
+    if (typeof badgeCount === "number") {
+      if (badgeCount > 0) self.navigator?.setAppBadge?.(badgeCount);
+      else self.navigator?.clearAppBadge?.();
+    }
+  } catch {
+    /* Badging API is optional in ServiceWorker contexts */
+  }
   event.waitUntil(Promise.all([
     self.registration.showNotification(data.title, {
       body: data.body,
@@ -135,7 +156,16 @@ self.addEventListener("push", (event) => {
       ...(renotify ? { renotify: true } : {}),
       ...((data.requireInteraction === true || data.reminder === true || data.data?.reminder === true) ? { requireInteraction: true } : {}),
       ...(actions?.length ? { actions } : {}),
-      data: { url: data.url || "./", actions, notificationId, badgeCount },
+      data: {
+        url: data.url || "./",
+        actions,
+        notificationId,
+        badgeCount,
+        roomId: typeof data.roomId === "string" ? data.roomId : data.data?.roomId,
+        messageId: typeof data.messageId === "string" ? data.messageId : data.data?.messageId,
+        spaceId: typeof data.spaceId === "string" ? data.spaceId : data.data?.spaceId,
+        threadRootId: typeof data.threadRootId === "string" ? data.threadRootId : data.data?.threadRootId,
+      },
     }),
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
@@ -152,6 +182,15 @@ self.addEventListener("notificationclick", (event) => {
   const notificationId = typeof event.notification.data?.notificationId === "string" ? event.notification.data.notificationId : "";
   const baseTarget = action === "approve" ? `${base}${base.includes("?") ? "&" : "?"}approval=approve` : action === "reject" ? `${base}${base.includes("?") ? "&" : "?"}approval=reject` : base;
   const target = notificationId ? `${baseTarget}${baseTarget.includes("?") ? "&" : "?"}notificationId=${encodeURIComponent(notificationId)}` : baseTarget;
+  const clickedBadge = typeof event.notification.data?.badgeCount === "number" ? Math.max(0, event.notification.data.badgeCount - 1) : undefined;
+  if (typeof clickedBadge === "number") {
+    try {
+      if (clickedBadge > 0) self.navigator?.setAppBadge?.(clickedBadge);
+      else self.navigator?.clearAppBadge?.();
+    } catch {
+      /* optional */
+    }
+  }
   const scopePath = new URL(self.registration.scope).pathname.replace(/\/app\/?$/, "");
   const markRead = notificationId
     ? fetch(`${scopePath}/api/app/push/notifications/${encodeURIComponent(notificationId)}/read`, { method: "POST", credentials: "include" }).catch(() => undefined)

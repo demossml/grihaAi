@@ -166,6 +166,7 @@ export interface RoomUserState {
   /** False means inherit the user's global roomMessages preference. */
   notificationModeExplicit?: boolean;
   lastReadSeq: number;
+  lastReadAt?: string;
   updatedAt: string;
 }
 
@@ -538,7 +539,7 @@ export interface NotificationRecord {
   userId: string;
   kind: "reminder" | "approval" | "task" | "digest" | "system" | "chat";
   channels: Array<"telegram" | "webpush">;
-  payload: { title: string; body: string; url?: string; tag?: string; renotify?: boolean; data?: Record<string, unknown> };
+  payload: { title: string; body: string; url?: string; tag?: string; renotify?: boolean; requireInteraction?: boolean; data?: Record<string, unknown> };
   status: "pending" | "sending" | "delivered" | "partial" | "failed" | "cancelled";
   attempts: number;
   nextAttemptAt?: string;
@@ -547,6 +548,8 @@ export interface NotificationRecord {
   readAt?: string;
   nextReminderAt?: string;
   reminderCount?: number;
+  roomId?: string;
+  messageId?: string;
   idempotencyKey: string;
   createdAt: string;
 }
