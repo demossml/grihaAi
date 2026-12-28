@@ -6160,6 +6160,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     content: string;
     addressedToAi?: boolean;
     replyToMessageId?: string;
+    threadRootId?: string | null;
     attachments?: Message["attachments"];
     ui?: Message["ui"];
     mentionedUserIds?: string[];
@@ -6174,12 +6175,29 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       if (existing) return rowToMessage(existing);
     }
     const parent = input.replyToMessageId ? this.getMessage(input.replyToMessageId) : null;
+    if (input.replyToMessageId && (!parent || parent.conversationId !== input.conversationId)) {
+      throw new Error("invalid_reply_to_message");
+    }
     const turnRootRow = input.turnId
       ? this.db.prepare(`SELECT thread_root_id FROM turns WHERE id = ?`).get(input.turnId) as { thread_root_id?: string } | undefined
       : undefined;
-    const threadRootId = parent && parent.conversationId === input.conversationId
-      ? (parent.threadRootId ?? parent.id)
-      : turnRootRow?.thread_root_id ?? null;
+    let threadRootId: string | null;
+    if (input.threadRootId === null) {
+      threadRootId = null;
+    } else if (input.threadRootId !== undefined) {
+      if (!input.threadRootId) throw new Error("invalid_thread_root");
+      let root = this.getMessage(input.threadRootId);
+      let guard = 0;
+      while (root?.threadRootId) {
+        guard += 1;
+        if (guard > 16) throw new Error("invalid_thread_root");
+        root = this.getMessage(root.threadRootId);
+      }
+      if (!root || root.conversationId !== input.conversationId) throw new Error("invalid_thread_root");
+      threadRootId = root.id;
+    } else {
+      threadRootId = parent ? (parent.threadRootId ?? parent.id) : turnRootRow?.thread_root_id ?? null;
+    }
     const id = shortId("m");
     const authorType = input.authorType ?? (input.role === "assistant" ? "assistant" : input.role === "system" ? "system" : input.role === "tool" ? "tool" : "user");
     const ts = this.nowIso;

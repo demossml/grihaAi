@@ -3087,6 +3087,7 @@ export class TurnWorker {
       role: "assistant",
       content: message,
       replyToMessageId: userMessage.id,
+      threadRootId: turn.threadRootId ?? null,
     });
     this.evolution?.emit({
       event_type: "message_sent",
@@ -3701,6 +3702,7 @@ export class TurnWorker {
         role: "assistant",
         content,
         ...(turnUserMessage ? { replyToMessageId: turnUserMessage.id } : {}),
+        threadRootId: turn.threadRootId ?? null,
         ...(pendingUi !== undefined ? { ui: pendingUi } : {}),
       });
       this.evolution?.emit({
