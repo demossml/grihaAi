@@ -123,6 +123,29 @@ export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConf
     }
   });
 
+  app.post("/reentry/claim", async (c) => {
+    try {
+      const parsed = z.object({ code: z.string().trim().min(8).max(128) }).safeParse(await c.req.json().catch(() => ({})));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const claim = store.claimReentryCode(parsed.data.code);
+      if (!claim) throw new AppError(400, "reentry_invalid");
+      const user = claim.user;
+      const session = store.createSession(user.id);
+      setSessionCookie(c, session.token, session.expiresAt);
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "auth.reentry.claim",
+        targetType: "user",
+        targetId: user.id,
+        meta: { usedCount: claim.usedCount, maxUses: claim.maxUses },
+      });
+      return c.json({ ok: true, user, expiresAt: session.expiresAt });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
   app.post("/pair/create", async (c) => {
     const token = getCookie(c, APP_SESSION_COOKIE);
     const found = token ? store.getSession(token) : null;

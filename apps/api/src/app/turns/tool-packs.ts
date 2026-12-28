@@ -19,6 +19,7 @@ export const TOOL_PACKS: Record<string, readonly string[]> = {
   ],
   web: ["http_request", "web_fetch", "web_search"],
   coffee: ["coffee_sales_sellers", "coffee_timesheet_get", "coffee_timesheet_periods", "coffee_timesheet_status"],
+  skills: ["skill_create", "skill_list", "skill_show", "skill_run", "skill_test", "skill_activate", "skill_rollback", "skill_delete", "skill_run_code", "skill_save_snippet", "skill_list_snippets"],
   tgcli: [
     "tgcli_status",
     "tgcli_auth_start",
@@ -35,7 +36,7 @@ export const TOOL_PACKS: Record<string, readonly string[]> = {
   cron: ["cron_create", "cron_list", "reminder_cancel"],
 };
 
-const ALL_PACK_ORDER = ["core", "web", "coffee", "tgcli", "knowledge", "finance", "cron"] as const;
+const ALL_PACK_ORDER = ["core", "web", "coffee", "skills", "tgcli", "knowledge", "finance", "cron"] as const;
 
 function packLimit(): number {
   const raw = Number(process.env.GRIHA_STABLE_TOOL_PACK_MAX ?? "24");
@@ -102,10 +103,12 @@ export function resolveStableToolPack(input: StableToolPackInput): StableToolPac
     if (input.isToolAllowed && !input.isToolAllowed(name)) return;
     order.push(name);
   };
+  // Keep the already-advertised tools first in their original order so adding a
+  // pack never shifts the cached tool-schema prefix; new tools append at the end.
+  for (const name of previousTools) add(name);
   for (const pack of packs) for (const name of TOOL_PACKS[pack] ?? []) add(name);
   // Owner/domain tools not covered by named packs (cli, evolution, host, workflow) stay stable once selected.
   for (const name of selected) add(name);
-  for (const name of previousTools) add(name);
 
   const limit = packLimit();
   const tools = order.slice(0, limit);

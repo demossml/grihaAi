@@ -1,7 +1,7 @@
 /** Space people directory: contacts-style rows, profile sheet, add-existing and invite flows. */
 import { esc, fmtDate, icon } from "../lib/html.js";
 import { qrSvg } from "../lib/qr.js";
-import type { PeopleCandidate, PeopleData, PeopleFilter, PeopleInviteResult, PersonItem } from "../types.js";
+import type { PeopleAccessLinkResult, PeopleCandidate, PeopleData, PeopleFilter, PeopleInviteResult, PersonItem } from "../types.js";
 
 export interface PeopleScreenModel {
   data: PeopleData | null;
@@ -9,10 +9,11 @@ export interface PeopleScreenModel {
   search: string;
   filter: PeopleFilter;
   currentUserId: string;
-  modal: "add" | "invite" | "invite-result" | "person" | null;
+  modal: "add" | "invite" | "invite-result" | "reentry-result" | "person" | null;
   selectedPersonId: string | null;
   candidates: PeopleCandidate[];
   inviteResult: PeopleInviteResult | null;
+  reentryResult: PeopleAccessLinkResult | null;
 }
 
 const SPACE_ROLE_LABELS: Record<string, string> = {
@@ -186,6 +187,7 @@ function personSheetHtml(person: PersonItem, input: PeopleScreenModel): string {
     <div class="people-sheet-summary">В пространстве с ${esc(fmtDate(person.joinedAt))} · ${roomSummary(person)}</div>
     <div class="people-sheet-actions">
       ${isSelf ? "" : `<button class="btn" type="button" data-action="person-direct" data-id="${esc(person.userId)}">${icon("message")} Написать</button>`}
+      ${isSelf || person.tenantRole === "owner" ? "" : `<button class="btn small sec" type="button" data-action="person-reentry-link" data-id="${esc(person.userId)}">${icon("link")} Ссылка для входа</button>`}
       <button class="btn small sec" type="button" data-action="person-rooms-focus">${icon("chat")} Комнаты</button>
     </div>
     <div class="people-sheet-section">
@@ -290,6 +292,30 @@ function inviteResultModalHtml(result: PeopleInviteResult): string {
   </dialog>`;
 }
 
+function reentryResultModalHtml(result: PeopleAccessLinkResult): string {
+  const qr = qrSvg(result.url, "QR-код для входа");
+  return `<dialog class="ui-sheet modal-card people-modal people-invite-result" data-native-dialog data-backdrop="people-reentry-result" data-modal="reentry-result" aria-label="Ссылка для входа готова">
+    <div class="people-modal-head"><b>Ссылка для входа готова</b><button class="icon-btn" type="button" data-action="people-close-modal" aria-label="Закрыть">${icon("close")}</button></div>
+    <div class="invite-result-box">
+      <div class="invite-result-head">
+        <div>
+          <div class="tiny">Для: ${esc(result.displayName || "участник")}</div>
+          <div class="invite-code" style="font-size:13px">Откройте ссылку — вход выполнится автоматически</div>
+        </div>
+        ${qr ? `<div class="invite-qr">${qr}</div>` : ""}
+      </div>
+      <div class="tiny">Персональная ссылка</div>
+      <code class="invite-link">${esc(result.url)}</code>
+      <div class="btn-row">
+        <button class="btn small" type="button" data-action="people-share" data-kind="link">${icon("share")} Отправить</button>
+        <button class="btn small sec" type="button" data-action="people-copy" data-kind="link">${icon("copy")} Копировать</button>
+      </div>
+    </div>
+    <div class="tiny invite-result-meta">Действует до ${esc(fmtDate(result.expiresAt))} · входов: до ${result.maxUses} · человек попадёт в свой аккаунт, новый не создаётся.</div>
+    <div class="btn-row people-modal-actions"><button class="btn small sec" type="button" data-action="people-close-modal">Готово</button></div>
+  </dialog>`;
+}
+
 function modalsHtml(input: PeopleScreenModel): string {
   if (!input.data || !input.modal) return "";
   if (input.modal === "person") {
@@ -299,6 +325,7 @@ function modalsHtml(input: PeopleScreenModel): string {
   if (input.modal === "add") return addModalHtml(input);
   if (input.modal === "invite") return input.data.canInvite ? inviteModalHtml(input) : "";
   if (input.modal === "invite-result") return input.inviteResult ? inviteResultModalHtml(input.inviteResult) : "";
+  if (input.modal === "reentry-result") return input.reentryResult ? reentryResultModalHtml(input.reentryResult) : "";
   return "";
 }
 

@@ -370,6 +370,8 @@ function errorText(error: unknown): string {
       app_auth_required: "Нужно войти заново",
       pairing_invalid: "Код неверный или истёк",
       invite_invalid: "Приглашение недействительно или уже использовано",
+      reentry_invalid: "Ссылка для входа недействительна, истекла или уже использована",
+      reentry_forbidden: "Недостаточно прав для создания ссылки входа",
       provider_not_found: "Провайдер не найден",
       api_key_required: "Укажите API-ключ",
       stt_not_configured: "Серверный STT не настроен — используется браузерный ввод",
@@ -466,6 +468,21 @@ async function boot(): Promise<void> {
     state.meta = await apiFetch<MetaInfo>("/meta");
   } catch {
     state.meta = null;
+  }
+  // Direct login link for an existing user: /app/?reentry=<token> claims a session
+  // automatically, strips the secret from the URL, then continues normal boot.
+  const reentryToken = new URLSearchParams(location.search).get("reentry")?.trim() ?? "";
+  if (reentryToken) {
+    let reentryError: string | null = null;
+    try {
+      await apiFetch("/auth/reentry/claim", { method: "POST", body: JSON.stringify({ code: reentryToken }) });
+    } catch (error) {
+      reentryError = errorText(error);
+    }
+    const clean = new URL(location.href);
+    clean.searchParams.delete("reentry");
+    history.replaceState(null, "", clean.toString());
+    if (reentryError) state.error = reentryError;
   }
   if (state.meta?.features.continuousVoice && localStorage.getItem("griha_continuous_voice") === "1") {
     state.continuousVoice = true;
@@ -632,7 +649,10 @@ async function openScreen(screen: Screen): Promise<void> {
   state.createRoomOpen = false;
   state.peopleModal = null;
   state.selectedPersonId = null;
-  if (screen !== "rooms") state.peopleInviteResult = null;
+  if (screen !== "rooms") {
+    state.peopleInviteResult = null;
+    state.peopleReentryResult = null;
+  }
   if (screen === "rooms" && state.me?.user.role !== "owner" && state.me?.user.role !== "admin") state.roomsTab = "rooms";
   resetRoomAgentState();
   if (screen === "chat" && state.screen !== "chat") state.chatReturnScreen = state.screen;
@@ -797,6 +817,7 @@ async function selectSpace(spaceId: string): Promise<void> {
     peopleModal: state.peopleModal,
     selectedPersonId: state.selectedPersonId,
     peopleInviteResult: state.peopleInviteResult,
+    peopleReentryResult: state.peopleReentryResult,
   };
   try {
     const [roomsResult, membersResult] = await Promise.all([
@@ -816,6 +837,7 @@ async function selectSpace(spaceId: string): Promise<void> {
     state.peopleModal = null;
     state.selectedPersonId = null;
     state.peopleInviteResult = null;
+    state.peopleReentryResult = null;
     if (state.roomsTab === "people" && isAdmin) await loadPeople();
     if (requestId !== spaceLoadSeq) return;
     render();
@@ -832,6 +854,7 @@ async function selectSpace(spaceId: string): Promise<void> {
     state.peopleModal = previous.peopleModal;
     state.selectedPersonId = previous.selectedPersonId;
     state.peopleInviteResult = previous.peopleInviteResult;
+    state.peopleReentryResult = previous.peopleReentryResult;
     throw error;
   }
 }
@@ -3767,6 +3790,7 @@ function peopleModel(): PeopleScreenModel | null {
     selectedPersonId: state.selectedPersonId,
     candidates: state.peopleCandidates,
     inviteResult: state.peopleInviteResult,
+    reentryResult: state.peopleReentryResult,
   };
 }
 
@@ -4857,7 +4881,7 @@ function screenBodyHtml(): string {
 
 function backdropCloseAction(backdrop: string | undefined): string {
   if (backdrop === "room-agent") return "close-room-agent";
-  if (backdrop === "person" || backdrop === "people-add" || backdrop === "people-invite" || backdrop === "people-invite-result") return "people-close-modal";
+  if (backdrop === "person" || backdrop === "people-add" || backdrop === "people-invite" || backdrop === "people-invite-result" || backdrop === "people-reentry-result") return "people-close-modal";
   return "close-create-room";
 }
 

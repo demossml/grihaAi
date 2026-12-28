@@ -43,6 +43,7 @@ function model(overrides: Partial<PeopleScreenModel> = {}): PeopleScreenModel {
     selectedPersonId: null,
     candidates: [],
     inviteResult: null,
+    reentryResult: null,
     ...overrides,
   };
 }
@@ -85,7 +86,27 @@ describe("space people screen", () => {
     assert.match(html, /data-room-id="r1"/);
     assert.match(html, /Всё пространство/);
     assert.match(html, /data-action="person-direct" data-id="u1"/);
+    assert.match(html, /data-action="person-reentry-link" data-id="u1"/);
     assert.match(html, /data-action="person-remove" data-id="u1"/);
+  });
+
+  it("renders the direct-login link result modal for an existing person", () => {
+    const html = peopleContentHtml(model({
+      modal: "reentry-result",
+      reentryResult: {
+        url: "https://example.test/app/?reentry=TOKEN123",
+        expiresAt: "2026-12-31T00:00:00.000Z",
+        maxUses: 2,
+        displayName: "Анна Петрова",
+      },
+    }));
+    assert.match(html, /data-modal="reentry-result"/);
+    assert.match(html, /Ссылка для входа готова/);
+    assert.match(html, /https:\/\/example\.test\/app\/\?reentry=TOKEN123/);
+    assert.match(html, /Анна Петрова/);
+    assert.match(html, /data-action="people-share"/);
+    assert.match(html, /data-action="people-copy"/);
+    assert.match(html, /class="invite-qr-svg"/);
   });
 
   it("renders the add-existing modal with candidates and manageable rooms", () => {

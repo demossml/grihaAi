@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { openSecretaryStore } from "@griha/secretary-data";
 import { computePromptMetrics, resolveProviderRoleForTurn, tokenEfficiencyFlag, TOKEN_EFFICIENCY_FLAGS, stableHash } from "./app/turns/token-efficiency.js";
 import { buildDialogueContext, maybeSummarizeDialogue } from "./app/turns/context-builder.js";
+import { compactConversation } from "./app/turns/compaction.js";
 
 describe("token efficiency metrics (stage 0)", () => {
   it("hashes stable system/tools separately from volatile context and history", () => {
@@ -157,6 +158,146 @@ describe("token efficiency metrics (stage 0)", () => {
     }
   });
 
+
+  it("freezes the system head per conversation and appends instruction changes as tail deltas", async () => {
+    const store = openSecretaryStore(":memory:");
+    const prevLayout = process.env.GRIHA_PROMPT_CACHE_LAYOUT;
+    try {
+      delete process.env.GRIHA_PROMPT_CACHE_LAYOUT;
+      const owner = store.ensureOwner("777900008", "Owner");
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "FrozenHead" });
+      // Initial turn is in PLAN mode, so the frozen head contains the plan rule.
+      const planTurn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "head-plan", operationMode: "plan" }).turn;
+      const ctxPlan = buildDialogueContext({ store, turn: planTurn, user: owner, userMessage: "Составь план", requestedMode: "agent" });
+      assert.match(ctxPlan.messages[0]?.content ?? "", /Режим ПЛАНИРОВАНИЯ/);
+      store.appendMessage({ conversationId: conv.id, turnId: planTurn.id, role: "user", authorId: owner.id, content: "Составь план" });
+      store.appendMessage({ conversationId: conv.id, turnId: planTurn.id, role: "assistant", content: "План готов" });
+
+      const actTurn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "head-act", operationMode: "act" }).turn;
+      const ctxAct = buildDialogueContext({ store, turn: actTurn, user: owner, userMessage: "Выполняй", requestedMode: "agent" });
+      assert.deepEqual(ctxAct.messages[0], ctxPlan.messages[0], "system head must stay byte-identical even after leaving plan mode");
+      const delta = ctxAct.messages.find((m) => m.role === "system" && m.content.includes("Обновление системных инструкций"));
+      assert.ok(delta, "changed instructions must be appended as a tail delta");
+      assert.match(delta!.content, /режим планирования.*больше не применяются/i);
+      // Delta is persisted with this turn's volatile context and replays as part of the prefix.
+      store.appendMessage({ conversationId: conv.id, turnId: actTurn.id, role: "user", authorId: owner.id, content: "Выполняй" });
+      store.appendMessage({ conversationId: conv.id, turnId: actTurn.id, role: "assistant", content: "Готово" });
+      const nextTurn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "head-next", operationMode: "act" }).turn;
+      const ctxNext = buildDialogueContext({ store, turn: nextTurn, user: owner, userMessage: "Что ещё?", requestedMode: "agent" });
+      assert.deepEqual(ctxNext.messages.slice(0, ctxAct.messages.length), ctxAct.messages, "previous turn (including system delta) must replay byte-identically");
+
+      // Compaction moves the boundary: the next attempt rebuilds the head from current instructions.
+      const outcome = await compactConversation({ store, tenantId: owner.tenantId, userId: owner.id, conversationId: conv.id, force: true });
+      assert.equal(outcome.compacted, true);
+      const afterCompact = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "head-after-compact", operationMode: "act" }).turn;
+      const ctxAfter = buildDialogueContext({ store, turn: afterCompact, user: owner, userMessage: "Продолжаем", requestedMode: "agent" });
+      assert.doesNotMatch(ctxAfter.messages[0]?.content ?? "", /Режим ПЛАНИРОВАНИЯ/, "head is rebuilt from current instructions after compaction");
+      assert.equal(ctxAfter.messages.some((m) => m.content.includes("больше не применяются")), false, "old delta is gone after compaction reset");
+    } finally {
+      if (prevLayout === undefined) delete process.env.GRIHA_PROMPT_CACHE_LAYOUT;
+      else process.env.GRIHA_PROMPT_CACHE_LAYOUT = prevLayout;
+      store.close();
+    }
+  });
+
+  it("keeps post-compaction history strictly append-only when cache layout is enabled", () => {
+    const store = openSecretaryStore(":memory:");
+    const prevLayout = process.env.GRIHA_PROMPT_CACHE_LAYOUT;
+    const prevTokens = process.env.GRIHA_CONTEXT_HISTORY_MAX_TOKENS;
+    const prevMessages = process.env.GRIHA_CONTEXT_MAX_HISTORY_MESSAGES;
+    try {
+      delete process.env.GRIHA_PROMPT_CACHE_LAYOUT;
+      process.env.GRIHA_CONTEXT_HISTORY_MAX_TOKENS = "10";
+      process.env.GRIHA_CONTEXT_MAX_HISTORY_MESSAGES = "2";
+      const owner = store.ensureOwner("777900009", "Owner");
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "AppendOnly" });
+      for (let i = 0; i < 20; i++) {
+        store.appendMessage({ conversationId: conv.id, role: i % 2 === 0 ? "user" : "assistant", content: `Сообщение ${i}` });
+      }
+      assert.equal(maybeSummarizeDialogue(store, conv.id).summarized, true);
+      const turn1 = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "append-1" }).turn;
+      const ctx1 = buildDialogueContext({ store, turn: turn1, user: owner, userMessage: "Вопрос 1" });
+      const history1 = ctx1.messages.filter((m) => m.role === "user" || m.role === "assistant");
+      assert.equal(history1.length, 9, "all 8 post-boundary messages stay despite tiny token/message limits");
+      store.appendMessage({ conversationId: conv.id, turnId: turn1.id, role: "user", authorId: owner.id, content: "Вопрос 1" });
+      store.appendMessage({ conversationId: conv.id, turnId: turn1.id, role: "assistant", content: "Ответ 1" });
+      const turn2 = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "append-2" }).turn;
+      const ctx2 = buildDialogueContext({ store, turn: turn2, user: owner, userMessage: "Вопрос 2" });
+      assert.deepEqual(ctx2.messages.slice(0, ctx1.messages.length), ctx1.messages, "append-only history keeps the whole previous prompt as prefix");
+
+      // Rollback flag restores legacy bounded history.
+      process.env.GRIHA_PROMPT_CACHE_LAYOUT = "0";
+      const turn3 = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "append-3" }).turn;
+      const ctx3 = buildDialogueContext({ store, turn: turn3, user: owner, userMessage: "Вопрос 3" });
+      const history3 = ctx3.messages.filter((m) => m.role === "user" || m.role === "assistant");
+      assert.ok(history3.length < history1.length + 2, "legacy mode still applies the bounded history window");
+    } finally {
+      if (prevLayout === undefined) delete process.env.GRIHA_PROMPT_CACHE_LAYOUT;
+      else process.env.GRIHA_PROMPT_CACHE_LAYOUT = prevLayout;
+      if (prevTokens === undefined) delete process.env.GRIHA_CONTEXT_HISTORY_MAX_TOKENS;
+      else process.env.GRIHA_CONTEXT_HISTORY_MAX_TOKENS = prevTokens;
+      if (prevMessages === undefined) delete process.env.GRIHA_CONTEXT_MAX_HISTORY_MESSAGES;
+      else process.env.GRIHA_CONTEXT_MAX_HISTORY_MESSAGES = prevMessages;
+      store.close();
+    }
+  });
+
+  it("carries a system delta forward when the turn with the change was never committed to history", () => {
+    const store = openSecretaryStore(":memory:");
+    const prevLayout = process.env.GRIHA_PROMPT_CACHE_LAYOUT;
+    try {
+      delete process.env.GRIHA_PROMPT_CACHE_LAYOUT;
+      const owner = store.ensureOwner("777900011", "Owner");
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "DeltaCarry" });
+      const planTurn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "dc-plan", operationMode: "plan" }).turn;
+      buildDialogueContext({ store, turn: planTurn, user: owner, userMessage: "План", requestedMode: "agent" });
+      store.appendMessage({ conversationId: conv.id, turnId: planTurn.id, role: "user", authorId: owner.id, content: "План" });
+      store.appendMessage({ conversationId: conv.id, turnId: planTurn.id, role: "assistant", content: "Ок" });
+      // Act turn computes the delta but is cancelled/rejected: no user message is appended.
+      const actTurn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "dc-act", operationMode: "act" }).turn;
+      buildDialogueContext({ store, turn: actTurn, user: owner, userMessage: "Делай", requestedMode: "agent" });
+      assert.match(store.getTurnPromptSystemDelta(actTurn.id, owner.tenantId) ?? "", /больше не применяются/);
+      // Next turn must still receive the pending delta even though actTurn is absent from history.
+      const nextTurn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "dc-next", operationMode: "act" }).turn;
+      const ctx = buildDialogueContext({ store, turn: nextTurn, user: owner, userMessage: "Продолжим", requestedMode: "agent" });
+      assert.ok(ctx.messages.some((m) => m.role === "system" && m.content.includes("Обновление системных инструкций") && m.content.includes("больше не применяются")));
+    } finally {
+      if (prevLayout === undefined) delete process.env.GRIHA_PROMPT_CACHE_LAYOUT;
+      else process.env.GRIHA_PROMPT_CACHE_LAYOUT = prevLayout;
+      store.close();
+    }
+  });
+
+  it("keeps system-instruction deltas when volatile prompt contexts are invalidated", () => {
+    const store = openSecretaryStore(":memory:");
+    const prevLayout = process.env.GRIHA_PROMPT_CACHE_LAYOUT;
+    try {
+      delete process.env.GRIHA_PROMPT_CACHE_LAYOUT;
+      const owner = store.ensureOwner("777900010", "Owner");
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "DeltaKeep" });
+      const planTurn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "dk-plan", operationMode: "plan" }).turn;
+      buildDialogueContext({ store, turn: planTurn, user: owner, userMessage: "План", requestedMode: "agent" });
+      store.appendMessage({ conversationId: conv.id, turnId: planTurn.id, role: "user", authorId: owner.id, content: "План" });
+      store.appendMessage({ conversationId: conv.id, turnId: planTurn.id, role: "assistant", content: "Ок" });
+      const actTurn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "dk-act", operationMode: "act" }).turn;
+      buildDialogueContext({ store, turn: actTurn, user: owner, userMessage: "Делай", requestedMode: "agent" });
+      assert.match(store.getTurnPromptSystemDelta(actTurn.id, owner.tenantId) ?? "", /больше не применяются/);
+      store.appendMessage({ conversationId: conv.id, turnId: actTurn.id, role: "user", authorId: owner.id, content: "Делай" });
+      store.appendMessage({ conversationId: conv.id, turnId: actTurn.id, role: "assistant", content: "Сделано" });
+
+      // Memory/secret change removes volatile replay contexts, but operational deltas survive.
+      store.invalidatePromptContextsForUser(owner.id, owner.tenantId);
+      assert.equal(store.getTurnPromptContext(actTurn.id, owner.tenantId), null);
+      assert.match(store.getTurnPromptSystemDelta(actTurn.id, owner.tenantId) ?? "", /больше не применяются/);
+      const nextTurn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "dk-next", operationMode: "act" }).turn;
+      const ctx = buildDialogueContext({ store, turn: nextTurn, user: owner, userMessage: "Дальше", requestedMode: "agent" });
+      assert.ok(ctx.messages.some((m) => m.role === "system" && m.content.includes("Обновление системных инструкций") && m.content.includes("больше не применяются")));
+    } finally {
+      if (prevLayout === undefined) delete process.env.GRIHA_PROMPT_CACHE_LAYOUT;
+      else process.env.GRIHA_PROMPT_CACHE_LAYOUT = prevLayout;
+      store.close();
+    }
+  });
 
   it("invalidates replayable prompt contexts when memory or secrets change", () => {
     const store = openSecretaryStore(":memory:");

@@ -2015,11 +2015,208 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.migrateApiSkillsV1();
     this.migratePushConfigV1();
     this.migrateUnreadV2();
+    this.migratePromptCacheV1();
+    this.migrateAccessLinksV1();
     this.ensureColumn("messages", "author_name", "TEXT");
     this.ensureColumn("subagent_runs", "tokens_used", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("subagent_runs", "tool_calls", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("subagent_runs", "cost_usd", "REAL NOT NULL DEFAULT 0");
     this.ensureColumn("subagent_runs", "limits_json", "TEXT");
+    this.migrateCliSkillsV2();
+  }
+
+  private migratePromptCacheV1(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS conversation_prompt_states (
+        conversation_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        system_head TEXT NOT NULL,
+        committed_sections_json TEXT NOT NULL DEFAULT '{}',
+        compaction_anchor TEXT NOT NULL DEFAULT '',
+        last_delta_turn_id TEXT,
+        last_delta_text TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_conversation_prompt_states_tenant ON conversation_prompt_states(tenant_id, conversation_id);
+      CREATE TABLE IF NOT EXISTS turn_system_deltas (
+        turn_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        delta TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_turn_system_deltas_conversation ON turn_system_deltas(conversation_id, created_at);
+    `);
+  }
+
+  private migrateAccessLinksV1(): void {
+    this.ensureColumn("pair_codes", "purpose", "TEXT NOT NULL DEFAULT 'pair'");
+    this.ensureColumn("pair_codes", "created_by", "TEXT");
+    this.ensureColumn("pair_codes", "max_uses", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("pair_codes", "used_count", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("pair_codes", "revoked_at", "TEXT");
+    this.ensureColumn("pair_codes", "last_used_at", "TEXT");
+    this.ensureColumn("pair_codes", "note", "TEXT");
+    this.db.prepare(`UPDATE pair_codes SET used_count = 1 WHERE used_at IS NOT NULL AND used_count = 0`).run();
+  }
+
+  private migrateCliSkillsV2(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS cli_skills (
+        tenant_id TEXT NOT NULL,
+        skill_name TEXT NOT NULL,
+        version TEXT NOT NULL,
+        scope_type TEXT NOT NULL DEFAULT 'tenant',
+        scope_id TEXT NOT NULL DEFAULT '',
+        display_name TEXT,
+        description TEXT,
+        manifest_json TEXT NOT NULL,
+        tool_yaml TEXT NOT NULL,
+        skill_md TEXT NOT NULL,
+        input_schema_json TEXT,
+        output_schema_json TEXT,
+        package_dir TEXT NOT NULL,
+        entrypoint TEXT NOT NULL,
+        package_hash TEXT NOT NULL DEFAULT '',
+        content_hash TEXT NOT NULL,
+        signature TEXT,
+        source_type TEXT NOT NULL DEFAULT 'explicit',
+        source_meta_json TEXT,
+        test_report_json TEXT,
+        status TEXT NOT NULL DEFAULT 'draft',
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (tenant_id, skill_name, version)
+      );
+      CREATE INDEX IF NOT EXISTS idx_cli_skills_active ON cli_skills(tenant_id, status, skill_name);
+      CREATE INDEX IF NOT EXISTS idx_cli_skills_scope ON cli_skills(tenant_id, scope_type, scope_id, status);
+      CREATE TABLE IF NOT EXISTS cli_skill_runs (
+        run_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        skill_name TEXT NOT NULL,
+        version TEXT NOT NULL,
+        operation_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        exit_code INTEGER,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        error_code TEXT,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_cli_skill_runs_name ON cli_skill_runs(tenant_id, skill_name, created_at DESC);
+      CREATE TABLE IF NOT EXISTS cli_skill_executions (
+        execution_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        skill_name TEXT NOT NULL,
+        version TEXT NOT NULL,
+        operation_id TEXT,
+        parent_execution_id TEXT,
+        subagent_run_id TEXT,
+        kind TEXT NOT NULL DEFAULT 'operation',
+        status TEXT NOT NULL,
+        source_code TEXT,
+        input_json TEXT,
+        args_hash TEXT,
+        result_json TEXT,
+        result_artifact_id TEXT,
+        error_code TEXT,
+        sandbox_report_json TEXT,
+        limits_json TEXT,
+        idempotency_key TEXT,
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        finished_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_cli_skill_exec_tenant ON cli_skill_executions(tenant_id, skill_name, created_at DESC);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_cli_skill_exec_idem ON cli_skill_executions(tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key <> '';
+      CREATE TABLE IF NOT EXISTS cli_skill_execution_log (
+        execution_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        connector TEXT NOT NULL,
+        method TEXT NOT NULL,
+        args_json TEXT NOT NULL,
+        args_hash TEXT,
+        result_json TEXT,
+        result_artifact_id TEXT,
+        requires_approval INTEGER NOT NULL DEFAULT 0,
+        replay_policy TEXT NOT NULL DEFAULT 'replay',
+        state TEXT NOT NULL DEFAULT 'executing',
+        error_code TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (execution_id, seq)
+      );
+      CREATE TABLE IF NOT EXISTS cli_skill_approvals (
+        approval_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        execution_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        skill_name TEXT NOT NULL,
+        version TEXT NOT NULL,
+        operation_id TEXT NOT NULL,
+        args_hash TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        decided_by TEXT,
+        decided_at TEXT,
+        expires_at TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_cli_skill_approvals_exec ON cli_skill_approvals(execution_id, status);
+      CREATE TABLE IF NOT EXISTS cli_skill_snippets (
+        snippet_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        scope_type TEXT NOT NULL DEFAULT 'tenant',
+        scope_id TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL,
+        description TEXT,
+        code TEXT NOT NULL,
+        input_schema_json TEXT,
+        connectors_json TEXT,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (tenant_id, name)
+      );
+      CREATE TABLE IF NOT EXISTS cli_skill_tests (
+        test_run_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        skill_name TEXT NOT NULL,
+        version TEXT NOT NULL,
+        case_name TEXT NOT NULL,
+        status TEXT NOT NULL,
+        exit_code INTEGER,
+        report_json TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_cli_skill_tests_name ON cli_skill_tests(tenant_id, skill_name, created_at DESC);
+      CREATE TABLE IF NOT EXISTS cli_skill_artifacts (
+        artifact_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        execution_id TEXT,
+        relative_path TEXT NOT NULL,
+        bytes INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+    `);
+    // Additive upgrade for databases created by the earlier WIP migration.
+    const ensure = (table: string, column: string, ddl: string) => {
+      try {
+        this.ensureColumn(table, column, ddl);
+      } catch {
+        /* table may not exist in exotic/partial schemas */
+      }
+    };
+    ensure("cli_skills", "scope_type", "TEXT NOT NULL DEFAULT 'tenant'");
+    ensure("cli_skills", "scope_id", "TEXT NOT NULL DEFAULT ''");
+    ensure("cli_skills", "input_schema_json", "TEXT");
+    ensure("cli_skills", "output_schema_json", "TEXT");
+    ensure("cli_skills", "package_hash", "TEXT NOT NULL DEFAULT ''");
+    ensure("cli_skills", "signature", "TEXT");
+    ensure("cli_skills", "source_type", "TEXT NOT NULL DEFAULT 'explicit'");
+    ensure("cli_skills", "source_meta_json", "TEXT");
+    ensure("cli_skills", "test_report_json", "TEXT");
   }
 
   private migrateUnreadV2(): void {
@@ -3701,16 +3898,64 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return { code, expiresAt };
   }
 
-  claimPairCodeRecord(code: string): { user: User; deviceId?: string; scopes?: string[]; deviceName?: string; platform?: string } | null {
+  /**
+   * Create a direct-login link for an existing user. It is bound to user_id,
+   * never creates a second user, and revokes any earlier active reentry links
+   * for that user. Default: 24h TTL, up to 2 uses.
+   */
+  createReentryLink(input: {
+    tenantId: string;
+    userId: string;
+    createdBy: string;
+    ttlMs?: number;
+    maxUses?: number;
+    note?: string;
+  }): { id: string; code: string; expiresAt: string; maxUses: number } | null {
+    const user = this.getUser(input.userId);
+    if (!user || user.tenantId !== input.tenantId) return null;
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const bytes = randomBytes(24);
+    let code = "";
+    for (let i = 0; i < 24; i++) code += alphabet[bytes[i]! % alphabet.length];
+    const maxUses = Math.min(10, Math.max(1, Math.floor(input.maxUses ?? 2)));
+    const ttlMs = input.ttlMs ?? 24 * 60 * 60 * 1000;
+    const expiresAt = new Date(this.now().getTime() + ttlMs).toISOString();
+    const id = shortId("rl");
+    this.runInTransaction(() => {
+      this.db
+        .prepare(`UPDATE pair_codes SET revoked_at = ? WHERE user_id = ? AND purpose = 'reentry' AND revoked_at IS NULL AND used_count < max_uses`)
+        .run(this.nowIso, input.userId);
+      this.db
+        .prepare(
+          `INSERT INTO pair_codes
+           (id, user_id, code_hash, expires_at, used_at, device_id, scopes_json, device_name, platform, created_at, purpose, created_by, max_uses, used_count, revoked_at, last_used_at, note)
+           VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, 'reentry', ?, ?, 0, NULL, NULL, ?)`,
+        )
+        .run(id, input.userId, hash(code), expiresAt, this.nowIso, input.createdBy, maxUses, input.note ?? null);
+    });
+    return { id, code, expiresAt, maxUses };
+  }
+
+  private claimAccessCodeRecord(
+    code: string,
+    purpose: "pair" | "reentry",
+  ): { user: User; deviceId?: string; scopes?: string[]; deviceName?: string; platform?: string } | null {
     const h = hash(code.trim().toUpperCase());
+    const now = this.now();
     const row = this.db
-      .prepare(`SELECT * FROM pair_codes WHERE code_hash = ? AND used_at IS NULL`)
-      .get(h) as Record<string, unknown> | undefined;
+      .prepare(`SELECT * FROM pair_codes WHERE code_hash = ? AND purpose = ?`)
+      .get(h, purpose) as Record<string, unknown> | undefined;
     if (!row) return null;
-    if (Date.parse(String(row.expires_at)) <= this.now().getTime()) return null;
+    if (row.revoked_at) return null;
+    if (Date.parse(String(row.expires_at)) <= now.getTime()) return null;
+    if (Number(row.used_count ?? 0) >= Number(row.max_uses ?? 1)) return null;
     const info = this.db
-      .prepare(`UPDATE pair_codes SET used_at = ? WHERE id = ? AND used_at IS NULL`)
-      .run(this.nowIso, String(row.id));
+      .prepare(
+        `UPDATE pair_codes
+         SET used_count = used_count + 1, used_at = COALESCE(used_at, ?), last_used_at = ?
+         WHERE id = ? AND revoked_at IS NULL AND used_count < max_uses AND expires_at > ?`,
+      )
+      .run(this.nowIso, this.nowIso, String(row.id), this.nowIso);
     if (info.changes === 0) return null;
     const user = this.getUser(String(row.user_id));
     if (!user) return null;
@@ -3721,6 +3966,26 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       ...(row.device_name ? { deviceName: String(row.device_name) } : {}),
       ...(row.platform ? { platform: String(row.platform) } : {}),
     };
+  }
+
+  claimReentryCode(code: string): { user: User; codeId: string; usedCount: number; maxUses: number } | null {
+    const claimed = this.claimAccessCodeRecord(code, "reentry");
+    if (!claimed) return null;
+    const row = this.db
+      .prepare(`SELECT id, used_count, max_uses FROM pair_codes WHERE code_hash = ? AND purpose = 'reentry'`)
+      .get(hash(code.trim().toUpperCase())) as { id?: string; used_count?: number; max_uses?: number } | undefined;
+    return {
+      user: claimed.user,
+      codeId: String(row?.id ?? ""),
+      usedCount: Number(row?.used_count ?? 1),
+      maxUses: Number(row?.max_uses ?? 1),
+      ...(claimed.deviceId ? { deviceId: claimed.deviceId } : {}),
+      ...(claimed.scopes ? { scopes: claimed.scopes } : {}),
+    };
+  }
+
+  claimPairCodeRecord(code: string): { user: User; deviceId?: string; scopes?: string[]; deviceName?: string; platform?: string } | null {
+    return this.claimAccessCodeRecord(code, "pair");
   }
 
   claimPairCode(code: string): User | null {
@@ -9716,11 +9981,102 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       .run(input.turnId, input.tenantId, input.conversationId, input.content, this.nowIso);
   }
 
+  setTurnSystemDelta(input: { turnId: string; tenantId: string; conversationId: string; delta: string }): void {
+    if (!input.delta) {
+      this.db.prepare(`DELETE FROM turn_system_deltas WHERE turn_id = ? AND tenant_id = ?`).run(input.turnId, input.tenantId);
+      return;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO turn_system_deltas (turn_id, tenant_id, conversation_id, delta, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(turn_id) DO UPDATE SET delta = excluded.delta, conversation_id = excluded.conversation_id, created_at = excluded.created_at`,
+      )
+      .run(input.turnId, input.tenantId, input.conversationId, input.delta, this.nowIso);
+  }
+
+  getConversationPromptState(conversationId: string, tenantId: string): {
+    conversationId: string;
+    tenantId: string;
+    systemHead: string;
+    committedSections: Record<string, string>;
+    compactionAnchor: string;
+    lastDeltaTurnId: string | null;
+    lastDeltaText: string;
+    updatedAt: string;
+  } | null {
+    const row = this.db
+      .prepare(`SELECT * FROM conversation_prompt_states WHERE conversation_id = ? AND tenant_id = ?`)
+      .get(conversationId, tenantId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      conversationId: String(row.conversation_id),
+      tenantId: String(row.tenant_id),
+      systemHead: String(row.system_head ?? ""),
+      committedSections: parseJson<Record<string, string>>(row.committed_sections_json as string, {}),
+      compactionAnchor: String(row.compaction_anchor ?? ""),
+      lastDeltaTurnId: row.last_delta_turn_id ? String(row.last_delta_turn_id) : null,
+      lastDeltaText: String(row.last_delta_text ?? ""),
+      updatedAt: String(row.updated_at ?? ""),
+    };
+  }
+
+  saveConversationPromptState(input: {
+    conversationId: string;
+    tenantId: string;
+    systemHead: string;
+    committedSections: Record<string, string>;
+    compactionAnchor: string;
+    lastDeltaTurnId?: string | null;
+    lastDeltaText?: string;
+  }): void {
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO conversation_prompt_states
+         (conversation_id, tenant_id, system_head, committed_sections_json, compaction_anchor, last_delta_turn_id, last_delta_text, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(conversation_id) DO UPDATE SET
+           tenant_id = excluded.tenant_id,
+           system_head = excluded.system_head,
+           committed_sections_json = excluded.committed_sections_json,
+           compaction_anchor = excluded.compaction_anchor,
+           last_delta_turn_id = excluded.last_delta_turn_id,
+           last_delta_text = excluded.last_delta_text,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.conversationId,
+        input.tenantId,
+        input.systemHead,
+        JSON.stringify(input.committedSections),
+        input.compactionAnchor,
+        input.lastDeltaTurnId ?? null,
+        input.lastDeltaText ?? "",
+        ts,
+        ts,
+      );
+  }
+
   getTurnPromptContext(turnId: string, tenantId: string): string | null {
     const row = this.db
       .prepare(`SELECT content FROM turn_prompt_contexts WHERE turn_id = ? AND tenant_id = ?`)
       .get(turnId, tenantId) as { content?: string | null } | undefined;
     return row?.content ?? null;
+  }
+
+  getTurnPromptSystemDelta(turnId: string, tenantId: string): string | null {
+    const row = this.db
+      .prepare(`SELECT delta FROM turn_system_deltas WHERE turn_id = ? AND tenant_id = ?`)
+      .get(turnId, tenantId) as { delta?: string | null } | undefined;
+    return row?.delta ?? null;
+  }
+
+  /** Drop replayed system-delta additions after compaction rebuilt the system head. */
+  clearConversationTurnSystemDeltas(conversationId: string, tenantId: string): number {
+    return this.db
+      .prepare(`DELETE FROM turn_system_deltas WHERE conversation_id = ? AND tenant_id = ?`)
+      .run(conversationId, tenantId).changes;
   }
 
   getDialogueState(conversationId: string): { conversationId: string; summary: string; summaryTokens: number; lastSummarizedMessageId?: string; updatedAt: string } | null {
@@ -9864,8 +10220,13 @@ this.ensureColumn("messages", "ui_json", "TEXT");
           ? this.db.prepare(`DELETE FROM turn_prompt_contexts WHERE created_at < ?`).run(cutoff(messagesDays)).changes
           : 0) +
         this.db.prepare(`DELETE FROM turn_prompt_contexts WHERE turn_id NOT IN (SELECT id FROM turns)`).run().changes;
+      this.db.prepare(`DELETE FROM turn_system_deltas WHERE turn_id NOT IN (SELECT id FROM turns)`).run();
+      if (messagesDays > 0) this.db.prepare(`DELETE FROM turn_system_deltas WHERE created_at < ?`).run(cutoff(messagesDays));
       const toolPacks = this.db
         .prepare(`DELETE FROM conversation_tool_packs WHERE conversation_id NOT IN (SELECT id FROM conversations)`)
+        .run().changes;
+      const promptStates = this.db
+        .prepare(`DELETE FROM conversation_prompt_states WHERE conversation_id NOT IN (SELECT id FROM conversations)`)
         .run().changes;
       const attachmentsCutoff = cutoff(attachmentsDays > 0 ? attachmentsDays : 1);
       expiredAttachments = this.db
@@ -11572,6 +11933,582 @@ this.ensureColumn("messages", "ui_json", "TEXT");
 
   updateApiSkillProposalStatus(proposalId: string, status: string, approvalId?: string): boolean {
     return this.db.prepare(`UPDATE api_skill_proposals SET status = ?, approval_id = COALESCE(?, approval_id), updated_at = ? WHERE proposal_id = ?`).run(status, approvalId ?? null, this.nowIso, proposalId).changes > 0;
+  }
+
+  listRecentApiSkillCaptures(tenantId: string, userId: string, limit = 100): Array<Record<string, unknown>> {
+    return this.db
+      .prepare(`SELECT capture_id, turn_id, call_json, created_at FROM api_skill_captures WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ?`)
+      .all(tenantId, userId, Math.min(200, Math.max(1, limit))) as Array<Record<string, unknown>>;
+  }
+
+  upsertCliSkillVersion(input: {
+    tenantId: string;
+    skillName: string;
+    version: string;
+    scopeType?: string;
+    scopeId?: string;
+    displayName?: string;
+    description?: string;
+    manifestJson: string;
+    toolYaml: string;
+    skillMd: string;
+    inputSchemaJson?: string;
+    outputSchemaJson?: string;
+    packageDir: string;
+    entrypoint: string;
+    contentHash: string;
+    packageHash?: string;
+    signature?: string;
+    sourceType?: string;
+    sourceMetaJson?: string;
+    testReportJson?: string;
+    status?: string;
+    createdBy: string;
+  }): void {
+    const ts = this.nowIso;
+    this.db.prepare(
+      `INSERT INTO cli_skills
+       (tenant_id, skill_name, version, scope_type, scope_id, display_name, description, manifest_json, tool_yaml, skill_md,
+        input_schema_json, output_schema_json, package_dir, entrypoint, package_hash, content_hash, signature, source_type, source_meta_json,
+        test_report_json, status, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(tenant_id, skill_name, version) DO UPDATE SET
+         scope_type = excluded.scope_type,
+         scope_id = excluded.scope_id,
+         display_name = excluded.display_name,
+         description = excluded.description,
+         manifest_json = excluded.manifest_json,
+         tool_yaml = excluded.tool_yaml,
+         skill_md = excluded.skill_md,
+         input_schema_json = excluded.input_schema_json,
+         output_schema_json = excluded.output_schema_json,
+         package_dir = excluded.package_dir,
+         entrypoint = excluded.entrypoint,
+         package_hash = excluded.package_hash,
+         content_hash = excluded.content_hash,
+         signature = excluded.signature,
+         source_type = excluded.source_type,
+         source_meta_json = excluded.source_meta_json,
+         test_report_json = excluded.test_report_json,
+         status = excluded.status,
+         created_by = excluded.created_by,
+         updated_at = excluded.updated_at`,
+    ).run(
+      input.tenantId,
+      input.skillName,
+      input.version,
+      input.scopeType ?? "tenant",
+      input.scopeId ?? input.tenantId,
+      input.displayName ?? null,
+      input.description ?? null,
+      input.manifestJson,
+      input.toolYaml,
+      input.skillMd,
+      input.inputSchemaJson ?? null,
+      input.outputSchemaJson ?? null,
+      input.packageDir,
+      input.entrypoint,
+      input.packageHash ?? input.contentHash,
+      input.contentHash,
+      input.signature ?? null,
+      input.sourceType ?? "explicit",
+      input.sourceMetaJson ?? null,
+      input.testReportJson ?? null,
+      input.status ?? "draft",
+      input.createdBy,
+      ts,
+      ts,
+    );
+  }
+
+  getCliSkillVersion(tenantId: string, skillName: string, version: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM cli_skills WHERE tenant_id = ? AND skill_name = ? AND version = ?`).get(tenantId, skillName, version) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  updateCliSkillStatus(tenantId: string, skillName: string, version: string, status: string, testReportJson?: string): boolean {
+    return this.db
+      .prepare(`UPDATE cli_skills SET status = ?, test_report_json = COALESCE(?, test_report_json), updated_at = ? WHERE tenant_id = ? AND skill_name = ? AND version = ?`)
+      .run(status, testReportJson ?? null, this.nowIso, tenantId, skillName, version).changes > 0;
+  }
+
+  activateCliSkillVersion(tenantId: string, skillName: string, version: string): boolean {
+    return this.runInTransaction(() => {
+      const row = this.db.prepare(`SELECT * FROM cli_skills WHERE tenant_id = ? AND skill_name = ? AND version = ?`).get(tenantId, skillName, version) as Record<string, unknown> | undefined;
+      if (!row) return false;
+      if (String(row.status) === "deleted") return false;
+      this.db.prepare(`UPDATE cli_skills SET status = 'superseded', updated_at = ? WHERE tenant_id = ? AND skill_name = ? AND status = 'active' AND version <> ?`).run(this.nowIso, tenantId, skillName, version);
+      this.db.prepare(`UPDATE cli_skills SET status = 'active', updated_at = ? WHERE tenant_id = ? AND skill_name = ? AND version = ?`).run(this.nowIso, tenantId, skillName, version);
+      return true;
+    });
+  }
+
+  getActiveCliSkill(tenantId: string, skillName: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM cli_skills WHERE tenant_id = ? AND skill_name = ? AND status = 'active' ORDER BY rowid DESC LIMIT 1`).get(tenantId, skillName) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  listCliSkills(tenantId: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM cli_skills WHERE tenant_id = ? AND status = 'active' ORDER BY skill_name ASC, created_at DESC`).all(tenantId) as Array<Record<string, unknown>>;
+  }
+
+  listAllCliSkillRows(tenantId: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM cli_skills WHERE tenant_id = ? ORDER BY rowid ASC`).all(tenantId) as Array<Record<string, unknown>>;
+  }
+
+  listCliSkillVersions(tenantId: string, skillName: string, includeDeleted = false): Array<Record<string, unknown>> {
+    if (includeDeleted) {
+      return this.db.prepare(`SELECT * FROM cli_skills WHERE tenant_id = ? AND skill_name = ? ORDER BY rowid DESC`).all(tenantId, skillName) as Array<Record<string, unknown>>;
+    }
+    return this.db.prepare(`SELECT * FROM cli_skills WHERE tenant_id = ? AND skill_name = ? AND status <> 'deleted' ORDER BY rowid DESC`).all(tenantId, skillName) as Array<Record<string, unknown>>;
+  }
+
+  getPreviousCliSkillVersion(tenantId: string, skillName: string, excludeVersion: string): Record<string, unknown> | null {
+    return (
+      (this.db
+        .prepare(
+          `SELECT * FROM cli_skills
+           WHERE tenant_id = ? AND skill_name = ? AND version <> ? AND status IN ('superseded', 'tested', 'deprecated')
+           ORDER BY rowid DESC LIMIT 1`,
+        )
+        .get(tenantId, skillName, excludeVersion) as Record<string, unknown> | undefined) ?? null
+    );
+  }
+
+  listCliSkillVersionsByStatus(tenantId: string, skillName: string, statuses: string[]): Array<Record<string, unknown>> {
+    if (statuses.length === 0) return [];
+    const placeholders = statuses.map(() => "?").join(", ");
+    return this.db
+      .prepare(`SELECT * FROM cli_skills WHERE tenant_id = ? AND skill_name = ? AND status IN (${placeholders}) ORDER BY rowid ASC`)
+      .all(tenantId, skillName, ...statuses) as Array<Record<string, unknown>>;
+  }
+
+  listExpiredCliSkillVersions(tenantId: string, olderThanIso: string, statuses: string[]): Array<Record<string, unknown>> {
+    if (statuses.length === 0) return [];
+    const placeholders = statuses.map(() => "?").join(", ");
+    return this.db
+      .prepare(`SELECT * FROM cli_skills WHERE tenant_id = ? AND status IN (${placeholders}) AND updated_at < ? ORDER BY rowid ASC`)
+      .all(tenantId, ...statuses, olderThanIso) as Array<Record<string, unknown>>;
+  }
+
+  markCliSkillsDeleted(tenantId: string, skillName: string): Array<Record<string, unknown>> {
+    return this.runInTransaction(() => {
+      const rows = this.listCliSkillVersions(tenantId, skillName);
+      this.db.prepare(`UPDATE cli_skills SET status = 'deleted', updated_at = ? WHERE tenant_id = ? AND skill_name = ?`).run(this.nowIso, tenantId, skillName);
+      return rows;
+    });
+  }
+
+  deleteCliSkillVersionRow(tenantId: string, skillName: string, version: string): boolean {
+    return this.db.prepare(`DELETE FROM cli_skills WHERE tenant_id = ? AND skill_name = ? AND version = ?`).run(tenantId, skillName, version).changes > 0;
+  }
+
+  recordCliSkillRun(input: {
+    runId: string;
+    tenantId: string;
+    skillName: string;
+    version: string;
+    operationId: string;
+    status: string;
+    exitCode?: number;
+    durationMs: number;
+    errorCode?: string;
+    createdBy: string;
+  }): void {
+    this.db.prepare(`INSERT INTO cli_skill_runs (run_id, tenant_id, skill_name, version, operation_id, status, exit_code, duration_ms, error_code, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      input.runId,
+      input.tenantId,
+      input.skillName,
+      input.version,
+      input.operationId,
+      input.status,
+      input.exitCode ?? null,
+      Math.round(input.durationMs),
+      input.errorCode ?? null,
+      input.createdBy,
+      this.nowIso,
+    );
+  }
+
+  listCliSkillRuns(tenantId: string, skillName: string, limit = 50): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM cli_skill_runs WHERE tenant_id = ? AND skill_name = ? ORDER BY created_at DESC LIMIT ?`).all(tenantId, skillName, Math.min(200, Math.max(1, limit))) as Array<Record<string, unknown>>;
+  }
+
+  createCliSkillExecution(input: {
+    executionId: string;
+    tenantId: string;
+    userId: string;
+    skillName: string;
+    version: string;
+    operationId?: string;
+    parentExecutionId?: string;
+    subagentRunId?: string;
+    kind?: string;
+    status: string;
+    sourceCode?: string;
+    inputJson?: string;
+    argsHash?: string;
+    sandboxReportJson?: string;
+    limitsJson?: string;
+    idempotencyKey?: string;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO cli_skill_executions
+         (execution_id, tenant_id, user_id, skill_name, version, operation_id, parent_execution_id, subagent_run_id, kind, status,
+          source_code, input_json, args_hash, sandbox_report_json, limits_json, idempotency_key, created_at, started_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.executionId,
+        input.tenantId,
+        input.userId,
+        input.skillName,
+        input.version,
+        input.operationId ?? null,
+        input.parentExecutionId ?? null,
+        input.subagentRunId ?? null,
+        input.kind ?? "operation",
+        input.status,
+        input.sourceCode ?? null,
+        input.inputJson ?? null,
+        input.argsHash ?? null,
+        input.sandboxReportJson ?? null,
+        input.limitsJson ?? null,
+        input.idempotencyKey ?? null,
+        this.nowIso,
+        input.status === "running" ? this.nowIso : null,
+      );
+  }
+
+  getCliSkillExecution(tenantId: string, executionId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM cli_skill_executions WHERE tenant_id = ? AND execution_id = ?`).get(tenantId, executionId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  findCliSkillExecutionByIdempotencyKey(tenantId: string, idempotencyKey: string): Record<string, unknown> | null {
+    return (
+      (this.db.prepare(`SELECT * FROM cli_skill_executions WHERE tenant_id = ? AND idempotency_key = ? LIMIT 1`).get(tenantId, idempotencyKey) as Record<string, unknown> | undefined) ?? null
+    );
+  }
+
+  updateCliSkillExecution(
+    executionId: string,
+    patch: {
+      status?: string;
+      resultJson?: string | null;
+      resultArtifactId?: string | null;
+      errorCode?: string | null;
+      sandboxReportJson?: string | null;
+      finishedAt?: string | null;
+      startedAt?: string | null;
+    },
+  ): boolean {
+    const sets: string[] = [];
+    const values: unknown[] = [];
+    if (patch.status !== undefined) {
+      sets.push("status = ?");
+      values.push(patch.status);
+    }
+    if (patch.resultJson !== undefined) {
+      sets.push("result_json = ?");
+      values.push(patch.resultJson);
+    }
+    if (patch.resultArtifactId !== undefined) {
+      sets.push("result_artifact_id = ?");
+      values.push(patch.resultArtifactId);
+    }
+    if (patch.errorCode !== undefined) {
+      sets.push("error_code = ?");
+      values.push(patch.errorCode);
+    }
+    if (patch.sandboxReportJson !== undefined) {
+      sets.push("sandbox_report_json = ?");
+      values.push(patch.sandboxReportJson);
+    }
+    if (patch.startedAt !== undefined) {
+      sets.push("started_at = ?");
+      values.push(patch.startedAt);
+    }
+    if (patch.finishedAt !== undefined) {
+      sets.push("finished_at = ?");
+      values.push(patch.finishedAt);
+    }
+    if (sets.length === 0) return false;
+    values.push(executionId);
+    return this.db.prepare(`UPDATE cli_skill_executions SET ${sets.join(", ")} WHERE execution_id = ?`).run(...values).changes > 0;
+  }
+
+  listCliSkillExecutions(tenantId: string, filters: { skillName?: string; status?: string; limit?: number } = {}): Array<Record<string, unknown>> {
+    const where = ["tenant_id = ?"];
+    const values: unknown[] = [tenantId];
+    if (filters.skillName) {
+      where.push("skill_name = ?");
+      values.push(filters.skillName);
+    }
+    if (filters.status) {
+      where.push("status = ?");
+      values.push(filters.status);
+    }
+    const limit = Math.min(200, Math.max(1, filters.limit ?? 50));
+    return this.db
+      .prepare(`SELECT * FROM cli_skill_executions WHERE ${where.join(" AND ")} ORDER BY created_at DESC LIMIT ?`)
+      .all(...values, limit) as Array<Record<string, unknown>>;
+  }
+
+  listCliSkillExecutionsForSkill(tenantId: string, skillName: string, limit = 50): Array<Record<string, unknown>> {
+    return this.listCliSkillExecutions(tenantId, { skillName, limit });
+  }
+
+  createCliSkillExecutionLog(input: {
+    executionId: string;
+    seq: number;
+    connector: string;
+    method: string;
+    argsJson: string;
+    argsHash?: string;
+    resultJson?: string;
+    resultArtifactId?: string;
+    requiresApproval?: boolean;
+    replayPolicy?: string;
+    state: string;
+    errorCode?: string;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO cli_skill_execution_log
+         (execution_id, seq, connector, method, args_json, args_hash, result_json, result_artifact_id, requires_approval, replay_policy, state, error_code, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(execution_id, seq) DO UPDATE SET
+           connector = excluded.connector,
+           method = excluded.method,
+           args_json = excluded.args_json,
+           args_hash = excluded.args_hash,
+           result_json = excluded.result_json,
+           result_artifact_id = excluded.result_artifact_id,
+           requires_approval = excluded.requires_approval,
+           replay_policy = excluded.replay_policy,
+           state = excluded.state,
+           error_code = excluded.error_code`,
+      )
+      .run(
+        input.executionId,
+        input.seq,
+        input.connector,
+        input.method,
+        input.argsJson,
+        input.argsHash ?? null,
+        input.resultJson ?? null,
+        input.resultArtifactId ?? null,
+        input.requiresApproval ? 1 : 0,
+        input.replayPolicy ?? "replay",
+        input.state,
+        input.errorCode ?? null,
+        this.nowIso,
+      );
+  }
+
+  listCliSkillExecutionLog(executionId: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM cli_skill_execution_log WHERE execution_id = ? ORDER BY seq ASC`).all(executionId) as Array<Record<string, unknown>>;
+  }
+
+  getCliSkillExecutionLogEntry(executionId: string, seq: number): Record<string, unknown> | null {
+    return (
+      (this.db.prepare(`SELECT * FROM cli_skill_execution_log WHERE execution_id = ? AND seq = ?`).get(executionId, seq) as Record<string, unknown> | undefined) ?? null
+    );
+  }
+
+  getNextCliSkillExecutionSeq(executionId: string): number {
+    const row = this.db.prepare(`SELECT COALESCE(MAX(seq), 0) AS max_seq FROM cli_skill_execution_log WHERE execution_id = ?`).get(executionId) as { max_seq?: number } | undefined;
+    return Number(row?.max_seq ?? 0) + 1;
+  }
+
+  markCliSkillLogApplied(input: { executionId: string; seq: number; resultJson?: string; resultArtifactId?: string }): void {
+    this.db
+      .prepare(`UPDATE cli_skill_execution_log SET state = 'applied', result_json = ?, result_artifact_id = ?, error_code = NULL WHERE execution_id = ? AND seq = ?`)
+      .run(input.resultJson ?? null, input.resultArtifactId ?? null, input.executionId, input.seq);
+  }
+
+  markCliSkillLogState(input: { executionId: string; seq: number; state: string; errorCode?: string }): void {
+    this.db
+      .prepare(`UPDATE cli_skill_execution_log SET state = ?, error_code = ? WHERE execution_id = ? AND seq = ?`)
+      .run(input.state, input.errorCode ?? null, input.executionId, input.seq);
+  }
+
+  createCliSkillApproval(input: {
+    approvalId: string;
+    tenantId: string;
+    userId: string;
+    executionId: string;
+    seq: number;
+    skillName: string;
+    version: string;
+    operationId: string;
+    argsHash: string;
+    expiresAt?: string;
+  }): Record<string, unknown> {
+    this.db
+      .prepare(
+        `INSERT INTO cli_skill_approvals
+         (approval_id, tenant_id, user_id, execution_id, seq, skill_name, version, operation_id, args_hash, status, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      )
+      .run(
+        input.approvalId,
+        input.tenantId,
+        input.userId,
+        input.executionId,
+        input.seq,
+        input.skillName,
+        input.version,
+        input.operationId,
+        input.argsHash,
+        input.expiresAt ?? null,
+        this.nowIso,
+      );
+    return this.db.prepare(`SELECT * FROM cli_skill_approvals WHERE approval_id = ?`).get(input.approvalId) as Record<string, unknown>;
+  }
+
+  getCliSkillApproval(approvalId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM cli_skill_approvals WHERE approval_id = ?`).get(approvalId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  getPendingCliSkillApproval(executionId: string): Record<string, unknown> | null {
+    return (
+      (this.db.prepare(`SELECT * FROM cli_skill_approvals WHERE execution_id = ? AND status = 'pending' ORDER BY seq DESC LIMIT 1`).get(executionId) as Record<string, unknown> | undefined) ?? null
+    );
+  }
+
+  listCliSkillApprovalsForExecution(executionId: string): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM cli_skill_approvals WHERE execution_id = ? ORDER BY seq ASC`).all(executionId) as Array<Record<string, unknown>>;
+  }
+
+  decideCliSkillApproval(approvalId: string, status: string, decidedBy: string): boolean {
+    return (
+      this.db
+        .prepare(`UPDATE cli_skill_approvals SET status = ?, decided_by = ?, decided_at = ? WHERE approval_id = ? AND status = 'pending'`)
+        .run(status, decidedBy, this.nowIso, approvalId).changes > 0
+    );
+  }
+
+  getCliSkillApprovalByExecutionSeq(executionId: string, seq: number): Record<string, unknown> | null {
+    return (
+      (this.db.prepare(`SELECT * FROM cli_skill_approvals WHERE execution_id = ? AND seq = ? ORDER BY created_at DESC LIMIT 1`).get(executionId, seq) as Record<string, unknown> | undefined) ?? null
+    );
+  }
+
+  setCliSkillApprovalStatus(approvalId: string, status: string): boolean {
+    return this.db.prepare(`UPDATE cli_skill_approvals SET status = ?, decided_at = COALESCE(decided_at, ?) WHERE approval_id = ?`).run(status, this.nowIso, approvalId).changes > 0;
+  }
+
+  saveCliSkillSnippet(input: {
+    snippetId: string;
+    tenantId: string;
+    scopeType?: string;
+    scopeId?: string;
+    name: string;
+    description?: string;
+    code: string;
+    inputSchemaJson?: string;
+    connectorsJson?: string;
+    createdBy: string;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO cli_skill_snippets
+         (snippet_id, tenant_id, scope_type, scope_id, name, description, code, input_schema_json, connectors_json, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(tenant_id, name) DO UPDATE SET
+           description = excluded.description,
+           code = excluded.code,
+           input_schema_json = excluded.input_schema_json,
+           connectors_json = excluded.connectors_json,
+           created_by = excluded.created_by`,
+      )
+      .run(
+        input.snippetId,
+        input.tenantId,
+        input.scopeType ?? "tenant",
+        input.scopeId ?? input.tenantId,
+        input.name,
+        input.description ?? null,
+        input.code,
+        input.inputSchemaJson ?? null,
+        input.connectorsJson ?? null,
+        input.createdBy,
+        this.nowIso,
+      );
+  }
+
+  getCliSkillSnippet(tenantId: string, name: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM cli_skill_snippets WHERE tenant_id = ? AND name = ?`).get(tenantId, name) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  listCliSkillSnippets(tenantId: string, limit = 50): Array<Record<string, unknown>> {
+    return this.db.prepare(`SELECT * FROM cli_skill_snippets WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?`).all(tenantId, Math.min(200, Math.max(1, limit))) as Array<Record<string, unknown>>;
+  }
+
+  deleteCliSkillSnippet(tenantId: string, name: string): boolean {
+    return this.db.prepare(`DELETE FROM cli_skill_snippets WHERE tenant_id = ? AND name = ?`).run(tenantId, name).changes > 0;
+  }
+
+  recordCliSkillTest(input: {
+    testRunId: string;
+    tenantId: string;
+    skillName: string;
+    version: string;
+    caseName: string;
+    status: string;
+    exitCode?: number;
+    reportJson?: string;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO cli_skill_tests (test_run_id, tenant_id, skill_name, version, case_name, status, exit_code, report_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.testRunId,
+        input.tenantId,
+        input.skillName,
+        input.version,
+        input.caseName,
+        input.status,
+        input.exitCode ?? null,
+        input.reportJson ?? null,
+        this.nowIso,
+      );
+  }
+
+  listCliSkillTests(tenantId: string, skillName: string, version?: string, limit = 50): Array<Record<string, unknown>> {
+    if (version) {
+      return this.db
+        .prepare(`SELECT * FROM cli_skill_tests WHERE tenant_id = ? AND skill_name = ? AND version = ? ORDER BY created_at DESC LIMIT ?`)
+        .all(tenantId, skillName, version, Math.min(200, Math.max(1, limit))) as Array<Record<string, unknown>>;
+    }
+    return this.db.prepare(`SELECT * FROM cli_skill_tests WHERE tenant_id = ? AND skill_name = ? ORDER BY created_at DESC LIMIT ?`).all(tenantId, skillName, Math.min(200, Math.max(1, limit))) as Array<Record<string, unknown>>;
+  }
+
+  recordCliSkillArtifact(input: { artifactId: string; tenantId: string; executionId?: string; relativePath: string; bytes: number }): void {
+    this.db
+      .prepare(`INSERT INTO cli_skill_artifacts (artifact_id, tenant_id, execution_id, relative_path, bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(input.artifactId, input.tenantId, input.executionId ?? null, input.relativePath, input.bytes, this.nowIso);
+  }
+
+  getCliSkillArtifact(tenantId: string, artifactId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM cli_skill_artifacts WHERE tenant_id = ? AND artifact_id = ?`).get(tenantId, artifactId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  expirePendingCliSkillExecutions(tenantId: string, olderThanIso: string): Array<Record<string, unknown>> {
+    return this.runInTransaction(() => {
+      const rows = this.db
+        .prepare(`SELECT * FROM cli_skill_executions WHERE tenant_id = ? AND status = 'paused' AND created_at < ?`)
+        .all(tenantId, olderThanIso) as Array<Record<string, unknown>>;
+      for (const row of rows) {
+        const executionId = String(row.execution_id);
+        this.db.prepare(`UPDATE cli_skill_executions SET status = 'error', error_code = 'approval_expired', finished_at = ? WHERE execution_id = ?`).run(this.nowIso, executionId);
+        this.db.prepare(`UPDATE cli_skill_execution_log SET state = 'error', error_code = 'approval_expired' WHERE execution_id = ? AND state IN ('pending', 'executing')`).run(executionId);
+        this.db.prepare(`UPDATE cli_skill_approvals SET status = 'expired', decided_at = ? WHERE execution_id = ? AND status = 'pending'`).run(this.nowIso, executionId);
+      }
+      return rows;
+    });
   }
 
   upsertApiSkillVersion(input: { skillName: string; version: string; contentHash: string; toolYaml: string; skillMd: string; casesJson?: string; status: string; createdBy: string }): void {

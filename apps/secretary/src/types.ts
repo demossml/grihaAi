@@ -147,6 +147,12 @@ export interface PeopleInviteResult {
   spaceName: string;
   roomCount: number;
 }
+export interface PeopleAccessLinkResult {
+  url: string;
+  expiresAt: string;
+  maxUses: number;
+  displayName: string;
+}
 
 export type NoteType = "voice_note" | "video_note";
 export type MediaProcessingStatus = "pending" | "processing" | "ready" | "failed";
@@ -385,10 +391,11 @@ export interface AppState {
   peopleLoading: boolean;
   peopleSearch: string;
   peopleFilter: PeopleFilter;
-  peopleModal: "add" | "invite" | "invite-result" | "person" | null;
+  peopleModal: "add" | "invite" | "invite-result" | "reentry-result" | "person" | null;
   selectedPersonId: string | null;
   peopleCandidates: PeopleCandidate[];
   peopleInviteResult: PeopleInviteResult | null;
+  peopleReentryResult: PeopleAccessLinkResult | null;
   actionCenter: ActionCenterSnapshot | null;
   actionCenterLoading: boolean;
   actionCenterTab: "all" | "runs" | "approvals" | "artifacts";

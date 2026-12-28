@@ -107,6 +107,22 @@ export function pruneToolMessages<T extends ToolMessageLike>(
   return { messages: out, prunedCount, savedBytes };
 }
 
+/**
+ * Prepare tool messages for one provider call.
+ * With cacheFriendly=true the already-capped messages stay byte-identical inside
+ * the active append-only turn; pruning older results here would rewrite earlier
+ * prefix tokens and invalidate provider prefix caching mid-turn. Pruning happens
+ * at the explicit compaction boundary instead.
+ */
+export function prepareToolMessagesForCall<T extends ToolMessageLike>(
+  messages: readonly T[],
+  policy: ToolOutputPolicy = resolveToolOutputPolicy(),
+  options: { cacheFriendly?: boolean } = {},
+): PruneToolMessagesResult<T> {
+  if (options.cacheFriendly) return { messages: [...messages], prunedCount: 0, savedBytes: 0 };
+  return pruneToolMessages(messages, policy);
+}
+
 export interface CompactionPolicy {
   agentRatioThreshold: number;
   gatewayRatioThreshold: number;

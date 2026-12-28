@@ -15,9 +15,22 @@
 
 2. **Cache-friendly prompt layout (stage 1).**
    - Стабильный system (режим, правила комнаты) и стабильные tools — в начале.
+   - **System head замораживается на conversation**: `conversation_prompt_states` хранит исходный
+     `system_head`, последние закоммиченные секции (`core`/`room`/`plan`/`profile`) и
+     `compaction_anchor`. Первый turn фиксирует head; если позже меняются plan-mode, правила
+     комнаты, профиль или core-инструкции, head **не переписывается** — изменения
+     дописываются отдельным `system`-сообщением в хвост turn-а (`turn_system_deltas`) и
+     переигрываются на следующих turn-ах как часть префикса (аналог in-history system updates
+     у DeepSeek Harness).
+   - При смене границы compaction (`lastSummarizedMessageId`) head один раз пересобирается из
+     текущих инструкций, а старые system-дельты очищаются — это единственная осознанная точка
+     сброса префикса.
    - История — append-only; волатильный контекст (память, skills, summary, секреты, справки)
      добавляется в хвост каждому turn и сохраняется в `turn_prompt_contexts`, чтобы на следующем
      запросе воспроизвести тот же префикс байт-в-байт.
+   - System-дельты хранятся отдельно от волатильного контекста (`turn_system_deltas`), поэтому
+     инвалидация `turn_prompt_contexts` при изменении памяти/секретов не теряет изменения
+     инструкций.
    - Изменение памяти/summary не переписывает уже отправленный префикс; при удалении памяти/секрета или смене политики skills сохранённые `turn_prompt_contexts` пользователя инвалидируются, чтобы старые данные не переигрывались моделью.
 
 3. **Stable tool packs (stage 2).**
@@ -25,6 +38,10 @@
      `core`, `web`, `coffee`, `tgcli`, `knowledge`, `finance`, `cron` + domain tools.
    - Пакеты монотонно расширяются и сохраняются в `conversation_tool_packs`; `toolsHash`
      не меняется от волатильного контекста.
+   - Порядок уже отправленных tools сохраняется первым (`previousTools` → новые пакеты → новые
+     selected): добавление более раннего пакета дописывает схемы в конец и не сдвигает
+     tool-префикс; при лимите `GRIHA_STABLE_TOOL_PACK_MAX` вытесняются последние не-selected
+     tools.
    - `decisionPlan.allowedTools` остаётся per-turn execution gate; `selectedToolNames` не
      расширяется (security allowlist/skill allowlist сохраняются).
    - Лимит: `GRIHA_STABLE_TOOL_PACK_MAX` (по умолчанию 24).
@@ -35,12 +52,17 @@
      cooldown и minTurns использует и Telegram runtime).
    - Каждый tool-результат ограничен `GRIHA_TOOL_RESULT_MAX_BYTES` (24 000) и
      `GRIHA_TOOL_RESULT_MAX_LINES` (200).
-   - Перед вызовом модели остаются полными последние `GRIHA_TOOL_RESULTS_KEEP_RECENT` (2)
-     tool-результата, старые заменяются компактным preview с сохранением `tool_call_id`.
+   - В cache-friendly режиме (по умолчанию) активный turn не переписывает старые tool-результаты:
+     `prepareToolMessagesForCall(..., { cacheFriendly: true })` оставляет сообщения
+     байт-в-байт (иначе терялся бы префикс внутри длинного agent-turn). Ограничение размера
+     делается один раз при создании результата через `capToolResultContent`. Legacy-режим
+     (`GRIHA_PROMPT_CACHE_LAYOUT=0`) сохраняет старое поведение `pruneToolMessages` (последние
+     `GRIHA_TOOL_RESULTS_KEEP_RECENT` полные, старые — preview).
    - История начинается после `lastSummarizedMessageId` (граница компакции): окно не
      сдвигается каждый turn, инвалидация кэша происходит только на границе суммаризации.
-     Токенный лимит истории в v2 — `GRIHA_CONTEXT_HISTORY_MAX_TOKENS` (12 000), порог
-     суммаризации — `GRIHA_CONTEXT_COMPACT_AFTER_MESSAGES` (12).
+     В cache-friendly режиме после границы история строго append-only: `GRIHA_CONTEXT_HISTORY_MAX_TOKENS`
+     и `GRIHA_CONTEXT_MAX_HISTORY_MESSAGES` не подрезают её (подрезка только до первой
+     границы compaction); порог суммаризации — `GRIHA_CONTEXT_COMPACT_AFTER_MESSAGES` (12).
 
 5. **Model routing (stage 4).**
    - Chat и вспомогательные вызовы идут через `fast` (deepseek-flash); agent — через `main`

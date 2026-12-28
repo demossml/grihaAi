@@ -160,6 +160,7 @@ export const state: AppState = {
   selectedPersonId: null,
   peopleCandidates: [],
   peopleInviteResult: null,
+  peopleReentryResult: null,
   actionCenter: null,
   actionCenterLoading: false,
   actionCenterTab: "all",

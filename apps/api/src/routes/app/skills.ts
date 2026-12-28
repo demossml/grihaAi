@@ -33,6 +33,7 @@ import {
 } from "@griha/skills";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
+import { createCliSkillRoutes } from "./cli-skills.js";
 import { appUser } from "../../app/auth/middleware.js";
 import { assertRoomAccess, assertSpaceAccess } from "../../app/room-access.js";
 
@@ -111,10 +112,25 @@ export interface SkillRoutesOptions {
   workspaceSkillsRoot?: string;
   secretVault?: AppSecretVault;
   httpClient?: HttpToolClient;
+  /** Self-authored CLI skills root (tests/isolated installs). */
+  cliSkillsRoot?: string;
+  cliSkillsArtifactsRoot?: string;
+  cliSkillManager?: import("../../app/cli-skills/manager.js").CliSkillManager;
 }
 
 export function createSkillRoutes(store: SecretaryStore, options: SkillRoutesOptions = {}): Hono {
   const app = new Hono();
+  app.route(
+    "/cli-skills",
+    createCliSkillRoutes(store, {
+      ...(options.secretVault ? { secretVault: options.secretVault } : {}),
+      ...(options.httpClient ? { httpClient: options.httpClient } : {}),
+      ...(options.now ? { now: options.now } : {}),
+      ...(options.cliSkillsRoot ? { root: options.cliSkillsRoot } : {}),
+      ...(options.cliSkillsArtifactsRoot ? { artifactsRoot: options.cliSkillsArtifactsRoot } : {}),
+      ...(options.cliSkillManager ? { manager: options.cliSkillManager } : {}),
+    }),
+  );
   const workspaceSkillsRoot = options.workspaceSkillsRoot ?? getWorkspaceSkillsRoot();
   const httpClient = options.httpClient ?? createHttpToolClientFromEnv();
   const nowDate = () => (options.now ? options.now() : new Date());

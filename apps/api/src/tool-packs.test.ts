@@ -53,6 +53,35 @@ describe("stable tool packs (stage 2)", () => {
     assert.ok(TOOL_PACKS.web!.every((name) => withWeb.tools.includes(name)));
   });
 
+  it("preserves the previous tool prefix when a pack earlier in canonical order is added", () => {
+    const skillsFirst = resolveStableToolPack({
+      conversationId: "c-order",
+      tenantId: "t1",
+      mode: "agent",
+      selectedToolNames: ["skill_list"],
+      previous: null,
+      allowedToolNames: null,
+      skillToolAllowlist: null,
+    });
+    assert.ok(skillsFirst.tools.includes("skill_list"));
+    const coffeeAdded = resolveStableToolPack({
+      conversationId: "c-order",
+      tenantId: "t1",
+      mode: "agent",
+      selectedToolNames: ["coffee_sales_sellers"],
+      previous: { packs: skillsFirst.packs, tools: skillsFirst.tools },
+      allowedToolNames: null,
+      skillToolAllowlist: null,
+    });
+    assert.ok(coffeeAdded.tools.includes("coffee_sales_sellers"));
+    assert.deepEqual(
+      coffeeAdded.tools.slice(0, skillsFirst.tools.length),
+      skillsFirst.tools,
+      "adding an earlier pack must append tools instead of reordering the cached prefix",
+    );
+    assert.equal(coffeeAdded.changed, true);
+  });
+
   it("keeps current selected tools even when the accumulated pack hits the size limit", () => {
     const previous = resolveToolPackWithAllPacks();
     const resolved = resolveStableToolPack({

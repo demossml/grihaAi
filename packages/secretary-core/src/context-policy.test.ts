@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   capToolResultContent,
+  prepareToolMessagesForCall,
   pruneToolMessages,
   resolveToolOutputPolicy,
   shouldCompactContext,
@@ -32,6 +33,21 @@ describe("shared context policy (stage 3)", () => {
     assert.equal(result.messages[3]?.content, '{"ok":true,"note":"fresh"}');
     assert.ok(result.savedBytes > 3000);
     assert.equal(result.messages[0]?.content, "go");
+  });
+
+  it("keeps tool messages byte-identical when cache-friendly pruning is enabled", () => {
+    const messages: ToolMessageLike[] = [
+      { role: "user", content: "go" },
+      { role: "tool", tool_call_id: "t1", name: "http_request", content: "x".repeat(4000) },
+      { role: "tool", tool_call_id: "t2", name: "task_list", content: "{\"ok\":true}" },
+      { role: "tool", tool_call_id: "t3", name: "task_list", content: "{\"ok\":true}" },
+    ];
+    const policy = { maxBytes: 24_000, maxLines: 200, keepRecentToolResults: 1, oldResultMaxChars: 120 };
+    const cacheFriendly = prepareToolMessagesForCall(messages, policy, { cacheFriendly: true });
+    assert.equal(cacheFriendly.prunedCount, 0);
+    assert.deepEqual(cacheFriendly.messages, messages, "active append-only turn must not rewrite older tool results");
+    const legacy = prepareToolMessagesForCall(messages, policy, { cacheFriendly: false });
+    assert.ok(legacy.prunedCount >= 1, "legacy mode still prunes older tool results");
   });
 
   it("does not prune when within keepRecentToolResults", () => {

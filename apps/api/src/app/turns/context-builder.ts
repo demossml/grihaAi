@@ -174,6 +174,39 @@ function voiceModePrompt(turn: Turn): string {
 - Если непонятна одна деталь, задай один короткий уточняющий вопрос.`;
 }
 
+const SYSTEM_SECTION_ORDER = ["core", "room", "plan", "profile"] as const;
+const SYSTEM_SECTION_LABELS: Record<(typeof SYSTEM_SECTION_ORDER)[number], string> = {
+  core: "основные инструкции",
+  room: "правила комнаты",
+  plan: "режим планирования",
+  profile: "профиль агента",
+};
+
+function systemSectionsText(sections: Record<string, string>): string {
+  return SYSTEM_SECTION_ORDER.map((name) => sections[name] ?? "").filter(Boolean).join("\n\n");
+}
+
+/**
+ * Prompt-cache-safe system update: instead of rewriting message 0, the loop keeps
+ * the original head and appends changed sections later in history (the caller
+ * persists this delta with the turn's volatile context so the prefix stays
+ * byte-identical on later turns).
+ */
+function computeSystemDelta(previous: Record<string, string>, next: Record<string, string>): string {
+  const parts: string[] = [];
+  for (const name of SYSTEM_SECTION_ORDER) {
+    const before = (previous[name] ?? "").trim();
+    const after = (next[name] ?? "").trim();
+    if (before === after) continue;
+    if (!after) {
+      parts.push(`## Обновление системных инструкций\nРанее действовавшие инструкции раздела «${SYSTEM_SECTION_LABELS[name]}» больше не применяются.`);
+      continue;
+    }
+    parts.push(`## Обновление системных инструкций (${SYSTEM_SECTION_LABELS[name]})${before ? " — заменяет прежнюю версию" : ""}\n${after}`);
+  }
+  return parts.join("\n\n");
+}
+
 function staticSystemPrompt(mode: "chat" | "agent", user: User, turn: Turn): string {
   const capabilities = "У тебя подключены: память (факты, предпочтения, поиск памяти), задачи, напоминания, финансы и расходы, календарь, почта, HTTP-инструменты (http_request), веб-поиск (web_search) и чтение публичных страниц (web_fetch), Telegram CLI (tgcli: подключение пользовательского Telegram-аккаунта через api_id/api_hash/телефон/код/2FA, чаты, сообщения, поиск, отправка), сохранённые API-секреты, а для владельца — контур исследований Grisha Evolution. Для 6.7 Coffee доступны продажи (coffee_sales_sellers) и табель (coffee_timesheet_get/status/periods). Никогда не утверждай, что памяти или навыков нет: при вопросе «что ты умеешь / есть ли у тебя память / какие навыки» перечисли эти реальные возможности. Если пользователь присылает API-токен или ключ, runtime сам сохраняет его в зашифрованном хранилище как secretRef `secret:NAME`; не выводи значение токена и не сохраняй его в память — используй secretRef из списка сохранённых секретов.";
   const voicePrompt = voiceModePrompt(turn);
@@ -203,6 +236,7 @@ Telegram CLI (tgcli) настраивается только через диал
 
 function historyMessages(store: SecretaryStore, turn: Turn, userMessage: string, budget: DialogueContextBudget, dialogueState?: { lastSummarizedMessageId?: string } | null): { messages: Message[]; tokens: number } {
   const compactionV2 = tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.contextCompactionV2);
+  const cacheFriendlyHistory = tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.promptCacheLayout);
   const fetchLimit = compactionV2 ? 200 : Math.max(budget.maxRecentMessages + 4, 16);
   const all = turn.threadRootId
     ? [
@@ -230,7 +264,11 @@ function historyMessages(store: SecretaryStore, turn: Turn, userMessage: string,
       }
     }
     const maxHistoryMessages = numberEnv("GRIHA_CONTEXT_MAX_HISTORY_MESSAGES", 120);
-    if (chronological.length > maxHistoryMessages) chronological = chronological.slice(-maxHistoryMessages);
+    // Append-only mode after compaction must not slide the history window at all;
+    // the next compaction boundary is the only place where older messages leave.
+    if (!boundaryApplied || !cacheFriendlyHistory) {
+      if (chronological.length > maxHistoryMessages) chronological = chronological.slice(-maxHistoryMessages);
+    }
   }
   // Before the first compaction boundary keep the legacy bounded window (group/personal
   // budget guarantees). After a boundary the history is append-only for prompt caching.
@@ -252,7 +290,8 @@ function historyMessages(store: SecretaryStore, turn: Turn, userMessage: string,
     const text = clampText(content, 900);
     const msgTokens = estimateTokens(text);
     const historyTokenBudget = boundaryApplied ? numberEnv("GRIHA_CONTEXT_HISTORY_MAX_TOKENS", 12_000) : budget.recentMessages;
-    if (picked.length > 0 && tokens + msgTokens > historyTokenBudget) break;
+    const enforceHistoryBudget = !boundaryApplied || !cacheFriendlyHistory;
+    if (enforceHistoryBudget && picked.length > 0 && tokens + msgTokens > historyTokenBudget) break;
     picked.unshift(msg);
     tokens += msgTokens;
   }
@@ -333,7 +372,7 @@ export function buildDialogueContext(input: {
     mode: requestedMode,
     text: userMessage,
     role: user.role,
-    availableTools: ["subagent_run", "task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "web_fetch", "web_search", "render_ui",       "tgcli_status", "tgcli_auth_start", "tgcli_auth_code", "tgcli_auth_password", "tgcli_logout", "tgcli_chats", "tgcli_messages", "tgcli_search", "tgcli_send",
+    availableTools: ["subagent_run", "skill_create", "skill_list", "skill_show", "skill_run", "skill_test", "skill_activate", "skill_rollback", "skill_delete", "skill_run_code", "skill_save_snippet", "skill_list_snippets", "task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "web_fetch", "web_search", "render_ui", "tgcli_status", "tgcli_auth_start", "tgcli_auth_code", "tgcli_auth_password", "tgcli_logout", "tgcli_chats", "tgcli_messages", "tgcli_search", "tgcli_send",
       "knowledge_import", "knowledge_save", "knowledge_list", "knowledge_search", "knowledge_read", "knowledge_delete", "expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status", "coffee_sales_sellers", "coffee_timesheet_get", "coffee_timesheet_periods", "coffee_timesheet_status", ...(user.role === "owner" ? ["evolution_start_investigation", "evolution_get_investigation", "evolution_get_report", "evolution_list_errors", "evolution_logs_query", "evolution_logs_sql", "host_list_dir", "host_read_file", "host_search_files", "host_write_file", "host_exec", "host_install_package", "host_self_propose", "host_self_apply", "host_self_rollback", "host_operations_list", ...CLI_META_TOOL_NAMES, ...cliToolNames, "workflow_start", "workflow_status", "workflow_list", "workflow_cancel", "workflow_signal"] : [])],
     ...(user.role === "owner" ? { dynamicTools: cliDynamicManifest } : {}),
     isGroupChat,
@@ -409,13 +448,71 @@ export function buildDialogueContext(input: {
   const planModeRule = turn.operationMode === "plan"
     ? "Режим ПЛАНИРОВАНИЯ: только исследуй и составляй план. Не изменяй файлы, не запускай изменяющие/опасные инструменты. Когда план готов, вызови plan_submit(title, goal, steps, risks); после этого дождись утверждения владельцем."
     : "";
-  const system = [
-    staticSystemPrompt(mode, user, turn),
-    roomAgentSystemPrompt(roomAgent),
-    planModeRule,
-    profileInstructions ? `## Профиль агента: ${String(agentProfile?.name ?? "custom")}\n${profileInstructions}` : "",
-  ].filter(Boolean).join("\n\n");
   const cacheFriendlyLayout = tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.promptCacheLayout);
+  const systemSections: Record<string, string> = {
+    core: staticSystemPrompt(mode, user, turn),
+    room: roomAgentSystemPrompt(roomAgent),
+    plan: planModeRule,
+    profile: profileInstructions ? `## Профиль агента: ${String(agentProfile?.name ?? "custom")}\n${profileInstructions}` : "",
+  };
+  const systemNow = systemSectionsText(systemSections);
+  let system = systemNow;
+  let systemDelta = "";
+  if (cacheFriendlyLayout) {
+    const compactionAnchor = state?.lastSummarizedMessageId ?? "";
+    const promptState = store.getConversationPromptState(turn.conversationId, turn.tenantId);
+    if (!promptState) {
+      store.saveConversationPromptState({
+        conversationId: turn.conversationId,
+        tenantId: turn.tenantId,
+        systemHead: systemNow,
+        committedSections: systemSections,
+        compactionAnchor,
+        lastDeltaTurnId: turn.id,
+        lastDeltaText: "",
+      });
+    } else if (promptState.compactionAnchor !== compactionAnchor) {
+      // Compaction moved the history boundary: rebuild the system head once from
+      // current instructions; the old head/deltas are gone with compacted history.
+      // This is the one intentional prefix reset, matching Harness compaction behavior.
+      system = systemNow;
+      store.clearConversationTurnSystemDeltas(turn.conversationId, turn.tenantId);
+      store.saveConversationPromptState({
+        conversationId: turn.conversationId,
+        tenantId: turn.tenantId,
+        systemHead: systemNow,
+        committedSections: systemSections,
+        compactionAnchor,
+        lastDeltaTurnId: turn.id,
+        lastDeltaText: "",
+      });
+    } else {
+      system = promptState.systemHead;
+      if (promptState.lastDeltaTurnId === turn.id) {
+        systemDelta = promptState.lastDeltaText;
+      } else {
+        // If the previous turn with a pending delta was rejected/cancelled before its
+        // user message entered history, carry that delta forward so instructions are
+        // not silently lost.
+        const previousDeltaInHistory =
+          !promptState.lastDeltaTurnId ||
+          promptState.lastDeltaTurnId === turn.id ||
+          history.messages.some((message) => message.turnId === promptState.lastDeltaTurnId);
+        const pendingDelta = !previousDeltaInHistory && promptState.lastDeltaText ? promptState.lastDeltaText : "";
+        const freshDelta = computeSystemDelta(promptState.committedSections, systemSections);
+        systemDelta = [pendingDelta, freshDelta].filter(Boolean).join("\n\n");
+        store.saveConversationPromptState({
+          conversationId: turn.conversationId,
+          tenantId: turn.tenantId,
+          systemHead: promptState.systemHead,
+          committedSections: systemSections,
+          compactionAnchor,
+          lastDeltaTurnId: turn.id,
+          lastDeltaText: systemDelta,
+        });
+      }
+    }
+  }
   const summaryRaw = state?.summary?.trim() ?? "";
   const summary = summaryRaw ? clampText(summaryRaw, budget.summary * 4) : "";
   // R-36: passiveContext=false means the group's ambient messages are not fed to the model.
@@ -467,6 +564,7 @@ export function buildDialogueContext(input: {
     : "";
   const dynamicParts: string[] = [];
   const subagentSignal = /(субагент|делегат|параллельн|нескольк|период|виджет|продаж|табел|кофейн|(?:^|[^a-z])api(?:[^a-z]|$)|http|запрос|отч[её]т|аналит|исследуй|сравн|собер[иу]|все данные)/i.test(userMessage);
+  const skillsIntent = /(навык|скилл|skill|cli-прилож|cli прилож|openapi|swagger|удали.*(?:навык|скилл)|создай.*(?:инструмент|навык|скилл)|научись работать|документац)/i.test(userMessage) || store.listCliSkills(turn.tenantId).length > 0;
   const savedSecrets = store.listAppSecrets(turn.tenantId, turn.userId).filter((secret) => !secret.name.startsWith("TGCLI_"));
   if (savedSecrets.length > 0) {
     dynamicParts.push(formatSavedSecretsForPrompt(savedSecrets));
@@ -600,9 +698,22 @@ export function buildDialogueContext(input: {
   if (mode === "agent" && subagentSignal && isToolAllowedByPolicy("subagent_run", toolPolicy)) {
     dynamicParts.push(
       "## Субагенты и большие задачи\n" +
-        "Если задача большая, многошаговая или содержит несколько независимых запросов/периодов/источников, НЕ пытайся уместить всё в лимит итераций основного turn. " +
-        "Разбей её через subagent_run на 1-4 субагента с конкретными поручениями. Каждый субагент имеет собственный менеджер лимитов (итерации, токены, tool-calls, timeout) и работает только с read-only инструментами. " +
-        "После получения результатов субагентов собери итоговый ответ или render_ui-виджет. Для простого одношагового вопроса субагенты не нужны.",
+      "Если задача большая, многошаговая или содержит несколько независимых запросов/периодов/источников, НЕ пытайся уместить всё в лимит итераций основного turn. " +
+      "Разбей её через subagent_run на 1-4 субагента с конкретными поручениями. Каждый субагент имеет собственный менеджер лимитов (итерации, токены, tool-calls, timeout) и работает только с read-only инструментами. " +
+      "После получения результатов субагентов собери итоговый ответ или render_ui-виджет. Для простого одношагового вопроса субагенты не нужны.",
+    );
+  }
+  if (mode === "agent" && skillsIntent) {
+    dynamicParts.push(
+      "## Self-authored CLI skills\n" +
+        "Для незнакомого внешнего API ты можешь сам создать отдельное CLI-приложение-навык через skill_create: " +
+        "если в этом/недавнем turn уже были успешные http_request — навык соберётся из captured calls; иначе передай base_url + operations (с input_schema/output_schema) + secret_ref. " +
+        "Навык сохраняется как отдельный Node CLI-пакет с manifest v2, tool.yaml, SKILL.md, tests/fixtures и entrypoint в статусе draft. " +
+        "Обязательный цикл: skill_create → skill_test (sandbox validate/list/describe/self-test) → skill_activate (read-only можно сразу; write/mixed требуют owner/admin) → skill_run. " +
+        "Для больших задач (несколько периодов, пагинация, циклы, агрегация) используй один skill_run_code: программа вызывает операции через await skills.<skill>.<operation>(args), skills.search/describe для ленивого discovery, skills.step для недетерминированных значений и skills.run для сохранённых snippets. " +
+        "skill_list показывает только короткий каталог; полные схемы операций загружай через skill_show или skills.describe внутри кода. " +
+        "Write-операции требуют approval: исполнение ставится на паузу (status=paused, executionId) и продолжается после approve без повторного выполнения уже сделанных read-шагов. " +
+        "Удачные code-mode программы сохраняй через skill_save_snippet. Если пользователь просит удалить навык или он устарел — вызови skill_delete(name), чтобы не копить пакеты.",
     );
   }
   if (decisionPlan.intent.domain === "evolution" && user.role === "owner") {
@@ -694,6 +805,10 @@ export function buildDialogueContext(input: {
     const coffeeTools = ["coffee_sales_sellers", "coffee_timesheet_get", "coffee_timesheet_periods", "coffee_timesheet_status"].filter((name) => isToolAllowedByPolicy(name, toolPolicy) && !selectedToolNames.includes(name));
     if (coffeeTools.length) selectedToolNames = [...coffeeTools, ...selectedToolNames].slice(0, budget.maxToolSchemas);
   }
+  if (mode === "agent" && skillsIntent) {
+    const skillTools = ["skill_list", "skill_show", "skill_create", "skill_test", "skill_activate", "skill_rollback", "skill_run", "skill_run_code", "skill_save_snippet", "skill_list_snippets", "skill_delete"].filter((name) => isToolAllowedByPolicy(name, toolPolicy) && !selectedToolNames.includes(name));
+    if (skillTools.length) selectedToolNames = [...new Set([...selectedToolNames, ...skillTools])];
+  }
   let advertisedToolNames = selectedToolNames;
   if (tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.stableToolPacks)) {
     const previousPack = store.getConversationToolPack(turn.conversationId, turn.tenantId);
@@ -710,6 +825,7 @@ export function buildDialogueContext(input: {
       isToolAllowed: (name) => isToolAllowedByPolicy(name, toolPolicy),
       domain: decisionPlan.intent.domain,
       ...(coffeeToolsAvailable ? { extraPackIds: ["coffee"] } : {}),
+      ...(skillsIntent ? { extraPackIds: ["skills"] } : {}),
     });
     if (resolvedPack.changed) {
       store.setConversationToolPack({
@@ -728,18 +844,27 @@ export function buildDialogueContext(input: {
     // R-30: in a group chat other participants' messages are untrusted input.
     const content = isGroupChat ? wrapExternalContent("group-history", clipped) : escapeExternalTags(clipped);
     if (cacheFriendlyLayout && m.role === "user" && m.turnId) {
+      const previousDelta = store.getTurnPromptSystemDelta(m.turnId, turn.tenantId);
+      if (previousDelta) messages.push({ role: "system", content: previousDelta });
       const previousContext = store.getTurnPromptContext(m.turnId, turn.tenantId);
       if (previousContext) messages.push({ role: "system", content: previousContext });
     }
     messages.push({ role: m.role === "assistant" ? "assistant" : "user", content });
   }
   if (cacheFriendlyLayout) {
+    if (systemDelta) messages.push({ role: "system", content: systemDelta });
     if (dynamic) messages.push({ role: "system", content: dynamic });
     store.setTurnPromptContext({
       turnId: turn.id,
       tenantId: turn.tenantId,
       conversationId: turn.conversationId,
       content: dynamic,
+    });
+    store.setTurnSystemDelta({
+      turnId: turn.id,
+      tenantId: turn.tenantId,
+      conversationId: turn.conversationId,
+      delta: systemDelta,
     });
   }
   // R-30: the user's own message is trusted unless it carries injection markers —

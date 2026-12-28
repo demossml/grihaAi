@@ -1,5 +1,9 @@
 export type { SkillMeta, SkillProvenance, SkillTrustTier, SkillTrigger, SkillResources, SkillInjectMode } from "./types.js";
 export * from "./api-skills.js";
+export * from "./contracts.js";
+export * from "./cli-skills.js";
+export * from "./connectors/openapi.js";
+export * from "./connectors/mcp.js";
 export { selectTriggeredSkills, skillMatchesTrigger, readSkillBody, readSkillResource, type SkillTriggerInput, type SkillReadResult } from "./triggers.js";
 export { SKILL_PACKS, getSkillPack, listSkillPacks, type SkillPack } from "./packs.js";
 export { isSkillEnabledForTurn, type SkillPolicyInput } from "./policy.js";

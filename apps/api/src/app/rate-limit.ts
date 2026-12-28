@@ -49,6 +49,7 @@ const RULES: RateRule[] = [
   { id: "auth-invite-claim", methods: ["POST"], pattern: /^\/auth\/invite\/claim$/, limit: 10, windowMs: 10 * MINUTE },
   { id: "auth-dev", methods: ["POST"], pattern: /^\/auth\/(pair\/request|dev-login|claims)$/, limit: 20, windowMs: 5 * MINUTE },
   { id: "auth-pair-claim", methods: ["POST"], pattern: /^\/auth\/pair\/claim$/, limit: 10, windowMs: 5 * MINUTE },
+  { id: "auth-reentry-claim", methods: ["POST"], pattern: /^\/auth\/reentry\/claim$/, limit: 10, windowMs: 10 * MINUTE },
   { id: "chat-message", methods: ["POST"], pattern: /^\/chat\/[^/]+\/messages$/, limit: 30, windowMs: MINUTE },
   { id: "chat-steer", methods: ["POST"], pattern: /^\/chat\/turns\/[^/]+\/steer$/, limit: 20, windowMs: MINUTE },
   { id: "chat-stream", methods: ["GET"], pattern: /^\/chat\/turns\/[^/]+\/stream$/, limit: 60, windowMs: MINUTE },

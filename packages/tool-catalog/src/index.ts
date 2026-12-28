@@ -410,8 +410,143 @@ tool(
     },
     { domain: "knowledge", toolset: "knowledge", risk: "low", write: true, channels: ["pwa"], availability: ["always"] },
   ),
-  tool(
-    "knowledge_save",
+ tool(
+   "skill_list",
+   "Показать созданные Гришей CLI-навыки для внешних API (имя, версия, операции).",
+   { type: "object", properties: {} },
+   { domain: "chat", toolset: "skills", risk: "low", write: false, channels: ["pwa"], availability: ["always"] },
+ ),
+ tool(
+   "skill_show",
+   "Показать manifest, SKILL.md и последние запуски созданного CLI-навыка.",
+   { type: "object", properties: { name: { type: "string", description: "Имя CLI-навыка." }, version: { type: "string", description: "Необязательная версия." } }, required: ["name"] },
+   { domain: "chat", toolset: "skills", risk: "low", write: false, channels: ["pwa"], availability: ["always"] },
+ ),
+ tool(
+   "skill_create",
+   "Создать или обновить self-authored CLI-навык для внешнего API. Если в текущем/недавнем turn уже были успешные http_request, навык генерируется из captured calls; иначе передай base_url + operations (read-only методы) и secret_ref. Создаёт отдельное Node CLI-приложение с tool.yaml, SKILL.md, тестами и entrypoint; старые версии сохраняются, активной становится новая.",
+   {
+     type: "object",
+     properties: {
+       name: { type: "string", description: "Имя навыка: [a-z0-9-], например coffee67." },
+       displayName: { type: "string" },
+       description: { type: "string" },
+       secretRef: { type: "string", description: "Ссылка на секрет vault, например secret:API_APP_67COFFEE_RU." },
+       baseUrl: { type: "string", description: "Base URL API, если skills создаётся не из captured calls." },
+       allowedHosts: { type: "array", items: { type: "string" } },
+       operations: {
+         type: "array",
+         description: "Явные операции API, если captured calls отсутствуют.",
+         items: {
+           type: "object",
+           properties: {
+             id: { type: "string" },
+             method: { type: "string" },
+             path: { type: "string" },
+             summary: { type: "string" },
+             risk: { type: "string", enum: ["read_only", "write"] },
+           },
+           required: ["id", "method", "path"],
+         },
+       },
+     },
+   },
+   { domain: "chat", toolset: "skills", risk: "low", write: true, channels: ["pwa"], availability: ["always"] },
+ ),
+ tool(
+   "skill_test",
+   "Проверить созданный CLI-навык: запустить --validate и --list без сетевых вызовов.",
+   { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+   { domain: "chat", toolset: "skills", risk: "low", write: false, channels: ["pwa"], availability: ["always"] },
+ ),
+ tool(
+   "skill_run",
+   "Вызвать созданный self-authored CLI-навык как отдельное приложение. Сначала skill_list/skill_show, затем skill_run(name, operation, params). Разрешены только read-only операции (GET/HEAD); мутирующие требуют approval-контура.",
+   {
+     type: "object",
+     properties: {
+       name: { type: "string" },
+       operation: { type: "string", description: "ID операции из manifest/tool.yaml." },
+       params: { type: "object", additionalProperties: true, description: "Аргументы операции: path/query/body." },
+       timeoutMs: { type: "number" },
+       idempotencyKey: { type: "string" },
+     },
+     required: ["name", "operation"],
+   },
+   { domain: "chat", toolset: "skills", risk: "low", write: false, channels: ["pwa"], availability: ["always"] },
+ ),
+ tool(
+   "skill_delete",
+   "Удалить self-authored CLI-навык: пометить все версии deleted и удалить его файлы/каталоги, чтобы навыки не копились. Используй, когда пользователь просит удалить навык или он устарел.",
+   { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+   { domain: "chat", toolset: "skills", risk: "low", write: true, channels: ["pwa"], availability: ["always"] },
+ ),
+
+ tool(
+   "skill_activate",
+   "Активировать протестированную версию self-authored CLI-навыка (supersede старой active версии). Для read-only достаточно создателя/owner; для write/mixed нужен owner/admin.",
+   {
+     type: "object",
+     properties: {
+       name: { type: "string" },
+       version: { type: "string", description: "Необязательная версия; по умолчанию последняя протестированная." },
+     },
+     required: ["name"],
+   },
+   { domain: "chat", toolset: "skills", risk: "low", write: true, channels: ["pwa"], availability: ["always"] },
+ ),
+ tool(
+   "skill_rollback",
+   "Откатить self-authored CLI-навык на предыдущую или указанную версию (owner/admin).",
+   {
+     type: "object",
+     properties: {
+       name: { type: "string" },
+       version: { type: "string", description: "Необязательная версия для отката; по умолчанию предыдущая." },
+     },
+     required: ["name"],
+   },
+   { domain: "chat", toolset: "skills", risk: "low", write: true, channels: ["pwa"], availability: ["always"] },
+ ),
+ tool(
+   "skill_run_code",
+   "Выполнить JS/TS-программу в sandbox, которая сама вызывает операции CLI-навыков через typed bindings: await skills.<skill>.<operation>(args), плюс skills.search(query), skills.describe(target), skills.step(name, fn), skills.run(snippet, input). Используй для циклов/пагинации/агрегации вместо серии одиночных skill_run. Пример: async () => { const periods = await skills.coffee67.timesheet_periods({storeUuid}); return await Promise.all(periods.items.slice(0,6).map(m => skills.coffee67.sales({storeUuid, from: m.start, to: m.end}))); }",
+   {
+     type: "object",
+     properties: {
+       code: { type: "string", description: "JS/TS программа: async () => { ... } или тело async-функции, где доступен объект skills и input." },
+       input: { type: "object", additionalProperties: true, description: "Данные, доступные программе как input (необязательно)." },
+       timeoutMs: { type: "number" },
+       idempotencyKey: { type: "string" },
+     },
+     required: ["code"],
+   },
+   { domain: "chat", toolset: "skills", risk: "low", write: false, channels: ["pwa"], availability: ["always"] },
+ ),
+ tool(
+   "skill_save_snippet",
+   "Сохранить удачную code-mode программу как переиспользуемый snippet/рецепт (не создаёт новый CLI-навык).",
+   {
+     type: "object",
+     properties: {
+       name: { type: "string" },
+       description: { type: "string" },
+       code: { type: "string" },
+       connectors: { type: "array", items: { type: "string" } },
+     },
+     required: ["name", "code"],
+   },
+   { domain: "chat", toolset: "skills", risk: "low", write: true, channels: ["pwa"], availability: ["always"] },
+ ),
+ tool(
+   "skill_list_snippets",
+   "Показать сохранённые snippets/рецепты для code-mode.",
+   { type: "object", properties: {} },
+   { domain: "chat", toolset: "skills", risk: "low", write: false, channels: ["pwa"], availability: ["always"] },
+ ),
+
+ tool(
+   "knowledge_save",
     "Сохранить или обновить документ-инструкцию в базе знаний Гриши (без хардкода в системный промпт).",
     {
       type: "object",

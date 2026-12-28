@@ -1,6 +1,6 @@
 /** Space people directory actions: add existing users, invite/revoke, person profile edits. */
 import { state } from "../state.js";
-import type { PeopleFilter, PeopleInviteResult } from "../types.js";
+import type { PeopleAccessLinkResult, PeopleFilter, PeopleInviteResult } from "../types.js";
 
 export interface PeopleActionContext {
   apiFetch: <T>(path: string, options?: RequestInit) => Promise<T>;
@@ -16,20 +16,28 @@ function currentSpaceId(): string {
   return state.peopleData?.space.id ?? state.activeSpaceId ?? "";
 }
 
-function pwaInviteUrl(code: string): string {
+function pwaAppUrl(param: "invite" | "reentry", value: string): string {
   const base = state.meta?.appBaseUrl?.trim().replace(/\/+$/, "");
   if (base) {
-    if (/\/app$/i.test(base)) return `${base}/?invite=${encodeURIComponent(code)}`;
+    if (/\/app$/i.test(base)) return `${base}/?${param}=${encodeURIComponent(value)}`;
     try {
       const parsed = new URL(base);
-      if (parsed.pathname === "" || parsed.pathname === "/") return `${parsed.origin}/app/?invite=${encodeURIComponent(code)}`;
+      if (parsed.pathname === "" || parsed.pathname === "/") return `${parsed.origin}/app/?${param}=${encodeURIComponent(value)}`;
     } catch {
       /* fall through to current origin */
     }
-    return `${base}/?invite=${encodeURIComponent(code)}`;
+    return `${base}/?${param}=${encodeURIComponent(value)}`;
   }
   const prefix = location.pathname.startsWith("/pult/app") ? "/pult/app/" : "/app/";
-  return `${location.origin}${prefix}?invite=${encodeURIComponent(code)}`;
+  return `${location.origin}${prefix}?${param}=${encodeURIComponent(value)}`;
+}
+
+function pwaInviteUrl(code: string): string {
+  return pwaAppUrl("invite", code);
+}
+
+function pwaReentryUrl(token: string): string {
+  return pwaAppUrl("reentry", token);
 }
 
 let inviteReplaceInFlight = false;
@@ -81,6 +89,7 @@ export async function handlePeopleAction(action: string, el: HTMLElement, ctx: P
     }
     case "people-close-modal": {
       if (state.peopleModal === "invite-result") state.peopleInviteResult = null;
+      if (state.peopleModal === "reentry-result") state.peopleReentryResult = null;
       state.peopleModal = null;
       state.selectedPersonId = null;
       ctx.render();
@@ -150,6 +159,16 @@ export async function handlePeopleAction(action: string, el: HTMLElement, ctx: P
       return true;
     }
     case "people-copy": {
+      const reentry = state.peopleModal === "reentry-result" ? state.peopleReentryResult : null;
+      if (reentry) {
+        try {
+          await navigator.clipboard.writeText(reentry.url);
+          ctx.toast("Ссылка для входа скопирована");
+        } catch {
+          ctx.toast("Не удалось скопировать", "error");
+        }
+        return true;
+      }
       const result = state.peopleInviteResult;
       if (!result) return true;
       const text = el.dataset.kind === "code" ? result.code : result.url;
@@ -162,6 +181,30 @@ export async function handlePeopleAction(action: string, el: HTMLElement, ctx: P
       return true;
     }
     case "people-share": {
+      const reentry = state.peopleModal === "reentry-result" ? state.peopleReentryResult : null;
+      if (reentry) {
+        const share = (navigator as Navigator & { share?: (data: { title?: string; text?: string; url?: string }) => Promise<void> }).share;
+        if (typeof share === "function") {
+          try {
+            await share.call(navigator, {
+              title: "Вход в Гришу",
+              text: `Персональная ссылка для входа${reentry.displayName ? ` для ${reentry.displayName}` : ""}. Откройте её — вход выполнится автоматически:`,
+              url: reentry.url,
+            });
+            ctx.toast("Ссылка отправлена");
+            return true;
+          } catch (error) {
+            if (error instanceof DOMException && error.name === "AbortError") return true;
+          }
+        }
+        try {
+          await navigator.clipboard.writeText(reentry.url);
+          ctx.toast("Ссылка для входа скопирована — можно вставить в чат");
+        } catch {
+          ctx.toast("Не удалось поделиться", "error");
+        }
+        return true;
+      }
       const result = state.peopleInviteResult;
       if (!result) return true;
       const share = (navigator as Navigator & { share?: (data: { title?: string; text?: string; url?: string }) => Promise<void> }).share;
@@ -260,6 +303,28 @@ export async function handlePeopleAction(action: string, el: HTMLElement, ctx: P
       rooms?.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
       const first = rooms?.querySelector<HTMLInputElement>('input[data-change="person-room-toggle"]:not([disabled])');
       first?.focus({ preventScroll: true });
+      return true;
+    }
+    case "person-reentry-link": {
+      if (!isAdmin) return true;
+      const userId = el.dataset.id ?? "";
+      if (!userId) return true;
+      const person = state.peopleData?.members.find((member) => member.userId === userId);
+      if (!person) return true;
+      const res = await ctx.apiFetch<{ ok: true; link: { code: string; expiresAt: string; maxUses: number } }>(`/members/${encodeURIComponent(userId)}/reentry-link`, {
+        method: "POST",
+        body: JSON.stringify({ ttlHours: 24, maxUses: 2 }),
+      });
+      const result: PeopleAccessLinkResult = {
+        url: pwaReentryUrl(res.link.code),
+        expiresAt: res.link.expiresAt,
+        maxUses: res.link.maxUses,
+        displayName: person.displayName,
+      };
+      state.peopleReentryResult = result;
+      state.peopleModal = "reentry-result";
+      state.selectedPersonId = null;
+      ctx.render();
       return true;
     }
     case "person-open": {

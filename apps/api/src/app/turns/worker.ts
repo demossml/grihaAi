@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { getConfigDir } from "@griha/config";
 import { BoundaryGuard } from "@griha/core";
-import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, capToolResultContent, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, pruneToolMessages, resolveToolOutputPolicy, resolveToolSwitches, toolApprovalDecision, type BackgroundJob, type Conversation, type PermissionMode, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
+import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, capToolResultContent, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, prepareToolMessagesForCall, resolveToolOutputPolicy, resolveToolSwitches, toolApprovalDecision, type BackgroundJob, type Conversation, type PermissionMode, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, buildFeedbackCandidates, type SecretaryStore, type TurnFeedbackCandidateRecord } from "@griha/secretary-data";
 import {
   ProviderError,
@@ -36,7 +36,8 @@ import { TOKEN_EFFICIENCY_FLAGS, resolveProviderRoleForTurn, tokenEfficiencyFlag
 import { estimateInputTokens, runProviderCall, ProviderLimitError, type ProviderCallResult } from "./provider-call.js";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection } from "../security/prompt-guard.js";
 import { executeWebFetch, executeWebSearch } from "../tools/web-tools.js";
-import { discoverSkillsSync, filterSkillsForCapabilities, isSkillEnabledForTurn, readSkillBody, readSkillResource, sanitizeCapturedCall } from "@griha/skills";
+import { discoverSkillsSync, filterSkillsForCapabilities, isSkillEnabledForTurn, readSkillBody, readSkillResource, sanitizeCapturedCall, type CapturedApiCall, type SkillOperationV2 } from "@griha/skills";
+import { CliSkillManager } from "../cli-skills/manager.js";
 import { evaluateExecPolicy, parsePolicyDocument, type ExecPolicyDocument } from "@griha/policy";
 import { defaultSandboxPolicy, normalizeSandboxPolicy, RuntimeManager, type SandboxPolicy } from "@griha/runtime";
 import { runEditVerification } from "../workspace/verify.js";
@@ -113,6 +114,60 @@ function parseToolArgs(raw: string): { args: Record<string, unknown>; error?: "i
   } catch {
     return { args: {}, error: "invalid_json" };
   }
+}
+
+function parseCapturedCallJson(raw: unknown): CapturedApiCall | null {
+  if (typeof raw !== "string") return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    if (!("method" in parsed) || typeof parsed.method !== "string") return null;
+    if (!("url" in parsed) || typeof parsed.url !== "string") return null;
+    if (!("status" in parsed) || typeof parsed.status !== "number") return null;
+    const call: CapturedApiCall = {
+      method: parsed.method.toUpperCase(),
+      url: parsed.url,
+      status: parsed.status,
+      ...("requestBody" in parsed ? { requestBody: parsed.requestBody } : {}),
+      ...("responseBody" in parsed ? { responseBody: parsed.responseBody } : {}),
+      ...("responseContentType" in parsed && typeof parsed.responseContentType === "string" ? { responseContentType: parsed.responseContentType } : {}),
+      ...("capturedAt" in parsed && typeof parsed.capturedAt === "string" ? { capturedAt: parsed.capturedAt } : {}),
+    };
+    return call;
+  } catch {
+    return null;
+  }
+}
+
+function readSkillOperations(value: unknown): Array<Partial<SkillOperationV2> & { id: string; method: SkillOperationV2["method"]; path: string }> {
+  if (!Array.isArray(value)) return [];
+  const operations: Array<Partial<SkillOperationV2> & { id: string; method: SkillOperationV2["method"]; path: string }> = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    if (!("id" in raw) || typeof raw.id !== "string") continue;
+    if (!("method" in raw) || typeof raw.method !== "string") continue;
+    if (!("path" in raw) || typeof raw.path !== "string") continue;
+    const method = raw.method.toUpperCase();
+    if (method !== "GET" && method !== "POST" && method !== "PUT" && method !== "PATCH" && method !== "DELETE" && method !== "HEAD") continue;
+    const write = method !== "GET" && method !== "HEAD";
+    const inputSchema = "input_schema" in raw && raw.input_schema && typeof raw.input_schema === "object" && !Array.isArray(raw.input_schema) ? raw.input_schema as Record<string, unknown> : undefined;
+    const outputSchema = "output_schema" in raw && raw.output_schema && typeof raw.output_schema === "object" && !Array.isArray(raw.output_schema) ? raw.output_schema as Record<string, unknown> : undefined;
+    const revertRef = "revert_ref" in raw && typeof raw.revert_ref === "string" && raw.revert_ref.trim() ? raw.revert_ref.trim() : undefined;
+    operations.push({
+      id: raw.id,
+      method: method as SkillOperationV2["method"],
+      path: raw.path,
+      ...("summary" in raw && typeof raw.summary === "string" ? { summary: raw.summary } : {}),
+      ...(inputSchema ? { input_schema: inputSchema } : {}),
+      ...(outputSchema ? { output_schema: outputSchema } : {}),
+      risk: "risk" in raw && raw.risk === "write" ? "write" : write ? "write" : "read_only",
+      ...(write || ("risk" in raw && raw.risk === "write") ? { requires_approval: true } : {}),
+      ...(write ? { idempotency_key: "required" as const } : {}),
+      ...(revertRef ? { revert_ref: revertRef } : {}),
+      ...("cache_ttl_sec" in raw && typeof raw.cache_ttl_sec === "number" ? { cache_ttl_sec: raw.cache_ttl_sec } : {}),
+    });
+  }
+  return operations;
 }
 
 const PROMISE_ACTION_RE =
@@ -193,6 +248,7 @@ export class TurnWorker {
   private lastCleanupAt = 0;
   private lastFeedbackCandidatesAt = 0;
   private readonly secretVault: AppSecretVault;
+  private readonly cliSkills: CliSkillManager;
   private readonly kernel: ApiKernel;
   private readonly pendingUi = new Map<string, unknown>();
   private readonly liveTurnTools = new Map<string, { tools: ToolDefinition[]; names: Set<string>; advertised: string[]; gate: Set<string>; toolPolicy?: EffectiveToolPolicy }>();
@@ -217,6 +273,7 @@ export class TurnWorker {
     kernel?: ApiKernel,
   ) {
     this.secretVault = secretVault ?? new AppSecretVault(store);
+    this.cliSkills = new CliSkillManager(this.store, this.secretVault);
     this.kernel = kernel ?? ensureApiKernel(store, resolveSecretaryConfig());
     this.telemetry = this.evolution?.isEnabled
       ? new EvolutionTelemetry({ sink: this.evolution, service: "api", environment: process.env.NODE_ENV ?? "production" })
@@ -1074,7 +1131,9 @@ export class TurnWorker {
             apiKey: runtime.apiKey,
             user,
             role: "fast",
-            messages: pruneToolMessages(currentMessages, toolOutputPolicy).messages,
+            messages: prepareToolMessagesForCall(currentMessages, toolOutputPolicy, {
+              cacheFriendly: tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.promptCacheLayout),
+            }).messages,
             ...(definitions.length ? { tools: definitions } : {}),
             maxTokens: limits.maxOutputTokens,
             timeoutMs: Math.min(limits.timeoutMs, Math.max(1000, remaining)),
@@ -1213,6 +1272,36 @@ export class TurnWorker {
       }
       return { ok: false, runId, role, error: message, usage: manager.usage(), limits: manager.snapshot().limits };
     }
+  }
+
+  private executeCliSkillCreate(turn: Turn, user: User | null, args: Record<string, unknown>): Record<string, unknown> {
+    if (!user || (user.role !== "owner" && user.role !== "admin")) return { ok: false, error: "permission_denied" };
+    const currentCalls = this.store
+      .listApiSkillCaptures(turn.id, turn.tenantId, turn.userId, 100)
+      .map((row) => parseCapturedCallJson(row.call_json))
+      .filter((call): call is CapturedApiCall => call !== null);
+    const recentCalls = currentCalls.length > 0
+      ? currentCalls
+      : this.store
+          .listRecentApiSkillCaptures(turn.tenantId, turn.userId, 100)
+          .map((row) => parseCapturedCallJson(row.call_json))
+          .filter((call): call is CapturedApiCall => call !== null);
+    const operations = readSkillOperations(args.operations);
+    const allowedHosts = Array.isArray(args.allowedHosts)
+      ? args.allowedHosts.filter((host): host is string => typeof host === "string" && host.length > 0)
+      : undefined;
+    return this.cliSkills.create({
+      tenantId: turn.tenantId,
+      userId: turn.userId,
+      ...(typeof args.name === "string" && args.name.trim() ? { name: args.name.trim() } : {}),
+      ...(typeof args.displayName === "string" && args.displayName.trim() ? { displayName: args.displayName.trim() } : {}),
+      ...(typeof args.description === "string" && args.description.trim() ? { description: args.description.trim() } : {}),
+      ...(typeof args.secretRef === "string" && args.secretRef.trim() ? { secretRef: args.secretRef.trim() } : {}),
+      ...(typeof args.baseUrl === "string" && args.baseUrl.trim() ? { baseUrl: args.baseUrl.trim() } : {}),
+      ...(allowedHosts?.length ? { allowedHosts } : {}),
+      ...(operations.length ? { operations } : {}),
+      ...(recentCalls.length ? { calls: recentCalls } : {}),
+    });
   }
 
   private async executeSubagentRun(turn: Turn, user: User | null, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
@@ -1559,6 +1648,66 @@ export class TurnWorker {
     if (name === "subagent_run") {
       return this.executeSubagentRun(turn, user, args, options.signal);
     }
+    if (name === "skill_list") return this.cliSkills.list(turn.tenantId, { userId: turn.userId });
+    if (name === "skill_show") return this.cliSkills.show(turn.tenantId, typeof args.name === "string" ? args.name : "", typeof args.version === "string" && args.version.trim() ? args.version.trim() : undefined);
+    if (name === "skill_create") return this.executeCliSkillCreate(turn, user, args);
+    if (name === "skill_delete") {
+      if (!user || (user.role !== "owner" && user.role !== "admin")) return { ok: false, error: "permission_denied" };
+      return this.cliSkills.delete(turn.tenantId, turn.userId, typeof args.name === "string" ? args.name : "", { userRole: user.role });
+    }
+    if (name === "skill_test") return this.cliSkills.test(turn.tenantId, turn.userId, typeof args.name === "string" ? args.name : "", typeof args.version === "string" && args.version.trim() ? args.version.trim() : undefined);
+    if (name === "skill_activate") {
+      if (!user) return { ok: false, error: "permission_denied" };
+      return this.cliSkills.activate(turn.tenantId, turn.userId, typeof args.name === "string" ? args.name : "", typeof args.version === "string" && args.version.trim() ? args.version.trim() : undefined, { userRole: user.role });
+    }
+    if (name === "skill_rollback") {
+      if (!user || (user.role !== "owner" && user.role !== "admin")) return { ok: false, error: "permission_denied" };
+      return this.cliSkills.rollback(turn.tenantId, turn.userId, typeof args.name === "string" ? args.name : "", typeof args.version === "string" && args.version.trim() ? args.version.trim() : undefined, { userRole: user.role });
+    }
+    if (name === "skill_run") {
+      if (!user) return { ok: false, error: "permission_denied" };
+      const params: Record<string, unknown> = {};
+      if (args.params && typeof args.params === "object" && !Array.isArray(args.params)) Object.assign(params, args.params);
+      return this.cliSkills.run({
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        userRole: user.role,
+        name: typeof args.name === "string" ? args.name : "",
+        operation: typeof args.operation === "string" ? args.operation : "",
+        params,
+        ...(typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) ? { timeoutMs: args.timeoutMs } : {}),
+        ...(typeof args.idempotencyKey === "string" && args.idempotencyKey.trim() ? { idempotencyKey: args.idempotencyKey.trim() } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+    }
+    if (name === "skill_run_code") {
+      if (!user) return { ok: false, error: "permission_denied" };
+      const input: Record<string, unknown> = {};
+      if (args.input && typeof args.input === "object" && !Array.isArray(args.input)) Object.assign(input, args.input);
+      return this.cliSkills.runCode({
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        userRole: user.role,
+        workspaceId: turn.conversationId,
+        code: typeof args.code === "string" ? args.code : "",
+        input,
+        ...(typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) ? { timeoutMs: args.timeoutMs } : {}),
+        ...(typeof args.idempotencyKey === "string" && args.idempotencyKey.trim() ? { idempotencyKey: args.idempotencyKey.trim() } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+    }
+    if (name === "skill_save_snippet") {
+      if (!user) return { ok: false, error: "permission_denied" };
+      return this.cliSkills.saveSnippet({
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        name: typeof args.name === "string" ? args.name : "",
+        ...(typeof args.description === "string" ? { description: args.description } : {}),
+        code: typeof args.code === "string" ? args.code : "",
+        ...(args.connectors && Array.isArray(args.connectors) ? { connectors: args.connectors.filter((item): item is string => typeof item === "string") } : {}),
+      });
+    }
+    if (name === "skill_list_snippets") return this.cliSkills.listSnippets(turn.tenantId);
     if (name.startsWith("browser_")) {
       if (!this.kernel.browser || !user) return { ok: false, error: "browser_worker_disabled" };
       const actor = actorFromUser(user, turn.channel === "telegram" ? "telegram" : "pwa", { conversationId: turn.conversationId, traceId: turn.id });
@@ -2399,6 +2548,45 @@ export class TurnWorker {
       name === "coffee_timesheet_periods" ||
       name === "coffee_timesheet_status"
     ) {
+      // Migration path: when the universal coffee67 CLI skill is active, delegate to it.
+      // Legacy hardcoded handlers stay as a compatible fallback (e.g. when storeUuid must be resolved first).
+      const coffeeSkillOperation =
+        name === "coffee_sales_sellers"
+          ? "sales_sellers"
+          : name === "coffee_timesheet_get"
+            ? "timesheet"
+            : name === "coffee_timesheet_periods"
+              ? "timesheet_periods"
+              : "me";
+      const coffeeNeedsStore = coffeeSkillOperation !== "me";
+      const coffeeHasStore = (typeof args.storeUuid === "string" && args.storeUuid.trim().length > 0) || Boolean(process.env.GRIHA_COFFEE_STORE_UUID?.trim());
+      if (user && this.store.getActiveCliSkill(turn.tenantId, "coffee67") && (!coffeeNeedsStore || coffeeHasStore)) {
+        const coffeeParams: Record<string, unknown> = {};
+        for (const key of ["storeUuid", "storeName", "month", "year", "day", "staffId"]) {
+          if (args[key] !== undefined) coffeeParams[key] = args[key];
+        }
+        const skillResult = await this.cliSkills.run({
+          tenantId: turn.tenantId,
+          userId: turn.userId,
+          userRole: user.role,
+          name: "coffee67",
+          operation: coffeeSkillOperation,
+          params: coffeeParams,
+          ...(options.signal ? { signal: options.signal } : {}),
+        });
+        if (skillResult.ok) {
+          const body = skillResult.body;
+          if (body && typeof body === "object" && !Array.isArray(body)) return body;
+          return { ok: true, data: body ?? skillResult };
+        }
+        return {
+          ok: false,
+          error: skillResult.errorCode ?? skillResult.error ?? "coffee_skill_failed",
+          ...(typeof skillResult.message === "string" ? { message: skillResult.message } : {}),
+          ...(typeof skillResult.status === "number" ? { status: skillResult.status } : {}),
+          ...(skillResult.status === "paused" ? { executionId: skillResult.executionId, approval: skillResult.approval } : {}),
+        };
+      }
       const baseUrl = (process.env.GRIHA_COFFEE_BASE_URL?.trim() || "https://app.67coffee.ru/api/agent/v1").replace(/\/+$/, "");
       const AGENT_SECRET_NAME = "API_APP_67COFFEE_RU";
       const explicitAgentRef = process.env.GRIHA_COFFEE_AGENT_SECRET_REF?.trim();
@@ -3850,7 +4038,9 @@ export class TurnWorker {
         callProvider: async ({ messages: currentMessages }) => {
           const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
           const modelMessages = tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.contextCompactionV2)
-            ? pruneToolMessages(currentMessages, toolOutputPolicy).messages
+            ? prepareToolMessagesForCall(currentMessages, toolOutputPolicy, {
+                cacheFriendly: tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.promptCacheLayout),
+              }).messages
             : currentMessages;
           const telemetryCorrelation = this.telemetry ? this.correlationForTurn(turn) : null;
           if (this.telemetry && telemetryCorrelation) {
