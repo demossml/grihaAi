@@ -466,9 +466,21 @@ export function buildDialogueContext(input: {
     ? `Активные поручения сотрудника (работай строго в их рамках):\n${activeAssignments.map((a) => `- ${a.title}: ${clampText(a.instructions, 500)} (разрешённые инструменты: ${a.allowedTools.join(", ") || "нет"})`).join("\n")}`
     : "";
   const dynamicParts: string[] = [];
+  const subagentSignal = /(субагент|делегат|параллельн|нескольк|период|виджет|продаж|табел|кофейн|(?:^|[^a-z])api(?:[^a-z]|$)|http|запрос|отч[её]т|аналит|исследуй|сравн|собер[иу]|все данные)/i.test(userMessage);
   const savedSecrets = store.listAppSecrets(turn.tenantId, turn.userId).filter((secret) => !secret.name.startsWith("TGCLI_"));
   if (savedSecrets.length > 0) {
     dynamicParts.push(formatSavedSecretsForPrompt(savedSecrets));
+  }
+  const coffeeToolsAvailable =
+    savedSecrets.some((secret) => secret.name.startsWith("API_APP_67COFFEE")) ||
+    Boolean(process.env.GRIHA_COFFEE_TOKEN?.trim() || process.env.GRIHA_APP_API_TOKEN?.trim() || process.env.GRIHA_COFFEE_BASE_URL?.trim());
+  if (coffeeToolsAvailable) {
+    dynamicParts.push(
+      "## 6.7 Coffee\n" +
+        "Для продаж, табеля и точек 6.7 Coffee используй специализированные read-only инструменты coffee_sales_sellers, coffee_timesheet_get, coffee_timesheet_periods, coffee_timesheet_status. " +
+        "Они автоматически берут токен 6.7 Coffee из vault и доступны субагентам через subagent_run. " +
+        "Не дублируй эти вызовы вручную через http_request, если доступен специализированный инструмент; для нескольких месяцев/периодов поручи сбор субагентам.",
+    );
   }
   if (isGroupChat) {
     dynamicParts.push("Ты находишься в общем рабочем чате компании. Отвечай только когда к тебе прямо обратились (Гриша, @griha, reply на твоё сообщение). Не отвечай на обычные сообщения сотрудников. Не раскрывай личные чаты других сотрудников и не выводи имена/значения сохранённых секретов. Используй историю этого чата и активные поручения; отвечай кратко и по делу.");
@@ -585,7 +597,7 @@ export function buildDialogueContext(input: {
         (lines.length ? lines.join("\n") : "Пока установленных CLI нет."),
     );
   }
-  if (mode === "agent" && isToolAllowedByPolicy("subagent_run", toolPolicy)) {
+  if (mode === "agent" && subagentSignal && isToolAllowedByPolicy("subagent_run", toolPolicy)) {
     dynamicParts.push(
       "## Субагенты и большие задачи\n" +
         "Если задача большая, многошаговая или содержит несколько независимых запросов/периодов/источников, НЕ пытайся уместить всё в лимит итераций основного turn. " +
@@ -675,8 +687,12 @@ export function buildDialogueContext(input: {
         return !kernel.registry.resolve(name).ok;
       });
     }
-  if (!tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.stableToolPacks) && mode === "agent" && isToolAllowedByPolicy("subagent_run", toolPolicy) && !selectedToolNames.includes("subagent_run")) {
-    selectedToolNames = ["subagent_run", ...selectedToolNames].slice(0, budget.maxToolSchemas);
+  if (mode === "agent" && subagentSignal && isToolAllowedByPolicy("subagent_run", toolPolicy) && !selectedToolNames.includes("subagent_run")) {
+    selectedToolNames = [...selectedToolNames, "subagent_run"];
+  }
+  if (!tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.stableToolPacks) && mode === "agent" && coffeeToolsAvailable) {
+    const coffeeTools = ["coffee_sales_sellers", "coffee_timesheet_get", "coffee_timesheet_periods", "coffee_timesheet_status"].filter((name) => isToolAllowedByPolicy(name, toolPolicy) && !selectedToolNames.includes(name));
+    if (coffeeTools.length) selectedToolNames = [...coffeeTools, ...selectedToolNames].slice(0, budget.maxToolSchemas);
   }
   let advertisedToolNames = selectedToolNames;
   if (tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.stableToolPacks)) {
@@ -693,6 +709,7 @@ export function buildDialogueContext(input: {
       operationMode: turn.operationMode,
       isToolAllowed: (name) => isToolAllowedByPolicy(name, toolPolicy),
       domain: decisionPlan.intent.domain,
+      ...(coffeeToolsAvailable ? { extraPackIds: ["coffee"] } : {}),
     });
     if (resolvedPack.changed) {
       store.setConversationToolPack({

@@ -216,4 +216,94 @@ describe("PWA subagent delegation", () => {
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
-});
+
+  it("advertises coffee tools when a coffee token is saved and passes them to subagents", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-subagent-coffee-"));
+    const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
+    try {
+      const owner = store.ensureOwner("777000446", "Coffee Owner");
+      store.upsertAppSecret({
+        tenantId: owner.tenantId,
+        userId: owner.id,
+        name: "API_APP_67COFFEE_RU",
+        ciphertext: "test-ciphertext",
+        host: "app.67coffee.ru",
+      });
+      const config = resolveSecretaryConfig({
+        enabled: true,
+        devMode: true,
+        ownerTelegramId: owner.telegramId,
+        masterKey: Buffer.alloc(32, 9),
+        voiceDir: path.join(home, "voice"),
+      });
+      let mainCalls = 0;
+      let subagentSawCoffee = false;
+      const fetchImpl: typeof fetch = async (_input, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          messages?: Array<{ role?: string; content?: string }>;
+          tools?: Array<{ function: { name: string } }>;
+        };
+        const messages = body.messages ?? [];
+        const toolNames = (body.tools ?? []).map((tool) => tool.function.name);
+        const isSubagent = messages.some((message) => message.role === "system" && String(message.content ?? "").includes("Ты субагент Гриши"));
+        if (isSubagent) {
+          subagentSawCoffee = toolNames.includes("coffee_sales_sellers") && toolNames.includes("coffee_timesheet_get");
+          return sse([
+            { choices: [{ delta: { content: "Данные 6.7 Coffee собраны субагентом." } }] },
+            { usage: { prompt_tokens: 90, completion_tokens: 20 } },
+          ]);
+        }
+        mainCalls += 1;
+        if (mainCalls === 1) {
+          assert.ok(toolNames.includes("coffee_sales_sellers"), "coffee sales tool must be advertised from saved secret");
+          assert.ok(toolNames.includes("coffee_timesheet_get"), "coffee timesheet tool must be advertised from saved secret");
+          assert.ok(toolNames.includes("subagent_run"), "subagent_run must be advertised");
+          return sse([
+            {
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_coffee_subagent",
+                        function: {
+                          name: "subagent_run",
+                          arguments: JSON.stringify({ tasks: [{ role: "coffee_reader", prompt: "Собери продажи и табель 6.7 Coffee" }] }),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ]);
+        }
+        return sse([{ choices: [{ delta: { content: "Виджет по данным 6.7 Coffee готов." } }] }, { usage: { prompt_tokens: 60, completion_tokens: 10 } }]);
+      };
+      const providers = new ProviderService(store, config, fetchImpl);
+      providers.create(owner, { kind: "deepseek", apiKey: "sk-test", models: { main: "deepseek-chat" } });
+      const worker = new TurnWorker(store, providers);
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "Coffee delegation" });
+      const turn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", mode: "agent", idempotencyKey: "subagent-coffee-1" }).turn;
+      store.appendMessage({
+        conversationId: conv.id,
+        turnId: turn.id,
+        role: "user",
+        content: "Хочу получить продажи за сегодня по Багратиону, за вчера, за месяц, за весь период, и табель в виджетах",
+      });
+      assert.equal(await worker.tick(), true);
+      assert.equal(store.getTurn(turn.id)?.status, "completed");
+      assert.equal(subagentSawCoffee, true, "subagent must receive coffee read-only tools");
+      const runRows = store.db.prepare("SELECT allowed_tools_json FROM subagent_runs WHERE parent_turn_id = ?").all(turn.id) as Array<{ allowed_tools_json: string }>;
+      assert.equal(runRows.length, 1);
+      const allowed = JSON.parse(runRows[0]!.allowed_tools_json) as string[];
+      assert.ok(allowed.includes("coffee_sales_sellers"));
+      assert.ok(allowed.includes("coffee_timesheet_get"));
+      assert.ok(allowed.includes("coffee_timesheet_periods"));
+    } finally {
+      store.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+})

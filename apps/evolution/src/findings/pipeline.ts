@@ -139,9 +139,16 @@ function computeSignal(event: EvolutionEnvelopeV2, opts: { registry: TaskContrac
             : titleText,
   ).slice(0, 800);
 
-  // Task contract evaluation is the primary source of business-quality findings.
-  if (event.event_name.startsWith("task.") && taskId) {
-    const evaluation = evaluateTaskEvent(event, { registry: opts.registry, db: opts.db });
+    // Task contract evaluation is the primary source of business-quality findings.
+    const terminalTaskEvent =
+      event.event_name === "task.completed" ||
+      event.event_name === "task.failed" ||
+      event.event_name === "task.partial" ||
+      event.event_name === "task.blocked" ||
+      event.event_name === "task.verified" ||
+      event.event_name === "task.unverified";
+    if (terminalTaskEvent && taskId) {
+      const evaluation = evaluateTaskEvent(event, { registry: opts.registry, db: opts.db });
     if (evaluation.applicable) {
       if (evaluation.outcome === "success" && evaluation.verified) return null;
       const failedChecks = evaluation.checks.filter((check) => check.required && !check.ok).map((check) => check.name);

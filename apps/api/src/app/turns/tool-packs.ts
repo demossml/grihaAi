@@ -7,7 +7,6 @@
  */
 export const TOOL_PACKS: Record<string, readonly string[]> = {
   core: [
-    "subagent_run",
     "task_create",
     "task_list",
     "reminder_create",
@@ -63,6 +62,7 @@ export interface StableToolPackInput {
   operationMode?: "plan" | "act";
   isToolAllowed?: (name: string) => boolean;
   domain?: string;
+  extraPackIds?: readonly string[];
 }
 
 export interface StableToolPackResult {
@@ -88,6 +88,7 @@ export function resolveStableToolPack(input: StableToolPackInput): StableToolPac
   const neededPacks = new Set<string>(["core"]);
   for (const pack of packsForTools(selected)) neededPacks.add(pack);
   if (input.domain && TOOL_PACKS[input.domain]) neededPacks.add(input.domain);
+  for (const extra of input.extraPackIds ?? []) if (TOOL_PACKS[extra]) neededPacks.add(extra);
 
   const previousPacks = input.previous?.packs ?? [];
   const previousTools = input.previous?.tools ?? [];
