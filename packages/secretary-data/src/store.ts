@@ -2016,6 +2016,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.migratePushConfigV1();
     this.migrateUnreadV2();
     this.ensureColumn("messages", "author_name", "TEXT");
+    this.ensureColumn("subagent_runs", "tokens_used", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("subagent_runs", "tool_calls", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("subagent_runs", "cost_usd", "REAL NOT NULL DEFAULT 0");
+    this.ensureColumn("subagent_runs", "limits_json", "TEXT");
   }
 
   private migrateUnreadV2(): void {
@@ -10450,6 +10454,19 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   updateSubagentRun(id: string, tenantId: string, input: { status: string; resultSummary?: string; error?: string }): boolean {
     const ts = this.nowIso;
     return this.db.prepare(`UPDATE subagent_runs SET status = ?, result_summary = COALESCE(?, result_summary), error_message = COALESCE(?, error_message), started_at = CASE WHEN ? = 'running' AND started_at IS NULL THEN ? ELSE started_at END, finished_at = CASE WHEN ? IN ('completed','failed','cancelled') THEN ? ELSE finished_at END WHERE id = ? AND tenant_id = ?`).run(input.status, input.resultSummary ?? null, input.error ?? null, input.status, ts, input.status, ts, id, tenantId).changes > 0;
+  }
+
+  updateSubagentRunMetrics(id: string, tenantId: string, input: { tokensUsed?: number; toolCalls?: number; costUsd?: number; limits?: unknown }): boolean {
+    const limitsJson = input.limits === undefined ? null : JSON.stringify(input.limits);
+    const info = this.db.prepare(`UPDATE subagent_runs SET tokens_used = ?, tool_calls = ?, cost_usd = ?, limits_json = COALESCE(?, limits_json) WHERE id = ? AND tenant_id = ?`).run(
+      Math.max(0, Math.floor(input.tokensUsed ?? 0)),
+      Math.max(0, Math.floor(input.toolCalls ?? 0)),
+      Math.max(0, Number(input.costUsd ?? 0)),
+      limitsJson,
+      id,
+      tenantId,
+    );
+    return info.changes > 0;
   }
 
   createAgentTeam(input: { tenantId: string; conversationId?: string; name: string; coordinator: string }): Record<string, unknown> {

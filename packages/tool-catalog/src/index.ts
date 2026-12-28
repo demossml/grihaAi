@@ -354,6 +354,35 @@ tool(
     { domain: "tgcli", toolset: "tgcli", risk: "high", write: true, requiresApproval: true, channels: [...PWA], availability: ["always"] },
   ),
   tool(
+    "subagent_run",
+    "Запустить 1-4 субагента для большой или многошаговой задачи: несколько независимых API-запросов, периодов, источников или частей исследования. Не увеличивает лимит итераций основного ответа: каждый субагент получает собственный менеджер лимитов (итерации, токены, tool-calls, timeout) и работает только с read-only инструментами. Результаты возвращаются в текущий turn, после чего собери итог или виджет. Не используй субагента для простого одношагового вопроса.",
+    {
+      type: "object",
+      properties: {
+        tasks: {
+          type: "array",
+          minItems: 1,
+          maxItems: 4,
+          items: {
+            type: "object",
+            properties: {
+              role: { type: "string", description: "Короткая роль субагента, например researcher или api_reader." },
+              prompt: { type: "string", description: "Конкретное независимое поручение субагенту." },
+              allowedTools: { type: "array", items: { type: "string" }, description: "Необязательное подмножество read-only инструментов." },
+              maxIterations: { type: "number", description: "Лимит итераций субагента (ограничивается менеджером)." },
+              maxToolCalls: { type: "number", description: "Лимит вызовов инструментов субагента." },
+              maxTokens: { type: "number", description: "Лимит токенов субагента." },
+              timeoutMs: { type: "number", description: "Таймаут субагента в мс." },
+            },
+            required: ["prompt"],
+          },
+        },
+      },
+      required: ["tasks"],
+    },
+    { domain: "chat", toolset: "subagents", risk: "low", write: false, channels: ["pwa"], availability: ["always"] },
+  ),
+  tool(
     "render_ui",
     "Показать в чате интерактивный виджет (график, таблицу, KPI-дашборд) вместо длинного текста. Спека json-render: {root, elements:{id:{type,props,children}}} с компонентами Stack, Card, Heading, Text, Callout, MetricGrid, DataTable, LineChart, BarChart, PieChart. Данные бери из инструментов, не выдумывай; HTML/JS не передавай.",
     {

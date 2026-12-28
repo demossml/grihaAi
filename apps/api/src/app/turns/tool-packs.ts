@@ -7,6 +7,7 @@
  */
 export const TOOL_PACKS: Record<string, readonly string[]> = {
   core: [
+    "subagent_run",
     "task_create",
     "task_list",
     "reminder_create",

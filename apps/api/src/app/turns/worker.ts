@@ -13,14 +13,14 @@ import {
   type ChatMessage,
   type ToolDefinition,
 } from "@griha/providers";
-import type { ProviderService } from "../providers/service.js";
+import type { ProviderRuntimeConfig, ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
 import { cleanupOrphanVoiceFiles } from "../voice/cleanup.js";
 import { notifyRoomMessage } from "../rooms/notifications.js";
 import { dispatchRoomTelegramOutbox } from "../rooms/telegram-bridge.js";
 import { TraceWriter, type TraceWriteStep, type TraceWriteStatus, type TraceWriteTrace } from "../observability/trace-writer.js";
 import type { ConnectorService } from "../connectors/service.js";
-import { createEvolutionClientFromEnv, createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, emptyResponseText, evaluateToolPolicy, EvolutionTelemetry, MAX_DELEGATION_PROMPT_CHARS, parseEvolutionCommand, requiredHostScope, resolveHostPath as resolvePolicyHostPath, sanitizeHostEnv, scopeAllowsHostTool, runTurnLoop, type EvolutionClient, type EvolutionSink, type TelemetryCorrelation } from "@griha/core";
+import { createEvolutionClientFromEnv, createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, DEFAULT_SUBAGENT_LIMITS, emptyResponseText, evaluateToolPolicy, EvolutionTelemetry, MAX_DELEGATION_PROMPT_CHARS, parseEvolutionCommand, requiredHostScope, resolveHostPath as resolvePolicyHostPath, sanitizeHostEnv, scopeAllowsHostTool, runTurnLoop, SubagentLimitManager, type EvolutionClient, type EvolutionSink, type SubagentLimits, type TelemetryCorrelation } from "@griha/core";
 import { enforceDecisionRouter, isForbiddenModelTool, toolManifestFor } from "@griha/decision-core";
 import { TOOL_CATALOG } from "@griha/tool-catalog";
 import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
@@ -547,6 +547,11 @@ export class TurnWorker {
       });
       try {
         const timeoutMs = Number.isFinite(Number(run.timeout_ms)) ? Math.max(1000, Math.min(300_000, Number(run.timeout_ms))) : 120_000;
+        const maxTurns = Number.isFinite(Number(run.max_turns)) ? Math.max(1, Math.min(8, Math.floor(Number(run.max_turns)))) : DEFAULT_SUBAGENT_LIMITS.maxIterations;
+        const manager = new SubagentLimitManager({ maxIterations: maxTurns, maxToolCalls: 0, timeoutMs: Math.min(timeoutMs, DEFAULT_DELEGATION_LIMITS.timeoutMs) });
+        const iteration = manager.beginIteration();
+        if (!iteration.allowed) throw new Error(iteration.reason ?? "subagent_limit_exceeded");
+        this.store.updateSubagentRunMetrics(String(run.id), tenantId, { limits: manager.snapshot().limits });
         const call = await runProviderCall({
           providers: this.providers,
           store: this.store,
@@ -559,7 +564,7 @@ export class TurnWorker {
             { role: "user", content: prompt },
           ],
           maxTokens: 800,
-          timeoutMs,
+          timeoutMs: Math.min(timeoutMs, Math.max(1000, manager.remainingTimeoutMs())),
           attribution: {
             tenantId,
             userId,
@@ -568,6 +573,13 @@ export class TurnWorker {
             providerConfigId: runtime.config.id,
             mode: "subagent",
           },
+        });
+        manager.recordProviderUsage({ inputTokens: call.usage.inputTokens, outputTokens: call.usage.outputTokens });
+        this.store.updateSubagentRunMetrics(String(run.id), tenantId, {
+          tokensUsed: manager.usage().inputTokens + manager.usage().outputTokens,
+          toolCalls: manager.usage().toolCalls,
+          costUsd: manager.usage().costUsd,
+          limits: manager.snapshot().limits,
         });
         this.store.updateSubagentRun(String(run.id), tenantId, { status: "completed", resultSummary: call.text.slice(0, 4000) });
         if (this.telemetry && delegation) {
@@ -921,6 +933,308 @@ export class TurnWorker {
     }
   }
 
+  private resolveSubagentLimits(input: Record<string, unknown>): SubagentLimits {
+    const num = (key: string, fallback: number, min: number, max: number): number => {
+      const text = process.env[key]?.trim();
+      const raw = text ? Number(text) : Number.NaN;
+      const value = Number.isFinite(raw) ? raw : fallback;
+      return Math.min(max, Math.max(min, Math.floor(value)));
+    };
+    const maxIterations = num("GRIHA_SUBAGENT_MAX_ITERATIONS", DEFAULT_SUBAGENT_LIMITS.maxIterations, 1, 8);
+    const maxToolCalls = num("GRIHA_SUBAGENT_MAX_TOOL_CALLS", DEFAULT_SUBAGENT_LIMITS.maxToolCalls, 0, 20);
+    const maxTokens = num("GRIHA_SUBAGENT_TOKEN_BUDGET", DEFAULT_SUBAGENT_LIMITS.maxTokens, 500, DEFAULT_DELEGATION_LIMITS.budgetTokens);
+    const legacyOutput = Number(process.env.GRIHA_SUBAGENT_MAX_TOKENS ?? "");
+    const maxOutputTokens = num(
+      "GRIHA_SUBAGENT_OUTPUT_TOKENS",
+      Number.isFinite(legacyOutput) && legacyOutput > 0 ? legacyOutput : DEFAULT_SUBAGENT_LIMITS.maxOutputTokens,
+      100,
+      2000,
+    );
+    const timeoutMs = num("GRIHA_SUBAGENT_TIMEOUT_MS", DEFAULT_SUBAGENT_LIMITS.timeoutMs, 1000, DEFAULT_DELEGATION_LIMITS.timeoutMs);
+    const requestedIterations = typeof input.maxIterations === "number" && Number.isFinite(input.maxIterations) ? input.maxIterations : undefined;
+    const requestedToolCalls = typeof input.maxToolCalls === "number" && Number.isFinite(input.maxToolCalls) ? input.maxToolCalls : undefined;
+    const requestedTokens = typeof input.maxTokens === "number" && Number.isFinite(input.maxTokens) ? input.maxTokens : undefined;
+    const requestedTimeout = typeof input.timeoutMs === "number" && Number.isFinite(input.timeoutMs) ? input.timeoutMs : undefined;
+    return {
+      maxIterations: Math.min(maxIterations, Math.max(1, Math.floor(requestedIterations ?? maxIterations))),
+      maxToolCalls: Math.min(maxToolCalls, Math.max(0, Math.floor(requestedToolCalls ?? maxToolCalls))),
+      maxTokens: Math.min(maxTokens, Math.max(100, Math.floor(requestedTokens ?? maxTokens))),
+      maxOutputTokens,
+      timeoutMs: Math.min(timeoutMs, Math.max(1000, Math.floor(requestedTimeout ?? timeoutMs))),
+    };
+  }
+
+  private subagentAllowedTools(turn: Turn, requested: unknown): string[] {
+    const safe = new Set(
+      TOOL_CATALOG.filter((entry) =>
+        entry.channels.includes("pwa") &&
+        entry.write === false &&
+        entry.risk === "low" &&
+        entry.name !== "subagent_run" &&
+        entry.name !== "render_ui" &&
+        !entry.name.startsWith("host_") &&
+        !entry.name.startsWith("cli_") &&
+        !entry.name.startsWith("tgcli_") &&
+        !entry.name.startsWith("evolution_"),
+      ).map((entry) => entry.name),
+    );
+    const parent = this.liveTurnTools.get(turn.id)?.names ?? new Set(TOOL_CATALOG.filter((entry) => entry.channels.includes("pwa")).map((entry) => entry.name));
+    const requestedNames = Array.isArray(requested)
+      ? requested.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim())
+      : [];
+    const source = requestedNames.length > 0 ? requestedNames : [...parent];
+    return [...new Set(source.filter((name) => safe.has(name) && parent.has(name)))].slice(0, 12);
+  }
+
+  private async runSubagentTask(
+    parentTurn: Turn,
+    user: User,
+    runtime: ProviderRuntimeConfig,
+    task: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const promptRaw = typeof task.prompt === "string" ? task.prompt.trim() : "";
+    const role = (typeof task.role === "string" ? task.role.trim() : "").slice(0, 80) || "assistant";
+    if (!promptRaw) {
+      return { ok: false, role, error: "subagent_prompt_required" };
+    }
+    if (promptRaw.length > MAX_DELEGATION_PROMPT_CHARS) {
+      return { ok: false, role, error: "prompt_too_long" };
+    }
+    if (!runtime) {
+      return { ok: false, role, error: "provider_not_configured" };
+    }
+    const limits = this.resolveSubagentLimits(task);
+    const manager = new SubagentLimitManager(limits);
+    const allowedTools = this.subagentAllowedTools(parentTurn, task.allowedTools);
+    const run = this.store.createSubagentRun({
+      tenantId: user.tenantId,
+      userId: user.id,
+      parentTurnId: parentTurn.id,
+      conversationId: parentTurn.conversationId,
+      role,
+      prompt: promptRaw,
+      depth: 0,
+      maxTurns: limits.maxIterations,
+      timeoutMs: limits.timeoutMs,
+      maxBudgetUsd: 10,
+      allowedTools,
+    });
+    const runId = String(run.id);
+    this.store.updateSubagentRun(runId, user.tenantId, { status: "running" });
+    this.store.updateSubagentRunMetrics(runId, user.tenantId, { limits: manager.snapshot().limits });
+    const registry = this.toolRegistryForTurn(parentTurn);
+    const definitions = registry.definitionsFor(allowedTools);
+    const allowedSet = new Set(allowedTools);
+    const toolOutputPolicy = resolveToolOutputPolicy();
+    const messages: ChatMessage[] = [
+      {
+        role: "system",
+        content:
+          `Ты субагент Гриши. Роль: ${role}. Выполни поручение самостоятельно и верни краткий, проверяемый результат с фактами из инструментов. ` +
+          `Используй только разрешённые read-only инструменты (${allowedTools.join(", ") || "без инструментов"}). ` +
+          `Не раскрывай секреты и не вызывай субагентов. Лимит: ${limits.maxIterations} итерации, ${limits.maxToolCalls} tool-calls, ${limits.maxTokens} токенов. ` +
+          `Если лимит заканчивается — верни то, что уже успел установить, и явно укажи, что осталось непроверенным.`,
+      },
+      { role: "user", content: promptRaw },
+    ];
+    const telemetryCorrelation = this.telemetry ? this.correlationForTurn(parentTurn) : null;
+    const delegation = this.telemetry?.startDelegation({
+      correlation: telemetryCorrelation ?? { task_id: runId, conversation_id: parentTurn.conversationId },
+      agentRunId: runId,
+      role,
+    });
+    const startedAt = Date.now();
+    let lastStopReason: string | null = null;
+    try {
+      const result = await runTurnLoop<ChatMessage>({
+        mode: "agent",
+        maxOutputTokens: limits.maxOutputTokens,
+        maxIterations: limits.maxIterations,
+        hasTools: definitions.length > 0,
+        messages,
+        isCancelled: () => Boolean(signal?.aborted) || this.store.getTurn(parentTurn.id)?.status === "cancelled",
+        applySteering: () => 0,
+        reserveIteration: () => {
+          const decision = manager.beginIteration();
+          if (!decision.allowed) {
+            lastStopReason = decision.reason ?? "subagent_limit_exceeded";
+            return undefined;
+          }
+          return `subagent:${runId}`;
+        },
+        releaseReservation: () => undefined,
+        callProvider: async ({ messages: currentMessages }) => {
+          const remaining = manager.remainingTimeoutMs();
+          if (remaining <= 0) throw new Error("subagent_timeout");
+          const call = await runProviderCall({
+            providers: this.providers,
+            store: this.store,
+            config: runtime.config,
+            apiKey: runtime.apiKey,
+            user,
+            role: "fast",
+            messages: pruneToolMessages(currentMessages, toolOutputPolicy).messages,
+            ...(definitions.length ? { tools: definitions } : {}),
+            maxTokens: limits.maxOutputTokens,
+            timeoutMs: Math.min(limits.timeoutMs, Math.max(1000, remaining)),
+            signal,
+            attribution: {
+              tenantId: user.tenantId,
+              userId: user.id,
+              jobId: runId,
+              conversationId: parentTurn.conversationId,
+              providerConfigId: runtime.config.id,
+              mode: "subagent",
+            },
+          });
+          const usageDecision = manager.recordProviderUsage({
+            inputTokens: call.usage.inputTokens,
+            outputTokens: call.usage.outputTokens,
+          });
+          this.store.updateSubagentRunMetrics(runId, user.tenantId, {
+            tokensUsed: manager.usage().inputTokens + manager.usage().outputTokens,
+            toolCalls: manager.usage().toolCalls,
+            costUsd: manager.usage().costUsd,
+            limits: manager.snapshot().limits,
+          });
+          if (!usageDecision.allowed) lastStopReason = usageDecision.reason ?? "subagent_limit_exceeded";
+          return { text: call.text, toolCalls: call.toolCalls };
+        },
+        processToolBatch: async (currentMessages, toolCalls) => {
+          for (const toolCall of toolCalls) {
+            const parsed = parseToolArgs(toolCall.arguments);
+            if (parsed.error) {
+              currentMessages.push({ role: "tool", tool_call_id: toolCall.id, name: toolCall.name, content: JSON.stringify({ ok: false, error: "invalid_tool_arguments", message: parsed.error }) });
+              continue;
+            }
+            if (!allowedSet.has(toolCall.name)) {
+              currentMessages.push({ role: "tool", tool_call_id: toolCall.id, name: toolCall.name, content: JSON.stringify({ ok: false, error: "subagent_tool_not_allowed" }) });
+              continue;
+            }
+            if (toolCall.name === "http_request") {
+              const method = typeof parsed.args.method === "string" ? parsed.args.method.toUpperCase() : "GET";
+              if (method !== "GET" && method !== "HEAD") {
+                currentMessages.push({ role: "tool", tool_call_id: toolCall.id, name: toolCall.name, content: JSON.stringify({ ok: false, error: "subagent_read_only_http_required" }) });
+                continue;
+              }
+            }
+            let args = parsed.args;
+            const boundaryScan = new BoundaryGuard().scanOutbound(JSON.stringify(args), toolCall.name);
+            if (boundaryScan.blocked) {
+              currentMessages.push({ role: "tool", tool_call_id: toolCall.id, name: toolCall.name, content: JSON.stringify({ ok: false, error: "boundary_blocked" }) });
+              continue;
+            }
+            if (boundaryScan.redacted) {
+              try {
+                args = JSON.parse(boundaryScan.content) as Record<string, unknown>;
+              } catch {
+                /* keep original args when redacted payload is not JSON */
+              }
+            }
+            const toolDecision = manager.beginToolCall(toolCall.name);
+            if (!toolDecision.allowed) {
+              lastStopReason = toolDecision.reason ?? "subagent_tool_limit_exceeded";
+              currentMessages.push({ role: "tool", tool_call_id: toolCall.id, name: toolCall.name, content: JSON.stringify({ ok: false, error: lastStopReason }) });
+              continue;
+            }
+            const digest = actionHash({ tool: toolCall.name, args, turnId: parentTurn.id, toolCallId: toolCall.id });
+            let toolContent: string;
+            try {
+              const toolRun = await this.runToolOnce(parentTurn, toolCall, args, digest, undefined, signal);
+              const raw = JSON.stringify(toolRun.result) ?? "null";
+              toolContent = capToolResultContent(raw, toolOutputPolicy).content;
+            } catch (toolError) {
+              toolContent = JSON.stringify({ ok: false, error: toolError instanceof Error ? toolError.message : "subagent_tool_failed" });
+            }
+            currentMessages.push({ role: "tool", tool_call_id: toolCall.id, name: toolCall.name, content: toolContent });
+            this.store.updateSubagentRunMetrics(runId, user.tenantId, {
+              tokensUsed: manager.usage().inputTokens + manager.usage().outputTokens,
+              toolCalls: manager.usage().toolCalls,
+              costUsd: manager.usage().costUsd,
+              limits: manager.snapshot().limits,
+            });
+          }
+          return "continue";
+        },
+      });
+      if (result.cancelled) lastStopReason = "cancelled";
+      const lastAssistant = [...messages].reverse().find((message) => message.role === "assistant" && typeof message.content === "string" && message.content.trim());
+      const text = (result.finalText || (typeof lastAssistant?.content === "string" ? lastAssistant.content : "")).trim();
+      const stopReason = lastStopReason ?? manager.snapshot().stopReason;
+      const ok = text.length > 0 && !result.cancelled;
+      this.store.updateSubagentRun(runId, user.tenantId, {
+        status: ok ? "completed" : "failed",
+        ...(ok ? { resultSummary: text.slice(0, 4000) } : { error: stopReason ?? "subagent_no_final_answer" }),
+      });
+      this.store.updateSubagentRunMetrics(runId, user.tenantId, {
+        tokensUsed: manager.usage().inputTokens + manager.usage().outputTokens,
+        toolCalls: manager.usage().toolCalls,
+        costUsd: manager.usage().costUsd,
+        limits: manager.snapshot().limits,
+      });
+      if (this.telemetry && delegation && telemetryCorrelation) {
+        this.telemetry.finishDelegation({
+          correlation: telemetryCorrelation,
+          agentRunId: runId,
+          ok,
+          durationMs: Date.now() - startedAt,
+          summary: text.slice(0, 300) || stopReason || "subagent_no_final_answer",
+          ...(!ok ? { reasonCategory: "execution_failure" } : {}),
+        });
+      }
+      return {
+        ok,
+        runId,
+        role,
+        ...(ok ? { text } : { error: stopReason ?? "subagent_no_final_answer" }),
+        ...(stopReason ? { stopReason } : {}),
+        usage: manager.usage(),
+        limits: manager.snapshot().limits,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "subagent_failed";
+      this.store.updateSubagentRun(runId, user.tenantId, { status: "failed", error: message.slice(0, 500) });
+      this.store.updateSubagentRunMetrics(runId, user.tenantId, {
+        tokensUsed: manager.usage().inputTokens + manager.usage().outputTokens,
+        toolCalls: manager.usage().toolCalls,
+        costUsd: manager.usage().costUsd,
+        limits: manager.snapshot().limits,
+      });
+      if (this.telemetry && delegation && telemetryCorrelation) {
+        this.telemetry.finishDelegation({
+          correlation: telemetryCorrelation,
+          agentRunId: runId,
+          ok: false,
+          durationMs: Date.now() - startedAt,
+          reasonCategory: "execution_failure",
+          summary: message.slice(0, 300),
+        });
+      }
+      return { ok: false, runId, role, error: message, usage: manager.usage(), limits: manager.snapshot().limits };
+    }
+  }
+
+  private async executeSubagentRun(turn: Turn, user: User | null, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    if (!user) return { ok: false, error: "user_required" };
+    if (!hasCapability(user.role, "jobs.subagent")) return { ok: false, error: "capability_denied" };
+    const runtime = this.providers.getRuntime(user);
+    if (!runtime) return { ok: false, error: "provider_not_configured" };
+    const tasks = Array.isArray(args.tasks) ? args.tasks.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object" && !Array.isArray(item)) : [];
+    if (tasks.length === 0) return { ok: false, error: "subagent_tasks_required" };
+    if (tasks.length > DEFAULT_DELEGATION_LIMITS.maxWorkers) {
+      return { ok: false, error: "subagent_workers_limit", maxWorkers: DEFAULT_DELEGATION_LIMITS.maxWorkers };
+    }
+    for (const [index, task] of tasks.entries()) {
+      const prompt = typeof task.prompt === "string" ? task.prompt.trim() : "";
+      if (!prompt) return { ok: false, error: "subagent_prompt_required", index };
+      if (prompt.length > MAX_DELEGATION_PROMPT_CHARS) return { ok: false, error: "prompt_too_long", index };
+    }
+    const results = await Promise.all(tasks.map((task) => this.runSubagentTask(turn, user, runtime, task, signal)));
+    const failed = results.filter((result) => result.ok !== true).length;
+    return { ok: failed < results.length, results, failed, total: results.length };
+  }
+
   private applyPendingSteering(turn: Turn, messages: ChatMessage[]): number {
     const pending = this.store.consumeSteering(turn.id);
     for (const steer of pending) {
@@ -1162,6 +1476,16 @@ export class TurnWorker {
         }, 10_000);
         let text = "";
         try {
+          const manager = new SubagentLimitManager({
+            maxIterations: 1,
+            maxToolCalls: 0,
+            timeoutMs: DEFAULT_DELEGATION_LIMITS.timeoutMs,
+          });
+          const iteration = manager.beginIteration();
+          if (!iteration.allowed) {
+            this.store.finishJob(job.id, "failed", { error: iteration.reason ?? "subagent_limit_exceeded" });
+            return;
+          }
           const subagentMaxTokensRaw = Number(process.env.GRIHA_SUBAGENT_MAX_TOKENS ?? "");
           const subagentMaxTokens = Number.isFinite(subagentMaxTokensRaw) && subagentMaxTokensRaw > 0
             ? Math.min(2000, Math.max(100, Math.floor(subagentMaxTokensRaw)))
@@ -1177,9 +1501,9 @@ export class TurnWorker {
               { role: "system", content: "Ты вспомогательный subagent Гриши. Выполни поручение кратко и по делу." },
               { role: "user", content: prompt },
             ],
-            maxTokens: subagentMaxTokens,
+            maxTokens: Math.min(subagentMaxTokens, manager.config.maxOutputTokens),
             signal: controller.signal,
-            timeoutMs: DEFAULT_DELEGATION_LIMITS.timeoutMs,
+            timeoutMs: Math.min(DEFAULT_DELEGATION_LIMITS.timeoutMs, Math.max(1000, manager.remainingTimeoutMs())),
             attribution: {
               tenantId: job.tenantId,
               userId: job.userId,
@@ -1193,6 +1517,7 @@ export class TurnWorker {
               if (this.store.getJob(job.id)?.status === "cancelled") controller.abort();
             },
           });
+          manager.recordProviderUsage({ inputTokens: call.usage.inputTokens, outputTokens: call.usage.outputTokens });
           text = call.text;
         } catch (error) {
           if (error instanceof ProviderLimitError) {
@@ -1231,6 +1556,9 @@ export class TurnWorker {
     if (hookEvaluation.decision === "prompt" && !options.approvalId) return { ok: false, error: "hook_requires_approval", reasons: hookEvaluation.reasons };
     const conversation = this.store.getConversation(turn.conversationId);
     const user = this.store.getUser(turn.userId);
+    if (name === "subagent_run") {
+      return this.executeSubagentRun(turn, user, args, options.signal);
+    }
     if (name.startsWith("browser_")) {
       if (!this.kernel.browser || !user) return { ok: false, error: "browser_worker_disabled" };
       const actor = actorFromUser(user, turn.channel === "telegram" ? "telegram" : "pwa", { conversationId: turn.conversationId, traceId: turn.id });

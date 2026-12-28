@@ -333,7 +333,7 @@ export function buildDialogueContext(input: {
     mode: requestedMode,
     text: userMessage,
     role: user.role,
-    availableTools: ["task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "web_fetch", "web_search", "render_ui",       "tgcli_status", "tgcli_auth_start", "tgcli_auth_code", "tgcli_auth_password", "tgcli_logout", "tgcli_chats", "tgcli_messages", "tgcli_search", "tgcli_send",
+    availableTools: ["subagent_run", "task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "web_fetch", "web_search", "render_ui",       "tgcli_status", "tgcli_auth_start", "tgcli_auth_code", "tgcli_auth_password", "tgcli_logout", "tgcli_chats", "tgcli_messages", "tgcli_search", "tgcli_send",
       "knowledge_import", "knowledge_save", "knowledge_list", "knowledge_search", "knowledge_read", "knowledge_delete", "expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status", "coffee_sales_sellers", "coffee_timesheet_get", "coffee_timesheet_periods", "coffee_timesheet_status", ...(user.role === "owner" ? ["evolution_start_investigation", "evolution_get_investigation", "evolution_get_report", "evolution_list_errors", "evolution_logs_query", "evolution_logs_sql", "host_list_dir", "host_read_file", "host_search_files", "host_write_file", "host_exec", "host_install_package", "host_self_propose", "host_self_apply", "host_self_rollback", "host_operations_list", ...CLI_META_TOOL_NAMES, ...cliToolNames, "workflow_start", "workflow_status", "workflow_list", "workflow_cancel", "workflow_signal"] : [])],
     ...(user.role === "owner" ? { dynamicTools: cliDynamicManifest } : {}),
     isGroupChat,
@@ -585,6 +585,14 @@ export function buildDialogueContext(input: {
         (lines.length ? lines.join("\n") : "Пока установленных CLI нет."),
     );
   }
+  if (mode === "agent" && isToolAllowedByPolicy("subagent_run", toolPolicy)) {
+    dynamicParts.push(
+      "## Субагенты и большие задачи\n" +
+        "Если задача большая, многошаговая или содержит несколько независимых запросов/периодов/источников, НЕ пытайся уместить всё в лимит итераций основного turn. " +
+        "Разбей её через subagent_run на 1-4 субагента с конкретными поручениями. Каждый субагент имеет собственный менеджер лимитов (итерации, токены, tool-calls, timeout) и работает только с read-only инструментами. " +
+        "После получения результатов субагентов собери итоговый ответ или render_ui-виджет. Для простого одношагового вопроса субагенты не нужны.",
+    );
+  }
   if (decisionPlan.intent.domain === "evolution" && user.role === "owner") {
     dynamicParts.push(
       "## Контур исследования Grisha Evolution\n" +
@@ -667,6 +675,9 @@ export function buildDialogueContext(input: {
         return !kernel.registry.resolve(name).ok;
       });
     }
+  if (!tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.stableToolPacks) && mode === "agent" && isToolAllowedByPolicy("subagent_run", toolPolicy) && !selectedToolNames.includes("subagent_run")) {
+    selectedToolNames = ["subagent_run", ...selectedToolNames].slice(0, budget.maxToolSchemas);
+  }
   let advertisedToolNames = selectedToolNames;
   if (tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.stableToolPacks)) {
     const previousPack = store.getConversationToolPack(turn.conversationId, turn.tenantId);
