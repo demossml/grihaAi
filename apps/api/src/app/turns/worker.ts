@@ -2075,7 +2075,6 @@ export class TurnWorker {
       const AGENT_SECRET_NAME = "API_APP_67COFFEE_RU";
       const explicitAgentRef = process.env.GRIHA_COFFEE_AGENT_SECRET_REF?.trim();
       const hasAgentSecret =
-        conversation?.kind !== "group" &&
         this.store.listAppSecrets(turn.tenantId, turn.userId).some((secret) => secret.name === AGENT_SECRET_NAME);
       const secretRef = explicitAgentRef
         ? explicitAgentRef
@@ -2090,7 +2089,7 @@ export class TurnWorker {
         return {
           ok: false,
           error: "coffee_not_configured",
-          message: "Нет токена 6.7 Coffee. Пришлите его в личном чате сообщением «Вот тебе токен для app.67coffee.ru: agt_...» — он сохранится зашифрованным автоматически.",
+            message: "Нет токена 6.7 Coffee. Пришлите его сообщением «Вот тебе токен для app.67coffee.ru: agt_...» — он сохранится зашифрованным автоматически.",
         };
       }
       const secretMeta = secretRef.startsWith("secret:")
@@ -2099,9 +2098,6 @@ export class TurnWorker {
       const singleUse = secretMeta?.usageMode === "single_use";
       let claimedValue: string | undefined;
       const secretResolver: HttpSecretResolver = (ref, context) => {
-        if (conversation?.kind === "group") {
-          throw new HttpToolError("secret_not_allowed", "Saved secrets are available only in personal chats");
-        }
         try {
           if (ref.startsWith("secret:")) {
             const meta = this.secretVault.metadata({ tenantId: turn.tenantId, userId: turn.userId, ref });
@@ -2332,9 +2328,6 @@ export class TurnWorker {
       if (typeof args.url !== "string" || !args.url.trim()) return { ok: false, error: "url_required" };
       const claimedTokens = new Map<string, string>();
       const secretResolver: HttpSecretResolver = (ref, context) => {
-        if (conversation?.kind === "group") {
-          throw new HttpToolError("secret_not_allowed", "Saved secrets are available only in personal chats");
-        }
         try {
           if (ref.startsWith("secret:")) {
             const meta = this.secretVault.metadata({ tenantId: turn.tenantId, userId: turn.userId, ref });

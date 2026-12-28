@@ -108,6 +108,39 @@ describe("room Grisha replies stay in the correct timeline", () => {
     assert.equal(threadBody.replies.length, 0);
   });
 
+  it("captures a token posted in a room into the author's encrypted vault", async () => {
+    const owner = store.ensureOwner(OWNER, "Owner");
+    const room = store.createRoom({
+      tenantId: owner.tenantId,
+      spaceId,
+      creatorId: owner.id,
+      title: "Coffee credentials",
+      aiMode: "off",
+    });
+    const token = "agt_room_token_1234567890";
+    const posted = await request(`/api/app/rooms/${room.id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ text: `Вот тебе токен для app.67coffee.ru: ${token}` }),
+    });
+    assert.equal(posted.status, 202);
+    const body = (await posted.json()) as { message: { id: string; content: string } };
+    assert.equal(body.message.content.includes(token), false);
+    assert.match(body.message.content, /секрет сохранён: secret:API_APP_67COFFEE_RU/);
+    const saved = store.listAppSecrets(owner.tenantId, owner.id).find((item) => item.name === "API_APP_67COFFEE_RU");
+    assert.ok(saved);
+    assert.equal(saved?.host, "app.67coffee.ru");
+    assert.equal(saved?.usageMode, "reusable");
+    assert.equal(
+      runtime.secretVault.resolveRef({
+        tenantId: owner.tenantId,
+        userId: owner.id,
+        ref: "secret:API_APP_67COFFEE_RU",
+        targetHost: "app.67coffee.ru",
+      }),
+      token,
+    );
+  });
+
   it("returns author names for room messages, thread replies and Telegram guests", async () => {
     const owner = store.ensureOwner(OWNER, "Owner");
     const alice = store.createUser({ tenantId: owner.tenantId, displayName: "Алиса", role: "member" });

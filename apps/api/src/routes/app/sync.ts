@@ -216,7 +216,7 @@ export function createSyncRoutes(
           userId: user.id,
           text,
           source: "pwa",
-          persist: conv.kind !== "group",
+          persist: true,
         }).text;
       }
       const operationMode = command.operationMode ?? "act";

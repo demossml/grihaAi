@@ -466,12 +466,12 @@ export function buildDialogueContext(input: {
     ? `Активные поручения сотрудника (работай строго в их рамках):\n${activeAssignments.map((a) => `- ${a.title}: ${clampText(a.instructions, 500)} (разрешённые инструменты: ${a.allowedTools.join(", ") || "нет"})`).join("\n")}`
     : "";
   const dynamicParts: string[] = [];
-  const savedSecrets = isGroupChat ? [] : store.listAppSecrets(turn.tenantId, turn.userId).filter((secret) => !secret.name.startsWith("TGCLI_"));
+  const savedSecrets = store.listAppSecrets(turn.tenantId, turn.userId).filter((secret) => !secret.name.startsWith("TGCLI_"));
   if (savedSecrets.length > 0) {
     dynamicParts.push(formatSavedSecretsForPrompt(savedSecrets));
   }
   if (isGroupChat) {
-    dynamicParts.push("Ты находишься в общем рабочем чате компании. Отвечай только когда к тебе прямо обратились (Гриша, @griha, reply на твоё сообщение). Не отвечай на обычные сообщения сотрудников. Не раскрывай личные чаты других сотрудников. Используй историю этого чата и активные поручения; отвечай кратко и по делу.");
+    dynamicParts.push("Ты находишься в общем рабочем чате компании. Отвечай только когда к тебе прямо обратились (Гриша, @griha, reply на твоё сообщение). Не отвечай на обычные сообщения сотрудников. Не раскрывай личные чаты других сотрудников и не выводи имена/значения сохранённых секретов. Используй историю этого чата и активные поручения; отвечай кратко и по делу.");
   }
   const coffeeContext =
     COFFEE_HINT_PATTERN.test(userMessage) || history.messages.some((message) => COFFEE_HINT_PATTERN.test(message.content));

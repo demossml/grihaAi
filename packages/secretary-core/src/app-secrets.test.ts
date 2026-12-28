@@ -66,6 +66,15 @@ describe("app-secrets", () => {
     assert.throws(() => decryptAppSecret(encrypted, key, appSecretAad("t1", "u2", "API_APP_67COFFEE_RU")));
   });
 
+  it("does not mark a negated or reusable token as single-use", () => {
+    const negated = captureSecretsInText("Вот токен на app.67coffee.ru, он не одноразовый: agt_abcdefghijklmnop1234");
+    assert.equal(negated.secrets[0]?.usageMode, "reusable");
+    const reusable = captureSecretsInText("Этот ключ reusable и многоразовый: agt_abcdefghijklmnop1234");
+    assert.equal(reusable.secrets[0]?.usageMode, "reusable");
+    const single = captureSecretsInText("Одноразовый токен на один запрос: agt_abcdefghijklmnop1234");
+    assert.equal(single.secrets[0]?.usageMode, "single_use");
+  });
+
   it("names external scx_ keys distinctly from the agt_ agent token", () => {
     const agt = captureSecretsInText("Вот тебе токен для app.67coffee.ru: agt_abcdefghijklmnop1234");
     const scx = captureSecretsInText("Вот тебе ключ внешнего API для app.67coffee.ru: scx_abcdefghijklmnop1234");

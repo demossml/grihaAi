@@ -66,7 +66,6 @@ export function createChatRoutes(
   const prepareIncomingText = (
     raw: string,
     user: { tenantId: string; id: string },
-    conversationKind: string | undefined,
   ): string => {
     if (!raw || captureSecretsInText(raw).secrets.length === 0) return raw;
     return captureAndStoreSecrets({
@@ -76,7 +75,7 @@ export function createChatRoutes(
       userId: user.id,
       text: raw,
       source: "pwa",
-      persist: conversationKind !== "group",
+      persist: true,
     }).text;
   };
   const activeStreams = new Map<string, number>();
@@ -280,7 +279,7 @@ export function createChatRoutes(
       if (!parsed.success) throw new AppError(400, "validation_error");
       let text = parsed.data.text ?? "";
       if (!text && !(parsed.data.attachments?.length)) throw new AppError(400, "validation_error");
-      text = prepareIncomingText(text, user, conv.kind);
+      text = prepareIncomingText(text, user);
       let attachmentRecords = (parsed.data.attachments ?? []).map((item) => {
         const record = attachments.get(item.id);
         if (!record || record.tenantId !== user.tenantId || record.userId !== user.id || record.status === "deleted") throw new AppError(404, "attachment_not_found");
@@ -509,7 +508,7 @@ export function createChatRoutes(
       }
       const parsed = SteerSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
-      const steeredText = prepareIncomingText(parsed.data.text, user, conv.kind);
+      const steeredText = prepareIncomingText(parsed.data.text, user);
       const steer = store.addSteering(turn.id, user.id, steeredText);
       turns.appendEvent(turn.id, "steer.queued", { id: steer.id, text: steeredText });
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.steered", targetType: "turn", targetId: turn.id });

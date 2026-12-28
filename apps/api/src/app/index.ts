@@ -354,7 +354,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/chat", createChatRoutes(store, repositories, { secretVault, noteMedia }));
   routes.route("/spaces", createSpaceRoutes(store, repositories));
   routes.route("/spaces", createSpaceRoomRoutes(store, repositories));
-  routes.route("/rooms", createRoomRoutes(store, repositories, { noteMedia }));
+  routes.route("/rooms", createRoomRoutes(store, repositories, { noteMedia, secretVault }));
   routes.route("/room-invites", createRoomInviteRoutes(store));
   routes.route("/sync", createSyncRoutes(store, repositories, { secretVault }));
   routes.route("/knowledge", createKnowledgeRoutes(store));

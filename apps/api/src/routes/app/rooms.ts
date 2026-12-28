@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { detectGrishaAddress, redactSecretTokens, type Message, type RoomMessage, type RoomAiMode } from "@griha/secretary-core";
-import { createSqliteRepositories, type Repositories, type SecretaryStore } from "@griha/secretary-data";
+import { captureSecretsInText, detectGrishaAddress, redactSecretTokens, type Message, type RoomMessage, type RoomAiMode } from "@griha/secretary-core";
+import { AppSecretVault, captureAndStoreSecrets, createSqliteRepositories, type Repositories, type SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 import { messageAttachment } from "../../app/media/attachment-meta.js";
@@ -211,9 +211,10 @@ export function createSpaceRoomRoutes(
 export function createRoomRoutes(
   store: SecretaryStore,
   _repositories: Repositories = createSqliteRepositories(store),
-  options: { noteMedia?: NoteMediaService } = {},
+  options: { noteMedia?: NoteMediaService; secretVault?: AppSecretVault } = {},
 ): Hono {
   const app = new Hono();
+  const secretVault = options.secretVault ?? new AppSecretVault(store);
   const activeStreams = new Map<string, number>();
   const maxStreamsPerUser = Math.max(1, Number(process.env.GRIHA_APP_MAX_SSE_PER_USER ?? 5) || 5);
 
@@ -610,7 +611,19 @@ export function createRoomRoutes(
       const noteRecords = attachmentRecords.filter((record) => record.noteType);
       if (noteRecords.length > 0 && attachmentRecords.length > noteRecords.length) throw new AppError(400, "note_must_be_exclusive");
       if (noteRecords.length > 0 && textRaw) throw new AppError(400, "note_must_be_exclusive");
-      const text = textRaw ? redactSecretTokens(textRaw).text : "";
+      const text = textRaw
+        ? captureSecretsInText(textRaw).secrets.length > 0
+          ? captureAndStoreSecrets({
+              store,
+              vault: secretVault,
+              tenantId: user.tenantId,
+              userId: user.id,
+              text: textRaw,
+              source: "pwa",
+              persist: true,
+            }).text
+          : redactSecretTokens(textRaw).text
+        : "";
       const replyToAssistant = Boolean(parent && parent.role === "assistant");
       let effectiveText = text;
       let noteAiReady = true;

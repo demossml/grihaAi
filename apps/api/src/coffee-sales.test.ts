@@ -250,6 +250,51 @@ describe("PWA coffee seller sales rating", () => {
     assert.notEqual(assistant.content.trim(), "Готово.");
   });
 
+  it("uses a saved coffee token inside a group room", async () => {
+    const owner = runtime.store.getUserByTelegramId(OWNER);
+    assert.ok(owner);
+    runtime.secretVault.save({
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      name: "API_APP_67COFFEE_RU",
+      value: COFFEE_TOKEN,
+      host: "127.0.0.1",
+      usageMode: "reusable",
+    });
+    const space = runtime.store.createSpace({ tenantId: owner.tenantId, ownerUserId: owner.id, name: "Coffee space", kind: "business" });
+    const room = runtime.store.createRoom({
+      tenantId: owner.tenantId,
+      spaceId: space.id,
+      creatorId: owner.id,
+      title: "Coffee room",
+      aiMode: "always",
+    });
+    let step = 0;
+    providerHandler = () => {
+      step += 1;
+      if (step === 1) {
+        return sse([{ choices: [{ delta: { tool_calls: [{ index: 0, id: "group_coffee", function: { name: "coffee_sales_sellers", arguments: JSON.stringify({ storeUuid: "store-1", month: "2026-12" }) } }] } }] }]);
+      }
+      return sse([{ choices: [{ delta: { content: "Данные получены." } }] }]);
+    };
+    reqAuth = "";
+    requestUrls = [];
+    providerCalls = [];
+    const sent = await authed(`/api/app/rooms/${room.id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ text: SELLER_REQUEST }),
+    });
+    assert.equal(sent.status, 202);
+    const sentBody = (await sent.json()) as { turnId?: string; aiTriggered: boolean };
+    assert.equal(sentBody.aiTriggered, true);
+    assert.ok(sentBody.turnId);
+    assert.equal(await runtime.worker.tick(), true);
+    assert.equal(runtime.store.getTurn(sentBody.turnId)?.status, "completed");
+    assert.equal(reqAuth, `Bearer ${COFFEE_TOKEN}`);
+    assert.ok(requestUrls.some((url) => url.includes("/sales/sellers")));
+    assert.match(JSON.stringify(providerCalls[0]), /secret:API_APP_67COFFEE_RU/);
+  });
+
   it("says the model returned an empty answer instead of replying Готово", async () => {
     providerCalls = [];
     providerHandler = () => sse([{ choices: [{ delta: { content: "" } }] }]);

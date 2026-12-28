@@ -190,9 +190,9 @@ export function captureSecretsInText(text: string): SecretCaptureResult {
   const withoutTokens = tokens.reduce((acc, token) => acc.split(token).join(" "), text);
   const usedNames = new Map<string, number>();
   const secrets: CapturedSecret[] = [];
-  const usageMode: SecretUsageMode = /(одноразов|на\s+один\s+запрос|single[- ]?use|one[- ]?time)/i.test(text)
-    ? "single_use"
-    : "reusable";
+  const singleUseHint = /(одноразов|на\s+один\s+запрос|single[- ]?use|one[- ]?time)/i.test(text);
+  const reusableHint = /(не\s+одноразов|многоразов|не\s+на\s+один\s+запрос|reusable|повторн)/i.test(text);
+  const usageMode: SecretUsageMode = singleUseHint && !reusableHint ? "single_use" : "reusable";
   for (const token of tokens) {
     const identity = nameForToken(withoutTokens, token);
     const count = usedNames.get(identity.name) ?? 0;
