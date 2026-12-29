@@ -66,11 +66,13 @@ describe("self-authored CLI skills", () => {
     const prevTestMode = process.env.GRIHA_CLI_SKILL_TEST_MODE;
     const prevTestBase = process.env.GRIHA_CLI_SKILL_TEST_BASE_URL;
     const prevSandboxMode = process.env.GRIHA_SKILL_SANDBOX;
+    const prevAllowHost = process.env.GRIHA_SANDBOX_ALLOW_HOST;
     process.env.GRISH_AI_HOME = home;
     process.env.GRIHA_CLI_SKILL_TEST_MODE = "1";
     process.env.GRIHA_CLI_SKILL_TEST_BASE_URL = mock.baseUrl;
     // CLI-03: tests execute generated skills on the host explicitly.
     process.env.GRIHA_SKILL_SANDBOX = "shadow";
+    process.env.GRIHA_SANDBOX_ALLOW_HOST = "1"; // V4-05/D15: shadow→host только с явным opt-in
     const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     try {
       const owner = store.ensureOwner("777000601", "Skills Owner");
@@ -159,6 +161,8 @@ describe("self-authored CLI skills", () => {
       else process.env.GRIHA_CLI_SKILL_TEST_BASE_URL = prevTestBase;
       if (prevSandboxMode === undefined) delete process.env.GRIHA_SKILL_SANDBOX;
       else process.env.GRIHA_SKILL_SANDBOX = prevSandboxMode;
+      if (prevAllowHost === undefined) delete process.env.GRIHA_SANDBOX_ALLOW_HOST;
+      else process.env.GRIHA_SANDBOX_ALLOW_HOST = prevAllowHost;
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
@@ -170,11 +174,13 @@ describe("self-authored CLI skills", () => {
     const prevTestMode = process.env.GRIHA_CLI_SKILL_TEST_MODE;
     const prevTestBase = process.env.GRIHA_CLI_SKILL_TEST_BASE_URL;
     const prevSandboxMode = process.env.GRIHA_SKILL_SANDBOX;
+    const prevAllowHost = process.env.GRIHA_SANDBOX_ALLOW_HOST;
     process.env.GRISH_AI_HOME = home;
     process.env.GRIHA_CLI_SKILL_TEST_MODE = "1";
     process.env.GRIHA_CLI_SKILL_TEST_BASE_URL = mock.baseUrl;
     // CLI-03: tests execute generated skills on the host explicitly.
     process.env.GRIHA_SKILL_SANDBOX = "shadow";
+    process.env.GRIHA_SANDBOX_ALLOW_HOST = "1"; // V4-05/D15: shadow→host только с явным opt-in
     const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     try {
       const owner = store.ensureOwner("777000602", "Worker Owner");
@@ -247,6 +253,8 @@ describe("self-authored CLI skills", () => {
       else process.env.GRIHA_CLI_SKILL_TEST_BASE_URL = prevTestBase;
       if (prevSandboxMode === undefined) delete process.env.GRIHA_SKILL_SANDBOX;
       else process.env.GRIHA_SKILL_SANDBOX = prevSandboxMode;
+      if (prevAllowHost === undefined) delete process.env.GRIHA_SANDBOX_ALLOW_HOST;
+      else process.env.GRIHA_SANDBOX_ALLOW_HOST = prevAllowHost;
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
@@ -258,11 +266,13 @@ describe("self-authored CLI skills", () => {
     const prevTestMode = process.env.GRIHA_CLI_SKILL_TEST_MODE;
     const prevTestBase = process.env.GRIHA_CLI_SKILL_TEST_BASE_URL;
     const prevSandboxMode = process.env.GRIHA_SKILL_SANDBOX;
+    const prevAllowHost = process.env.GRIHA_SANDBOX_ALLOW_HOST;
     process.env.GRISH_AI_HOME = home;
     process.env.GRIHA_CLI_SKILL_TEST_MODE = "1";
     process.env.GRIHA_CLI_SKILL_TEST_BASE_URL = mock.baseUrl;
     // CLI-03: tests execute generated skills on the host explicitly.
     process.env.GRIHA_SKILL_SANDBOX = "shadow";
+    process.env.GRIHA_SANDBOX_ALLOW_HOST = "1"; // V4-05/D15: shadow→host только с явным opt-in
     const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     try {
       const owner = store.ensureOwner("777000603", "Code Owner");
@@ -328,6 +338,8 @@ describe("self-authored CLI skills", () => {
       else process.env.GRIHA_CLI_SKILL_TEST_BASE_URL = prevTestBase;
       if (prevSandboxMode === undefined) delete process.env.GRIHA_SKILL_SANDBOX;
       else process.env.GRIHA_SKILL_SANDBOX = prevSandboxMode;
+      if (prevAllowHost === undefined) delete process.env.GRIHA_SANDBOX_ALLOW_HOST;
+      else process.env.GRIHA_SANDBOX_ALLOW_HOST = prevAllowHost;
       fs.rmSync(home, { recursive: true, force: true });
     }
   });

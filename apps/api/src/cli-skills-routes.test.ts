@@ -27,11 +27,14 @@ function jsonResponse(res: http.ServerResponse, status: number, payload: unknown
 }
 
 let prevSandboxMode: string | undefined;
+let prevAllowHost: string | undefined;
 
 before(async () => {
   // CLI-03: tests run skills without a real sandbox backend; opt in explicitly.
   prevSandboxMode = process.env.GRIHA_SKILL_SANDBOX;
+  prevAllowHost = process.env.GRIHA_SANDBOX_ALLOW_HOST;
   process.env.GRIHA_SKILL_SANDBOX = "shadow";
+  process.env.GRIHA_SANDBOX_ALLOW_HOST = "1"; // V4-05/D15: shadow→host только с явным opt-in
   const reqHandler = (req: http.IncomingMessage, res: http.ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     const chunks: Buffer[] = [];
@@ -96,6 +99,8 @@ before(async () => {
 after(async () => {
   if (prevSandboxMode === undefined) delete process.env.GRIHA_SKILL_SANDBOX;
   else process.env.GRIHA_SKILL_SANDBOX = prevSandboxMode;
+  if (prevAllowHost === undefined) delete process.env.GRIHA_SANDBOX_ALLOW_HOST;
+  else process.env.GRIHA_SANDBOX_ALLOW_HOST = prevAllowHost;
   store.close();
   const closed = Promise.withResolvers<void>();
   server.close((error) => (error ? closed.reject(error) : closed.resolve()));

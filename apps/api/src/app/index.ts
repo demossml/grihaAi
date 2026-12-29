@@ -222,8 +222,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     botUsername: process.env.GRIHA_BOT_USERNAME?.trim() ?? "",
     }),
   );
-  routes.route("/auth", createAuthRoutes(store, config));
-
+  // V4-06: /auth регистрируется ПОСЛЕ middleware сессии/скоупов (ниже), иначе
+  // read-only device-сессия может отозвать/разлогинить владельца.
   const sessionMiddleware = requireAppSession(store);
   // R-29: exact public-path allowlist (was substring/endsWith, so e.g.
   // /attachments/meta bypassed the session middleware). normalizeAppPath strips
@@ -257,6 +257,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     }
     return capabilityMiddleware(c, next);
   });
+  routes.route("/auth", createAuthRoutes(store, config));
 
   routes.get("/me", (c) => {
     try {

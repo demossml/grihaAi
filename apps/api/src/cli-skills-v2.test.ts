@@ -153,9 +153,11 @@ async function setup(options: { executor?: SkillSandboxExecutor; codeLimits?: Re
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-cli-v2-"));
   const prevHome = process.env.GRISH_AI_HOME;
   const prevSandboxMode = process.env.GRIHA_SKILL_SANDBOX;
+  const prevAllowHost = process.env.GRIHA_SANDBOX_ALLOW_HOST;
   process.env.GRISH_AI_HOME = home;
   // CLI-03: tests run skills without a real sandbox backend; opt in explicitly.
   process.env.GRIHA_SKILL_SANDBOX = "shadow";
+  process.env.GRIHA_SANDBOX_ALLOW_HOST = "1"; // V4-05/D15: shadow→host только с явным opt-in
   const mock = await startMockApi();
   const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
   const owner = store.ensureOwner("777001001", "Skills Owner");
@@ -179,6 +181,8 @@ async function setup(options: { executor?: SkillSandboxExecutor; codeLimits?: Re
     else process.env.GRISH_AI_HOME = prevHome;
     if (prevSandboxMode === undefined) delete process.env.GRIHA_SKILL_SANDBOX;
     else process.env.GRIHA_SKILL_SANDBOX = prevSandboxMode;
+    if (prevAllowHost === undefined) delete process.env.GRIHA_SANDBOX_ALLOW_HOST;
+    else process.env.GRIHA_SANDBOX_ALLOW_HOST = prevAllowHost;
     fs.rmSync(home, { recursive: true, force: true });
   };
   return { home, store, vault, owner, manager, mock, cleanup };

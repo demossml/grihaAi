@@ -157,24 +157,18 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
   let outboundMessages = options.messages;
   if (!localKinds.has(config.kind)) {
     const guard = new BoundaryGuard();
-    let audited = false;
+    // V4-07: аудит пишется по каждому сообщению с находками (recordBoundaryAudit сам
+    // пропускает чистые сканы), а не только по первому сообщению разговора.
+    const auditTarget = {
+      tenantId: attribution.tenantId,
+      userId: attribution.userId,
+      ...(attribution.turnId ? { turnId: attribution.turnId } : {}),
+      ...(attribution.conversationId ? { conversationId: attribution.conversationId } : {}),
+    };
     outboundMessages = options.messages.map((message) => {
       if (typeof message.content !== "string" || !message.content) return message;
       const scan = guard.scanOutbound(message.content, "llm_cloud");
-      if (!audited) {
-        audited = true;
-        recordBoundaryAudit(
-          store,
-          {
-            tenantId: attribution.tenantId,
-            userId: attribution.userId,
-            ...(attribution.turnId ? { turnId: attribution.turnId } : {}),
-            ...(attribution.conversationId ? { conversationId: attribution.conversationId } : {}),
-          },
-          scan,
-          { destination: "llm_cloud", direction: "llm_cloud" },
-        );
-      }
+      recordBoundaryAudit(store, auditTarget, scan, { destination: "llm_cloud", direction: "llm_cloud" });
       if (scan.blocked) {
         releaseRpmSlot();
         throw new Error("boundary_blocked");

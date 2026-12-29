@@ -130,7 +130,7 @@ LATEST="$(ls -d "$STATE"/backup-* | tail -1)"
 echo "scenario 2 OK (updated to $NEW_SHA)"
 echo "== scenario 3: deploy artifacts expose the PWA/API variables and units"
 ENV_FILE="$REPO_ROOT/deploy/griha-ai.env.example"
-for key in GRIHA_SECRETARY_PWA GRIHA_SECRETARY_WORKER GRIHA_APP_URL GRIHA_MASTER_KEY GRIHA_TELEGRAM_DAILY_TOKEN_BUDGET GRIHA_USAGE_INGEST_TOKEN GRIHA_DEFAULT_EMPLOYEE_DAILY_TOKENS GRIHA_STT_PROVIDER GRIHA_TTS_PROVIDER; do
+for key in GRIHA_SECRETARY_PWA GRIHA_SECRETARY_WORKER GRIHA_APP_URL GRIHA_MASTER_KEY GRIHA_TELEGRAM_DAILY_TOKEN_BUDGET GRIHA_USAGE_INGEST_TOKEN GRIHA_USAGE_INGEST_TENANT_ID GRIHA_DEFAULT_EMPLOYEE_DAILY_TOKENS GRIHA_STT_PROVIDER GRIHA_TTS_PROVIDER; do
   grep -q "^#\? *$key=" "$ENV_FILE" || { echo "FAIL: $key missing from griha-ai.env.example"; exit 1; }
 done
 for unit in deploy/griha-ai.service deploy/griha-api.service deploy/grisha-evolution.service deploy/griha-ai-backup.service deploy/griha-ai-backup.timer; do

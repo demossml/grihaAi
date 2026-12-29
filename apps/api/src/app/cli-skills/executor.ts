@@ -194,12 +194,15 @@ export class SkillSandboxExecutor {
   private readonly mode: SkillSandboxMode;
   private readonly backend?: SandboxBackend;
   private readonly env: NodeJS.ProcessEnv;
+  /** V4-05 / D15(A): host-фолбэк в shadow только по явному opt-in оператора. */
+  private readonly allowHost: boolean;
   private readonly platform: NodeJS.Platform;
   private readonly grishHome: string;
   private readonly now: () => number;
 
   constructor(opts: SkillSandboxExecutorOptions = {}) {
     this.env = opts.env ?? process.env;
+    this.allowHost = this.env.GRIHA_SANDBOX_ALLOW_HOST === "1";
     this.mode = opts.mode ?? resolveSkillSandboxMode(this.env);
     this.backend = opts.backend;
     this.platform = opts.platform ?? process.platform;
@@ -293,7 +296,7 @@ export class SkillSandboxExecutor {
         env: safeEnv,
         timeoutMs: input.limits.timeoutMs,
         ...(this.backend ? { backend: this.backend } : {}),
-        ...(this.mode === "shadow" ? { allowHostFallback: true } : {}),
+        ...(this.mode === "shadow" && this.allowHost ? { allowHostFallback: true } : {}),
       });
       return {
         command: built.command,
@@ -305,7 +308,7 @@ export class SkillSandboxExecutor {
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : "sandbox unavailable";
-      if (this.mode === "enforce") {
+      if (this.mode === "enforce" || !this.allowHost) {
         throw new SkillSandboxUnavailableError(message);
       }
       return {
@@ -549,7 +552,7 @@ export class SkillSandboxExecutor {
     const first = await attempt(invocation, started);
     if (invocation.sandbox.backend !== "host" && this.isSandboxLaunchFailure(first)) {
       const launchError = first.error ?? first.stderr.slice(0, 200);
-      if (this.mode === "enforce") {
+      if (this.mode === "enforce" || !this.allowHost) {
         return {
           ...first,
           ok: false,
@@ -559,7 +562,7 @@ export class SkillSandboxExecutor {
         };
       }
     }
-    if (this.mode === "shadow" && invocation.sandbox.backend !== "host" && this.isSandboxLaunchFailure(first)) {
+    if (this.mode === "shadow" && this.allowHost && invocation.sandbox.backend !== "host" && this.isSandboxLaunchFailure(first)) {
       const fallbackReport: SandboxReport = {
         mode: "host-fallback",
         enforcement: "partial",

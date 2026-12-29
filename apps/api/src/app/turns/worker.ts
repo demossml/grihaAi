@@ -1230,6 +1230,13 @@ export class TurnWorker {
             }
             let args = parsed.args;
             const boundaryScan = new BoundaryGuard().scanOutbound(JSON.stringify(args), toolCall.name);
+            // V4-07: subagent-путь проверки аргументов инструмента тоже оставляет след в аудите.
+            recordBoundaryAudit(
+              this.store,
+              { tenantId: parentTurn.tenantId, userId: parentTurn.userId, turnId: parentTurn.id },
+              boundaryScan,
+              { destination: toolCall.name, direction: "tool_args" },
+            );
             if (boundaryScan.blocked) {
               currentMessages.push({ role: "tool", tool_call_id: toolCall.id, name: toolCall.name, content: JSON.stringify({ ok: false, error: "boundary_blocked" }) });
               continue;

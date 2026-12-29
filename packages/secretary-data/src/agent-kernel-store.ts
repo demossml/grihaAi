@@ -304,6 +304,7 @@ export class SqliteKernelArtifactPersistence implements ArtifactPersistence {
     const record: ArtifactRecord = {
       id: String(row.id),
       tenantId: String(row.tenant_id),
+      ...(row.owner_user_id ? { ownerUserId: String(row.owner_user_id) } : {}),
       kind: String(row.kind),
       mime: String(row.mime),
       sizeBytes: Number(row.size_bytes ?? 0),

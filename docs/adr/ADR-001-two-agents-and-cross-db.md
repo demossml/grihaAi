@@ -14,6 +14,7 @@
 ## Решение
 
 1. **Один источник истины для учёта расхода и лимитов — API-ledger** (`provider_usage` в `secretary.sqlite`). Агент пишет расход через `POST /api/app/usage/record` (bearer `GRIHA_USAGE_INGEST_TOKEN`, R-08), без прямого доступа к SQLite API. Локальный ledger агента (`providers.sqlite`) остаётся кэшем/fallback.
+   Помимо токена обязателен `GRIHA_USAGE_INGEST_TENANT_ID`: пока он не задан, `POST /api/app/usage/record` отвечает 404 (ingest выключен, D13(б)).
 2. **Память и чаты PWA-секретаря** принадлежат `secretary.sqlite` (API). Агент — адаптер: Telegram-сообщения, адресованные Грише-секретарю, пишутся в `secretary.sqlite` через существующий контракт (как сегодня), но новые интеграции добавляются только через HTTP API, а не через новые SQLite-чтения.
 3. **Cross-DB чтения из API разрешены только как read-only диагностика** и перечислены в allowlist `apps/api/src/app/cross-db-policy.ts`:
    - `orchestration.sqlite`, `approvals.sqlite`, `providers.sqlite` — панель владельца (`control.ts`), только чтение;

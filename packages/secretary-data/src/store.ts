@@ -2537,6 +2537,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       CREATE TABLE IF NOT EXISTS kernel_artifacts (
         id TEXT PRIMARY KEY,
         tenant_id TEXT NOT NULL,
+        owner_user_id TEXT,
         kind TEXT NOT NULL,
         mime TEXT NOT NULL,
         size_bytes INTEGER NOT NULL,
@@ -2588,6 +2589,9 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       );
       CREATE INDEX IF NOT EXISTS idx_kernel_memory_tenant ON kernel_memory_records(tenant_id, scope, status, updated_at DESC);
     `);
+    // V4-03 / D18(A): owner_user_id добавляется идемпотентно; легаси-строки НЕ бэкфиллятся
+    // (owner_user_id IS NULL) и видны только owner/admin тенанта.
+    this.ensureColumn("kernel_artifacts", "owner_user_id", "TEXT");
     this.ensureColumn("budget_reservations", "run_id", "TEXT");
     this.ensureColumn("budget_reservations", "amount_usd", "REAL NOT NULL DEFAULT 0");
     this.ensureColumn("budget_reservations", "status", "TEXT NOT NULL DEFAULT 'reserved'");
@@ -10425,7 +10429,19 @@ this.ensureColumn("messages", "ui_json", "TEXT");
             tenantId: survivingHead.tenant_id ? String(survivingHead.tenant_id) : null,
           });
         } else {
-          this.db.prepare(`DELETE FROM schema_meta WHERE key = 'audit.chain.head'`).run();
+          // V4-04 / D16(A): цепочка очищена полностью — начинаем новую эпоху:
+          // сбрасываем anchor и head, поколение (audit.chain.generation) увеличиваем.
+          this.db.prepare(`DELETE FROM schema_meta WHERE key IN ('audit.chain.head', 'audit.chain.anchor')`).run();
+          const generationRow = this.db
+            .prepare(`SELECT value FROM schema_meta WHERE key = 'audit.chain.generation'`)
+            .get() as { value?: string } | undefined;
+          const nextGeneration = (Number(generationRow?.value ?? 0) || 0) + 1;
+          this.db
+            .prepare(
+              `INSERT INTO schema_meta (key, value, updated_at) VALUES ('audit.chain.generation', ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+            )
+            .run(String(nextGeneration), this.nowIso);
         }
       }
       const providerUsage = usageDays > 0 ? this.db.prepare(`DELETE FROM provider_usage WHERE created_at < ?`).run(cutoff(usageDays)).changes : 0;
@@ -11705,18 +11721,24 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }
 
   saveKernelArtifact(record: Record<string, unknown>): boolean {
+    const ownerUserId = typeof record.ownerUserId === "string" && record.ownerUserId.trim() ? record.ownerUserId.trim() : null;
     return this.db.prepare(`
-      INSERT OR REPLACE INTO kernel_artifacts (id, tenant_id, kind, mime, size_bytes, sha256, summary, content, metadata_json, created_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(String(record.id), String(record.tenantId), String(record.kind), String(record.mime), Number(record.sizeBytes), String(record.sha256), record.summary ?? null, record.content, record.metadata ? JSON.stringify(record.metadata) : null, String(record.createdAt), record.expiresAt ?? null).changes > 0;
+      INSERT OR REPLACE INTO kernel_artifacts (id, tenant_id, owner_user_id, kind, mime, size_bytes, sha256, summary, content, metadata_json, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(String(record.id), String(record.tenantId), ownerUserId, String(record.kind), String(record.mime), Number(record.sizeBytes), String(record.sha256), record.summary ?? null, record.content, record.metadata ? JSON.stringify(record.metadata) : null, String(record.createdAt), record.expiresAt ?? null).changes > 0;
   }
 
   getKernelArtifact(id: string): Record<string, unknown> | null {
     return (this.db.prepare(`SELECT * FROM kernel_artifacts WHERE id = ?`).get(id) as Record<string, unknown> | undefined) ?? null;
   }
 
-  listKernelArtifacts(tenantId: string, limit = 50): Array<Record<string, unknown>> {
-    return this.db.prepare(`SELECT id, tenant_id, kind, mime, size_bytes, sha256, summary, metadata_json, created_at, expires_at FROM kernel_artifacts WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?`).all(tenantId, Math.min(500, Math.max(1, limit))) as Array<Record<string, unknown>>;
+  listKernelArtifacts(tenantId: string, limit = 50, options: { ownerUserId?: string } = {}): Array<Record<string, unknown>> {
+    const capped = Math.min(500, Math.max(1, limit));
+    const columns = `id, tenant_id, owner_user_id, kind, mime, size_bytes, sha256, summary, metadata_json, created_at, expires_at`;
+    if (options.ownerUserId) {
+      return this.db.prepare(`SELECT ${columns} FROM kernel_artifacts WHERE tenant_id = ? AND owner_user_id = ? ORDER BY created_at DESC LIMIT ?`).all(tenantId, options.ownerUserId, capped) as Array<Record<string, unknown>>;
+    }
+    return this.db.prepare(`SELECT ${columns} FROM kernel_artifacts WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?`).all(tenantId, capped) as Array<Record<string, unknown>>;
   }
 
   deleteKernelArtifact(id: string): boolean {

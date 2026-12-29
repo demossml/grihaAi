@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import type { Context } from "hono";
 import { getCookie } from "hono/cookie";
 import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
@@ -57,6 +58,29 @@ export function assertDevAccess(
     // fall through to deny
   }
   throw new AppError(403, "dev_access_denied");
+}
+
+/** V4-06: scope-ограниченная сессия может менять только при наличии write (или без ограничений). */
+function sessionHasWriteScope(scopes: readonly string[] | undefined): boolean {
+  if (!scopes || scopes.length === 0 || scopes.includes("*")) return true;
+  return scopes.includes("write");
+}
+
+function scopeDenied(
+  c: Context,
+  store: SecretaryStore,
+  found: { user: { tenantId: string; id: string }; session: { scopes?: readonly string[] } },
+  targetId: string,
+): Response {
+  store.appendAudit({
+    tenantId: found.user.tenantId,
+    userId: found.user.id,
+    action: "device.scope_denied",
+    targetType: "route",
+    targetId,
+    meta: { method: "POST", scopes: found.session.scopes ?? [] },
+  });
+  return c.json({ ok: false, error: "scope_denied", details: { scopes: found.session.scopes ?? [] } }, 403);
 }
 
 export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConfig): Hono {
@@ -177,22 +201,17 @@ export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConf
     if (!parsed.success) return c.json({ ok: false, error: "validation_error" }, 400);
     let deviceId = parsed.data.deviceId;
     let scopes = parsed.data.scopes;
+    const creatingDevice = !deviceId && Boolean(parsed.data.scopes || parsed.data.deviceName || parsed.data.platform);
     if (deviceId) {
       const existing = store.listClientDevices(found.user.tenantId, found.user.id).find((device) => device.id === deviceId && !device.revokedAt);
       if (!existing) return c.json({ ok: false, error: "device_not_found" }, 404);
       scopes = existing.scopes;
-    } else if (parsed.data.scopes || parsed.data.deviceName || parsed.data.platform) {
-      const device = store.createClientDevice({
-        tenantId: found.user.tenantId,
-        userId: found.user.id,
-        name: parsed.data.deviceName ?? `Paired ${parsed.data.platform ?? "device"}`,
-        ...(parsed.data.platform ? { platform: parsed.data.platform } : {}),
-        ...(parsed.data.scopes ? { scopes: parsed.data.scopes } : {}),
-      });
-      deviceId = device.id;
-      scopes = device.scopes;
+    } else if (creatingDevice) {
+      // createClientDevice defaults to ["read"]; validate the effective grant below.
+      scopes = parsed.data.scopes ?? ["read"];
     }
-    // AUTH-01: a scope-limited session may only re-grant a subset of its own scopes.
+    // AUTH-01 / V4-06: a scope-limited session may only re-grant a subset of its own scopes —
+    // и проверка идёт ДО INSERT в client_devices, при 403 устройство не остаётся в списке.
     if (!sessionScopesAllowGrant(found.session.scopes, scopes)) {
       store.appendAudit({
         tenantId: found.user.tenantId,
@@ -203,6 +222,17 @@ export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConf
         meta: { method: "POST", scopes: found.session.scopes },
       });
       return c.json({ ok: false, error: "scope_denied", details: { scopes: found.session.scopes } }, 403);
+    }
+    if (creatingDevice) {
+      const device = store.createClientDevice({
+        tenantId: found.user.tenantId,
+        userId: found.user.id,
+        name: parsed.data.deviceName ?? `Paired ${parsed.data.platform ?? "device"}`,
+        ...(parsed.data.platform ? { platform: parsed.data.platform } : {}),
+        ...(parsed.data.scopes ? { scopes: parsed.data.scopes } : {}),
+      });
+      deviceId = device.id;
+      scopes = device.scopes;
     }
     const pair = store.createPairCode(found.user.id, undefined, {
       ...(deviceId ? { deviceId } : {}),
@@ -271,6 +301,7 @@ export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConf
     const token = getCookie(c, APP_SESSION_COOKIE);
     const found = token ? store.getSession(token) : null;
     if (!found) return c.json({ ok: false, error: "app_auth_required" }, 401);
+    if (!sessionHasWriteScope(found.session.scopes)) return scopeDenied(c, store, found, "/auth/sessions/:id/revoke");
     const sessionId = c.req.param("id");
     const revoked = store.revokeSessionById(sessionId, found.user.id);
     if (!revoked) return c.json({ ok: false, error: "session_not_found" }, 404);
@@ -281,6 +312,8 @@ export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConf
   app.post("/logout", (c) => {
     const token = getCookie(c, APP_SESSION_COOKIE);
     const found = token ? store.getSession(token) : null;
+    // V4-06: read-only device-сессия не должна разлогинивать весь аккаунт владельца.
+    if (found && !sessionHasWriteScope(found.session.scopes)) return scopeDenied(c, store, found, "/auth/logout");
     if (found) {
       store.revokeAllSessions(found.user.id);
       store.appendAudit({ tenantId: found.user.tenantId, userId: found.user.id, action: "auth.logout" });
