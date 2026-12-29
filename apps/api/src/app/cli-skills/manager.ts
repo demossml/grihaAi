@@ -492,6 +492,14 @@ export class CliSkillManager {
     if (!row) return { ok: false, error: "skill-version-not-found", errorCode: "skill-version-not-found" };
     if (String(row.status) === "deleted") return { ok: false, error: "skill-not-found", errorCode: "skill-not-found" };
     if (String(row.status) === "active") {
+      const activeApprovalId = typeof opts.approvalId === "string" ? opts.approvalId.trim() : "";
+      if (activeApprovalId) {
+        const manifest = parseJson<CliSkillManifestV2 | null>(row.manifest_json, null);
+        if (manifest && manifest.risk !== "read_only") {
+          const approvalError = this.consumeActivationApproval(tenantId, userId, name, String(row.version), activeApprovalId);
+          if (approvalError) return approvalError;
+        }
+      }
       return { ok: true, skill: skillSummary(row), version: String(row.version), alreadyActive: true };
     }
     if (String(row.status) !== "tested") {
@@ -504,18 +512,8 @@ export class CliSkillManager {
     if (mustApprove) {
       const approvalId = typeof opts.approvalId === "string" ? opts.approvalId.trim() : "";
       if (approvalId) {
-        const expected = actionHash({ scope: "skill_route", tool: "skill_activate", payload: { skillName: name, version: String(row.version) } });
-        const approval = this.store.getApproval(approvalId);
-        const expired = approval?.expiresAt ? String(approval.expiresAt) <= new Date().toISOString() : false;
-        if (!approval || approval.tenantId !== tenantId || approval.userId !== userId || approval.toolName !== "skill_activate" || approval.status !== "approved" || expired) {
-          return { ok: false, error: "approval-not-found", errorCode: "approval-not-found" };
-        }
-        if (approval.actionHash !== expected) {
-          return { ok: false, error: "approval-invalid", errorCode: "approval-invalid", message: "approval payload does not match this activation" };
-        }
-        if (!this.store.consumeApproval(approval.id, expected)) {
-          return { ok: false, error: "approval-not-found", errorCode: "approval-not-found" };
-        }
+        const approvalError = this.consumeActivationApproval(tenantId, userId, name, String(row.version), approvalId);
+        if (approvalError) return approvalError;
       } else if (!this.isAdmin(role)) {
         return { ok: false, error: "approval-required", errorCode: "approval-required", message: "activating write/mixed skill requires owner/admin approval" };
       }
@@ -547,6 +545,28 @@ export class CliSkillManager {
       version: rowVersion,
       ...(previous && String(previous.version) !== rowVersion ? { superseded: String(previous.version) } : {}),
     };
+  }
+
+  private consumeActivationApproval(
+    tenantId: string,
+    userId: string,
+    name: string,
+    version: string,
+    approvalId: string,
+  ): Record<string, unknown> | null {
+    const expected = actionHash({ scope: "skill_route", tool: "skill_activate", payload: { skillName: name, version } });
+    const approval = this.store.getApproval(approvalId);
+    const expired = approval?.expiresAt ? String(approval.expiresAt) <= new Date().toISOString() : false;
+    if (!approval || approval.tenantId !== tenantId || approval.userId !== userId || approval.toolName !== "skill_activate" || approval.status !== "approved" || expired) {
+      return { ok: false, error: "approval-not-found", errorCode: "approval-not-found" };
+    }
+    if (approval.actionHash !== expected) {
+      return { ok: false, error: "approval-invalid", errorCode: "approval-invalid", message: "approval payload does not match this activation" };
+    }
+    if (!this.store.consumeApproval(approval.id, expected)) {
+      return { ok: false, error: "approval-not-found", errorCode: "approval-not-found" };
+    }
+    return null;
   }
 
   rollback(tenantId: string, userId: string, name: string, version?: string, opts: { userRole?: string } = {}): Record<string, unknown> {

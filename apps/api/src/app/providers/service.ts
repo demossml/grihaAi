@@ -236,6 +236,16 @@ export class ProviderService {
   }
 
   checkLimits(user: User, config: ProviderConfig): string | null {
+    // Evaluate token/cost limits first so an already-blocked call does not consume an RPM slot.
+    if (config.limits?.dailyTokens || config.limits?.monthlyCostUsd) {
+      const usage = this.store.getUsageSummary(user.tenantId, user.id);
+      if (config.limits.dailyTokens && usage.today.totalTokens >= config.limits.dailyTokens) {
+        return "provider_daily_limit_exceeded";
+      }
+      if (config.limits.monthlyCostUsd !== undefined && usage.month.costUsd >= config.limits.monthlyCostUsd) {
+        return "provider_monthly_cost_limit_exceeded";
+      }
+    }
     if (config.limits?.rpm) {
       // R-27 / PRV-01: RPM is tracked per provider config in SQLite so replicas/restarts share the window.
       const key = config.id;
@@ -245,15 +255,6 @@ export class ProviderService {
         return "provider_rpm_limit_exceeded";
       }
       this.store.recordProviderRpmHit(key, new Date(now).toISOString());
-    }
-    if (config.limits?.dailyTokens || config.limits?.monthlyCostUsd) {
-      const usage = this.store.getUsageSummary(user.tenantId, user.id);
-      if (config.limits.dailyTokens && usage.today.totalTokens >= config.limits.dailyTokens) {
-        return "provider_daily_limit_exceeded";
-      }
-      if (config.limits.monthlyCostUsd !== undefined && usage.month.costUsd >= config.limits.monthlyCostUsd) {
-        return "provider_monthly_cost_limit_exceeded";
-      }
     }
     return null;
   }

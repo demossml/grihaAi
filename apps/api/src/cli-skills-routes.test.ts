@@ -8,7 +8,7 @@ import { Hono } from "hono";
 import { openSecretaryStore, AppSecretVault, type SecretaryStore } from "@griha/secretary-data";
 import { createSkillRoutes } from "./routes/app/skills.js";
 import { CliSkillManager } from "./app/cli-skills/manager.js";
-import type { User } from "@griha/secretary-core";
+import { actionHash, type User } from "@griha/secretary-core";
 
 let dir = "";
 let store: SecretaryStore;
@@ -236,6 +236,33 @@ describe("CLI skill HTTP routes", () => {
     const plain = await jsonRequest("/api/app/skills/cli-skills/approval-gate/activate", { method: "POST", body: "{}" });
     assert.equal(plain.status, 200);
     assert.equal(plain.body.ok, true);
+  });
+
+  it("valid activation approval is verified and consumed once", async () => {
+    const draft = await jsonRequest("/api/app/skills/cli-skills/draft", {
+      method: "POST",
+      body: JSON.stringify({ name: "approval-valid-gate", displayName: "Approval Valid Gate", baseUrl: "https://api.example.com", secretRef: "secret:API_EXAMPLE_TOKEN", operations }),
+    });
+    assert.equal(draft.status, 201);
+    const version = String(draft.body.version);
+    assert.equal((await jsonRequest("/api/app/skills/cli-skills/approval-valid-gate/test", { method: "POST", body: "{}" })).body.ok, true);
+    const approval = store.createApproval({
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      toolName: "skill_activate",
+      actionHash: actionHash({ scope: "skill_route", tool: "skill_activate", payload: { skillName: "approval-valid-gate", version } }),
+      risk: "high",
+      expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+    });
+    store.decideApproval(approval.id, owner.tenantId, owner.id, "approve", undefined, owner.id);
+    const activated = await jsonRequest("/api/app/skills/cli-skills/approval-valid-gate/activate", { method: "POST", body: JSON.stringify({ approvalId: approval.id }) });
+    assert.equal(activated.status, 200, JSON.stringify(activated.body));
+    assert.equal(activated.body.ok, true);
+    assert.equal(store.getApproval(approval.id)?.status, "consumed");
+    const reused = await jsonRequest("/api/app/skills/cli-skills/approval-valid-gate/activate", { method: "POST", body: JSON.stringify({ approvalId: approval.id }) });
+    assert.equal(reused.status, 404);
+    assert.equal(reused.body.ok, false);
+    assert.equal(reused.body.error, "approval-not-found");
   });
 
   it("model-driven activate cannot approve a write skill", async () => {

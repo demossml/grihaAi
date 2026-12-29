@@ -143,6 +143,13 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
   if (cooldown) throw new ProviderLimitError("provider_cooldown");
   const limit = providers.checkLimits(user, config);
   if (limit) throw new ProviderLimitError(limit);
+  // PRV-01: a failed call must release the RPM slot recorded by checkLimits().
+  let rpmSlotActive = Boolean(config.limits?.rpm);
+  const releaseRpmSlot = (): void => {
+    if (!rpmSlotActive) return;
+    rpmSlotActive = false;
+    providers.releaseRpmHit(config);
+  };
 
   const model = options.model ?? resolveModel(config, options.role ?? "main");
   const adapter = createProviderAdapter(config);
@@ -168,7 +175,10 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
           { destination: "llm_cloud", direction: "llm_cloud" },
         );
       }
-      if (scan.blocked) throw new Error("boundary_blocked");
+      if (scan.blocked) {
+        releaseRpmSlot();
+        throw new Error("boundary_blocked");
+      }
       return scan.redacted ? { ...message, content: scan.content } : message;
     });
   }
@@ -191,6 +201,7 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
   let firstTokenAt: number | null = null;
   let recorded: { usage: ProviderCallUsage; costUsd: number; estimated: boolean } | null = null;
   const promptMetrics = computePromptMetrics(outboundMessages, options.tools);
+  let callCompleted = false;
   try {
     attempted = true;
     const maxRetries = providerRetries();
@@ -253,8 +264,6 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
         // or when the provider asked us to wait (long Retry-After → cooldown instead).
         const longRetryAfter = providerError?.retryAfterSec !== undefined && providerError.retryAfterSec > 2;
         if (!retryable || started || longRetryAfter || attempt >= maxRetries || options.signal?.aborted) {
-          // PRV-01: the failed call frees its RPM slot (decrements the DB hit).
-          providers.releaseRpmHit(config);
           throw error;
         }
         attempt++;
@@ -286,7 +295,9 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
         if (signal?.aborted) throw new Error("provider_call_aborted");
       }
     }
+    callCompleted = true;
   } finally {
+    if (!callCompleted) releaseRpmSlot();
     const hasAnything = usageReported || finished || text.length > 0 || toolCalls.length > 0;
     if (attempted && hasAnything) {
       const inputTokens = usageReported ? reported.inputTokens : estimateInputTokens(options.messages, options.tools);

@@ -23,6 +23,7 @@ describe("W7-12 CTX-01 static prompt capability claims", () => {
       const beforeText = before.messages.filter((m) => m.role === "system").map((m) => m.content).join("\n");
       assert.equal(beforeText.includes("coffee_sales_sellers"), false);
       assert.equal(beforeText.includes("tgcli_status"), false);
+      assert.equal(beforeText.includes("Для 6.7 Coffee с одноразовым ключом"), false);
 
       const vault = new AppSecretVault(store, Buffer.alloc(32, 71));
       vault.save({
@@ -36,6 +37,7 @@ describe("W7-12 CTX-01 static prompt capability claims", () => {
       const afterText = after.messages.filter((m) => m.role === "system").map((m) => m.content).join("\n");
       assert.equal(afterText.includes("## 6.7 Coffee"), true);
       assert.equal(afterText.includes("coffee_sales_sellers"), true);
+      assert.equal(afterText.includes("Для одноразового ключа 6.7 Coffee"), true);
     } finally {
       store.close();
       for (const [key, value] of Object.entries(saved)) {

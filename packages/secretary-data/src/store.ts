@@ -3801,7 +3801,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       this.applyDefaultEmployeeBudget(id, String(row.role));
       claimed = true;
     });
-    tx();
+    tx.immediate();
     if (quotaExceeded || !claimed) return null;
     this.ensureDefaultSpaceForTenant(String(row.tenant_id));
     return this.getUser(id);
