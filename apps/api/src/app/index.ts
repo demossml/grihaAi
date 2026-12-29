@@ -27,6 +27,7 @@ import { createDeviceRoutes } from "../routes/app/devices.js";
 import { createAppMcpRoutes } from "../routes/app/mcp.js";
 import { createHostRoutes } from "../routes/app/host.js";
 import { createCliToolRoutes } from "../routes/app/cli-tools.js";
+import { sandboxMeta } from "./cli-skills/sandbox-probe.js";
 import { createRuntimeRoutes } from "../routes/app/runtime.js";
 import { createPolicyRoutes } from "../routes/app/policy.js";
 import { createWorkspaceRoutes } from "../routes/app/workspaces.js";
@@ -82,6 +83,7 @@ import { createMemberRoutes } from "../routes/app/members.js";
 import { createAssignmentRoutes } from "../routes/app/assignments.js";
 import { createGrantRoutes } from "../routes/app/grants.js";
 import { NotificationDispatcher, type NotificationDispatcherOptions } from "./notifications/dispatcher.js";
+import { deriveApprovalActionKey } from "./notifications/approval-action.js";
 import { resolveVapidConfig } from "./push/vapid.js";
 import type { MiniAppProvider } from "../mini-app/provider.js";
 
@@ -140,7 +142,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   const ttsHealth = tts?.healthCheck?.() ?? { ok: Boolean(tts) };
   const connectors = options.connectors ?? new ConnectorService(store, config, { fetchImpl: options.fetchImpl, now });
   const peerStore = options.peerStore ?? new PeerLinkStore();
-  const notifications = new NotificationDispatcher(store, options.notifications ?? {}, now);
+  const approvalActionSecret = options.notifications?.approvalActionSecret ?? deriveApprovalActionKey(config.masterKey);
+  const notifications = new NotificationDispatcher(store, { ...(options.notifications ?? {}), approvalActionSecret }, now);
   const secretVault = options.secretVault ?? new AppSecretVault(store, config.masterKey);
   const evolutionSink =
     options.evolutionSink ??
@@ -211,6 +214,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         subagentKernelMode: config.subagentKernelMode,
         browserWorker: config.browserWorker,
       },
+      // CLI-03: report what the sandbox can actually do; null means enforce will refuse skills.
+      sandbox: sandboxMeta(process.env),
       devLogin: config.devMode,
       ownerConfigured: Boolean(config.ownerTelegramId),
       appBaseUrl: config.appBaseUrl,
@@ -223,9 +228,19 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   // R-29: exact public-path allowlist (was substring/endsWith, so e.g.
   // /attachments/meta bypassed the session middleware). normalizeAppPath strips
   // the /api/app and /pult/api/app prefixes.
+  // AUTH-01: only genuinely anonymous auth endpoints stay public.
+  // /auth/pair/create, /auth/sessions*, /auth/logout require a session (+ scope check).
+  const PUBLIC_AUTH_PATHS = new Set([
+    "/auth/pair/claim",
+    "/auth/invite/claim",
+    "/auth/reentry/claim",
+    "/auth/dev-login",
+    "/auth/pair/request",
+    "/auth/claims",
+  ]);
   const isPublicAppPath = (path: string): boolean => {
     const normalized = path.replace(/^\/(?:pult\/api\/app|api\/app)(?=\/|$)/, "") || "/";
-    return normalized === "/meta" || normalized.startsWith("/auth/") || normalized === "/usage/record" || normalized === "/rooms/bridge/inbound" || normalized.startsWith("/automations/webhook/") || normalized.startsWith("/channels/ingress/") || normalized.startsWith("/acp/executor/");
+    return normalized === "/meta" || PUBLIC_AUTH_PATHS.has(normalized) || normalized === "/usage/record" || normalized === "/rooms/bridge/inbound" || normalized.startsWith("/automations/webhook/") || normalized.startsWith("/channels/ingress/") || normalized.startsWith("/acp/executor/");
   };
   routes.use("*", async (c, next) => {
     if (isPublicAppPath(c.req.path)) {
@@ -421,7 +436,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/", createTaskRoutes(store));
   routes.route("/widgets", createAppWidgetRoutes(store, widgetRepo));
   routes.route("/push", createPushRoutes(store, { notifications }));
-  routes.route("/approvals", createApprovalRoutes(store, repositories, kernel));
+  routes.route("/approvals", createApprovalRoutes(store, repositories, kernel, approvalActionSecret));
   routes.route("/inbox", createInboxRoutes(store));
   routes.route("/tool-sets", createToolSetRoutes(store));
   routes.route("/session-states", createSessionStateRoutes(store));
@@ -442,11 +457,16 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     costUsd: z.number().nonnegative().optional(),
     telegramId: z.string().min(1).max(64).optional(),
     userId: z.string().min(1).max(80).optional(),
+    // EVR-10: если передан — обязан совпасть с тенантом сервисного токена.
+    tenantId: z.string().min(1).max(80).optional(),
   });
   routes.post("/usage/record", async (c) => {
     try {
       const expected = process.env.GRIHA_USAGE_INGEST_TOKEN?.trim();
-      if (!expected) throw new AppError(404, "not_found");
+      // EVR-10: сервисный токен действует только внутри одного тенанта.
+      // Без привязки (GRIHA_USAGE_INGEST_TENANT_ID) маршрут выключен — как без токена.
+      const ingestTenantId = process.env.GRIHA_USAGE_INGEST_TENANT_ID?.trim();
+      if (!expected || !ingestTenantId) throw new AppError(404, "not_found");
       const header = c.req.header("authorization") ?? "";
       const provided = header.replace(/^Bearer\s+/i, "").trim();
       const a = Buffer.from(provided);
@@ -455,14 +475,19 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
       const parsed = UsageIngestSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
       const body = parsed.data;
+      if (body.tenantId && body.tenantId !== ingestTenantId) throw new AppError(403, "tenant_mismatch");
       const user = body.userId
         ? store.getUser(body.userId)
         : body.telegramId
           ? store.getUserByTelegramId(body.telegramId)
           : undefined;
       if (!user) throw new AppError(404, "user_not_found");
+      if (user.tenantId !== ingestTenantId) throw new AppError(403, "tenant_mismatch");
       const cacheHitTokens = Math.min(body.inputTokens, body.cacheHitTokens ?? 0);
-      const costUsd = body.costUsd ?? estimateCostUsd(body.model, { inputTokens: body.inputTokens, outputTokens: body.outputTokens, cacheHitTokens });
+      const computedCostUsd = estimateCostUsd(body.model, { inputTokens: body.inputTokens, outputTokens: body.outputTokens, cacheHitTokens });
+      // EVR-10: клиент не может назвать произвольную стоимость — не больше двух расчётных.
+      if (body.costUsd !== undefined && body.costUsd > computedCostUsd * 2) throw new AppError(400, "cost_usd_out_of_range");
+      const costUsd = body.costUsd ?? computedCostUsd;
       store.recordUsage({
         tenantId: user.tenantId,
         userId: user.id,

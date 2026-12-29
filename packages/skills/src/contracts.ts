@@ -147,7 +147,8 @@ export interface CliSkillPackageV2 {
 }
 
 export interface SandboxReport {
-  mode: "strict";
+  /** "strict" = enforcement full on a real backend; "host-fallback" = partial / host execution. */
+  mode: "strict" | "host-fallback";
   enforcement: "full" | "partial";
   backend: "seatbelt" | "bwrap" | "container" | "host";
   filesystem: string;

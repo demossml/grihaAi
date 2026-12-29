@@ -25,8 +25,9 @@ export function createSecurityRoutes(store: SecretaryStore, options: { env?: Nod
 
   app.get("/audit/verify", (c) => {
     try {
-      appUser(c);
-      return c.json(store.verifyAuditChain());
+      const user = appUser(c);
+      // EVR-04: verifyAuditChain() is global, but brokenAt is only disclosed within the caller's tenant.
+      return c.json(store.verifyAuditChain({ tenantId: user.tenantId }));
     } catch (error) {
       return appErrorResponse(error);
     }

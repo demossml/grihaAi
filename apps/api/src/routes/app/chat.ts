@@ -582,7 +582,11 @@ export function createChatRoutes(
                 seq = event.seq;
                 if (event.type === "done") sawDone = true;
               }
-              if (exhausted) break;
+              if (exhausted) {
+                // TRN-01: terminal event so the client can distinguish a budget cut from a dropped connection.
+                controller.enqueue(encoder.encode(`event: stream.truncated\ndata: ${JSON.stringify({ lastSeq: seq })}\n\n`));
+                break;
+              }
               if (sawDone) break;
               const current = turns.get(turn.id);
               if (current && (current.status === "completed" || current.status === "failed" || current.status === "cancelled" || current.status === "interrupted")) {

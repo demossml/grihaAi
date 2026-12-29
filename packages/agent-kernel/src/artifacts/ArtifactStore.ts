@@ -4,6 +4,8 @@ import { jsonByteLength } from "../contracts/json.js";
 export interface ArtifactRef {
   readonly id: string;
   readonly tenantId: string;
+  /** Владелец артефакта: пользователь, чей прогон/браузер его создал. */
+  readonly ownerUserId?: string;
   readonly kind: string;
   readonly mime: string;
   readonly sizeBytes: number;
@@ -55,6 +57,7 @@ export class ArtifactStore {
 
   async put(input: {
     readonly tenantId: string;
+    readonly ownerUserId?: string;
     readonly kind: string;
     readonly mime?: string;
     readonly data: string | Uint8Array | Buffer | unknown;
@@ -75,6 +78,7 @@ export class ArtifactStore {
     const record: ArtifactRecord = {
       id: input.id ?? `art_${randomUUID()}`,
       tenantId: input.tenantId,
+      ...(input.ownerUserId ? { ownerUserId: input.ownerUserId } : {}),
       kind: input.kind,
       mime: input.mime ?? "application/json",
       sizeBytes: content.byteLength,

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { actionHash } from "@griha/secretary-core";
 import type { AppSecretVault, SecretaryStore } from "@griha/secretary-data";
 import type { HttpToolClient } from "@griha/http-client";
 import {
@@ -139,6 +140,13 @@ function skillSummary(row: Record<string, unknown>): CliSkillSummary {
     package_hash: String(row.package_hash ?? row.content_hash ?? ""),
     created_at: String(row.created_at),
   };
+}
+
+/** A9-01: контекст пользователя для проверки области видимости навыка. */
+export interface CliSkillScopeCtx {
+  userId?: string;
+  workspaceId?: string;
+  userRole?: string;
 }
 
 export class CliSkillManager {
@@ -294,30 +302,55 @@ export class CliSkillManager {
   }
 
   list(tenantId: string, ctx?: { userId?: string; workspaceId?: string }): Record<string, unknown> {
-    const items = this.store
-      .listCliSkills(tenantId)
-      .filter((row) => {
-        const scopeType = String(row.scope_type ?? "tenant");
-        if (scopeType === "tenant") return true;
-        if (scopeType === "user") return Boolean(ctx?.userId) && String(row.scope_id ?? "") === ctx!.userId;
-        if (scopeType === "workspace") return Boolean(ctx?.workspaceId) && String(row.scope_id ?? "") === ctx!.workspaceId;
-        return false;
-      })
-      .map(skillSummary);
+    const inScope = (row: Record<string, unknown>): boolean => {
+      const scopeType = String(row.scope_type ?? "tenant");
+      if (scopeType === "tenant") return true;
+      if (scopeType === "user") return Boolean(ctx?.userId) && String(row.scope_id ?? "") === ctx!.userId;
+      if (scopeType === "workspace") return Boolean(ctx?.workspaceId) && String(row.scope_id ?? "") === ctx!.workspaceId;
+      return false;
+    };
+    // CLI-09: одна строка на навык — активная версия, иначе последняя неактивная (draft/tested/rejected).
+    const latest = new Map<string, Record<string, unknown>>();
+    const active = new Map<string, Record<string, unknown>>();
+    for (const row of this.store.listAllCliSkillRows(tenantId)) {
+      if (String(row.status ?? "") === "deleted" || !inScope(row)) continue;
+      const skillName = String(row.skill_name ?? "");
+      if (String(row.status ?? "") === "active") active.set(skillName, row);
+      latest.set(skillName, row);
+    }
+    const items = [...latest.keys()]
+      .sort((left, right) => left.localeCompare(right))
+      .map((skillName) => skillSummary(active.get(skillName) ?? latest.get(skillName)!));
     return { ok: true, skills: items, count: items.length };
   }
 
-  versions(tenantId: string, name: string): Record<string, unknown> {
+  private scopeVisible(row: Record<string, unknown>, ctx?: CliSkillScopeCtx): boolean {
+    if (ctx?.userRole === "owner" || ctx?.userRole === "admin") return true;
+    const scopeType = String(row.scope_type ?? "tenant");
+    if (scopeType === "tenant") return true;
+    if (scopeType === "user") return Boolean(ctx?.userId) && String(row.scope_id ?? "") === ctx!.userId;
+    if (scopeType === "workspace") return Boolean(ctx?.workspaceId) && String(row.scope_id ?? "") === ctx!.workspaceId;
+    return false;
+  }
+
+  versions(tenantId: string, name: string, ctx?: CliSkillScopeCtx): Record<string, unknown> {
     if (!cliSkillNameValid(name)) return { ok: false, error: "validation-error", message: "invalid skill name" };
-    const rows = this.store.listCliSkillVersions(tenantId, name).map(skillSummary);
+    const all = this.store.listCliSkillVersions(tenantId, name);
+    const visible = all.filter((row) => this.scopeVisible(row, ctx));
+    if (all.length > 0 && visible.length === 0) return { ok: false, error: "skill-not-found", errorCode: "skill-not-found" };
+    const rows = visible.map(skillSummary);
     return { ok: true, skill_name: name, versions: rows, count: rows.length };
   }
 
-  show(tenantId: string, name: string, version?: string): Record<string, unknown> {
+  show(tenantId: string, name: string, version?: string, ctx?: CliSkillScopeCtx): Record<string, unknown> {
     if (!cliSkillNameValid(name)) return { ok: false, error: "validation-error", message: "invalid skill name" };
-    const row = version ? this.store.getCliSkillVersion(tenantId, name, version) : this.store.getActiveCliSkill(tenantId, name);
-    if (!row) return { ok: false, error: "skill-not-found", errorCode: "skill-not-found" };
+    const row = version
+      ? this.store.getCliSkillVersion(tenantId, name, version)
+      : (this.store.getActiveCliSkill(tenantId, name) ?? this.findVersionRow(tenantId, name));
+    if (!row || !this.scopeVisible(row, ctx)) return { ok: false, error: "skill-not-found", errorCode: "skill-not-found" };
     const manifest = parseJson<CliSkillManifestV2 | null>(row.manifest_json, null);
+    const ownOnly = ctx?.userRole !== "owner" && ctx?.userRole !== "admin";
+    const userId = ownOnly ? ctx?.userId : undefined;
     return {
       ok: true,
       skill: skillSummary(row),
@@ -325,8 +358,8 @@ export class CliSkillManager {
       tool_yaml: String(row.tool_yaml ?? ""),
       skill_md: String(row.skill_md ?? "").slice(0, 12_000),
       tests: this.store.listCliSkillTests(tenantId, name, String(row.version), 20),
-      executions: this.store.listCliSkillExecutionsForSkill(tenantId, name, 10),
-      runs: this.store.listCliSkillRuns(tenantId, name, 10),
+      executions: this.store.listCliSkillExecutionsForSkill(tenantId, name, 10, userId),
+      runs: this.store.listCliSkillRuns(tenantId, name, 10, userId),
     };
   }
 
@@ -361,12 +394,22 @@ export class CliSkillManager {
       maxOutputBytes: Math.min(512_000, Math.max(16_000, manifest.limits.max_output_bytes)),
     };
     const execCheck = async (caseName: string, args: string[]) => {
-      const result = await this.executor.runPackageCommand({
-        packageDir,
-        entrypoint,
-        args,
-        limits,
-      });
+      const runOnce = () =>
+        this.executor.runPackageCommand({
+          packageDir,
+          entrypoint,
+          args,
+          limits,
+        });
+      const interruptedResult = (r: Awaited<ReturnType<typeof runOnce>>): boolean => r.exitCode === null || r.errorCode === "missing_final_output";
+      let result = await runOnce();
+      const wasInterrupted = interruptedResult(result);
+      let attempts = 1;
+      // CLI-11: a killed/interrupted process gets one retry (it is not a failed assertion).
+      if (wasInterrupted && result.ok !== true) {
+        attempts = 2;
+        result = await runOnce();
+      }
       const passed = result.ok && result.output?.ok === true;
       this.store.recordCliSkillTest({
         testRunId: `skt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -376,7 +419,7 @@ export class CliSkillManager {
         caseName,
         status: passed ? "passed" : "failed",
         exitCode: result.exitCode ?? undefined,
-        reportJson: JSON.stringify({ output: result.output, error: result.error, errorCode: result.errorCode, stdout: result.stdout.slice(0, 2000), stderr: result.stderr.slice(0, 2000), sandbox: result.sandbox }),
+        reportJson: JSON.stringify({ output: result.output, error: result.error, errorCode: result.errorCode, interrupted: wasInterrupted, attempts, stdout: result.stdout.slice(0, 2000), stderr: result.stderr.slice(0, 2000), sandbox: result.sandbox }),
       });
       return {
         passed,
@@ -384,6 +427,8 @@ export class CliSkillManager {
         output: result.output,
         error: result.error,
         errorCode: result.errorCode,
+        interrupted: wasInterrupted,
+        attempts,
         sandbox: result.sandbox,
         durationMs: result.durationMs,
       };
@@ -456,8 +501,24 @@ export class CliSkillManager {
     if (!manifest) return { ok: false, error: "validation-error", message: "invalid manifest" };
     const role = this.roleFor(userId, opts.userRole);
     const mustApprove = manifest.risk !== "read_only";
-    if (mustApprove && !this.isAdmin(role)) {
-      return { ok: false, error: "approval-required", errorCode: "approval-required", message: "activating write/mixed skill requires owner/admin approval" };
+    if (mustApprove) {
+      const approvalId = typeof opts.approvalId === "string" ? opts.approvalId.trim() : "";
+      if (approvalId) {
+        const expected = actionHash({ scope: "skill_route", tool: "skill_activate", payload: { skillName: name, version: String(row.version) } });
+        const approval = this.store.getApproval(approvalId);
+        const expired = approval?.expiresAt ? String(approval.expiresAt) <= new Date().toISOString() : false;
+        if (!approval || approval.tenantId !== tenantId || approval.userId !== userId || approval.toolName !== "skill_activate" || approval.status !== "approved" || expired) {
+          return { ok: false, error: "approval-not-found", errorCode: "approval-not-found" };
+        }
+        if (approval.actionHash !== expected) {
+          return { ok: false, error: "approval-invalid", errorCode: "approval-invalid", message: "approval payload does not match this activation" };
+        }
+        if (!this.store.consumeApproval(approval.id, expected)) {
+          return { ok: false, error: "approval-not-found", errorCode: "approval-not-found" };
+        }
+      } else if (!this.isAdmin(role)) {
+        return { ok: false, error: "approval-required", errorCode: "approval-required", message: "activating write/mixed skill requires owner/admin approval" };
+      }
     }
     if (!mustApprove && !this.isAdmin(role) && String(row.created_by ?? "") !== userId) {
       return { ok: false, error: "policy-denied", errorCode: "policy-denied", message: "not allowed to activate this skill" };
@@ -782,6 +843,7 @@ export class CliSkillManager {
     tenantId: string;
     userId: string;
     userRole?: string;
+    workspaceId?: string;
     name: string;
     operation: string;
     params?: Record<string, unknown>;
@@ -798,6 +860,7 @@ export class CliSkillManager {
       tenantId: input.tenantId,
       userId: input.userId,
       userRole: this.roleFor(input.userId, input.userRole),
+      ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
       skillName: input.name,
       operation: input.operation,
       ...(input.params ? { params: input.params } : {}),

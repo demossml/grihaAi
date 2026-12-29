@@ -9,6 +9,15 @@ export function esc(value: unknown): string {
     .replace(/'/g, "&#39;");
 }
 
+/** FU-A-03: пропускаем только безопасные схемы (http/https и относительные пути), иначе "#". */
+export function safeUrl(value: unknown): string {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "#";
+  if (raw.startsWith("/") && !raw.startsWith("//")) return raw;
+  if (raw.startsWith("./") || raw.startsWith("../")) return raw;
+  return /^https?:\/\//i.test(raw) ? raw : "#";
+}
+
 export function fmtDate(iso?: string): string {
   if (!iso) return "";
   const d = new Date(iso);

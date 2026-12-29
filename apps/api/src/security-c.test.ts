@@ -63,7 +63,8 @@ describe("XSS / CSP hardening (R-31)", () => {
       assert.ok(csp.includes("script-src 'self'"));
       assert.ok(csp.includes("frame-ancestors 'none'"));
       assert.equal(shell.headers.get("x-content-type-options"), "nosniff");
-      assert.equal(shell.headers.get("referrer-policy"), "same-origin");
+      assert.equal(shell.headers.get("referrer-policy"), "no-referrer");
+      assert.equal(shell.headers.get("cache-control"), "no-store");
       assert.equal(shell.headers.get("x-frame-options"), "DENY");
     } finally {
       ctx.cleanup();

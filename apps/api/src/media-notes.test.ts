@@ -18,6 +18,12 @@ let app: Hono;
 let runtime: SecretaryRuntime | null = null;
 let cookie = "";
 const hasFfmpeg = commandAvailable("ffmpeg") && commandAvailable("ffprobe");
+const requireMedia = process.env.GRIHA_REQUIRE_MEDIA === "1";
+const mediaSkip: boolean | string = hasFfmpeg
+  ? false
+  : requireMedia
+    ? false
+    : "ffmpeg/ffprobe не установлены: медиа-пайплайн не проверяется (GRIHA_REQUIRE_MEDIA=1 форсирует запуск)";
 
 function makeWav(seconds: number, sampleRate = 16_000): Buffer {
   const samples = Math.round(seconds * sampleRate);
@@ -151,7 +157,7 @@ describe("media notes", () => {
     }
   });
 
-  it("processes a voice note into m4a with waveform and supports range playback", { skip: !hasFfmpeg }, async () => {
+  it("processes a voice note into m4a with waveform and supports range playback", { skip: mediaSkip }, async () => {
     const res = await uploadNote(new Uint8Array(makeWav(1)), {
       "Content-Type": "audio/wav",
       "X-Note-Type": "voice_note",
@@ -177,7 +183,7 @@ describe("media notes", () => {
     assert.match(full.headers.get("content-disposition") ?? "", /^inline;/);
   });
 
-  it("transcribes an addressed voice note and starts a turn", { skip: !hasFfmpeg }, async () => {
+  it("transcribes an addressed voice note and starts a turn", { skip: mediaSkip }, async () => {
     const convRes = await authed("/api/app/chat", { method: "POST", body: JSON.stringify({ title: "Голос" }) });
     assert.equal(convRes.status, 200);
     const convId = ((await convRes.json()) as { conversation: { id: string } }).conversation.id;
@@ -210,7 +216,7 @@ describe("media notes", () => {
     assert.equal(tick.status, 200);
   });
 
-  it("normalizes a video circle, creates a poster and rejects mixed notes", { skip: !hasFfmpeg }, async () => {
+  it("normalizes a video circle, creates a poster and rejects mixed notes", { skip: mediaSkip }, async () => {
     const upload = await uploadNote(new Uint8Array(makeCircleMp4()), {
       "Content-Type": "video/mp4",
       "X-Note-Type": "video_note",
@@ -236,7 +242,7 @@ describe("media notes", () => {
     assert.equal(((await mixed.json()) as { error: string }).error, "note_must_be_exclusive");
   });
 
-  it("keeps passive room voice notes silent for LLM and supports on-demand transcription", { skip: !hasFfmpeg }, async () => {
+  it("keeps passive room voice notes silent for LLM and supports on-demand transcription", { skip: mediaSkip }, async () => {
     const spaceRes = await authed("/api/app/spaces", { method: "POST", body: JSON.stringify({ name: "Команда медиа", kind: "business" }) });
     assert.equal(spaceRes.status, 201);
     const spaceId = ((await spaceRes.json()) as { space: { id: string } }).space.id;
@@ -272,7 +278,7 @@ describe("media notes", () => {
     assert.equal(transcribed.attachment.transcriptStatus, "ready");
   });
 
-  it("rejects unsupported mime, invalid note type and too-long recordings", { skip: !hasFfmpeg }, async () => {
+  it("rejects unsupported mime, invalid note type and too-long recordings", { skip: mediaSkip }, async () => {
     const badMime = await uploadNote(new Uint8Array([1, 2, 3]), {
       "Content-Type": "text/plain",
       "X-Note-Type": "voice_note",

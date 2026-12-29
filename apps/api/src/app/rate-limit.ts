@@ -56,6 +56,8 @@ const RULES: RateRule[] = [
   { id: "attachment-upload", methods: ["POST"], pattern: /^\/attachments$/, limit: 30, windowMs: 10 * MINUTE },
   { id: "voice-upload", methods: ["POST"], pattern: /^\/voice\/transcribe$/, limit: 10, windowMs: 10 * MINUTE },
   { id: "voice-tts", methods: ["POST"], pattern: /^\/voice\/tts$/, limit: 30, windowMs: MINUTE },
+  // EVR-10: сервисный ingest usage — отдельный лимит, путь нормализован (normalizeAppPath).
+  { id: "usage-ingest", methods: ["POST"], pattern: /^\/usage\/record$/, limit: 600, windowMs: MINUTE },
   { id: "default-app", methods: ["*"], pattern: /^.*$/, limit: 300, windowMs: MINUTE },
 ];
 

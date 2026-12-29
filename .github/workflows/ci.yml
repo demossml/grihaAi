@@ -13,18 +13,25 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - run: npm ci
+
+      - name: Install ffmpeg for media tests
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
       - run: npm run typecheck
 
       - run: npm run lint
 
+      - run: npm run test:scripts
+
       - run: npm run build
 
       - name: Package tests
+        env:
+          GRIHA_REQUIRE_MEDIA: "1"
         run: |
           npm test -w @griha/agent-kernel
           npm test -w @griha/browser-worker
@@ -59,6 +66,12 @@ jobs:
           npm test -w @griha/render-cli
           npm test -w @griha/telegram-cli
 
+      - name: Security scan (data boundary)
+        run: npm run security:scan
+
+      - name: Package coverage
+        run: npm run test:coverage
+
       - name: Package coverage guard
         run: |
           # Every workspace package with a "test" script must be listed above (R-34).
@@ -74,7 +87,9 @@ jobs:
         run: bash deploy/test-update-safe.sh
 
       - name: Documentation consistency
-        run: bash scripts/doc-check.sh
+        run: |
+          bash scripts/doc-check.test.sh
+          bash scripts/doc-check.sh
 
       - name: All-on acceptance gate (all kernel flags enabled)
         run: npm run test:all-on
@@ -116,7 +131,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - run: npm ci

@@ -7,6 +7,7 @@ import Database from "better-sqlite3";
 import { Hono } from "hono";
 import { openSecretaryStore } from "@griha/secretary-data";
 import { createSecretaryRuntime, type SecretaryRuntime } from "./app/index.js";
+import { TRACE_SCHEMA_SQL } from "./app/observability/trace-writer.js";
 
 const OWNER_TG = "777001234";
 
@@ -47,26 +48,8 @@ describe("working chat traces", () => {
 
     fs.mkdirSync(path.dirname(traceDb()), { recursive: true });
     const db = new Database(traceDb());
-    db.exec(`
-      CREATE TABLE agent_traces (
-        trace_id TEXT PRIMARY KEY,
-        session_id TEXT NOT NULL,
-        agent_version TEXT NOT NULL,
-        status TEXT NOT NULL,
-        started_at TEXT NOT NULL,
-        finished_at TEXT,
-        user_id TEXT,
-        chat_id TEXT,
-        thread_id TEXT,
-        task_type TEXT,
-        steps_json TEXT NOT NULL,
-        final_json TEXT,
-        retry_count INTEGER NOT NULL DEFAULT 0,
-        primary_failure_json TEXT,
-        failure_chain_json TEXT,
-        created_at TEXT NOT NULL
-      );
-    `);
+    assert.match(TRACE_SCHEMA_SQL, /CREATE TABLE IF NOT EXISTS agent_traces/);
+    db.exec(TRACE_SCHEMA_SQL);
     const insert = db.prepare(`INSERT INTO agent_traces (
       trace_id, session_id, agent_version, status, started_at, finished_at,
       user_id, chat_id, thread_id, task_type, steps_json, final_json,

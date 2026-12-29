@@ -104,11 +104,12 @@ export async function compactConversation(input: {
   reason?: string;
 }): Promise<CompactionOutcome> {
   const state = input.store.getDialogueState(input.conversationId);
-  const all = input.store.listMessages(input.conversationId, { limit: 200 }).filter((message) => !message.deletedAt);
+  // R-25: check pending before reading messages so an up-to-date conversation never scans them.
   const pending = input.store.countMessagesAfter(input.conversationId, state?.lastSummarizedMessageId);
   if (!input.force && pending <= thresholdMessages()) {
     return { compacted: false, strategy: "structured", beforeTokens: state?.summaryTokens ?? 0, afterTokens: state?.summaryTokens ?? 0 };
   }
+  const all = input.store.listMessages(input.conversationId, { limit: 200 }).filter((message) => !message.deletedAt);
   if (all.length <= 4 && !input.force) {
     return { compacted: false, strategy: "structured", beforeTokens: state?.summaryTokens ?? 0, afterTokens: state?.summaryTokens ?? 0 };
   }

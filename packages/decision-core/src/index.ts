@@ -247,7 +247,7 @@ export const DEFAULT_TOOL_MANIFEST: ToolManifestEntry[] = [
   { channels: ["telegram"], name: "generate_expense_report", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat", aliases: ["report_data_expenses"] },
   { channels: ["telegram"], name: "report_data_problems", domain: "documents", toolset: "documents", risk: "low", scopes: ["documents:read"], requiresApproval: false, ownerScope: "chat" },
   { channels: ["telegram"], name: "document_fill", domain: "documents", toolset: "documents", risk: "medium", scopes: ["documents:write"], requiresApproval: false, ownerScope: "chat" },
-  { channels: ["telegram", "pwa"], name: "memory_save", domain: "memory", toolset: "memory", risk: "low", scopes: ["memory:write"], requiresApproval: false, ownerScope: "personal", aliases: ["memory_add"] },
+  { channels: ["telegram", "pwa"], name: "memory_save", domain: "memory", toolset: "memory", risk: "medium", scopes: ["memory:write"], requiresApproval: false, ownerScope: "personal", aliases: ["memory_add"] },
   { channels: ["telegram", "pwa"], name: "memory_search", domain: "memory", toolset: "memory", risk: "low", scopes: ["memory:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram"], name: "memory_delete", domain: "memory", toolset: "memory", risk: "medium", scopes: ["memory:write"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "reminder_create", domain: "reminder", toolset: "reminder", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal", aliases: ["group_reminder_add", "commitment_add"] },
@@ -303,6 +303,9 @@ export const DEFAULT_TOOL_MANIFEST: ToolManifestEntry[] = [
   { channels: ["pwa"], name: "skill_run_code", domain: "chat", toolset: "skills", risk: "low", scopes: ["tools:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["pwa"], name: "skill_save_snippet", domain: "chat", toolset: "skills", risk: "low", scopes: ["tools:write"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["pwa"], name: "skill_list_snippets", domain: "chat", toolset: "skills", risk: "low", scopes: ["tools:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "skill_read", domain: "chat", toolset: "skills", risk: "low", scopes: ["skills:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "plan_submit", domain: "chat", toolset: "planning", risk: "low", scopes: ["plan:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "enable_tools", domain: "chat", toolset: "tooling", risk: "low", scopes: ["tools:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["pwa"], name: "knowledge_import", domain: "knowledge", toolset: "knowledge", risk: "low", scopes: ["memory.write"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["pwa"], name: "knowledge_save", domain: "knowledge", toolset: "knowledge", risk: "low", scopes: ["memory.write"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["pwa"], name: "knowledge_list", domain: "knowledge", toolset: "knowledge", risk: "low", scopes: ["memory.read"], requiresApproval: false, ownerScope: "personal" },
@@ -652,6 +655,53 @@ function selectSkill(input: DecisionInput, domain: Domain, text: string): { skil
   return best ? { skill: { id: best.skill.id, reason: best.reason }, trace: `score:${best.score}` } : { skill: null, trace: "no_skill" };
 }
 
+/** Tools of the self-authored CLI skills surface (mirrors apps/api context-builder skill block). */
+export const SKILL_TOOL_NAMES: readonly string[] = [
+  "skill_list",
+  "skill_show",
+  "skill_create",
+  "skill_test",
+  "skill_activate",
+  "skill_rollback",
+  "skill_run",
+  "skill_run_code",
+  "skill_save_snippet",
+  "skill_list_snippets",
+  "skill_delete",
+];
+
+const SKILLS_INTENT_PATTERN = /(cli[- ]?(?:навык|прилож)|self-authored|\bskills?\b|скилл|навык)/i;
+
+/** «CLI-приложение / CLI-навык / skill» intent: без доменного правила такие фразы падали в chat (CLI-01). */
+export function skillsIntent(text: string): boolean {
+  return SKILLS_INTENT_PATTERN.test(text);
+}
+
+const COFFEE_CONTEXT_PATTERN = /(?:67coffee|67\s*coffee|6\.7\s*coffee|кофейн|coffee|бариста|десерт|продавц)/i;
+const COFFEE_SALES_PATTERN = /(?:продаж|выручк|касс|чек|заказ|аналитик|отч[её]т|статистик|показател)/i;
+const COFFEE_QUERY_TOOLS = [
+  "coffee_sales_sellers",
+  "coffee_timesheet_get",
+  "coffee_timesheet_periods",
+  "coffee_timesheet_status",
+  "http_request",
+];
+
+/** «Кофейня/6.7 Coffee» без явного sales-намерения: раньше такие фразы падали в chat (COF-01). */
+export function coffeeQueryIntent(text: string): boolean {
+  return COFFEE_CONTEXT_PATTERN.test(text);
+}
+
+/** Sales-намерение по кофейне (переиспользуется и для не-chat доменов). */
+export function coffeeSalesIntent(text: string): boolean {
+  return (
+    (COFFEE_CONTEXT_PATTERN.test(text) && COFFEE_SALES_PATTERN.test(text)) ||
+    /(?:рейтинг|топ|лидер|лучш|сравн|результат)[\s\S]{0,80}(?:продавц|сотрудник|бариста|продаж|выручк|десерт)/i.test(text) ||
+    /(?:продавц|сотрудник|бариста)[\s\S]{0,80}(?:продаж|выручк|десерт|касс|чек|карт)/i.test(text) ||
+    /(?:продаж|выручк)[\s\S]{0,80}(?:десерт|продавц)/i.test(text)
+  );
+}
+
 function selectCanonicalTools(
   domain: Domain,
   action: string,
@@ -674,19 +724,39 @@ function selectCanonicalTools(
     reasons.push(reason);
   };
   if (domain === "chat") {
+    if (coffeeSalesIntent(input.text)) {
+      // COF-01: coffee sales/rating questions must not be swallowed by chat mode.
+      return {
+        canonical: mergeBase(["coffee_sales_sellers", "http_request"]),
+        reasons: ["coffee_sales_intent", "pack:finance.coffee.sales.sellers", "pack:web.cross_domain"],
+        packs: ["finance.coffee.sales.sellers", "web.cross_domain"],
+        baseTools: [...baseTools],
+      };
+    }
+    if (coffeeQueryIntent(input.text)) {
+      // COF-01: «покажи кофейню / точки / смены бариста» → coffee tools instead of chat.
+      return {
+        canonical: mergeBase(COFFEE_QUERY_TOOLS),
+        reasons: ["coffee_query_intent", "coffee_tools_override", "pack:web.cross_domain"],
+        packs: ["web.cross_domain"],
+        baseTools: [...baseTools],
+      };
+    }
+    if (skillsIntent(input.text)) {
+      // CLI-01: «CLI-приложение / CLI-навык / skill» must not be answered in chat mode without tools.
+      return {
+        canonical: mergeBase([...SKILL_TOOL_NAMES]),
+        reasons: ["self_authored_skills_intent", "chat_skills_override"],
+        packs: [],
+        baseTools: [...baseTools],
+      };
+    }
     if (input.mode === "agent") {
       return { canonical: [...baseTools], reasons: ["forced_agent_base_tools"], packs: [], baseTools: [...baseTools] };
     }
     return { canonical: [], reasons: ["chat_mode_no_tools"], packs: [], baseTools: [] };
   }
-  const coffeeContext = /(?:67coffee|67\s*coffee|6\.7\s*coffee|кофейн|coffee|бариста|десерт|продавц)/i;
-  const salesIntent = /(?:продаж|выручк|касс|чек|заказ|аналитик|отч[её]т|статистик|показател)/i;
-  const coffeeSalesIntent =
-    (coffeeContext.test(input.text) && salesIntent.test(input.text)) ||
-    /(?:рейтинг|топ|лидер|лучш|сравн|результат)[\s\S]{0,80}(?:продавц|сотрудник|бариста|продаж|выручк|десерт)/i.test(input.text) ||
-    /(?:продавц|сотрудник|бариста)[\s\S]{0,80}(?:продаж|выручк|десерт|касс|чек|карт)/i.test(input.text) ||
-    /(?:продаж|выручк)[\s\S]{0,80}(?:десерт|продавц)/i.test(input.text);
-  if (coffeeSalesIntent) {
+  if (coffeeSalesIntent(input.text)) {
     // Seller rating/sales questions must not inherit unrelated finance-pack tools
     // (e.g. invoice_add) just because the domain classifier matched "продажа".
     return {
@@ -804,8 +874,10 @@ export function buildDecisionPlan(input: DecisionInput): DecisionPlan {
   const text = normalizeText(input.text);
   const scored = scoreDomain(text);
   const matchedDynamic = matchingDynamicToolNames(input, text);
-  const domain: Domain = scored.domain === "chat" && matchedDynamic.length > 0 && input.role !== "employee" && input.role !== "viewer" ? "cli" : scored.domain;
-  const action = domain === "cli" && scored.domain === "chat" ? "cli.invoke" : scored.action;
+  // CLI-01: generic «сделать» can score as task; an explicit CLI-skill request belongs to the chat/skills path.
+  const scoredDomain: Domain = scored.domain === "task" && skillsIntent(text) ? "chat" : scored.domain;
+  const domain: Domain = scoredDomain === "chat" && matchedDynamic.length > 0 && input.role !== "employee" && input.role !== "viewer" ? "cli" : scoredDomain;
+  const action = domain === "cli" && scoredDomain === "chat" ? "cli.invoke" : scored.action;
   const confidence = domain === "chat" ? 0.5 : Math.min(1, scored.score / 10);
   const skillChoice = selectSkill(input, domain, text);
   const canonical = selectCanonicalTools(domain, action, input);
@@ -817,7 +889,18 @@ export function buildDecisionPlan(input: DecisionInput): DecisionPlan {
   const available = resolveAvailableTools(filteredCanonical, input);
   const memoryPlan = buildMemoryPlan(domain, action, input);
   const requestedMode = input.mode ?? "auto";
-  const mode: "chat" | "agent" = requestedMode === "chat" ? "chat" : requestedMode === "agent" ? "agent" : domain === "chat" ? "chat" : "agent";
+  const chatIntentNeedsAgent =
+    domain === "chat" && (skillsIntent(text) || coffeeQueryIntent(text) || coffeeSalesIntent(text));
+  const mode: "chat" | "agent" =
+    requestedMode === "chat"
+      ? "chat"
+      : requestedMode === "agent"
+        ? "agent"
+        : chatIntentNeedsAgent
+          ? "agent"
+          : domain === "chat"
+            ? "chat"
+            : "agent";
   const approvalRequired = APPROVAL_ACTIONS.has(action) || (filteredCanonical.includes("invoice_set_status") && action === "invoice.pay");
   const approvalReason = approvalRequired ? `action_requires_approval:${action}` : "no_approval_required";
   const planId = `dp_${input.sessionId}_${input.now ?? new Date().toISOString()}`;

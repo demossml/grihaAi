@@ -117,7 +117,7 @@ export class BrowserWorker {
     if (url) await this.navigate(actor, sessionId, url);
     const raw = await session.driver.readText(this.policy.maxOutputBytes);
     const text = redactBrowserText(raw, this.policy.maxOutputBytes);
-    const artifactRef = await this.artifacts.saveText({ tenantId: actor.tenantId, kind: "text", content: text, summary: `browser read (${text.length} chars)` });
+    const artifactRef = await this.artifacts.saveText({ tenantId: actor.tenantId, ownerUserId: actor.userId, kind: "text", content: text, summary: `browser read (${text.length} chars)` });
     return { url: url ?? "", text, artifactRef, pages: session.pages };
   }
 
@@ -129,7 +129,7 @@ export class BrowserWorker {
     const session = this.getSession(sessionId, actor);
     const raw = await session.driver.screenshot();
     const png = this.options.redactScreenshotHook ? await this.options.redactScreenshotHook(raw) : raw;
-    const artifactRef = await this.artifacts.saveScreenshot({ tenantId: actor.tenantId, png, summary: `browser screenshot (${png.byteLength} bytes)` });
+    const artifactRef = await this.artifacts.saveScreenshot({ tenantId: actor.tenantId, ownerUserId: actor.userId, png, summary: `browser screenshot (${png.byteLength} bytes)` });
     return { artifactRef, redacted: Boolean(this.options.redactScreenshotHook) };
   }
 
@@ -152,6 +152,7 @@ export class BrowserWorker {
     assertDownloadSize(Math.max(result.size, content.byteLength), this.policy);
     const artifactRef = await this.options.artifacts.put({
       tenantId: actor.tenantId,
+      ownerUserId: actor.userId,
       kind: "browser_download",
       mime: "application/octet-stream",
       data: content,

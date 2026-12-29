@@ -13,7 +13,13 @@ ENV NODE_ENV=production \
     GRISH_AI_HOME=/data \
     GRIHA_OBS=1
 WORKDIR /app
+# CLI-03: bubblewrap is the only sandbox backend reachable inside the image (no docker/podman here).
+# bwrap needs unprivileged user namespaces on the host — see deploy/griha-api@.container and docs/SECURITY.md.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends bubblewrap \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app /app
+COPY scripts/check-sandbox.mjs ./scripts/check-sandbox.mjs
 RUN useradd -m -u 10001 griha && mkdir -p /data && chown -R griha:griha /data
 USER griha
 VOLUME ["/data"]

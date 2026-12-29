@@ -267,7 +267,8 @@ describe("AgentDecisionCore", () => {
     assert.ok(buildDecisionPlan(input("Покажи события календаря")).allowedTools.includes("calendar_list"));
     const group = buildDecisionPlan(input("Что решили в чате?", { isGroupChat: true, chatId: "-1001" }));
     assert.equal(group.intent.domain, "group");
-    assert.ok(group.allowedTools.includes("group_catchup"));
+    // W4-12 (TLS-03): group_catchup is not in TOOL_CATALOG, so no ghost tool is promised.
+    assert.equal(group.allowedTools.includes("group_catchup"), false);
     const web = buildDecisionPlan(input("Собери сводку по кофейне"));
     assert.equal(web.intent.domain, "web");
     assert.deepEqual(web.allowedTools, ["http_request"]);

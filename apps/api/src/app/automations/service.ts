@@ -128,6 +128,15 @@ export function refreshAutomationRuns(store: SecretaryStore, automationId: strin
   });
 }
 
+export function claimOneOffAutomation(
+  store: SecretaryStore,
+  input: { automationId: string; tenantId: string; nextRunAt: string },
+): boolean {
+  return store.db
+    .prepare(`UPDATE automations SET enabled = 0, next_run_at = NULL WHERE id = ? AND tenant_id = ? AND enabled = 1 AND next_run_at = ?`)
+    .run(input.automationId, input.tenantId, input.nextRunAt).changes > 0;
+}
+
 export function processDueAutomations(store: SecretaryStore, now: Date = new Date(), limit = 20): number {
   const rows = store.db.prepare(`SELECT * FROM automations WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC LIMIT ?`).all(now.toISOString(), Math.min(100, Math.max(1, limit))) as Array<Record<string, unknown>>;
   let processed = 0;
@@ -139,6 +148,7 @@ export function processDueAutomations(store: SecretaryStore, now: Date = new Dat
     const triggerType = String(automation.trigger_type ?? "manual");
     let oneOffTriggered = false;
     if (triggerType === "one_off") {
+      if (!claimOneOffAutomation(store, { automationId, tenantId, nextRunAt: String(automation.next_run_at) })) continue;
       oneOffTriggered = true;
     } else if (triggerType === "schedule" && typeof trigger.cron === "string") {
       try {

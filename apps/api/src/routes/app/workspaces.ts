@@ -150,8 +150,10 @@ export function createWorkspaceRoutes(store: SecretaryStore): Hono {
       const parsed = PinSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
       const resolved = path.resolve(workspace.path, parsed.data.path);
-      if (resolved !== workspace.path && !resolved.startsWith(`${workspace.path}${path.sep}`)) throw new AppError(400, "path_outside_workspace");
-      const pin = store.upsertWorkspaceContextPin({ tenantId: user.tenantId, workspaceId: workspace.id, path: path.relative(workspace.path, resolved) || ".", mode: parsed.data.mode, ...(parsed.data.label ? { label: parsed.data.label } : {}), userId: user.id });
+      // CON-09: canonicalize existing paths so a symlink inside the workspace cannot point outside it.
+      const real = fs.existsSync(resolved) ? fs.realpathSync(resolved) : resolved;
+      if (real !== workspace.path && !real.startsWith(`${workspace.path}${path.sep}`)) throw new AppError(400, "path_outside_workspace");
+      const pin = store.upsertWorkspaceContextPin({ tenantId: user.tenantId, workspaceId: workspace.id, path: path.relative(workspace.path, real) || ".", mode: parsed.data.mode, ...(parsed.data.label ? { label: parsed.data.label } : {}), userId: user.id });
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "workspace.pin.add", targetType: "workspace", targetId: workspace.id, meta: { path: parsed.data.path, mode: parsed.data.mode } });
       return c.json({ ok: true, pin }, 201);
     } catch (error) {

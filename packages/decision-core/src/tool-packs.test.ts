@@ -36,14 +36,16 @@ describe("DecisionCore tool packs", () => {
   });
 
   it("does not promise Telegram-only tools to PWA", () => {
+    // W4-12 (TLS-03): ghost packs (documents.report, calendar.add) were removed —
+    // no unavailable tool is promised and no rejected ghost entry is reported.
     const pwaDocument = buildDecisionPlan(input("Найди документ по аренде", { channel: "pwa" }));
     assert.equal(pwaDocument.intent.domain, "documents");
-    assert.deepEqual(pwaDocument.toolPacks, ["documents.report"]);
+    assert.deepEqual(pwaDocument.toolPacks, []);
     assert.deepEqual(pwaDocument.allowedTools, []);
-    assert.ok(pwaDocument.trace.rejectedTools.includes("generate_expense_report"));
+    assert.equal(pwaDocument.trace.rejectedTools.includes("generate_expense_report"), false);
     const pwaCalendar = buildDecisionPlan(input("Добавь встречу завтра в 15:00", { channel: "pwa" }));
     assert.deepEqual(pwaCalendar.allowedTools, []);
-    assert.ok(pwaCalendar.trace.rejectedTools.includes("event_add"));
+    assert.equal(pwaCalendar.trace.rejectedTools.includes("event_add"), false);
   });
 
   it("resolves PWA pack tools against real handlers and aliases", () => {

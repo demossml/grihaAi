@@ -143,6 +143,8 @@ done
 grep -q "^Environment=PATH=" "$REPO_ROOT/deploy/grisha-evolution.service" || { echo "FAIL: grisha-evolution.service missing Environment=PATH"; exit 1; }
 grep -q "runtime-api" "$REPO_ROOT/Containerfile" || { echo "FAIL: Containerfile has no API target"; exit 1; }
 grep -q "GRIHA_SECRETARY_PWA" "$REPO_ROOT/deploy/griha-api@.container" || { echo "FAIL: griha-api@.container missing PWA env"; exit 1; }
+grep -q -- "--ignore-scripts" "$REPO_ROOT/deploy/update-safe.sh" || { echo "FAIL: update-safe.sh installs with lifecycle scripts"; exit 1; }
+grep -qF 'STATE_DIR="${GRIHA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/griha/update}"' "$REPO_ROOT/deploy/update-safe.sh" || { echo "FAIL: STATE_DIR default is inside APP_DIR"; exit 1; }
 echo "scenario 3 OK"
 
 echo "== scenario 4: dirty worktree aborts without resetting local changes"

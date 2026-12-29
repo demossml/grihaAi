@@ -5,6 +5,7 @@ import type { ApiKernel } from "../../app/kernel.js";
 import { createSqliteRepositories, type Repositories, type SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
+import { assertPushApprovalToken } from "../../app/notifications/approval-action.js";
 
 const DecisionSchema = z.object({
   decision: z.enum(["approve", "reject"]),
@@ -13,7 +14,7 @@ const DecisionSchema = z.object({
   scopeId: z.string().min(1).max(120).optional(),
 });
 
-export function createApprovalRoutes(store: SecretaryStore, repositories: Repositories = createSqliteRepositories(store), kernel?: ApiKernel): Hono {
+export function createApprovalRoutes(store: SecretaryStore, repositories: Repositories = createSqliteRepositories(store), kernel?: ApiKernel, approvalActionSecret?: Buffer): Hono {
   // R-42: approvals + turn events go through repository interfaces.
   const { approvals, turns } = repositories;
   const app = new Hono();
@@ -56,6 +57,19 @@ export function createApprovalRoutes(store: SecretaryStore, repositories: Reposi
       const user = appUser(c);
       const parsed = DecisionSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
+      let pushToken: { nonce: string; expiresAtMs: number } | null = null;
+      if (c.req.header("x-griha-push-action") === "1") {
+        if (!approvalActionSecret) throw new AppError(401, "approval_token_invalid");
+        pushToken = assertPushApprovalToken({
+          token: c.req.header("x-griha-approval-token"),
+          secret: approvalActionSecret,
+          approvalId: c.req.param("id"),
+          userId: user.id,
+          tenantId: user.tenantId,
+          nowMs: Date.now(),
+        });
+        if (!store.consumePushActionNonce(pushToken.nonce, pushToken.expiresAtMs)) throw new AppError(409, "approval_token_reused");
+      }
       const current = approvals.get(c.req.param("id"));
       if (!current || current.tenantId !== user.tenantId || current.userId !== user.id) {
         if (kernel) {
@@ -70,6 +84,7 @@ export function createApprovalRoutes(store: SecretaryStore, repositories: Reposi
             });
             if (!decided.ok) throw new AppError(409, decided.code);
             store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "approval.decide", targetType: "kernel_approval", targetId: kernelApproval.approvalId, meta: { decision: parsed.data.decision, action: kernelApproval.action, runId: kernelApproval.runId } });
+            if (pushToken) store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "approval.push_decide", targetType: "approval", targetId: kernelApproval.approvalId, meta: { decision: parsed.data.decision, nonce: pushToken.nonce } });
             return c.json({ ok: true, approval: { id: decided.approval.approvalId, status: decided.approval.status, runId: decided.approval.runId, nodeId: decided.approval.nodeId } });
           }
         }
@@ -105,6 +120,16 @@ export function createApprovalRoutes(store: SecretaryStore, repositories: Reposi
         targetId: approval.id,
         meta: { decision: parsed.data.decision, tool: approval.toolName, scope, ...(scopeId ? { scopeId } : {}) },
       });
+      if (pushToken) {
+        store.appendAudit({
+          tenantId: user.tenantId,
+          userId: user.id,
+          action: "approval.push_decide",
+          targetType: "approval",
+          targetId: approval.id,
+          meta: { decision: parsed.data.decision, nonce: pushToken.nonce },
+        });
+      }
       return c.json({ ok: true, approval });
     } catch (error) {
       return appErrorResponse(error);

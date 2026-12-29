@@ -71,7 +71,7 @@ export class EvolutionSink {
       this.enabled = false;
       return;
     }
-    const outboxPath = opts.outboxPath ?? join(homedir(), ".grisha-ai", "evolution-outbox.db");
+    const outboxPath = opts.outboxPath ?? join(process.env.GRISH_AI_HOME ?? homedir(), ".grish-ai", "evolution-outbox.db");
     mkdirSync(dirname(outboxPath), { recursive: true });
     this.db = new BetterSqlite3(outboxPath);
     this.db.pragma("journal_mode = WAL");

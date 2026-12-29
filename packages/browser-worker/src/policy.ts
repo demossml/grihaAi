@@ -44,15 +44,34 @@ export class BrowserPolicyError extends Error {
   }
 }
 
+function isPrivateIpv4(host: string): boolean {
+  const parts = host.split(".");
+  if (parts.length !== 4) return false;
+  const octets = parts.map((part) => Number(part));
+  if (octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) return false;
+  const [a, b] = octets as [number, number, number, number];
+  if (a === 127 || a === 10 || a === 0) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  return false;
+}
+
 function isPrivateHost(hostname: string): boolean {
-  const host = hostname.toLowerCase();
-  if (host === "localhost" || host.endsWith(".localhost") || host === "::1") return true;
-  if (host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.")) return true;
-  if (host.startsWith("169.254.") || host.startsWith("0.")) return true;
-  const match = /^172\.(\d+)\./.exec(host);
-  if (match) {
-    const octet = Number(match[1]);
-    if (octet >= 16 && octet <= 31) return true;
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "::") return true;
+  if (isPrivateIpv4(host)) return true;
+  // SEC-08: IPv4-mapped IPv6 literals (`::ffff:7f00:1` and `::ffff:127.0.0.1`).
+  const mapped = /^::ffff:(.+)$/.exec(host);
+  if (mapped) {
+    const tail = mapped[1]!;
+    if (tail.includes(".")) return isPrivateIpv4(tail);
+    const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+    if (hex) {
+      const high = parseInt(hex[1]!, 16);
+      const low = parseInt(hex[2]!, 16);
+      return isPrivateIpv4(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`);
+    }
   }
   if (host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")) return true;
   return false;

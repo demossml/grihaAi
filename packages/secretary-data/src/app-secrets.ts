@@ -34,7 +34,7 @@ function hostMatches(boundHost: string, targetHost: string): boolean {
   const target = targetHost.toLowerCase().replace(/^www\./, "");
   if (bound === target) return true;
   if (bound.startsWith("*.") && target.endsWith(bound.slice(1))) return true;
-  return target.endsWith(`.${bound}`);
+  return false;
 }
 
 /**
@@ -102,7 +102,7 @@ export class AppSecretVault {
   metadata(input: { tenantId: string; userId: string; ref: string }): AppSecretMetadata | undefined {
     if (!input.ref.startsWith(APP_SECRET_REF_PREFIX)) return undefined;
     const name = this.secretName(input.ref);
-    return this.store.getAppSecretRecord(input.tenantId, input.userId, name) ?? undefined;
+    return this.store.getAppSecretMetadata(input.tenantId, input.userId, name) ?? undefined;
   }
 
   /** Resolve a reusable `secret:NAME` reference, enforcing the stored host binding. */

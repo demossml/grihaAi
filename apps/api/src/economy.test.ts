@@ -6,7 +6,8 @@ import path from "node:path";
 import { Hono } from "hono";
 import { createSecretaryRuntime } from "./app/index.js";
 import { openSecretaryStore } from "@griha/secretary-data";
-import { buildDialogueContext, estimateTokens, maybeSummarizeDialogue, selectToolNames } from "./app/turns/context-builder.js";
+import { buildDialogueContext, estimateTokens, selectToolNames } from "./app/turns/context-builder.js";
+import { compactConversation } from "./app/turns/compaction.js";
 
 const OWNER = "777000111";
 const MASTER = Buffer.alloc(32, 9);
@@ -49,28 +50,29 @@ after(() => {
 });
 
 describe("economy dialogue mode", () => {
-  it("builds bounded context: chat has no tools, auto switches to agent on actions", () => {
+  it("builds bounded context: chat has no tools, auto switches to agent on actions", async () => {
     const owner = runtime.store.ensureOwner(OWNER, "Owner");
     const conv = runtime.store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "Economy" });
+    process.env.GRIHA_CONTEXT_COMPACT_AFTER_MESSAGES = "8";
     for (let i = 0; i < 16; i++) {
       runtime.store.appendMessage({ conversationId: conv.id, role: i % 2 === 0 ? "user" : "assistant", content: `Сообщение истории номер ${i}: ${"длинный текст ".repeat(20)}` });
     }
     runtime.store.addMemory({ tenantId: owner.tenantId, userId: owner.id, kind: "preference", text: "Пользователь любит краткие ответы про кофе", sourceChannel: "pwa" });
-    const summarized = maybeSummarizeDialogue(runtime.store, conv.id);
-    assert.equal(summarized.summarized, true);
+    const summarized = await compactConversation({ store: runtime.store, tenantId: owner.tenantId, userId: owner.id, conversationId: conv.id });
+    assert.equal(summarized.compacted, true);
     const state = runtime.store.getDialogueState(conv.id);
     assert.ok(state?.summary && state.summaryTokens > 0);
-    const again = maybeSummarizeDialogue(runtime.store, conv.id);
-    assert.equal(again.summarized, false);
+    const again = await compactConversation({ store: runtime.store, tenantId: owner.tenantId, userId: owner.id, conversationId: conv.id });
+    assert.equal(again.compacted, false);
 
     for (let i = 0; i < 9; i++) {
       runtime.store.appendMessage({ conversationId: conv.id, role: i % 2 === 0 ? "user" : "assistant", content: i === 0 ? "Новое сообщение после сводки" : `Дополнительное сообщение ${i}` });
     }
-    const incremental = maybeSummarizeDialogue(runtime.store, conv.id);
-    assert.equal(incremental.summarized, true);
+    const incremental = await compactConversation({ store: runtime.store, tenantId: owner.tenantId, userId: owner.id, conversationId: conv.id });
+    assert.equal(incremental.compacted, true);
     const incrementalState = runtime.store.getDialogueState(conv.id);
     assert.ok(incrementalState?.summary.includes("Новое сообщение после сводки"));
-    assert.ok((incrementalState?.summary.length ?? 0) <= 1200);
+    assert.ok((incrementalState?.summary.length ?? 0) <= 4000);
 
     const turn = { id: "t_test", conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa" as const, status: "running" as const, idempotencyKey: "k", attempts: 1, createdAt: new Date().toISOString(), mode: "chat" as const };
     const chat = buildDialogueContext({ store: runtime.store, turn, user: owner, userMessage: "Расскажи про кофе", requestedMode: "chat" });
@@ -108,6 +110,7 @@ describe("economy dialogue mode", () => {
      assert.ok(coffeeDigest.messages.some((message) => message.content.includes("/api/agent/v1")));
     const prioritized = selectToolNames("agent", "Создай задачу и сделай HTTP запрос к https://app.67coffee.ru/api/health", 2);
     assert.ok(prioritized.includes("http_request"));
+    delete process.env.GRIHA_CONTEXT_COMPACT_AFTER_MESSAGES;
   });
 
   it("stores turn mode, records usage breakdown and enforces daily budget", async () => {

@@ -71,6 +71,28 @@ describe("obs-cli (O2)", () => {
     const code = await run(["path"], io);
     assert.equal(code, 0);
     assert.ok(stdout[0].length > 0);
+    const dir = makeDirWithEvents();
+    const withDir = makeIo();
+    assert.equal(await run(["path", "--dir", dir], withDir.io), 0);
+    assert.equal(withDir.stdout[0], dir);
+  });
+
+  it("query --since-minutes skips old files and old events", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "obs-cli-old-"));
+    tmpDirs.push(dir);
+    const oldTs = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
+    fs.writeFileSync(
+      path.join(dir, "events-2000-01-01.jsonl"),
+      `${JSON.stringify({ ts: oldTs, level: "info", component: "old", event: "old.evt" })}\n`,
+      "utf8",
+    );
+    const recent = makeIo();
+    assert.equal(await run(["query", "--since-minutes", "60", "--dir", dir], recent.io), 0);
+    assert.equal(recent.stdout.length, 0);
+    const all = makeIo();
+    assert.equal(await run(["query", "--dir", dir], all.io), 0);
+    assert.equal(all.stdout.length, 1);
+    assert.ok(all.stdout[0]?.includes("old.evt"));
   });
 
   it("--help → usage, code 0", async () => {

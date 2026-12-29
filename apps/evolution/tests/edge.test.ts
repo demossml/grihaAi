@@ -528,6 +528,16 @@ describe("LogQueryService", () => {
     expect(service.getMessageWindow("orphan")).toHaveLength(1);
   });
 
+  it("interrupts a heavy SQL query with sql_timeout", () => {
+    const started = Date.now();
+    expect(() =>
+      service.readSql(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 200000000) SELECT COUNT(*) AS c FROM c",
+      ),
+    ).toThrow("sql_timeout");
+    expect(Date.now() - started).toBeLessThan(7000);
+  });
+
   it("validates read-only SQL and truncates at 500 rows", () => {
     expect(() => service.readSql("")).toThrow("sql_empty");
     expect(() => service.readSql("SELECT 1; SELECT 2")).toThrow("multiple_statements_not_allowed");
@@ -719,6 +729,33 @@ evolution:
     await fetch(`${base}/api/v1/status`, { headers: auth });
     await fetch(`${base}/api/v1/status`, { headers: auth });
     // The configured rate limit is high in this suite; construct a dedicated low-limit server.
+    const sweepServer = new EvolutionApiServer(app, {
+      host: "127.0.0.1",
+      port: 0,
+      agentToken: AGENT_TOKEN,
+      ingestToken: INGEST_TOKEN,
+      maxBodyBytes: 1024,
+      rateLimitPerMinute: 100,
+    });
+    const privateApi = sweepServer as unknown as {
+      enforceRateLimit(req: unknown): void;
+      rateCounts: Map<string, number>;
+      rateWindowStart: Map<string, number>;
+      lastRateSweep: number;
+    };
+    const fakeReq = (address: string, token: string) => ({
+      socket: { remoteAddress: address },
+      headers: { authorization: `Bearer ${token}` },
+    });
+    privateApi.enforceRateLimit(fakeReq("10.0.0.1", "token-a"));
+    const staleKey = [...privateApi.rateCounts.keys()][0]!;
+    privateApi.rateWindowStart.set(staleKey, Date.now() - 120_000);
+    privateApi.lastRateSweep = Date.now() - 120_000;
+    privateApi.enforceRateLimit(fakeReq("10.0.0.2", "token-b"));
+    expect(privateApi.rateCounts.has(staleKey)).toBe(false);
+    expect(privateApi.rateWindowStart.has(staleKey)).toBe(false);
+    expect([...privateApi.rateCounts.keys()].some((key) => key.startsWith("10.0.0.2:"))).toBe(true);
+
     const limited = new EvolutionApiServer(app, {
       host: "127.0.0.1",
       port: 0,

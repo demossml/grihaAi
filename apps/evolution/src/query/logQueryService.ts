@@ -1,4 +1,5 @@
-import BetterSqlite3 from "better-sqlite3";
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import type { EventRepository } from "../storage/repositories.js";
 import type { Database } from "../storage/database.js";
 
@@ -205,26 +206,63 @@ export class LogQueryService {
     elapsed_ms: number;
   } {
     const sql = validateReadOnlySql(input);
-    const readonlyDb = new BetterSqlite3(this.db.path, { readonly: true, fileMustExist: true });
     const started = Date.now();
-    try {
-      readonlyDb.pragma("query_only = ON");
-      readonlyDb.pragma("busy_timeout = 5000");
-      const stmt = readonlyDb.prepare(sql);
-      const columns = stmt.columns().map((column) => column.name);
-      const rows: Record<string, unknown>[] = [];
-      let truncated = false;
-      for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
-        if (Date.now() - started > SQL_TIMEOUT_MS) throw new SqlValidationError("sql_timeout");
-        if (rows.length >= MAX_SQL_ROWS) {
-          truncated = true;
-          break;
+    // EVR-16: execute in a short-lived child process with a hard watchdog so a heavy
+    // SELECT cannot block the HTTP worker beyond SQL_TIMEOUT_MS. better-sqlite3 cannot
+    // interrupt a synchronous query from the same JS thread, so the watchdog kills the
+    // isolated reader process instead.
+    const require = createRequire(import.meta.url);
+    const databaseModule = require.resolve("better-sqlite3");
+    const runner = `
+      const fs = require("node:fs");
+      const Database = require(${JSON.stringify(databaseModule)});
+      const payload = JSON.parse(fs.readFileSync(0, "utf8"));
+      let db;
+      try {
+        db = new Database(payload.dbPath, { readonly: true, fileMustExist: true });
+        db.pragma("query_only = ON");
+        db.pragma("busy_timeout = 5000");
+        const stmt = db.prepare(payload.sql);
+        const columns = stmt.columns().map((column) => column.name);
+        const rows = [];
+        let truncated = false;
+        for (const row of stmt.iterate()) {
+          if (rows.length >= payload.maxRows) { truncated = true; break; }
+          rows.push(row);
         }
-        rows.push(row);
+        process.stdout.write(JSON.stringify({ ok: true, columns, rows, truncated }));
+      } catch (error) {
+        process.stdout.write(JSON.stringify({ ok: false, error: error && error.message ? String(error.message) : String(error) }));
+      } finally {
+        try { if (db) db.close(); } catch {}
       }
-      return { columns, rows, truncated, elapsed_ms: Date.now() - started };
-    } finally {
-      readonlyDb.close();
+    `;
+    const child = spawnSync(process.execPath, ["-e", runner], {
+      input: JSON.stringify({ dbPath: this.db.path, sql, maxRows: MAX_SQL_ROWS }),
+      encoding: "utf8",
+      timeout: SQL_TIMEOUT_MS,
+      maxBuffer: 128 * 1024 * 1024,
+    });
+    const elapsed = Date.now() - started;
+    if (child.error && (child.error as NodeJS.ErrnoException).code === "ETIMEDOUT") throw new SqlValidationError("sql_timeout");
+    if (child.signal || elapsed > SQL_TIMEOUT_MS) throw new SqlValidationError("sql_timeout");
+    type ChildSqlResponse = { ok?: boolean; columns?: string[]; rows?: Record<string, unknown>[]; truncated?: boolean; error?: string };
+    let parsed: ChildSqlResponse | null = null;
+    try {
+      parsed = JSON.parse(child.stdout ?? "") as ChildSqlResponse;
+    } catch {
+      parsed = null;
     }
+    if (!parsed) {
+      if (child.status !== 0) throw new SqlValidationError("sql_execution_failed");
+      throw new SqlValidationError("sql_invalid_response");
+    }
+    if (!parsed.ok) throw new SqlValidationError(parsed.error ?? "sql_execution_failed");
+    return {
+      columns: parsed.columns ?? [],
+      rows: parsed.rows ?? [],
+      truncated: parsed.truncated === true,
+      elapsed_ms: elapsed,
+    };
   }
 }

@@ -56,7 +56,13 @@ describe("owner settings API", () => {
   it("reads sanitized settings and never returns secrets", async () => {
     const res = await app().request("/api/settings", { headers: { "X-API-Key": KEY } });
     assert.equal(res.status, 200);
-    const body = (await res.json()) as { settings: Record<string, any> };
+    const body = (await res.json()) as {
+      settings: {
+        provider: string;
+        aclMode: string;
+        secrets: { providerApiKeyConfigured: boolean; telegramBotTokenConfigured: boolean };
+      };
+    };
     assert.equal(body.settings.provider, "deepseek");
     assert.equal(body.settings.aclMode, "closed");
     assert.equal(body.settings.secrets.providerApiKeyConfigured, true);

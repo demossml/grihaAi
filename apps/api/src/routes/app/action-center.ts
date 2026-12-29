@@ -20,7 +20,8 @@ export function createActionCenterRoutes(kernel: ApiKernel, store: SecretaryStor
       const visibleRuns = isAdmin(user.role) ? allRuns : allRuns.filter((run) => run.userId === user.id);
       const kernelApprovals = (await kernel.approvals.list(user.tenantId)).filter((approval) => isAdmin(user.role) || approval.actorId === user.id);
       const legacyApprovals = store.listApprovals(user.tenantId, user.id, undefined);
-      const artifacts = await kernel.artifacts.list(user.tenantId, 50);
+      const allArtifacts = await kernel.artifacts.list(user.tenantId, 50);
+      const artifacts = isAdmin(user.role) ? allArtifacts : allArtifacts.filter((artifact) => artifact.ownerUserId === user.id);
       const normalizedApprovals = [
         ...kernelApprovals.map((approval) => ({
           id: approval.approvalId,

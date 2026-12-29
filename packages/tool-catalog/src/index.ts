@@ -4,6 +4,8 @@ export type ToolAvailabilityKey =
   | "always"
   | "http_skill"
   | "web_tools"
+  // COF-10: coffee_secret/coffee_timesheet оставлены в публичном типе как
+  // документационные хинты; гейтом доступности они не являются (его решает обработчик).
   | "coffee_secret"
   | "coffee_timesheet"
   | "connectors"
@@ -412,8 +414,8 @@ tool(
   ),
  tool(
    "skill_list",
-   "Показать созданные Гришей CLI-навыки для внешних API (имя, версия, операции).",
-   { type: "object", properties: {} },
+   "Показать созданные Гришей CLI-навыки для внешних API (имя, версия, операции). В workspace-чате передай workspaceId, чтобы увидеть навыки этой области.",
+   { type: "object", properties: { workspaceId: { type: "string", description: "ID workspace, если нужны навыки, созданные в области workspace." } } },
    { domain: "chat", toolset: "skills", risk: "low", write: false, channels: ["pwa"], availability: ["always"] },
  ),
  tool(
@@ -436,7 +438,7 @@ tool(
        allowedHosts: { type: "array", items: { type: "string" } },
        operations: {
          type: "array",
-         description: "Явные операции API, если captured calls отсутствуют.",
+         description: "Явные операции API, если captured calls отсутствуют. describe обязан вернуть input_schema/output_schema для каждой операции.",
          items: {
            type: "object",
            properties: {
@@ -445,6 +447,10 @@ tool(
              path: { type: "string" },
              summary: { type: "string" },
              risk: { type: "string", enum: ["read_only", "write"] },
+             input_schema: { type: "object", additionalProperties: true },
+             output_schema: { type: "object", additionalProperties: true },
+             revert_ref: { type: "string" },
+             replay_policy: { type: "string", enum: ["replay", "reexecute"], description: "replay — вернуть сохранённый результат, reexecute — выполнить заново" },
            },
            required: ["id", "method", "path"],
          },
@@ -468,6 +474,7 @@ tool(
        name: { type: "string" },
        operation: { type: "string", description: "ID операции из manifest/tool.yaml." },
        params: { type: "object", additionalProperties: true, description: "Аргументы операции: path/query/body." },
+       workspaceId: { type: "string", description: "ID workspace для навыка области workspace." },
        timeoutMs: { type: "number" },
        idempotencyKey: { type: "string" },
      },
@@ -516,6 +523,7 @@ tool(
      properties: {
        code: { type: "string", description: "JS/TS программа: async () => { ... } или тело async-функции, где доступен объект skills и input." },
        input: { type: "object", additionalProperties: true, description: "Данные, доступные программе как input (необязательно)." },
+       workspaceId: { type: "string", description: "ID workspace для навыков области workspace." },
        timeoutMs: { type: "number" },
        idempotencyKey: { type: "string" },
      },
@@ -889,7 +897,7 @@ tool(
         month: { type: "string", description: "Месяц YYYY-MM; если не указан — текущий." },
       },
     },
-    { domain: "finance", toolset: "finance", risk: "low", write: false, channels: [...PWA], availability: ["coffee_secret"] },
+    { domain: "finance", toolset: "finance", risk: "low", write: false, channels: [...PWA], availability: ["always"] },
   ),
   tool(
     "coffee_timesheet_get",
@@ -904,7 +912,7 @@ tool(
         staffId: { type: "number" },
       },
     },
-    { domain: "documents", toolset: "documents", risk: "low", write: false, channels: [...PWA], availability: ["coffee_timesheet"] },
+    { domain: "documents", toolset: "documents", risk: "low", write: false, channels: [...PWA], availability: ["always"] },
   ),
   tool(
     "coffee_timesheet_periods",
@@ -913,16 +921,16 @@ tool(
       type: "object",
       properties: { storeUuid: { type: "string" }, storeName: { type: "string" }, year: { type: "number" } },
     },
-    { domain: "documents", toolset: "documents", risk: "low", write: false, channels: [...PWA], availability: ["coffee_timesheet"] },
+    { domain: "documents", toolset: "documents", risk: "low", write: false, channels: [...PWA], availability: ["always"] },
   ),
   tool(
     "coffee_timesheet_status",
-    "Проверить статус табеля 6.7 Coffee по точке.",
+    "Проверить статус токена 6.7 Coffee и доступные точки (GET /me). Точка не требуется.",
     {
       type: "object",
-      properties: { storeUuid: { type: "string" }, storeName: { type: "string" } },
+      properties: {},
     },
-    { domain: "documents", toolset: "documents", risk: "low", write: false, channels: [...PWA], availability: ["coffee_timesheet"] },
+    { domain: "documents", toolset: "documents", risk: "low", write: false, channels: [...PWA], availability: ["always"] },
   ),
   tool(
     "evolution_start_investigation",

@@ -1,5 +1,6 @@
 /** Skills catalog, space/room policy, packs and GitHub import screen (pure renderer). */
 import { esc, fmtDate } from "../lib/html.js";
+import { cliSkillsPanelHtml, type CliSkillsPanelModel } from "./cli-skills.js";
 
 export interface SkillSummary {
   name: string;
@@ -55,6 +56,7 @@ export interface SkillsScreenModel {
   packs: SkillPack[];
   importPreview: SkillImportPreview | null;
   importApprovalId: string | null;
+  cliSkills?: CliSkillsPanelModel;
 }
 
 function effectiveEnabled(skill: SkillSummary): boolean {
@@ -147,7 +149,7 @@ export function skillsScreenHtml(model: SkillsScreenModel): string {
       ${importApprovalId ? `<div class="tiny">Approval создан. Подтвердите его в «Подтверждения», затем нажмите «Применить».</div>` : ""}
     </div>` : ""}
   </div>` : "";
-  return `${spacePolicy}${packsCard}${importForm}<div class="card">
+  return `${spacePolicy}${packsCard}${importForm}${model.cliSkills ? cliSkillsPanelHtml(model.cliSkills) : ""}<div class="card">
     <div class="card-title">Доступные скиллы</div>
     <div class="tiny">Bundled-скиллы включены; unreviewed включаются только явно и требуют нужных capabilities.</div>
     <div style="margin-top:10px">${cards || `<div class="tiny">Скиллы не найдены</div>`}</div>

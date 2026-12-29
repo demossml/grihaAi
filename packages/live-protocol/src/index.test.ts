@@ -6,6 +6,7 @@ import {
   parseLiveClientMessage,
   LiveProtocolError,
   LIVE_PROTOCOL_VERSION,
+  resolveLiveProtocolVersion,
 } from "./index.js";
 
 describe("shared live protocol v3", () => {
@@ -17,6 +18,14 @@ describe("shared live protocol v3", () => {
     assert.equal(decoded.flags, 1);
     assert.equal(decoded.pcm.length, 640);
     assert.throws(() => encodeLiveAudioFrame(1, Buffer.alloc(3)), LiveProtocolError);
+  });
+
+  it("resolves the protocol version from GRIHA_LIVE_PROTOCOL_VERSION", () => {
+    assert.equal(resolveLiveProtocolVersion({ GRIHA_LIVE_PROTOCOL_VERSION: "2" }), 2);
+    assert.equal(resolveLiveProtocolVersion({ GRIHA_LIVE_PROTOCOL_VERSION: "3" }), 3);
+    assert.equal(resolveLiveProtocolVersion({}), 3);
+    assert.equal(resolveLiveProtocolVersion({ GRIHA_LIVE_PROTOCOL_VERSION: "4" }), 3);
+    assert.equal(resolveLiveProtocolVersion({ GRIHA_LIVE_PROTOCOL_VERSION: "abc" }), 3);
   });
 
   it("parses v3 session/resume/turn/approval/config messages", () => {

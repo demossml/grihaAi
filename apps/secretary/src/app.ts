@@ -56,12 +56,12 @@ import {
   parseQuickReminder,
   preferredAudioMime,
 } from "./lib/helpers.js";
-import { readOutbox, writeOutbox } from "./pwa/outbox.js";
+import { readOutbox, setOutboxUser, writeOutbox } from "./pwa/outbox.js";
 import { encodeLiveAudioFrame } from "./voice/frames.js";
 import { LivePlayback } from "./voice/playback.js";
 import { NoteRecorder, noteRecorderErrorMessage, type NoteDraft } from "./media/note-recorder.js";
 import { state } from "./state.js";
-import { draftKey, readDraft, writeDraft } from "./pwa/drafts.js";
+import { draftKey, readDraft, setDraftsUser, writeDraft } from "./pwa/drafts.js";
 import { handleAdminAction } from "./events/admin.js";
 import { handleControlAction } from "./events/control.js";
 import { handlePeopleAction } from "./events/people.js";
@@ -88,6 +88,7 @@ import { assignmentsScreenHtml, membersScreenHtml } from "./screens/members.js";
 import { settingsScreenHtml, type SettingsModel } from "./screens/settings.js";
 import { roomsScreenHtml } from "./screens/rooms.js";
 import type { PeopleScreenModel } from "./screens/people.js";
+import type { CliSkillExecutionItem, CliSkillItem } from "./screens/cli-skills.js";
 import { automationsScreenHtml, governanceScreenHtml, plansScreenHtml, workspaceOpsScreenHtml } from "./screens/control.js";
 import {
   roomAgentModalHtml,
@@ -117,6 +118,11 @@ import { setupServiceWorkerUpdates, type ServiceWorkerUpdateHandle } from "./pwa
 import { parseShareTarget, sharePayloadToText, shortcutFromSearch } from "./pwa/share-target.js";
 import { registerLaunchQueue } from "./pwa/launch.js";
 import { setAppBadge } from "./pwa/push.js";
+import { clearLoginTokenHref, readLoginToken } from "./lib/login-link.js";
+import { roomEventsUrl } from "./lib/room-stream.js";
+import { parseDeepLink } from "./pwa/deep-link.js";
+import { followDeepRoomLink } from "./lib/deep-link.js";
+import { captureThreadScroll, restoreThreadScrollTop } from "./lib/thread-scroll.js";
 import { observeWebVitals, type PerfSample } from "./pwa/perf.js";
 import { requestOutboxSync } from "./pwa/sync.js";
 import { detectBuiltinAi, localSummarize } from "./ui/builtin-ai.js";
@@ -439,6 +445,9 @@ function errorText(error: unknown): string {
 function handleError(error: unknown): void {
   if (error instanceof ApiError && error.status === 401) {
     state.me = null;
+    setDraftsUser("");
+    setOutboxUser("");
+    state.outbox = [];
     state.authError = "app_auth_required";
     state.booting = false;
     render();
@@ -450,6 +459,10 @@ function handleError(error: unknown): void {
 
 // ---------- boot/auth ----------
 async function boot(): Promise<void> {
+  // AUTH-06 / FU-A-01: прочитать токен и синхронно вычистить URL до первого await —
+  // токен живёт только в локальной переменной, не в адресной строке и истории.
+  const reentryToken = readLoginToken("reentry").value ?? "";
+  if (reentryToken) history.replaceState(null, "", clearLoginTokenHref("reentry", location.href));
   applyTheme();
   setupViewportTracking();
   watchSystemTheme(() => {
@@ -469,9 +482,7 @@ async function boot(): Promise<void> {
   } catch {
     state.meta = null;
   }
-  // Direct login link for an existing user: /app/?reentry=<token> claims a session
-  // automatically, strips the secret from the URL, then continues normal boot.
-  const reentryToken = new URLSearchParams(location.search).get("reentry")?.trim() ?? "";
+  // Direct login link for an existing user: claims a session automatically, then continues normal boot.
   if (reentryToken) {
     let reentryError: string | null = null;
     try {
@@ -479,9 +490,6 @@ async function boot(): Promise<void> {
     } catch (error) {
       reentryError = errorText(error);
     }
-    const clean = new URL(location.href);
-    clean.searchParams.delete("reentry");
-    history.replaceState(null, "", clean.toString());
     if (reentryError) state.error = reentryError;
   }
   if (state.meta?.features.continuousVoice && localStorage.getItem("griha_continuous_voice") === "1") {
@@ -495,6 +503,9 @@ async function boot(): Promise<void> {
   try {
     const me = await apiFetch<{ ok: true; user: AppUser; capabilities: string[]; permissionMode?: PermissionMode; dailyTokenBudget?: number }>("/me");
     state.me = { user: me.user, capabilities: me.capabilities };
+    setDraftsUser(me.user.id);
+    setOutboxUser(me.user.id);
+    state.outbox = readOutbox();
     state.permissionMode = me.permissionMode ?? "default";
     state.dailyTokenBudget = me.dailyTokenBudget ?? 0;
     state.authError = null;
@@ -513,10 +524,9 @@ async function boot(): Promise<void> {
       try {
         const accepted = await apiFetch<{ room: RoomItem; spaceMembershipCreated?: boolean }>(`/room-invites/${encodeURIComponent(state.inviteCode)}/accept`, { method: "POST", body: "{}" });
         state.inviteCode = "";
-        const url = new URL(location.href);
-        url.searchParams.delete("invite");
-        history.replaceState(null, "", url.toString());
+        history.replaceState(null, "", clearLoginTokenHref("invite", location.href));
         state.activeSpaceId = accepted.room.spaceId;
+        localStorage.setItem("griha_active_space", accepted.room.spaceId);
         state.screen = "rooms";
         await loadRooms();
         await openRoom(accepted.room.id);
@@ -525,21 +535,40 @@ async function boot(): Promise<void> {
         /* not a room invite; keep for legacy invite claim */
       }
     }
-    const params = new URLSearchParams(location.search);
-    const deepSpace = params.get("space");
-    const deepRoom = params.get("room");
-    const deepThread = params.get("thread");
-    const deepTab = params.get("tab");
+    const deep = parseDeepLink(location.search);
+    const deepSpace = deep.space;
+    const deepRoom = deep.room;
+    const deepThread = deep.thread;
+    const deepTab = deep.tab;
     if (deepSpace) state.activeSpaceId = deepSpace;
     if (deepRoom) {
       state.screen = "rooms";
       await loadRooms();
-      if (deepSpace) await selectSpace(deepSpace);
-      await openRoom(deepRoom);
-      if (deepThread) {
-        try { await loadRoomThread(deepThread); } catch { /* ignore */ }
+      const deepLink = await followDeepRoomLink({
+        spaceId: deepSpace,
+        roomId: deepRoom,
+        threadId: deepThread,
+        selectSpace,
+        openRoom,
+        loadRoomThread,
+        describeError: errorText,
+      });
+      if (!deepLink.ok) {
+        // PWA-01: недоступная комната/пространство — остаёмся залогиненными,
+        // показываем сообщение и экран комнат (state.me не трогаем).
+        state.error = deepLink.message;
+        state.activeSpaceId = state.activeSpaceId || null;
       }
       render();
+      // PWA-03: push о сообщении комнаты центрирует нужное сообщение после отрисовки ленты.
+      if (deepLink.ok && deep.message) {
+        const el = document.querySelector<HTMLElement>(`#message-list .msg[data-message-id="${CSS.escape(deep.message)}"]`);
+        if (el) {
+          state.chatPinnedToBottom = false;
+          el.scrollIntoView({ block: "center" });
+          el.classList.add("msg--target");
+        }
+      }
       return;
     }
     if (deepTab === "people" && isTenantAdminUser() && canUse("rooms")) {
@@ -604,6 +633,9 @@ async function boot(): Promise<void> {
     render();
   } catch (error) {
     state.me = null;
+    setDraftsUser("");
+    setOutboxUser("");
+    state.outbox = [];
     state.booting = false;
     state.authError = error instanceof ApiError ? error.code : "network_error";
     if (error instanceof ApiError && error.status === 0) state.authError = "network_error";
@@ -1107,7 +1139,7 @@ function subscribeConversation(conversationId: string | null): void {
     state.conversationEvents = null;
   }
   if (state.activeRoomId && conversationId) {
-    const es = new EventSource(`${API_BASE}/rooms/${encodeURIComponent(conversationId)}/events`);
+    const es = new EventSource(roomEventsUrl(API_BASE, conversationId, state.roomLastEventSeq));
     state.conversationEvents = es;
     let pendingReload: number | null = null;
     let pendingAccessRefresh = false;
@@ -3800,6 +3832,7 @@ function roomPanelModel(): RoomPanelModel {
     activeRoomId: state.activeRoomId,
     panel: state.roomPanel,
     canManageMembers: isAdmin && state.roomAccess?.canManageMembers === true,
+    canManageInvites: isAdmin && state.roomAccess?.canManageMembers === true,
     canManageRoom: state.roomAccess?.canManageRoom === true,
     spaceMembers: isAdmin ? state.spaceMembers : [],
     roomMembers: state.roomMembers,
@@ -3944,8 +3977,18 @@ function afterThreadRender(): void {
       },
       { passive: true },
     );
-    if (state.chatPinnedToBottom) scrollThreadToBottom(false);
+    if (state.chatPinnedToBottom) {
+      scrollThreadToBottom(false);
+    } else if (pendingThreadScrollTop !== null) {
+      const restored = restoreThreadScrollTop(pendingThreadScrollTop, {
+        scrollTop: scroll.scrollTop,
+        scrollHeight: scroll.scrollHeight,
+        clientHeight: scroll.clientHeight,
+      });
+      if (restored !== null) scroll.scrollTop = restored;
+    }
   }
+  pendingThreadScrollTop = null;
   updateComposerControlsDOM();
   updateThreadScrollButton();
   setupRoomReadObserver();
@@ -3960,6 +4003,8 @@ function offlineBannerHtml(): string {
     ? ""
     : `<div class="offline-banner" role="status">Нет соединения — показаны сохранённые данные. Отправка возобновится после восстановления сети.</div>`;
 }
+
+let pendingThreadScrollTop: number | null = null;
 
 function renderThread(app: HTMLElement): void {
   const body = state.booting
@@ -3997,6 +4042,17 @@ function renderThread(app: HTMLElement): void {
       </div>`
     : "";
   const roomAgentModal = roomAgentModalHtml(roomAgentModalModel());
+  const previousScroll = document.getElementById("thread-scroll");
+  pendingThreadScrollTop = captureThreadScroll(
+    previousScroll
+      ? {
+          scrollTop: previousScroll.scrollTop,
+          scrollHeight: previousScroll.scrollHeight,
+          clientHeight: previousScroll.clientHeight,
+        }
+      : null,
+    state.chatPinnedToBottom,
+  );
   app.innerHTML = `<div class="mini-shell app-shell thread-mode" id="app-shell">
     ${sidebarHtml()}
     <div class="app-main thread-main">
@@ -4472,12 +4528,16 @@ async function loadSkills(): Promise<void> {
   if (state.skillSpaceId) params.set("spaceId", state.skillSpaceId);
   if (state.skillSpaceId && state.skillRoomId) params.set("roomId", state.skillRoomId);
   const query = params.toString() ? `?${params.toString()}` : "";
-  const [res, packsRes] = await Promise.all([
+  const [res, packsRes, cliRes, cliExecRes] = await Promise.all([
     apiFetch<{ skills: SkillSummary[] }>(`/skills${query}`),
     apiFetch<{ packs: SkillPack[] }>("/skills/packs").catch(() => ({ packs: [] })),
+    apiFetch<{ skills: CliSkillItem[] }>("/skills/cli-skills").catch(() => ({ skills: [] })),
+    apiFetch<{ executions: CliSkillExecutionItem[] }>("/skills/cli-skills/executions?limit=20").catch(() => ({ executions: [] })),
   ]);
   state.skills = res.skills;
   state.skillPacks = packsRes.packs;
+  state.cliSkills = cliRes.skills;
+  state.cliSkillExecutions = cliExecRes.executions;
 }
 
 async function loadFinance(): Promise<void> {
@@ -4793,6 +4853,12 @@ function screenBodyHtml(): string {
         packs: state.skillPacks,
         importPreview: state.skillImportPreview,
         importApprovalId: state.skillImportApprovalId,
+        cliSkills: {
+          skills: state.cliSkills,
+          executions: state.cliSkillExecutions,
+          canManage: state.me?.user.role === "owner" || state.me?.user.role === "admin",
+          viewerId: state.me?.user.id ?? null,
+        },
       });
     case "finance":
       return financeScreenHtml({

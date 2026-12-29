@@ -347,6 +347,7 @@ describe("usage ingest endpoint for Telegram runtime (R-08)", () => {
 
       // disabled by default
       delete process.env.GRIHA_USAGE_INGEST_TOKEN;
+      delete process.env.GRIHA_USAGE_INGEST_TENANT_ID;
       const disabled = await app.request("/api/app/usage/record", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: "Bearer whatever" },
@@ -355,6 +356,7 @@ describe("usage ingest endpoint for Telegram runtime (R-08)", () => {
       assert.equal(disabled.status, 404);
 
       process.env.GRIHA_USAGE_INGEST_TOKEN = "ingest-secret-token";
+      process.env.GRIHA_USAGE_INGEST_TENANT_ID = ctx.owner.tenantId;
       const payload = { source: "telegram", model: "deepseek-flash", inputTokens: 1000, outputTokens: 500, cacheHitTokens: 200, telegramId: OWNER_TG };
       const unauthorized = await app.request("/api/app/usage/record", {
         method: "POST",
@@ -390,6 +392,22 @@ describe("usage ingest endpoint for Telegram runtime (R-08)", () => {
       assert.equal(unknownUser.status, 404);
     } finally {
       delete process.env.GRIHA_USAGE_INGEST_TOKEN;
+      delete process.env.GRIHA_USAGE_INGEST_TENANT_ID;
+      ctx.cleanup();
+    }
+  });
+
+  it("provider RPM limit is shared across service instances and frees the slot on failure", () => {
+    const ctx = setup();
+    try {
+      const service1 = new ProviderService(ctx.store, ctx.config);
+      const service2 = new ProviderService(ctx.store, ctx.config);
+      const cfg = service1.create(ctx.owner, { kind: "deepseek", apiKey: "sk-test", limits: { rpm: 1 } });
+      assert.equal(service1.checkLimits(ctx.owner, cfg), null);
+      assert.equal(service2.checkLimits(ctx.owner, cfg), "provider_rpm_limit_exceeded");
+      service2.releaseRpmHit(cfg);
+      assert.equal(service2.checkLimits(ctx.owner, cfg), null);
+    } finally {
       ctx.cleanup();
     }
   });

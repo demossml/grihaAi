@@ -73,11 +73,12 @@ export function appStaticRoutes(): Hono {
       status: 200,
       headers: {
         "Content-Type": contentType,
-        "Cache-Control": requested === "index.html" || requested === "sw.js" ? "no-cache" : "public, max-age=300",
+        // AUTH-06/A9-03: shell must never be cached or leak its fragment token via Referer.
+        "Cache-Control": requested === "index.html" ? "no-store" : requested === "sw.js" ? "no-cache" : "public, max-age=300",
         // R-31: strict CSP for the PWA shell (scripts come from external app.js only) + hardening headers.
         "Content-Security-Policy": CONTENT_SECURITY_POLICY,
         "X-Content-Type-Options": "nosniff",
-        "Referrer-Policy": "same-origin",
+        "Referrer-Policy": "no-referrer",
         "X-Frame-Options": "DENY",
         ...(requested === "index.html" ? { "Permissions-Policy": "microphone=(self), camera=(), geolocation=()" } : {}),
       },

@@ -101,8 +101,11 @@ export function mcpRoutes(
           if (!canApprove) {
             return c.json(rpcError(id, -32003, "Forbidden: learning:approve required"));
           }
+          if (args.action !== "approve" && args.action !== "reject") {
+            return c.json(rpcError(id, -32602, "Invalid params: action must be approve or reject"));
+          }
           const proposalId = typeof args.id === "string" ? args.id : "";
-          const action = args.action === "reject" ? "reject" : "approve";
+          const action = args.action;
           data = await provider.decideLearningProposal(proposalId, action);
         } else {
           return c.json(rpcError(id, -32601, `Unknown tool: ${name}`));

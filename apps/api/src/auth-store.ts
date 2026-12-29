@@ -99,6 +99,47 @@ export class AuthStore {
     fs.renameSync(tmp, this.filePath);
   }
 
+  /**
+   * AUTH-07: короткая межпроцессная блокировка вокруг claim-операций (`O_EXCL` lock-файл),
+   * чтобы два процесса на общем GRISH_AI_HOME не обменяли одноразовый код дважды.
+   */
+  private acquireLock(): (() => void) | null {
+    const lockPath = `${this.filePath}.lock`;
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+    const deadline = Date.now() + 1000;
+    for (;;) {
+      try {
+        const fd = fs.openSync(lockPath, "wx", 0o600);
+        return () => {
+          try {
+            fs.closeSync(fd);
+          } catch {
+            /* уже закрыт */
+          }
+          try {
+            fs.unlinkSync(lockPath);
+          } catch {
+            /* уже удалён */
+          }
+        };
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "EEXIST") return null;
+        try {
+          const stat = fs.statSync(lockPath);
+          if (Date.now() - stat.mtimeMs > 5000) {
+            fs.unlinkSync(lockPath);
+            continue;
+          }
+        } catch {
+          continue;
+        }
+        if (Date.now() >= deadline) return null;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+    }
+  }
+
   private prune(data: AuthFile): void {
     const now = this.now().getTime();
     data.pairingCodes = data.pairingCodes.filter(
@@ -184,25 +225,31 @@ export class AuthStore {
     codeVerifier: string,
     options: { device?: string; ttlMs?: number } = {},
   ): PairingClaimResult {
-    const data = this.read();
-    this.prune(data);
-    const record = (data.authorizationCodes ?? []).find(
-      (c) => c.code === code && !c.claimedAt,
-    );
-    if (!record) return { ok: false, error: "authorization code not found or expired" };
-    const expected = createHash("sha256").update(codeVerifier).digest("base64url");
-    if (expected !== record.codeChallenge) {
-      return { ok: false, error: "PKCE code_verifier mismatch" };
+    const release = this.acquireLock();
+    if (!release) return { ok: false, error: "auth_store_busy" };
+    try {
+      const data = this.read();
+      this.prune(data);
+      const record = (data.authorizationCodes ?? []).find(
+        (c) => c.code === code && !c.claimedAt,
+      );
+      if (!record) return { ok: false, error: "authorization code not found or expired" };
+      const expected = createHash("sha256").update(codeVerifier).digest("base64url");
+      if (expected !== record.codeChallenge) {
+        return { ok: false, error: "PKCE code_verifier mismatch" };
+      }
+      record.claimedAt = this.now().toISOString();
+      const issued = this.issueSession(data, {
+        scopes: record.scopes,
+        mode: record.mode,
+        device: options.device,
+        ttlMs: options.ttlMs,
+      });
+      this.write(data);
+      return { ok: true, ...issued };
+    } finally {
+      release();
     }
-    record.claimedAt = this.now().toISOString();
-    const issued = this.issueSession(data, {
-      scopes: record.scopes,
-      mode: record.mode,
-      device: options.device,
-      ttlMs: options.ttlMs,
-    });
-    this.write(data);
-    return { ok: true, ...issued };
   }
 
   createPairingCode(options: {
@@ -230,20 +277,26 @@ export class AuthStore {
   }
 
   claimPairingCode(code: string, options: { device?: string; ttlMs?: number } = {}): PairingClaimResult {
-    const data = this.read();
-    this.prune(data);
-    const normalized = code.trim().toUpperCase();
-    const record = data.pairingCodes.find((p) => p.code === normalized && !p.claimedAt);
-    if (!record) return { ok: false, error: "pairing code not found or expired" };
-    record.claimedAt = this.now().toISOString();
-    const issued = this.issueSession(data, {
-      scopes: record.scopes,
-      mode: record.mode,
-      device: options.device,
-      ttlMs: options.ttlMs,
-    });
-    this.write(data);
-    return { ok: true, ...issued };
+    const release = this.acquireLock();
+    if (!release) return { ok: false, error: "auth_store_busy" };
+    try {
+      const data = this.read();
+      this.prune(data);
+      const normalized = code.trim().toUpperCase();
+      const record = data.pairingCodes.find((p) => p.code === normalized && !p.claimedAt);
+      if (!record) return { ok: false, error: "pairing code not found or expired" };
+      record.claimedAt = this.now().toISOString();
+      const issued = this.issueSession(data, {
+        scopes: record.scopes,
+        mode: record.mode,
+        device: options.device,
+        ttlMs: options.ttlMs,
+      });
+      this.write(data);
+      return { ok: true, ...issued };
+    } finally {
+      release();
+    }
   }
 
   validateToken(token: string): ValidatedToken | null {

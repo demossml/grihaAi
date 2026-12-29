@@ -155,3 +155,35 @@ test("invite code can be entered manually; admin gets all resources but cannot c
   expect(state.inviteError).toBe("capability_denied");
   expect(state.inviteCapability).toBe("invites.manage");
 });
+
+test("room invite keeps the invite space active instead of the previously selected one", async ({ page }) => {
+  await loginOwner(page);
+  const created = await page.evaluate(async () => {
+    const post = async (url: string, body: unknown) => {
+      const res = await fetch(url, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, body: (await res.json()) as Record<string, any> };
+    };
+    const spaceA = await post("/api/app/spaces", { name: "Пространство A" });
+    const spaceB = await post("/api/app/spaces", { name: "Пространство B" });
+    const room = await post(`/api/app/spaces/${spaceB.body.space.id}/rooms`, { title: "Комната B", visibility: "space" });
+    const invite = await post(`/api/app/rooms/${room.body.room.id}/invites`, { role: "editor", maxUses: 1 });
+    return {
+      spaceA: String(spaceA.body.space.id),
+      spaceB: String(spaceB.body.space.id),
+      roomId: String(room.body.room.id),
+      token: String(invite.body.token),
+      statuses: [spaceA.status, spaceB.status, room.status, invite.status],
+    };
+  });
+  expect(created.statuses).toEqual([201, 201, 201, 201]);
+  await page.evaluate((spaceA) => localStorage.setItem("griha_active_space", spaceA), created.spaceA);
+  await page.goto(`/app/?e2e=room-invite#invite=${encodeURIComponent(created.token)}`);
+  await expect(page.locator(".thread-mode")).toBeVisible();
+  await expect(page.locator(".room-title-line", { hasText: "Комната B" })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("griha_active_space"))).toBe(created.spaceB);
+});

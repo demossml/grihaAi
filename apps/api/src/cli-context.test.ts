@@ -88,6 +88,27 @@ describe("PWA context dynamic CLI tools", () => {
     assert.equal(entries[0]?.risk, "high");
   });
 
+  it("skill tools are not advertised on the telegram channel", () => {
+    const store = openSecretaryStore(":memory:");
+    try {
+      const owner = store.ensureOwner("777000111", "Owner");
+      const telegramConv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "telegram" });
+      const telegramTurn = store.createTurn({ conversationId: telegramConv.id, userId: owner.id, tenantId: owner.tenantId, channel: "telegram", idempotencyKey: "cli-ctx-tg" }).turn;
+      const telegram = buildDialogueContext({ store, turn: telegramTurn, user: owner, userMessage: "создай CLI-приложение для внешнего API" });
+      for (const name of ["skill_create", "skill_run", "skill_list"]) {
+        assert.equal(telegram.advertisedToolNames.includes(name), false, `${name} must not be advertised on telegram`);
+      }
+      const pwaConv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa" });
+      const pwaTurn = store.createTurn({ conversationId: pwaConv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "cli-ctx-pwa" }).turn;
+      const pwa = buildDialogueContext({ store, turn: pwaTurn, user: owner, userMessage: "создай CLI-приложение для внешнего API" });
+      for (const name of ["skill_create", "skill_run", "skill_list"]) {
+        assert.equal(pwa.advertisedToolNames.includes(name), true, `${name} must be advertised on pwa`);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
   it("does not expose installed CLI tools to non-owner users", () => {
     const store = openSecretaryStore(":memory:");
     try {

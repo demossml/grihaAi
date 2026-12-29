@@ -17,7 +17,7 @@ The token is created by the owner/manager via admin API with scopes:
 - `timesheet:propose`
 - `timesheet:proposals:read`
 
- - Keep the token in server secrets only. Для `http_request` можно передать токен через `secretRef`: `secret:NAME` (пользователь прислал токен в чат — runtime сохранил его в зашифрованном хранилище) либо `env:GRIHA_APP_API_TOKEN` / `env:GRIHA_COFFEE_TOKEN` (серверный env). Не вставляйте токен в текст запроса и не выводите его в ответе.
+ - Keep the token in server secrets only. Для `http_request` из модели допустим только `secretRef` вида `secret:NAME` (пользователь прислал токен в чат — runtime сохранил его в зашифрованном хранилище). Серверный env (`GRIHA_COFFEE_TOKEN` → `GRIHA_APP_API_TOKEN`) работает, но его читает **серверный** резолвер `resolveCoffeeToken` и передаёт в коннектор как серверный оверрайд (`server:trusted` + `resolvedSecret`); `env:`-`secretRef` из модели запрещён (см. `docs/EXTERNAL-API-SECRETS.md`, W1-01). Не вставляйте токен в текст запроса и не выводите его в ответе.
 
 ## Connection options
 
@@ -31,7 +31,7 @@ Environment variables of the `griha-ai` process:
 
 | Variable | Required | Meaning |
 |---|---|---|
-| `GRIHA_COFFEE_TOKEN` | optional | `agt_...` agent token; fallback — `secret:NAME` из чата |
+| `GRIHA_COFFEE_TOKEN` | optional | `agt_...` agent token; приоритетнее сохранённого секрета (читается серверным резолвером `resolveCoffeeToken`); если env не задан — `secret:NAME` из чата |
 | `GRIHA_COFFEE_STORE_UUID` | optional | default store when the token has one store |
 | `GRIHA_COFFEE_STORE_UUIDS` | optional | comma-separated default stores |
 | `GRIHA_COFFEE_BASE_URL` | optional | override base URL |
@@ -65,7 +65,7 @@ curl -s https://app.67coffee.ru/api/agent/v1/stores \
 
 Read-only (в PWA доступны `coffee_timesheet_status`, `coffee_timesheet_get`, `coffee_timesheet_periods`; в Telegram — также остальные инструменты табеля):
 
-- `coffee_timesheet_status` — `/me` + `/stores`
+- `coffee_timesheet_status` — `/me` (без точки: возвращает статус токена и список точек)
 - `coffee_timesheet_get` — `/timesheet` (month/day/staffId)
 - `coffee_timesheet_periods` — `/timesheet/periods`
 - `coffee_timesheet_rates` — `/timesheet/rates`

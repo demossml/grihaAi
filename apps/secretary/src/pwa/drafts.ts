@@ -1,6 +1,16 @@
 /** Per-chat composer drafts persisted in localStorage. */
 
 const DRAFTS_KEY = "griha_secretary_drafts_v1";
+let storageUser = "";
+
+/** FU-A-06: привязка хранилища черновиков к текущему пользователю. */
+export function setDraftsUser(userId: string | null | undefined): void {
+  storageUser = String(userId ?? "").trim();
+}
+
+function draftsStorageKey(): string {
+  return `${DRAFTS_KEY}:${storageUser || "anon"}`;
+}
 
 export interface DraftStorage {
   getItem(key: string): string | null;
@@ -15,7 +25,7 @@ export function draftKey(conversationId: string | null, activeRoomId: string | n
 
 function readDrafts(storage: Pick<DraftStorage, "getItem">): Record<string, string> {
   try {
-    const raw = storage.getItem(DRAFTS_KEY);
+    const raw = storage.getItem(draftsStorageKey());
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
@@ -38,7 +48,7 @@ export function writeDraft(key: string, text: string, storage: DraftStorage = lo
     const drafts = readDrafts(storage);
     if (text.trim().length === 0) delete drafts[key];
     else drafts[key] = text;
-    storage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+    storage.setItem(draftsStorageKey(), JSON.stringify(drafts));
   } catch {
     /* storage full or unavailable */
   }
@@ -49,7 +59,7 @@ export function removeDraft(key: string, storage: DraftStorage = localStorage): 
     const drafts = readDrafts(storage);
     if (!(key in drafts)) return;
     delete drafts[key];
-    storage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+    storage.setItem(draftsStorageKey(), JSON.stringify(drafts));
   } catch {
     /* storage full or unavailable */
   }

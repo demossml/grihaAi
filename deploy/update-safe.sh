@@ -23,10 +23,10 @@ set -euo pipefail
 
 APP_DIR="${APP_DIR:-$HOME/grihaAi}"
 DATA_DIR="${GRISH_AI_HOME:-$HOME/.grish-ai}"
-STATE_DIR="${GRIHA_STATE_DIR:-$APP_DIR/.state/update}"
+STATE_DIR="${GRIHA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/griha/update}"
 READY_URL="${GRIHA_READY_URL:-http://127.0.0.1:8787/ready}"
 SERVICES="${GRIHA_SERVICES:-griha-api.service griha-ai.service grisha-evolution.service}"
-INSTALL_CMD="${GRIHA_INSTALL_CMD:-npm ci --no-audit --no-fund}"
+INSTALL_CMD="${GRIHA_INSTALL_CMD:-npm ci --ignore-scripts --no-audit --no-fund}"
 BUILD_CMD="${GRIHA_BUILD_CMD:-npm run build}"
 RESTART_CMD="${GRIHA_RESTART_CMD:-}"
 READY_TIMEOUT="${GRIHA_READY_TIMEOUT:-30}"

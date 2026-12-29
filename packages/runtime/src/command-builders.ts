@@ -156,8 +156,13 @@ export function buildHostInvocation(request: RuntimeExecutionRequest): BuiltRunt
 export function resolveBackend(request: RuntimeExecutionRequest, env: NodeJS.ProcessEnv = process.env): SandboxBackend {
   const requested = request.backend ?? (env.GRIHA_SANDBOX_BACKEND as SandboxBackend | undefined);
   if (requested) {
-    if (requested === "host" && request.policy.mode !== "host" && !request.allowHostFallback) {
-      throw new SandboxUnavailableError("host", "host backend is disabled in enforce mode; set GRIHA_SANDBOX_ALLOW_HOST=1 explicitly");
+    // CLI-03: host execution outside policy.mode=host requires BOTH a shadow fallback
+    // request AND an explicit operator opt-in GRIHA_SANDBOX_ALLOW_HOST=1.
+    if (requested === "host" && request.policy.mode !== "host") {
+      const allowHost = request.allowHostFallback === true && env.GRIHA_SANDBOX_ALLOW_HOST === "1";
+      if (!allowHost) {
+        throw new SandboxUnavailableError("host", "host backend is disabled in enforce mode; set GRIHA_SANDBOX_ALLOW_HOST=1 explicitly");
+      }
     }
     return requested;
   }

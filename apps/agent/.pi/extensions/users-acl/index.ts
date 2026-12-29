@@ -11,13 +11,17 @@ import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-
 import { getUsersService } from "../../../src/services/UsersService.js";
 import { getSessionContext } from "../user-rules/context.js";
 
-function resolveActorId(ctx: ExtensionContext): string {
+/** FU-A-02: нет контекста сессии → нет прав. Строка "owner" — только по явному флагу. */
+export function resolveActorId(
+  ctx: Pick<ExtensionContext, "sessionManager">,
+  opts?: { actorKind?: "operator" },
+): string {
   const tctx = getSessionContext(ctx.sessionManager.getSessionId());
   if (tctx) {
     if (!tctx.userId || tctx.userId === "owner") throw new Error("identity_required: Telegram/PWA tool path requires a real user id");
     return tctx.userId;
   }
-  return "owner";
+  return opts?.actorKind === "operator" ? "owner" : "";
 }
 
 const DENIED = "Недостаточно прав. Нужна роль owner или admin.";

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { resolve, isAbsolute } from "node:path";
-import { getSettings, ensureDirs, CONFIG_DIR, ROOT, type Settings } from "./config.js";
+import { getSettings, ensureDirs, CONFIG_DIR, ROOT, type Settings, DATA_DIR } from "./config.js";
 import { EvolutionLifecycle, SystemState } from "./lifecycle.js";
 import { logger } from "./logger.js";
 import { EventCollector } from "../collector/eventCollector.js";
@@ -195,7 +195,7 @@ export class EvolutionApp {
       enabled: evo.github.enabled,
       branchPrefix: evo.github.branch_prefix,
       repository: evo.github.repository,
-      localMirror: resolve(ROOT, "data/github_mirror"),
+      localMirror: resolve(DATA_DIR, "github_mirror"),
     });
     this.v2 = new EvolutionV2Service({
       db: this.db,
@@ -203,7 +203,8 @@ export class EvolutionApp {
       storageManager: this.storageManager,
       ...(this.llmClient.configured ? { llm: this.llmClient } : {}),
       repoRoot: resolve(ROOT, "../.."),
-      artifactsRoot: resolve(ROOT, "data/artifacts"),
+      artifactsRoot: resolve(DATA_DIR, "artifacts"),
+      worktreeRoot: resolve(DATA_DIR, "worktrees"),
       autonomyLevel: (() => {
         const raw = (process.env.EVOLUTION_AUTONOMY_LEVEL ?? "").toUpperCase();
         return raw === "A0" || raw === "A1" || raw === "A2" || raw === "A3" || raw === "A4" || raw === "A5" || raw === "A6"

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { defaultObsDir } from "./jsonl-sink.js";
+import { defaultObsDir, obsFileDayMs } from "./jsonl-sink.js";
 import type { ObsEvent } from "./types.js";
 
 export interface QueryFilter {
@@ -18,16 +18,29 @@ export interface QueryFilter {
   limit?: number;
 }
 
-function listEventFiles(dir: string): string[] {
+const DAY_MS = 86_400_000;
+
+/**
+ * EVR-03: список файлов, которые могут содержать события окна [now - sinceMinutes, now].
+ * Имя файла — дата в UTC, поэтому файл дня D покрывает [D, D+1) и его можно отсечь
+ * ДО чтения. Неизвестные имена не отсекаются.
+ */
+export function listObsEventFiles(dir: string, sinceMinutes: number, nowMs: number = Date.now()): string[] {
+  let names: string[];
   try {
-    return fs
-      .readdirSync(dir)
-      .filter((f) => f.startsWith("events-") && f.endsWith(".jsonl"))
-      .sort()
-      .reverse(); // свежие файлы первыми
+    names = fs.readdirSync(dir).filter((f) => f.startsWith("events-") && f.endsWith(".jsonl"));
   } catch {
     return [];
   }
+  const sinceMs = nowMs - sinceMinutes * 60_000;
+  return names
+    .filter((f) => {
+      const dayMs = obsFileDayMs(f);
+      if (dayMs === null) return true;
+      return dayMs + DAY_MS > sinceMs;
+    })
+    .sort()
+    .reverse(); // свежие файлы первыми
 }
 
 export function readObsEvents(opts: { dir?: string; filter?: QueryFilter }): ObsEvent[] {
@@ -38,7 +51,7 @@ export function readObsEvents(opts: { dir?: string; filter?: QueryFilter }): Obs
   const sinceTs = Date.now() - sinceMinutes * 60_000;
 
   const events: ObsEvent[] = [];
-  for (const f of listEventFiles(dir)) {
+  for (const f of listObsEventFiles(dir, sinceMinutes)) {
     let raw: string;
     try {
       raw = fs.readFileSync(path.join(dir, f), "utf8");

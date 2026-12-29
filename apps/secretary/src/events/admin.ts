@@ -265,6 +265,42 @@ export async function handleAdminAction(action: string, el: HTMLElement, ctx: Ad
       toast(!nextEnabled ? "Skill включён для комнаты" : "Skill выключен для комнаты");
       return true;
     }
+    case "cli-skill-test": {
+      const name = el.dataset.name ?? "";
+      if (!name) return true;
+      await apiFetch(`/skills/cli-skills/${encodeURIComponent(name)}/test`, { method: "POST", body: "{}" });
+      await loadSkills();
+      render();
+      toast(`Навык ${name} проверен`);
+      return true;
+    }
+    case "cli-skill-activate": {
+      const name = el.dataset.name ?? "";
+      if (!name) return true;
+      await apiFetch(`/skills/cli-skills/${encodeURIComponent(name)}/activate`, { method: "POST", body: "{}" });
+      await loadSkills();
+      render();
+      toast(`Навык ${name} активирован`);
+      return true;
+    }
+    case "cli-exec-approve": {
+      const id = el.dataset.id ?? "";
+      if (!id) return true;
+      await apiFetch(`/skills/cli-skills/executions/${encodeURIComponent(id)}/approve`, { method: "POST", body: "{}" });
+      await loadSkills();
+      render();
+      toast("Исполнение подтверждено");
+      return true;
+    }
+    case "cli-exec-reject": {
+      const id = el.dataset.id ?? "";
+      if (!id) return true;
+      await apiFetch(`/skills/cli-skills/executions/${encodeURIComponent(id)}/reject`, { method: "POST", body: JSON.stringify({ reason: "rejected in PWA" }) });
+      await loadSkills();
+      render();
+      toast("Исполнение отклонено");
+      return true;
+    }
     case "toggle-skill": {
       const name = el.dataset.name ?? "";
       const current = state.skills.find((skill) => skill.name === name);
@@ -494,7 +530,7 @@ export async function handleAdminAction(action: string, el: HTMLElement, ctx: Ad
     }
     case "invite-employee": {
       const res = await apiFetch<{ invite: { code: string } }>("/invites", { method: "POST", body: JSON.stringify({ role: "employee", ttlHours: 24 }) });
-      state.shareInviteUrl = `${location.origin}/app/?invite=${res.invite.code}`;
+      state.shareInviteUrl = `${location.origin}/app/#invite=${res.invite.code}`;
       state.shareTelegramUrl = state.meta?.botUsername ? `https://t.me/${state.meta.botUsername}?start=inv_${res.invite.code}` : null;
       try { await navigator.clipboard.writeText(state.shareInviteUrl); toast("Приглашение сотруднику скопировано"); } catch { toast("Приглашение готово"); }
       render();

@@ -24,6 +24,7 @@ export interface EmitInput {
   data?: Record<string, unknown>;
 }
 
+const NOOP_SINK: ObsSink = { write() {} };
 let sink: ObsSink | null = null;
 
 export function isObsEnabled(): boolean {
@@ -32,15 +33,20 @@ export function isObsEnabled(): boolean {
 
 export function initObs(opts?: { sink?: ObsSink; dir?: string }): void {
   if (!isObsEnabled()) {
-    sink = { write() {} };
+    sink = NOOP_SINK;
     return;
   }
-  sink = opts?.sink ?? createJsonlSink({ dir: opts?.dir });
+  try {
+    sink = opts?.sink ?? createJsonlSink({ dir: opts?.dir });
+  } catch {
+    // EVR-02: недоступный каталог/права не должны ронять бизнес-путь.
+    sink = NOOP_SINK;
+  }
 }
 
 export function getSink(): ObsSink {
   if (!sink) initObs();
-  return sink!;
+  return sink ?? NOOP_SINK;
 }
 
 /** Для тестов: сбросить singleton. */
@@ -51,6 +57,7 @@ export function resetObsForTests(): void {
 export function emit(input: EmitInput): void {
   if (process.env.GRIHA_OBS === "0") return;
   if (!sink) initObs();
+  if (!sink) return;
   const event: ObsEvent = {
     ts: new Date().toISOString(),
     level: input.level ?? "info",

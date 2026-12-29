@@ -97,3 +97,8 @@
 - Секреты пользователя доступны только его учётной записи (tenant + user).
 - `GRIHA_HTTP_ALLOWED_SECRET_REFS` при непустом значении ограничивает и
   `secret:`-ссылки: укажите `secret:NAME` или `secret:*`.
+- Ссылки вида `env:NAME` по умолчанию запрещены: их нужно явно перечислить
+  в `GRIHA_HTTP_ALLOWED_SECRET_REFS` (точное совпадение строки `env:NAME`).
+  Имена `^GRIHA_*`, `*_KEY`, `*_SECRET`, `*_TOKEN`, `*_PASSWORD`, `*MASTER*`
+  запрещены всегда, даже если указаны в allowlist. Для серверных токенов
+  используйте `file:/run/secrets/...` или `secret:NAME`.

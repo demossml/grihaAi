@@ -8,6 +8,8 @@ import path from "node:path";
 import { Hono } from "hono";
 import { AppSecretVault, openSecretaryStore } from "@griha/secretary-data";
 import { createSecretaryRuntime, type SecretaryRuntime } from "./app/index.js";
+import { buildDialogueContext } from "./app/turns/context-builder.js";
+import { getToolCatalogEntry } from "@griha/tool-catalog";
 
 const OWNER = "777000999";
 const MASTER = Buffer.alloc(32, 23);
@@ -35,6 +37,7 @@ describe("PWA coffee seller sales rating", () => {
   let reqAuth = "";
   let reqUrl = "";
   let requestUrls: string[] = [];
+  let sellerDelayMs = 0;
   let providerCalls: Array<Record<string, unknown>> = [];
   let providerHandler: (body: Record<string, unknown>) => Response = () => sse([{ choices: [{ delta: { content: "" } }] }]);
 
@@ -47,7 +50,7 @@ describe("PWA coffee seller sales rating", () => {
     delete process.env.GRIHA_COFFEE_TOKEN;
     delete process.env.GRIHA_APP_API_TOKEN;
     delete process.env.GRIHA_COFFEE_STORE_UUID;
-    server = http.createServer((req, res) => {
+    server = http.createServer(async (req, res) => {
       reqAuth = req.headers.authorization ?? "";
       reqUrl = req.url ?? "";
       requestUrls.push(reqUrl);
@@ -57,6 +60,8 @@ describe("PWA coffee seller sales rating", () => {
         return;
       }
       if (reqUrl.startsWith("/api/agent/v1/sales/sellers")) {
+        if (sellerDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, sellerDelayMs));
+        if (res.destroyed) return;
         res.end(
           JSON.stringify({
             ok: true,
@@ -432,9 +437,110 @@ describe("PWA coffee seller sales rating", () => {
     assert.equal(await runtime.worker.tick(), true);
     assert.equal(runtime.store.getTurn(sentBody.turnId)?.status, "completed");
     assert.equal(providerCalls.length, 2);
-    assert.match(JSON.stringify(providerCalls[1]), /Вызови нужный инструмент/);
+    assert.match(JSON.stringify(providerCalls[1]), /Вызови подходящий инструмент/);
     const assistant = runtime.store.listMessages(convId, { limit: 10 }).find((message) => message.role === "assistant");
     assert.ok(assistant);
     assert.equal(assistant.content, "Данные рейтинга получены.");
+  });
+
+  it("honours GRIHA_COFFEE_TIMEOUT_MS", async () => {
+    const owner = runtime.store.getUserByTelegramId(OWNER);
+    assert.ok(owner);
+    runtime.secretVault.save({
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      name: "API_APP_67COFFEE_RU",
+      value: COFFEE_TOKEN,
+      host: "127.0.0.1",
+      usageMode: "reusable",
+    });
+    sellerDelayMs = 300;
+    const runSellerTurn = async (): Promise<Record<string, unknown> | undefined> => {
+      let step = 0;
+      providerHandler = () => {
+        step += 1;
+        if (step === 1) {
+          return sse([
+            {
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      { index: 0, id: "call_coffee_timeout", function: { name: "coffee_sales_sellers", arguments: JSON.stringify({ storeUuid: "store-1", month: "2026-12" }) } },
+                    ],
+                  },
+                },
+              ],
+            },
+          ]);
+        }
+        return sse([{ choices: [{ delta: { content: "Ответ по данным." } }] }]);
+      };
+      const convId = await newConversation();
+      const sent = await authed(`/api/app/chat/${convId}/messages`, { method: "POST", body: JSON.stringify({ text: SELLER_REQUEST }) });
+      assert.equal(sent.status, 202);
+      const { turnId } = (await sent.json()) as { turnId: string };
+      assert.equal(await runtime.worker.tick(), true);
+      return runtime.store.listEvents(turnId, 0).find((event) => event.type === "tool.finished")?.payload;
+    };
+    try {
+      process.env.GRIHA_COFFEE_TIMEOUT_MS = "100";
+      const timedOut = await runSellerTurn();
+      assert.equal(timedOut?.ok, false, JSON.stringify(timedOut));
+      assert.equal(timedOut?.error, "timeout");
+      process.env.GRIHA_COFFEE_TIMEOUT_MS = "5000";
+      const ok = await runSellerTurn();
+      assert.equal(ok?.ok, true, JSON.stringify(ok));
+    } finally {
+      delete process.env.GRIHA_COFFEE_TIMEOUT_MS;
+      sellerDelayMs = 0;
+    }
+  });
+
+  it("coffee block appears when configured only through GRIHA_COFFEE_AGENT_SECRET_REF or GRIHA_COFFEE_STORE_UUID", () => {
+    const keys = ["GRIHA_COFFEE_TOKEN", "GRIHA_APP_API_TOKEN", "GRIHA_COFFEE_BASE_URL", "GRIHA_COFFEE_AGENT_SECRET_REF", "GRIHA_COFFEE_STORE_UUID"] as const;
+    const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+    for (const key of keys) delete process.env[key];
+    const store = openSecretaryStore(":memory:");
+    try {
+      const owner = store.ensureOwner("777900024", "Owner");
+      const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "coffee-env" });
+      const systemText = (suffix: string): string => {
+        const turn = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: `coffee-env-${suffix}` }).turn;
+        const ctx = buildDialogueContext({ store, turn, user: owner, userMessage: "Привет, как дела?", requestedMode: "agent" });
+        return ctx.messages.filter((message) => message.role === "system").map((message) => message.content).join("\n");
+      };
+      assert.equal(systemText("none").includes("## 6.7 Coffee"), false);
+      process.env.GRIHA_COFFEE_STORE_UUID = "store-1";
+      assert.equal(systemText("store").includes("## 6.7 Coffee"), true);
+      delete process.env.GRIHA_COFFEE_STORE_UUID;
+      process.env.GRIHA_COFFEE_AGENT_SECRET_REF = "secret:API_APP_67COFFEE_RU";
+      assert.equal(systemText("secret-ref").includes("## 6.7 Coffee"), true);
+    } finally {
+      store.close();
+      for (const key of keys) {
+        const value = saved[key];
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it("coffee tools are always available and the catalog says so", async () => {
+    assert.deepEqual(getToolCatalogEntry("coffee_sales_sellers")?.availability, ["always"]);
+    assert.deepEqual(getToolCatalogEntry("coffee_timesheet_get")?.availability, ["always"]);
+    assert.deepEqual(getToolCatalogEntry("coffee_timesheet_periods")?.availability, ["always"]);
+    assert.deepEqual(getToolCatalogEntry("coffee_timesheet_status")?.availability, ["always"]);
+    const owner = runtime.store.getUserByTelegramId(OWNER);
+    assert.ok(owner);
+    const user = runtime.store.createUser({ tenantId: owner.tenantId, telegramId: "777900026", displayName: "No coffee", role: "employee" });
+    const conv = runtime.store.createConversation({ tenantId: owner.tenantId, userId: user.id, channel: "pwa", title: "no-coffee" });
+    const turn = runtime.store.createTurn({ conversationId: conv.id, userId: user.id, tenantId: owner.tenantId, channel: "pwa", mode: "agent", idempotencyKey: "w7-26-1" }).turn;
+    const executeTool = (
+      runtime.worker as unknown as { executeTool: (turn: unknown, name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>> }
+    ).executeTool.bind(runtime.worker);
+    const result = await executeTool(turn, "coffee_timesheet_get", { month: "2026-12" });
+    assert.equal(result.ok, false, JSON.stringify(result));
+    assert.equal(result.error, "coffee_not_configured");
   });
 });

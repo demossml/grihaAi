@@ -138,4 +138,22 @@ describe("direct login links for existing users", () => {
     assert.equal(oldMe.status, 401);
     assert.equal((await claim((resetLink.body.link as { code: string }).code)).status, 200);
   });
+
+  it("admin cannot issue a reentry link for another admin", async () => {
+    const owner = store.getUserByTelegramId(OWNER)!;
+    const admin1 = store.createUser({ tenantId: owner.tenantId, displayName: "Админ 1", role: "admin" });
+    const admin2 = store.createUser({ tenantId: owner.tenantId, displayName: "Админ 2", role: "admin" });
+    const member = store.createUser({ tenantId: owner.tenantId, displayName: "Участник", role: "member" });
+    const adminCookie = `griha_app_session=${store.createSession(admin1.id).token}`;
+
+    const adminForAdmin = await createLink(admin2.id, adminCookie);
+    assert.equal(adminForAdmin.status, 403);
+    assert.equal(adminForAdmin.body.error, "reentry_forbidden");
+
+    const adminForMember = await createLink(member.id, adminCookie);
+    assert.equal(adminForMember.status, 200);
+
+    const ownerForAdmin = await createLink(admin2.id, ownerCookie);
+    assert.equal(ownerForAdmin.status, 200);
+  });
 });

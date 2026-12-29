@@ -13,6 +13,8 @@ import type { User } from "@griha/secretary-core";
 let dir = "";
 let store: SecretaryStore;
 let owner: User;
+let manager: CliSkillManager;
+let member: User;
 let app: Hono;
 let server: http.Server;
 let mockBaseUrl = "";
@@ -24,7 +26,12 @@ function jsonResponse(res: http.ServerResponse, status: number, payload: unknown
   res.end(JSON.stringify(payload));
 }
 
+let prevSandboxMode: string | undefined;
+
 before(async () => {
+  // CLI-03: tests run skills without a real sandbox backend; opt in explicitly.
+  prevSandboxMode = process.env.GRIHA_SKILL_SANDBOX;
+  process.env.GRIHA_SKILL_SANDBOX = "shadow";
   const reqHandler = (req: http.IncomingMessage, res: http.ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     const chunks: Buffer[] = [];
@@ -64,9 +71,10 @@ before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "griha-cli-skill-routes-"));
   store = openSecretaryStore(path.join(dir, "secretary.sqlite"));
   owner = store.ensureOwner("777001021", "Owner");
+  member = store.createUser({ tenantId: owner.tenantId, telegramId: "777001022", displayName: "Member", role: "member" });
   const vault = new AppSecretVault(store, Buffer.alloc(32, 9));
   vault.save({ tenantId: owner.tenantId, userId: owner.id, name: "API_EXAMPLE_TOKEN", value: "example-token", host: "api.example.com" });
-  const manager = new CliSkillManager(store, vault, {
+  manager = new CliSkillManager(store, vault, {
     root: path.join(dir, "cli-skills"),
     artifactsRoot: path.join(dir, "artifacts", "skills"),
     testMode: true,
@@ -86,6 +94,8 @@ before(async () => {
 });
 
 after(async () => {
+  if (prevSandboxMode === undefined) delete process.env.GRIHA_SKILL_SANDBOX;
+  else process.env.GRIHA_SKILL_SANDBOX = prevSandboxMode;
   store.close();
   const closed = Promise.withResolvers<void>();
   server.close((error) => (error ? closed.reject(error) : closed.resolve()));
@@ -210,6 +220,37 @@ describe("CLI skill HTTP routes", () => {
     assert.equal(deleted.body.deleted, true);
     const missing = await jsonRequest("/api/app/skills/cli-skills/route-api");
     assert.equal(missing.status, 404);
+  });
+
+  it("activate rejects an unknown approvalId", async () => {
+    const draft = await jsonRequest("/api/app/skills/cli-skills/draft", {
+      method: "POST",
+      body: JSON.stringify({ name: "approval-gate", displayName: "Approval Gate", baseUrl: "https://api.example.com", secretRef: "secret:API_EXAMPLE_TOKEN", operations }),
+    });
+    assert.equal(draft.status, 201);
+    assert.equal((await jsonRequest("/api/app/skills/cli-skills/approval-gate/test", { method: "POST", body: "{}" })).body.ok, true);
+    const rejected = await jsonRequest("/api/app/skills/cli-skills/approval-gate/activate", { method: "POST", body: JSON.stringify({ approvalId: "apr_does_not_exist" }) });
+    assert.equal(rejected.status, 404);
+    assert.equal(rejected.body.ok, false);
+    assert.equal(rejected.body.error, "approval-not-found");
+    const plain = await jsonRequest("/api/app/skills/cli-skills/approval-gate/activate", { method: "POST", body: "{}" });
+    assert.equal(plain.status, 200);
+    assert.equal(plain.body.ok, true);
+  });
+
+  it("model-driven activate cannot approve a write skill", async () => {
+    const draft = await jsonRequest("/api/app/skills/cli-skills/draft", {
+      method: "POST",
+      body: JSON.stringify({ name: "approval-model-gate", displayName: "Approval Model Gate", baseUrl: "https://api.example.com", secretRef: "secret:API_EXAMPLE_TOKEN", operations }),
+    });
+    assert.equal(draft.status, 201);
+    assert.equal((await jsonRequest("/api/app/skills/cli-skills/approval-model-gate/test", { method: "POST", body: "{}" })).body.ok, true);
+    const denied = manager.activate(owner.tenantId, member.id, "approval-model-gate", undefined, { userRole: "member" });
+    assert.equal(denied.ok, false);
+    assert.equal(denied.error, "approval-required");
+    const bogus = manager.activate(owner.tenantId, member.id, "approval-model-gate", undefined, { userRole: "member", approvalId: "apr_does_not_exist" });
+    assert.equal(bogus.ok, false);
+    assert.equal(bogus.error, "approval-not-found");
   });
 
   it("accepts OpenAPI/MCP draft sources and cancels paused executions on delete", async () => {

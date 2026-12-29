@@ -832,7 +832,7 @@ systemctl --user is-active griha-api.service griha-ai.service grisha-evolution.s
 | `GRIHA_TELEGRAM_V2=1` | Telegram V2: реестр чатов, политика, миграция |
 | `GRIHA_ROOM_TELEGRAM_SYNC=1`, `GRIHA_ROOM_BRIDGE_TOKEN` | Опциональный мост комнат с Telegram |
 | `GRIHA_SKILLS_IMPORT`, `GRIHA_SKILLS_ALLOW_UNREVIEWED`, `GRIHA_SKILLS_INDEX_PUBLIC_KEY` | Скиллы и доверие |
-| `GRIHA_BOUNDARY_MODE`, `GRIHA_BOUNDARY_BLOCK_SINKS`, `GRIHA_DATA_BOUNDARY`, `GRIHA_AUDIT_CHAIN` | Исходящая граница секретов/PII, диагностика и аудит |
+| `GRIHA_BOUNDARY_MODE`, `GRIHA_BOUNDARY_BLOCK_SINKS`, `GRIHA_DATA_BOUNDARY` | Исходящая граница секретов/PII, диагностика и аудит |
 | `GRIHA_TRUSTED_PROXY_HOPS`, `GRIHA_RATE_LIMIT_*`, `GRIHA_LIVE_ALLOWED_ORIGINS` | Сетевые ограничения |
 | `EVOLUTION_LLM_API_KEY` / `DEEPSEEK_API_KEY` | LLM для Evolution (в `evolution.env`, не в общем `.env`) |
 

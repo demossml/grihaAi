@@ -33,7 +33,7 @@ export interface TraceWriteTrace {
   final?: Record<string, unknown>;
 }
 
-const SCHEMA_SQL = `
+export const TRACE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS agent_traces (
   trace_id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL,
@@ -84,7 +84,7 @@ export class TraceWriter {
     try {
       db.pragma("busy_timeout = 1000");
       db.pragma("journal_mode = WAL");
-      db.exec(SCHEMA_SQL);
+      db.exec(TRACE_SCHEMA_SQL);
       const columns = db.prepare("PRAGMA table_info(agent_traces)").all() as Array<{ name: string }>;
       const existing = new Set(columns.map((column) => column.name));
       for (const column of LATE_COLUMNS) {

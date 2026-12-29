@@ -98,6 +98,10 @@ export interface EmailSummaryItem {
   date: string;
 }
 
+function isValidEmailTarget(raw: unknown): raw is { id: string } {
+  return Boolean(raw) && typeof raw === "object" && "id" in (raw as Record<string, unknown>) && typeof (raw as { id?: unknown }).id === "string";
+}
+
 export class ConnectorService {
   private readonly fetchImpl: typeof fetch;
   private readonly env: NodeJS.ProcessEnv;
@@ -243,8 +247,34 @@ export class ConnectorService {
       accessToken: data.access_token,
       ...(refreshToken ? { refreshToken } : {}),
       ...(expiresIn !== undefined ? { expiresIn } : {}),
-      accountLabel: def.title,
+      accountLabel: (await this.fetchAccountLabel(def, data.access_token)) ?? def.title,
     };
+  }
+
+  /** CON-07: подключённый аккаунт (email/id), а не название провайдера; при недоступности — undefined. */
+  private async fetchAccountLabel(def: ConnectorDefinition, accessToken: string): Promise<string | undefined> {
+    let url: string;
+    let pick: (data: unknown) => unknown;
+    if (def.provider === "gmail") {
+      url = `${def.apiBase}/users/me/profile`;
+      pick = (data) => (data && typeof data === "object" && "emailAddress" in data ? (data as { emailAddress?: unknown }).emailAddress : undefined);
+    } else if (def.provider === "google_calendar") {
+      url = "https://www.googleapis.com/calendar/v3/users/me/calendarList/primary";
+      pick = (data) => (data && typeof data === "object" && "id" in data ? (data as { id?: unknown }).id : undefined);
+    } else {
+      return undefined;
+    }
+    try {
+      const res = await this.fetchImpl(url, {
+        headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
+      });
+      if (!res.ok) return undefined;
+      const data: unknown = await res.json().catch(() => null);
+      const value = pick(data);
+      return typeof value === "string" && value.trim() ? value.trim() : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private publicConnector(record: ConnectorRecord, def: ConnectorDefinition): Record<string, unknown> {
@@ -520,36 +550,45 @@ export class ConnectorService {
     if (!listData || typeof listData !== "object" || !("messages" in listData) || !Array.isArray(listData.messages)) {
       return { provider, messages: [] };
     }
-    const messages: EmailSummaryItem[] = [];
-    for (const raw of listData.messages.slice(0, limit)) {
-      if (!raw || typeof raw !== "object" || !("id" in raw) || typeof raw.id !== "string") continue;
-      const detail = await this.authorizedJson(
-        user,
-        provider,
-        `${def.apiBase}/users/me/messages/${encodeURIComponent(raw.id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date`,
-      );
-      if (!detail || typeof detail !== "object" || !("payload" in detail)) {
-        messages.push({ id: raw.id, subject: "(unknown)", from: "", date: "" });
-        continue;
-      }
-      const payload = detail.payload;
-      const headers =
-        payload && typeof payload === "object" && "headers" in payload && Array.isArray(payload.headers)
-          ? payload.headers
-          : [];
-      const headerMap = new Map<string, string>();
-      for (const header of headers) {
-        if (header && typeof header === "object" && "name" in header && "value" in header && typeof header.name === "string" && typeof header.value === "string") {
-          headerMap.set(header.name.toLowerCase(), header.value);
+    // CON-08: ограниченно-параллельная загрузка деталей (пул до 4), результат в исходном порядке.
+    const targets = listData.messages.slice(0, limit).filter(isValidEmailTarget);
+    const messages: EmailSummaryItem[] = new Array<EmailSummaryItem>(targets.length);
+    let nextIndex = 0;
+    const loadDetail = async (): Promise<void> => {
+      for (;;) {
+        const index = nextIndex++;
+        if (index >= targets.length) return;
+        const id = targets[index]!.id;
+        const detail = await this.authorizedJson(
+          user,
+          provider,
+          `${def.apiBase}/users/me/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date`,
+        );
+        if (!detail || typeof detail !== "object" || !("payload" in detail)) {
+          messages[index] = { id, subject: "(unknown)", from: "", date: "" };
+          continue;
         }
+        const payload = detail.payload;
+        const headers =
+          payload && typeof payload === "object" && "headers" in payload && Array.isArray(payload.headers)
+            ? payload.headers
+            : [];
+        const headerMap = new Map<string, string>();
+        for (const header of headers) {
+          if (header && typeof header === "object" && "name" in header && "value" in header && typeof header.name === "string" && typeof header.value === "string") {
+            headerMap.set(header.name.toLowerCase(), header.value);
+          }
+        }
+        messages[index] = {
+          id,
+          subject: headerMap.get("subject") ?? "(без темы)",
+          from: headerMap.get("from") ?? "",
+          date: headerMap.get("date") ?? "",
+        };
       }
-      messages.push({
-        id: raw.id,
-        subject: headerMap.get("subject") ?? "(без темы)",
-        from: headerMap.get("from") ?? "",
-        date: headerMap.get("date") ?? "",
-      });
-    }
+    };
+    const workerCount = Math.min(4, targets.length);
+    await Promise.all(Array.from({ length: workerCount }, () => loadDetail()));
     return { provider, messages };
   }
 

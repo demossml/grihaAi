@@ -939,6 +939,11 @@ CREATE TABLE IF NOT EXISTS provider_cooldowns (
   reason TEXT,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS provider_rpm_hits (
+  provider_config_id TEXT NOT NULL,
+  hit_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_provider_rpm_hits_config_time ON provider_rpm_hits(provider_config_id, hit_at);
 CREATE TABLE IF NOT EXISTS tts_usage (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id TEXT NOT NULL,
@@ -1825,6 +1830,11 @@ export class SecretaryStore {
         // Another connection may be switching journal mode; busy_timeout still protects writes.
       }
     }
+    // FU-COF-02: serialize schema creation/migrations across processes that share
+    // the same DB file (agent + API start simultaneously). BEGIN IMMEDIATE makes
+    // the second process wait on busy_timeout instead of racing DDL/schema_meta.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
     this.db.exec(SCHEMA);
     try {
       this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(memory_id UNINDEXED, text)`);
@@ -1983,7 +1993,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const migrated = this.db.prepare(`SELECT value FROM schema_meta WHERE key = 'migration.shared_to_group_v1'`).get() as { value?: string } | undefined;
     if (!migrated) {
       this.db.exec("UPDATE conversations SET kind = 'group', ai_mode = 'mention_only' WHERE visibility = 'shared' AND kind = 'personal'");
-      this.db.prepare(`INSERT INTO schema_meta (key, value, updated_at) VALUES ('migration.shared_to_group_v1', 'done', ?)`).run(this.nowIso);
+      this.db.prepare(`INSERT OR IGNORE INTO schema_meta (key, value, updated_at) VALUES ('migration.shared_to_group_v1', 'done', ?)`).run(this.nowIso);
     }
     this.db.exec(
       `INSERT OR IGNORE INTO conversation_members (conversation_id, tenant_id, user_id, role, created_at)
@@ -2023,6 +2033,20 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.ensureColumn("subagent_runs", "cost_usd", "REAL NOT NULL DEFAULT 0");
     this.ensureColumn("subagent_runs", "limits_json", "TEXT");
     this.migrateCliSkillsV2();
+      this.db.exec("COMMIT");
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        /* already rolled back */
+      }
+      try {
+        this.db.close();
+      } catch {
+        /* best-effort */
+      }
+      throw error;
+    }
   }
 
   private migratePromptCacheV1(): void {
@@ -2284,6 +2308,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS push_action_nonces (nonce TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, created_at TEXT NOT NULL);
     `);
   }
 
@@ -3378,7 +3403,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
           update.run(settings.adminSeesAll === true ? 1 : 0, id);
         }
         this.db.prepare(`INSERT INTO schema_meta (key, value, updated_at) VALUES ('migration.spaces_admin_sees_all_v1', 'done', ?) ON CONFLICT(key) DO UPDATE SET value = 'done', updated_at = excluded.updated_at`).run(this.nowIso);
-      })();
+      }).immediate();
     }
     const eventsMigrated = this.db.prepare(`SELECT value FROM schema_meta WHERE key = 'migration.conversation_events_message_id_v1'`).get() as { value?: string } | undefined;
     if (eventsMigrated?.value !== "done") {
@@ -3390,14 +3415,21 @@ this.ensureColumn("messages", "ui_json", "TEXT");
           if (typeof payload.messageId === "string" && payload.messageId) update.run(payload.messageId, Number(row.id));
         }
         this.db.prepare(`INSERT INTO schema_meta (key, value, updated_at) VALUES ('migration.conversation_events_message_id_v1', 'done', ?) ON CONFLICT(key) DO UPDATE SET value = 'done', updated_at = excluded.updated_at`).run(this.nowIso);
-      })();
+      }).immediate();
     }
   }
 
   private ensureColumn(table: string, column: string, definition: string): void {
     const cols = this.db.pragma(`table_info(${table})`) as Array<{ name?: string }>;
-    if (!cols.some((c) => c.name === column)) {
+    if (cols.some((c) => c.name === column)) return;
+    try {
       this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    } catch (error) {
+      // FU-COF-02: агент и API делят один файл БД и стартуют одновременно —
+      // гонка check-then-ALTER даёт "duplicate column name"; колонка уже добавлена
+      // другим процессом, поэтому это не ошибка.
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/duplicate column name/i.test(message)) throw error;
     }
   }
 
@@ -3531,7 +3563,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         )
         .run(this.nowIso);
     });
-    tx();
+    tx.immediate();
   }
 
   private mapSpaceRole(role: string): SpaceRole {
@@ -3571,7 +3603,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const outer = this.transactionDepth === 0;
     this.transactionDepth++;
     try {
-      const result = this.db.transaction(fn)();
+      // STR-2: BEGIN IMMEDIATE — берём write-lock сразу, а не по первому INSERT.
+      // Deferred-транзакция с чтением до записи падает с SQLITE_BUSY_SNAPSHOT,
+      // если другая подключённая процесса успела закоммитить (agent + API на одном файле).
+      const result = this.db.transaction(fn).immediate();
       this.transactionDepth--;
       if (outer && this.transactionDepth === 0) {
         const conversationIds = [...this.pendingConversationEventIds];
@@ -3708,7 +3743,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return { id, code, expiresAt };
   }
 
-  redeemInvite(code: string, telegramId: string | null, displayName = "User"): User | null {
+  redeemInvite(code: string, telegramId: string | null, displayName = "User", options?: { maxUsers?: number }): User | null {
     const existing = telegramId ? this.getUserByTelegramId(telegramId) : null;
     if (existing) return existing;
     const row = this.db
@@ -3718,7 +3753,18 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const ts = this.nowIso;
     const id = shortId("u");
     let claimed = false;
+    let quotaExceeded = false;
+    const maxUsers = options?.maxUsers ?? 0;
     const tx = this.db.transaction(() => {
+      // AUTH-04: check the tenant quota inside the same IMMEDIATE transaction as the claim so
+      // two processes sharing the DB cannot both pass the check and exceed the quota.
+      if (maxUsers > 0) {
+        const count = this.db.prepare(`SELECT COUNT(*) AS c FROM users WHERE tenant_id = ?`).get(String(row.tenant_id)) as { c?: number } | undefined;
+        if (Number(count?.c ?? 0) >= maxUsers) {
+          quotaExceeded = true;
+          return;
+        }
+      }
       // Atomic single-use claim: only one caller can flip used_at from NULL.
       const claim = this.db.prepare(`UPDATE invites SET used_at = ?, used_by = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL`).run(ts, id, String(row.id));
       if (claim.changes === 0) return;
@@ -3756,7 +3802,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       claimed = true;
     });
     tx();
-    if (!claimed) return null;
+    if (quotaExceeded || !claimed) return null;
     this.ensureDefaultSpaceForTenant(String(row.tenant_id));
     return this.getUser(id);
   }
@@ -6542,7 +6588,9 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         .run(conversationId, seq, type, messageId, JSON.stringify(payload), ts);
       return { id: Number(info.lastInsertRowid), conversationId, seq, type, payload, createdAt: ts };
     });
-    const event = tx();
+    // STR-2: MAX(seq)+1 и INSERT — read-then-write; при `this.transactionDepth > 0` это savepoint
+    // внутри уже immediate-транзакции, иначе — своя immediate-транзакция.
+    const event = tx.immediate();
     if (this.transactionDepth > 0) this.pendingConversationEventIds.add(conversationId);
     else this.notify(this.conversationEventListeners, conversationId);
     return event;
@@ -6696,18 +6744,22 @@ this.ensureColumn("messages", "ui_json", "TEXT");
 
   // ---------- turns/events ----------
   createTurn(input: { conversationId: string; userId: string; tenantId: string; channel: Channel; idempotencyKey: string; sessionId?: string; modelConfigId?: string; mode?: DialogueMode; operationMode?: "plan" | "act"; planId?: string; agentProfileId?: string; threadRootId?: string }): { turn: Turn; created: boolean } {
-    const existing = this.db
-      .prepare(`SELECT * FROM turns WHERE conversation_id = ? AND idempotency_key = ?`)
-      .get(input.conversationId, input.idempotencyKey) as Record<string, unknown> | undefined;
-    if (existing) return { turn: rowToTurn(existing), created: false };
-    const id = shortId("t");
-    this.db
-      .prepare(
-        `INSERT INTO turns (id, conversation_id, user_id, tenant_id, channel, session_id, status, idempotency_key, model_config_id, mode, operation_mode, plan_id, agent_profile_id, thread_root_id, attempts, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-      )
-      .run(id, input.conversationId, input.userId, input.tenantId, input.channel, input.sessionId ?? null, input.idempotencyKey, input.modelConfigId ?? null, input.mode ?? "auto", input.operationMode ?? "act", input.planId ?? null, input.agentProfileId ?? null, input.threadRootId ?? null, this.nowIso);
-    return { turn: this.getTurn(id)!, created: true };
+    // STR-2: SELECT по idempotency_key → INSERT. Оборачиваем в runInTransaction()
+    // (BEGIN IMMEDIATE), иначе два процесса создают два turn с одним ключом.
+    return this.runInTransaction(() => {
+      const existing = this.db
+        .prepare(`SELECT * FROM turns WHERE conversation_id = ? AND idempotency_key = ?`)
+        .get(input.conversationId, input.idempotencyKey) as Record<string, unknown> | undefined;
+      if (existing) return { turn: rowToTurn(existing), created: false };
+      const id = shortId("t");
+      this.db
+        .prepare(
+          `INSERT INTO turns (id, conversation_id, user_id, tenant_id, channel, session_id, status, idempotency_key, model_config_id, mode, operation_mode, plan_id, agent_profile_id, thread_root_id, attempts, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+        )
+        .run(id, input.conversationId, input.userId, input.tenantId, input.channel, input.sessionId ?? null, input.idempotencyKey, input.modelConfigId ?? null, input.mode ?? "auto", input.operationMode ?? "act", input.planId ?? null, input.agentProfileId ?? null, input.threadRootId ?? null, this.nowIso);
+      return { turn: this.getTurn(id)!, created: true };
+    });
   }
 
   getTurn(id: string): Turn | null {
@@ -6833,7 +6885,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       this.db.prepare(`DELETE FROM budget_reservations WHERE expires_at <= ?`).run(ts);
       const used = input.scope === "conversation" && input.conversationId
         ? this.getConversationUsageToday(input.tenantId, input.conversationId)
-        : this.getUsageSummary(input.tenantId, input.userId).today.totalTokens;
+        : this.getUsageSummary(input.tenantId, input.userId, { personalOnly: true }).today.totalTokens;
       const reservedRow = input.scope === "conversation"
         ? this.db
             .prepare(`SELECT COALESCE(SUM(tokens), 0) AS total FROM budget_reservations WHERE scope = 'conversation' AND tenant_id = ? AND conversation_id = ?`)
@@ -7126,11 +7178,14 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }
 
   listTasks(tenantId: string, userId: string, status?: string): TaskRecord[] {
-    const params: unknown[] = [userId, tenantId, userId];
+    // STR-3: видимость задачи в комнате определяется доступом к комнате (room_visibility,
+    // членство в комнате/пространстве), а не legacy-колонкой conversations.visibility='shared'.
+    // Предикат тот же, что у listConversations — один источник правды.
+    const access = this.conversationAccessSql("c", userId);
+    const params: unknown[] = [tenantId, userId, ...access.params];
     let sql = `SELECT DISTINCT t.* FROM tasks t
-      LEFT JOIN conversation_members m ON m.conversation_id = t.conversation_id AND m.user_id = ?
       LEFT JOIN conversations c ON c.id = t.conversation_id
-      WHERE t.tenant_id = ? AND (t.user_id = ? OR (t.conversation_id IS NOT NULL AND c.visibility = 'shared' AND m.user_id IS NOT NULL))`;
+      WHERE t.tenant_id = ? AND (t.user_id = ? OR (t.conversation_id IS NOT NULL AND ${access.sql}))`;
     if (status) {
       sql += ` AND t.status = ?`;
       params.push(status);
@@ -7627,6 +7682,12 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.db
       .prepare(`INSERT OR IGNORE INTO push_vapid_keys (id, public_key, private_key, subject, created_at, updated_at) VALUES (1, ?, ?, ?, ?, ?)`)
       .run(input.publicKey, input.privateKey, input.subject ?? null, this.nowIso, this.nowIso);
+  }
+
+  consumePushActionNonce(nonce: string, expiresAtMs: number): boolean {
+    this.db.prepare("DELETE FROM push_action_nonces WHERE expires_at <= ?").run(Date.now());
+    const res = this.db.prepare("INSERT OR IGNORE INTO push_action_nonces (nonce, expires_at, created_at) VALUES (?, ?, ?)").run(nonce, expiresAtMs, this.nowIso);
+    return res.changes > 0;
   }
 
   private mapPush(row: Record<string, unknown>): PushSubscriptionRecord {
@@ -8709,6 +8770,29 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       .run(providerConfigId, untilIso, reason ?? null, this.nowIso);
   }
 
+  recordProviderRpmHit(providerConfigId: string, hitAtIso: string): void {
+    this.db
+      .prepare(`INSERT INTO provider_rpm_hits (provider_config_id, hit_at) VALUES (?, ?)`)
+      .run(providerConfigId, hitAtIso);
+  }
+
+  countProviderRpmHits(providerConfigId: string, sinceIso: string): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS c FROM provider_rpm_hits WHERE provider_config_id = ? AND hit_at >= ?`)
+      .get(providerConfigId, sinceIso) as { c?: number } | undefined;
+    return Number(row?.c ?? 0);
+  }
+
+  releaseLatestProviderRpmHit(providerConfigId: string): void {
+    this.db
+      .prepare(
+        `DELETE FROM provider_rpm_hits WHERE rowid = (
+           SELECT rowid FROM provider_rpm_hits WHERE provider_config_id = ? ORDER BY hit_at DESC, rowid DESC LIMIT 1
+         )`,
+      )
+      .run(providerConfigId);
+  }
+
   getProviderCooldown(providerConfigId: string): { until: string; reason?: string } | null {
     const row = this.db
       .prepare(`SELECT until, reason FROM provider_cooldowns WHERE provider_config_id = ?`)
@@ -8976,7 +9060,9 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         );
     }
     this.invalidatePromptContextsForUser(input.userId, input.tenantId);
-    return this.getAppSecretRecord(input.tenantId, input.userId, input.name) as AppSecretMetadata;
+    const meta = this.getAppSecretMetadata(input.tenantId, input.userId, input.name);
+    if (!meta) throw new Error("app_secret_not_found");
+    return meta;
   }
 
   getAppSecretRecord(tenantId: string, userId: string, name: string): AppSecretRecord | null {
@@ -8985,6 +9071,15 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       .get(tenantId, userId, name) as Record<string, unknown> | undefined;
     if (!row) return null;
     return { ...this.appSecretMetadata(row), ciphertext: String(row.ciphertext) };
+  }
+
+  /** Метаданные секрета БЕЗ ciphertext — единственный допустимый ответ наружу. */
+  getAppSecretMetadata(tenantId: string, userId: string, name: string): AppSecretMetadata | null {
+    const row = this.db
+      .prepare(`SELECT id, tenant_id, user_id, name, host, hint, usage_mode, used_at, revoked_at, created_at, updated_at FROM app_secrets WHERE tenant_id = ? AND user_id = ? AND name = ?`)
+      .get(tenantId, userId, name) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return this.appSecretMetadata(row);
   }
 
   listAppSecrets(tenantId: string, userId: string): AppSecretMetadata[] {
@@ -9238,7 +9333,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         .get() as { row_hash?: string } | undefined;
       const prevHash = tail?.row_hash ?? "";
       const rowHash = hash(`${prevHash}|${canonicalJson(payload)}`);
-      this.db
+      const inserted = this.db
         .prepare(`INSERT INTO audit_events (tenant_id, user_id, action, target_type, target_id, meta_json, created_at, prev_hash, row_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(
           event.tenantId ?? null,
@@ -9251,25 +9346,108 @@ this.ensureColumn("messages", "ui_json", "TEXT");
           prevHash,
           rowHash,
         );
+      this.setAuditChainHead({
+        id: Number(inserted.lastInsertRowid),
+        rowHash,
+        tenantId: event.tenantId ?? null,
+      });
     });
     tx();
   }
 
-  verifyAuditChain(): { ok: boolean; checked: number; brokenAt: number | null; legacyRows: number } {
+  /** EVR-01: hash of the last audit row removed by retention (empty = chain was never trimmed). */
+  private getAuditChainAnchor(): string {
+    const row = this.db
+      .prepare(`SELECT value FROM schema_meta WHERE key = 'audit.chain.anchor'`)
+      .get() as { value?: string } | undefined;
+    return row?.value ?? "";
+  }
+
+  private setAuditChainAnchor(value: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO schema_meta (key, value, updated_at) VALUES ('audit.chain.anchor', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      )
+      .run(value, this.nowIso);
+  }
+
+  /** EVR-04: id+hash of the last appended audit row (the chain tail anchor). */
+  private getAuditChainHead(): { id: number; rowHash: string; tenantId: string | null } | null {
+    const row = this.db
+      .prepare(`SELECT value FROM schema_meta WHERE key = 'audit.chain.head'`)
+      .get() as { value?: string } | undefined;
+    if (!row?.value) return null;
+    const parsed = parseJson(row.value, null) as { id?: unknown; rowHash?: unknown; tenantId?: unknown } | null;
+    if (!parsed || typeof parsed.id !== "number" || typeof parsed.rowHash !== "string") return null;
+    return { id: parsed.id, rowHash: parsed.rowHash, tenantId: typeof parsed.tenantId === "string" ? parsed.tenantId : null };
+  }
+
+  private setAuditChainHead(head: { id: number; rowHash: string; tenantId: string | null }): void {
+    this.db
+      .prepare(
+        `INSERT INTO schema_meta (key, value, updated_at) VALUES ('audit.chain.head', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      )
+      .run(JSON.stringify(head), this.nowIso);
+  }
+
+  verifyAuditChain(options: { tenantId?: string; allowLegacy?: boolean } = {}): {
+    ok: boolean;
+    checked: number;
+    brokenAt: number | null;
+    legacyRows: number;
+    trimmedFromId: number | null;
+    headVerified: boolean;
+    legacy?: boolean;
+    brokenOutsideScope?: boolean;
+  } {
+    const anchor = this.getAuditChainAnchor();
+    const head = this.getAuditChainHead();
     const rows = this.db
       .prepare(`SELECT id, tenant_id, user_id, action, target_type, target_id, meta_json, created_at, prev_hash, row_hash FROM audit_events ORDER BY id ASC`)
       .all() as Array<Record<string, unknown>>;
-    let expectedPrev = "";
+    let expectedPrev = anchor;
     let checked = 0;
     let legacyRows = 0;
+    let trimmedFromId: number | null = null;
+    let lastHashedId: number | null = null;
+    let lastHashedHash = "";
+    const broken = (id: number | null, tenantId: string | null): {
+      ok: false;
+      checked: number;
+      brokenAt: number | null;
+      legacyRows: number;
+      trimmedFromId: number | null;
+      headVerified: boolean;
+      brokenOutsideScope?: boolean;
+    } => {
+      // EVR-04/STR-1: never disclose an id that belongs to another tenant.
+      const outside = tenantId !== null && options.tenantId !== undefined && tenantId !== options.tenantId;
+      return {
+        ok: false,
+        checked,
+        brokenAt: outside ? null : id,
+        legacyRows,
+        trimmedFromId,
+        headVerified: false,
+        ...(outside ? { brokenOutsideScope: true } : {}),
+      };
+    };
     for (const row of rows) {
+      const id = Number(row.id);
+      const tenantId = row.tenant_id ? String(row.tenant_id) : null;
       const rowHash = row.row_hash ? String(row.row_hash) : "";
+      const chainStarted = checked > 0 || anchor !== "";
       if (!rowHash) {
+        // Legacy rows before the chain start are fine; a gap after it is tampering.
+        if (chainStarted) return broken(id, tenantId);
         legacyRows++;
         continue;
       }
+      if (checked === 0 && anchor !== "") trimmedFromId = id;
       const storedPrev = row.prev_hash ? String(row.prev_hash) : "";
-      if (storedPrev !== expectedPrev) return { ok: false, checked, brokenAt: Number(row.id), legacyRows };
+      if (storedPrev !== expectedPrev) return broken(id, tenantId);
       const payload = {
         tenantId: row.tenant_id ?? null,
         userId: row.user_id ?? null,
@@ -9281,10 +9459,20 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       };
       const computed = hash(`${storedPrev}|${canonicalJson(payload)}`);
       checked++;
-      if (computed !== rowHash) return { ok: false, checked, brokenAt: Number(row.id), legacyRows };
+      if (computed !== rowHash) return broken(id, tenantId);
       expectedPrev = rowHash;
+      lastHashedId = id;
+      lastHashedHash = rowHash;
     }
-    return { ok: true, checked, brokenAt: null, legacyRows };
+    if (legacyRows > 0 && options.allowLegacy !== true) {
+      return { ok: false, checked, brokenAt: null, legacyRows, trimmedFromId, headVerified: false, legacy: true };
+    }
+    const legacyOnly = checked === 0 && legacyRows > 0;
+    if (!legacyOnly && head && (lastHashedId === null || lastHashedId !== head.id || lastHashedHash !== head.rowHash)) {
+      // Tail records were deleted or their row_hash was wiped.
+      return broken(head.id, head.tenantId ?? null);
+    }
+    return { ok: true, checked, brokenAt: null, legacyRows, trimmedFromId, headVerified: !legacyOnly && Boolean(head) };
   }
 
   listAudit(
@@ -9449,8 +9637,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const where = ["tenant_id = ?"];
     const params: unknown[] = [input.tenantId];
     if (input.userId) {
-      where.push("user_id = ?");
-      params.push(input.userId);
+      // EVR-06: как в getUsageSummary (store.ts:9911) — учитываем и групповой billing_user_id,
+      // иначе efficiency-отчёт занижен относительно /usage.
+      where.push("(user_id = ? OR billing_user_id = ?)");
+      params.push(input.userId, input.userId);
     }
     if (input.since) {
       where.push("created_at >= ?");
@@ -9654,15 +9844,24 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   ): ObservabilitySummary {
     const where: string[] = ["tenant_id = ?", "user_id = ?"];
     const params: unknown[] = [tenantId, userId];
+    // EVR-06: provider_usage — как getUsageSummary (user_id OR billing_user_id);
+    // turns billing_user_id не имеет, поэтому для него остаётся прежний фильтр.
+    const usageWhere: string[] = ["tenant_id = ?", "(user_id = ? OR billing_user_id = ?)"];
+    const usageParams: unknown[] = [tenantId, userId, userId];
     if (range.since) {
       where.push("created_at >= ?");
       params.push(range.since);
+      usageWhere.push("created_at >= ?");
+      usageParams.push(range.since);
     }
     if (range.until) {
       where.push("created_at <= ?");
       params.push(range.until);
+      usageWhere.push("created_at <= ?");
+      usageParams.push(range.until);
     }
     const filter = where.join(" AND ");
+    const usageFilter = usageWhere.join(" AND ");
     const turns = this.db
       .prepare(
         `SELECT COUNT(*) AS total,
@@ -9682,33 +9881,45 @@ this.ensureColumn("messages", "ui_json", "TEXT");
                 COALESCE(SUM(cost_usd), 0) AS cost_usd,
                 COALESCE(AVG(latency_ms), 0) AS avg_latency,
                 COALESCE(AVG(ttft_ms), 0) AS avg_ttft
-         FROM provider_usage WHERE ${filter}`,
+         FROM provider_usage WHERE ${usageFilter}`,
       )
-      .get(...params) as Record<string, unknown>;
-    const latencies = this.db
-      .prepare(`SELECT latency_ms FROM provider_usage WHERE ${filter} AND latency_ms IS NOT NULL ORDER BY latency_ms ASC`)
-      .all(...params) as Array<{ latency_ms: number }>;
-    const p95 = latencies.length > 0 ? Number(latencies[Math.min(latencies.length - 1, Math.floor(latencies.length * 0.95))]?.latency_ms ?? 0) : null;
+      .get(...usageParams) as Record<string, unknown>;
+    // EVR-11: p95 in SQL (count + offset) without loading all latencies into memory.
+    const latencyCount = Number((this.db
+      .prepare(`SELECT COUNT(*) AS n FROM provider_usage WHERE ${usageFilter} AND latency_ms IS NOT NULL`)
+      .get(...usageParams) as { n: number }).n);
+    const p95Row = latencyCount > 0
+      ? (this.db
+          .prepare(`SELECT latency_ms FROM provider_usage WHERE ${usageFilter} AND latency_ms IS NOT NULL ORDER BY latency_ms ASC LIMIT 1 OFFSET ?`)
+          .get(...usageParams, Math.min(latencyCount - 1, Math.floor(latencyCount * 0.95))) as { latency_ms?: number } | undefined)
+      : undefined;
+    const p95 = p95Row ? Number(p95Row.latency_ms ?? 0) : null;
+
+    const eventWhere = ["t.tenant_id = ?", "t.user_id = ?", "e.type LIKE 'tool.%'"];
+    const eventParams: unknown[] = [tenantId, userId];
+    if (range.since) { eventWhere.push("e.created_at >= ?"); eventParams.push(range.since); }
+    if (range.until) { eventWhere.push("e.created_at <= ?"); eventParams.push(range.until); }
     const toolRows = this.db
-      .prepare(
-        `SELECT e.payload_json FROM turn_events e JOIN turns t ON t.id = e.turn_id
-         WHERE t.tenant_id = ? AND t.user_id = ? AND e.type LIKE 'tool.%'`,
-      )
-      .all(tenantId, userId) as Array<{ payload_json?: string | null }>;
+      .prepare(`SELECT e.payload_json FROM turn_events e JOIN turns t ON t.id = e.turn_id WHERE ${eventWhere.join(" AND ")}`)
+      .all(...eventParams) as Array<{ payload_json?: string | null }>;
     let toolErrors = 0;
     for (const row of toolRows) {
       const payload = parseJson<{ ok?: boolean }>(row.payload_json ?? null, {});
       if (payload.ok === false) toolErrors++;
     }
+    const feedbackWhere = ["tenant_id = ?", "user_id = ?"];
+    const feedbackParams: unknown[] = [tenantId, userId];
+    if (range.since) { feedbackWhere.push("created_at >= ?"); feedbackParams.push(range.since); }
+    if (range.until) { feedbackWhere.push("created_at <= ?"); feedbackParams.push(range.until); }
     const feedback = this.db
       .prepare(
         `SELECT COUNT(*) AS count,
                 COALESCE(SUM(CASE WHEN rating > 0 THEN 1 ELSE 0 END), 0) AS positive,
                 COALESCE(SUM(CASE WHEN rating < 0 THEN 1 ELSE 0 END), 0) AS negative,
                 AVG(rating) AS mean
-         FROM turn_feedback WHERE tenant_id = ? AND user_id = ?`,
+         FROM turn_feedback WHERE ${feedbackWhere.join(" AND ")}`,
       )
-      .get(tenantId, userId) as Record<string, unknown>;
+      .get(...feedbackParams) as Record<string, unknown>;
     const inputTokens = Number(usage.input_tokens ?? 0);
     const outputTokens = Number(usage.output_tokens ?? 0);
     const calls = Number(usage.calls ?? 0);
@@ -9891,7 +10102,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return this.db.prepare(`DELETE FROM skill_registry WHERE name = ?`).run(name).changes > 0;
   }
 
-  getUsageSummary(tenantId: string, userId: string): {
+  getUsageSummary(tenantId: string, userId: string, options: { personalOnly?: boolean } = {}): {
     today: { inputTokens: number; outputTokens: number; totalTokens: number; costUsd: number; calls: number };
     month: { inputTokens: number; outputTokens: number; totalTokens: number; costUsd: number; calls: number };
     /** Breakdown for TODAY (same window as `today`). */
@@ -9904,13 +10115,18 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const tz = this.getUser(userId)?.timezone || undefined;
     const dayStart = startOfDayInTimeZone(now, tz);
     const monthStart = startOfMonthInTimeZone(now, tz);
+    // CTX-02: personal daily budgets count only the user's own personal spend;
+    // reports (default options) still include group spend billed to this owner.
+    const usageWhere = options.personalOnly ? "user_id = ?" : "(user_id = ? OR billing_user_id = ?)";
+    const usageParams = (since: string): string[] =>
+      options.personalOnly ? [tenantId, userId, since] : [tenantId, userId, userId, since];
     const agg = (since: string) => {
       const row = this.db
         .prepare(
           `SELECT COALESCE(SUM(input_tokens),0) AS input, COALESCE(SUM(output_tokens),0) AS output, COALESCE(SUM(cost_usd),0) AS cost, COUNT(*) AS calls
-           FROM provider_usage WHERE tenant_id = ? AND (user_id = ? OR billing_user_id = ?) AND created_at >= ?`,
+           FROM provider_usage WHERE tenant_id = ? AND ${usageWhere} AND created_at >= ?`,
         )
-        .get(tenantId, userId, userId, since) as { input?: number; output?: number; cost?: number; calls?: number } | undefined;
+        .get(...usageParams(since)) as { input?: number; output?: number; cost?: number; calls?: number } | undefined;
       const input = Number(row?.input ?? 0);
       const output = Number(row?.output ?? 0);
       return { inputTokens: input, outputTokens: output, totalTokens: input + output, costUsd: Number(row?.cost ?? 0), calls: Number(row?.calls ?? 0) };
@@ -9919,9 +10135,9 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       const breakdownRow = this.db
         .prepare(
           `SELECT COALESCE(SUM(context_tokens),0) AS context, COALESCE(SUM(summary_tokens),0) AS summary, COALESCE(SUM(memory_tokens),0) AS memory, COALESCE(SUM(tool_schema_tokens),0) AS tools, COALESCE(SUM(cache_hit_tokens),0) AS cache
-           FROM provider_usage WHERE tenant_id = ? AND (user_id = ? OR billing_user_id = ?) AND created_at >= ?`,
+           FROM provider_usage WHERE tenant_id = ? AND ${usageWhere} AND created_at >= ?`,
         )
-        .get(tenantId, userId, userId, since) as { context?: number; summary?: number; memory?: number; tools?: number; cache?: number } | undefined;
+        .get(...usageParams(since)) as { context?: number; summary?: number; memory?: number; tools?: number; cache?: number } | undefined;
       return {
         contextTokens: Number(breakdownRow?.context ?? 0),
         summaryTokens: Number(breakdownRow?.summary ?? 0),
@@ -10187,7 +10403,31 @@ this.ensureColumn("messages", "ui_json", "TEXT");
             )
             .run(cutoff(turnEventsDays)).changes
         : 0;
+      // EVR-01: remember the hash of the head we are about to delete so the surviving
+      // chain still verifies from the anchor. Same transaction as the DELETE.
+      const auditAnchorBefore = auditDays > 0
+        ? (this.db
+            .prepare(`SELECT row_hash FROM audit_events WHERE created_at < ? AND row_hash IS NOT NULL AND row_hash != '' ORDER BY id DESC LIMIT 1`)
+            .get(cutoff(auditDays)) as { row_hash?: string } | undefined)?.row_hash
+        : undefined;
       const auditEvents = auditDays > 0 ? this.db.prepare(`DELETE FROM audit_events WHERE created_at < ?`).run(cutoff(auditDays)).changes : 0;
+      if (auditAnchorBefore) this.setAuditChainAnchor(auditAnchorBefore);
+      if (auditEvents > 0) {
+        // EVR-01/EVR-04: keep the head pointer on the last surviving hashed row (or clear it
+        // when retention removed the whole chain), otherwise verifyAuditChain reports a missing tail.
+        const survivingHead = this.db
+          .prepare(`SELECT id, row_hash, tenant_id FROM audit_events WHERE row_hash IS NOT NULL AND row_hash != '' ORDER BY id DESC LIMIT 1`)
+          .get() as { id?: number; row_hash?: string; tenant_id?: string | null } | undefined;
+        if (survivingHead && survivingHead.row_hash) {
+          this.setAuditChainHead({
+            id: Number(survivingHead.id),
+            rowHash: String(survivingHead.row_hash),
+            tenantId: survivingHead.tenant_id ? String(survivingHead.tenant_id) : null,
+          });
+        } else {
+          this.db.prepare(`DELETE FROM schema_meta WHERE key = 'audit.chain.head'`).run();
+        }
+      }
       const providerUsage = usageDays > 0 ? this.db.prepare(`DELETE FROM provider_usage WHERE created_at < ?`).run(cutoff(usageDays)).changes : 0;
       const backgroundJobs = jobsDays > 0
         ? this.db
@@ -10623,8 +10863,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   searchEpisodicMemories(input: { tenantId: string; userId: string; query: string; limit?: number }): Array<Record<string, unknown>> {
     const limit = Math.min(20, Math.max(1, input.limit ?? 5));
     const query = input.query.trim();
+    const escaped = query.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+    const like = `%${escaped}%`;
     const rows = (query
-      ? this.db.prepare(`SELECT * FROM episodic_memories WHERE tenant_id = ? AND user_id = ? AND status IN ('candidate','consolidated') AND (title LIKE ? OR summary LIKE ? OR facts_json LIKE ?) ORDER BY usage_count DESC, importance DESC, updated_at DESC LIMIT ?`).all(input.tenantId, input.userId, `%${query}%`, `%${query}%`, `%${query}%`, limit)
+      ? this.db.prepare(`SELECT * FROM episodic_memories WHERE tenant_id = ? AND user_id = ? AND status IN ('candidate','consolidated') AND (title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR facts_json LIKE ? ESCAPE '\\') ORDER BY usage_count DESC, importance DESC, updated_at DESC LIMIT ?`).all(input.tenantId, input.userId, like, like, like, limit)
       : this.db.prepare(`SELECT * FROM episodic_memories WHERE tenant_id = ? AND user_id = ? AND status IN ('candidate','consolidated') ORDER BY usage_count DESC, importance DESC, updated_at DESC LIMIT ?`).all(input.tenantId, input.userId, limit)) as Array<Record<string, unknown>>;
     for (const row of rows) this.db.prepare(`UPDATE episodic_memories SET usage_count = usage_count + 1, last_used_at = ? WHERE id = ?`).run(this.nowIso, String(row.id));
     return rows;
@@ -12128,8 +12370,12 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     );
   }
 
-  listCliSkillRuns(tenantId: string, skillName: string, limit = 50): Array<Record<string, unknown>> {
-    return this.db.prepare(`SELECT * FROM cli_skill_runs WHERE tenant_id = ? AND skill_name = ? ORDER BY created_at DESC LIMIT ?`).all(tenantId, skillName, Math.min(200, Math.max(1, limit))) as Array<Record<string, unknown>>;
+  listCliSkillRuns(tenantId: string, skillName: string, limit = 50, userId?: string): Array<Record<string, unknown>> {
+    const cap = Math.min(200, Math.max(1, limit));
+    if (userId) {
+      return this.db.prepare(`SELECT * FROM cli_skill_runs WHERE tenant_id = ? AND skill_name = ? AND created_by = ? ORDER BY created_at DESC LIMIT ?`).all(tenantId, skillName, userId, cap) as Array<Record<string, unknown>>;
+    }
+    return this.db.prepare(`SELECT * FROM cli_skill_runs WHERE tenant_id = ? AND skill_name = ? ORDER BY created_at DESC LIMIT ?`).all(tenantId, skillName, cap) as Array<Record<string, unknown>>;
   }
 
   createCliSkillExecution(input: {
@@ -12236,9 +12482,13 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return this.db.prepare(`UPDATE cli_skill_executions SET ${sets.join(", ")} WHERE execution_id = ?`).run(...values).changes > 0;
   }
 
-  listCliSkillExecutions(tenantId: string, filters: { skillName?: string; status?: string; limit?: number } = {}): Array<Record<string, unknown>> {
+  listCliSkillExecutions(tenantId: string, filters: { skillName?: string; status?: string; userId?: string; limit?: number } = {}): Array<Record<string, unknown>> {
     const where = ["tenant_id = ?"];
     const values: unknown[] = [tenantId];
+    if (filters.userId) {
+      where.push("user_id = ?");
+      values.push(filters.userId);
+    }
     if (filters.skillName) {
       where.push("skill_name = ?");
       values.push(filters.skillName);
@@ -12253,8 +12503,8 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       .all(...values, limit) as Array<Record<string, unknown>>;
   }
 
-  listCliSkillExecutionsForSkill(tenantId: string, skillName: string, limit = 50): Array<Record<string, unknown>> {
-    return this.listCliSkillExecutions(tenantId, { skillName, limit });
+  listCliSkillExecutionsForSkill(tenantId: string, skillName: string, limit = 50, userId?: string): Array<Record<string, unknown>> {
+    return this.listCliSkillExecutions(tenantId, { skillName, limit, ...(userId ? { userId } : {}) });
   }
 
   createCliSkillExecutionLog(input: {

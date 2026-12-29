@@ -18,10 +18,11 @@ export class BrowserArtifactWriter {
     private readonly limits: BrowserArtifactLimits = DEFAULT_BROWSER_ARTIFACT_LIMITS,
   ) {}
 
-  async saveText(input: { tenantId: string; kind: "text" | "json" | "html"; content: string; summary?: string }): Promise<ArtifactRef> {
+  async saveText(input: { tenantId: string; ownerUserId?: string; kind: "text" | "json" | "html"; content: string; summary?: string }): Promise<ArtifactRef> {
     if (!this.limits.allowedTypes.includes(input.kind)) throw new Error("browser_artifact_type_denied");
     return this.artifacts.put({
       tenantId: input.tenantId,
+      ...(input.ownerUserId ? { ownerUserId: input.ownerUserId } : {}),
       kind: input.kind,
       mime: input.kind === "json" ? "application/json" : input.kind === "html" ? "text/html" : "text/plain",
       data: input.content,
@@ -30,10 +31,11 @@ export class BrowserArtifactWriter {
     });
   }
 
-  async saveScreenshot(input: { tenantId: string; png: Buffer; summary?: string }): Promise<ArtifactRef> {
+  async saveScreenshot(input: { tenantId: string; ownerUserId?: string; png: Buffer; summary?: string }): Promise<ArtifactRef> {
     if (!this.limits.allowedTypes.includes("screenshot")) throw new Error("browser_artifact_type_denied");
     return this.artifacts.put({
       tenantId: input.tenantId,
+      ...(input.ownerUserId ? { ownerUserId: input.ownerUserId } : {}),
       kind: "screenshot",
       mime: "image/png",
       data: input.png,

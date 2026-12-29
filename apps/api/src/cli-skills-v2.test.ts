@@ -8,6 +8,9 @@ import { openSecretaryStore, AppSecretVault, type SecretaryStore } from "@griha/
 import { buildBwrapInvocation, buildSeatbeltProfile, defaultSandboxPolicy } from "@griha/runtime";
 import { CliSkillManager } from "./app/cli-skills/manager.js";
 import { SkillSandboxExecutor } from "./app/cli-skills/executor.js";
+import { resolveSecretaryConfig } from "./app/config.js";
+import { ProviderService } from "./app/providers/service.js";
+import { TurnWorker } from "./app/turns/worker.js";
 
 interface MockState {
   hits: Record<string, number>;
@@ -149,7 +152,10 @@ interface TestEnv {
 async function setup(options: { executor?: SkillSandboxExecutor; codeLimits?: Record<string, number> } = {}): Promise<TestEnv> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-cli-v2-"));
   const prevHome = process.env.GRISH_AI_HOME;
+  const prevSandboxMode = process.env.GRIHA_SKILL_SANDBOX;
   process.env.GRISH_AI_HOME = home;
+  // CLI-03: tests run skills without a real sandbox backend; opt in explicitly.
+  process.env.GRIHA_SKILL_SANDBOX = "shadow";
   const mock = await startMockApi();
   const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
   const owner = store.ensureOwner("777001001", "Skills Owner");
@@ -170,6 +176,8 @@ async function setup(options: { executor?: SkillSandboxExecutor; codeLimits?: Re
     await mock.close();
     if (prevHome === undefined) delete process.env.GRISH_AI_HOME;
     else process.env.GRISH_AI_HOME = prevHome;
+    if (prevSandboxMode === undefined) delete process.env.GRIHA_SKILL_SANDBOX;
+    else process.env.GRIHA_SKILL_SANDBOX = prevSandboxMode;
     fs.rmSync(home, { recursive: true, force: true });
   };
   return { home, store, vault, owner, manager, mock, cleanup };
@@ -225,7 +233,8 @@ describe("self-authored CLI skills v2", () => {
       assert.equal(created.status, "draft");
       const packageDir = created.skill.package_dir;
       assert.equal(fs.existsSync(path.join(packageDir, "tool.yaml")), true);
-      assert.equal((env.manager.list(env.owner.tenantId, { userId: env.owner.id }) as { count: number }).count, 0);
+      // CLI-09 (W2-09): drafts are visible in list before activation.
+      assert.equal((env.manager.list(env.owner.tenantId, { userId: env.owner.id }) as { count: number }).count, 1);
       const notActive = await env.manager.run({ tenantId: env.owner.tenantId, userId: env.owner.id, name: "demo-api", operation: "get_items" });
       assert.equal(notActive.ok, false);
       assert.equal(notActive.errorCode, "skill-not-found");
@@ -868,6 +877,188 @@ describe("self-authored CLI skills v2", () => {
       else process.env.GRIHA_CLI_SKILLS_V2 = prevV2;
       if (prevCode === undefined) delete process.env.GRIHA_SKILL_CODE_MODE;
       else process.env.GRIHA_SKILL_CODE_MODE = prevCode;
+      await env.cleanup();
+    }
+  });
+
+  it("accepts a write via skill_run with only the top-level idempotency key", async () => {
+    const env = await setup();
+    try {
+      saveVaultSecret(env, "DEMO_KEY", "api.example.com");
+      await activateSkill(env, "orders-idem", {
+        name: "orders-idem",
+        displayName: "Orders (idempotency)",
+        baseUrl: "https://api.example.com",
+        secretRef: "secret:DEMO_KEY",
+        operations: [
+          {
+            id: "create_order",
+            method: "POST" as const,
+            path: "/orders",
+            input_schema: { type: "object", properties: { amount: { type: "number" } }, required: ["amount"] },
+            output_schema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+          },
+        ],
+      });
+
+      const paused = await env.manager.run({
+        tenantId: env.owner.tenantId,
+        userId: env.owner.id,
+        name: "orders-idem",
+        operation: "create_order",
+        params: { amount: 5 },
+        idempotencyKey: "w2-fu-cli-02",
+      });
+      assert.equal(paused.status, "paused", JSON.stringify(paused));
+      assert.equal(paused.error, "approval-required", JSON.stringify(paused));
+      assert.equal(env.mock.state.writes, 0);
+
+      const approved = await env.manager.approveExecution({
+        tenantId: env.owner.tenantId,
+        userId: env.owner.id,
+        executionId: String(paused.executionId),
+      });
+      assert.equal(approved.ok, true, JSON.stringify(approved));
+      assert.equal(env.mock.state.writes, 1);
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it("auto-derived idempotency key expires after the TTL", async () => {
+    const prevTtl = process.env.GRIHA_SKILL_IDEMPOTENCY_TTL_MS;
+    process.env.GRIHA_SKILL_IDEMPOTENCY_TTL_MS = "100";
+    const env = await setup();
+    try {
+      saveVaultSecret(env, "DEMO_KEY", "api.example.com");
+      await activateSkill(env, "orders-ttl", {
+        name: "orders-ttl",
+        displayName: "Orders (TTL)",
+        baseUrl: "https://api.example.com",
+        secretRef: "secret:DEMO_KEY",
+        operations: [
+          {
+            id: "create_order",
+            method: "POST" as const,
+            path: "/orders",
+            input_schema: { type: "object", properties: { amount: { type: "number" } }, required: ["amount"] },
+            output_schema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+          },
+        ],
+      });
+      const first = await env.manager.run({ tenantId: env.owner.tenantId, userId: env.owner.id, name: "orders-ttl", operation: "create_order", params: { amount: 5 } });
+      const second = await env.manager.run({ tenantId: env.owner.tenantId, userId: env.owner.id, name: "orders-ttl", operation: "create_order", params: { amount: 5 } });
+      assert.ok(first.executionId);
+      assert.equal(second.executionId, first.executionId, "repeat within TTL deduplicates");
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const third = await env.manager.run({ tenantId: env.owner.tenantId, userId: env.owner.id, name: "orders-ttl", operation: "create_order", params: { amount: 5 } });
+      assert.notEqual(third.executionId, first.executionId, "after TTL the write executes as a new execution");
+    } finally {
+      await env.cleanup();
+      if (prevTtl === undefined) delete process.env.GRIHA_SKILL_IDEMPOTENCY_TTL_MS;
+      else process.env.GRIHA_SKILL_IDEMPOTENCY_TTL_MS = prevTtl;
+    }
+  });
+
+  it("skill test retries once when the sandbox process is killed", async () => {
+    let validateCalls = 0;
+    const operations = [
+      { id: "list_items", method: "GET" as const, path: "/items", input_schema: readItemsSchema, output_schema: itemsOutputSchema },
+    ];
+    const sandbox = { mode: "enforced", enforcement: "full", backend: "host", available: true };
+    const executor = {
+      runPackageCommand: async (input: { args: string[] }) => {
+        if (input.args[0] === "--validate") {
+          validateCalls += 1;
+          if (validateCalls === 1) {
+            return {
+              ok: false,
+              output: null,
+              stdout: "",
+              stderr: "",
+              exitCode: null,
+              errorCode: "missing_final_output",
+              sandbox,
+              durationMs: 5,
+            };
+          }
+          return { ok: true, output: { ok: true }, stdout: "", stderr: "", exitCode: 0, sandbox, durationMs: 5 };
+        }
+        if (input.args[0] === "--list" || input.args[0] === "--describe") {
+          return { ok: true, output: { ok: true, operations }, stdout: "", stderr: "", exitCode: 0, sandbox, durationMs: 5 };
+        }
+        return { ok: true, output: { ok: true }, stdout: "", stderr: "", exitCode: 0, sandbox, durationMs: 5 };
+      },
+    } as unknown as SkillSandboxExecutor;
+    const env = await setup({ executor });
+    try {
+      saveVaultSecret(env, "DEMO_KEY", "api.example.com");
+      const created = env.manager.create({
+        tenantId: env.owner.tenantId,
+        userId: env.owner.id,
+        name: "flaky-api",
+        displayName: "Flaky API",
+        baseUrl: "https://api.example.com",
+        secretRef: "secret:DEMO_KEY",
+        operations,
+      }) as { ok: boolean };
+      assert.equal(created.ok, true);
+      const tested = (await env.manager.test(env.owner.tenantId, env.owner.id, "flaky-api")) as {
+        ok: boolean;
+        status: string;
+        report: { checks: { validate: { attempts: number; interrupted: boolean; passed: boolean } } };
+      };
+      assert.equal(tested.ok, true, JSON.stringify(tested));
+      assert.equal(tested.status, "tested");
+      assert.equal(tested.report.checks.validate.attempts, 2);
+      assert.equal(tested.report.checks.validate.interrupted, true);
+      assert.equal(tested.report.checks.validate.passed, true);
+      assert.equal(validateCalls, 2);
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it("skill_create passes replay_policy through to the manifest", async () => {
+    const env = await setup();
+    try {
+      saveVaultSecret(env, "DEMO_KEY", "api.example.com");
+      const config = resolveSecretaryConfig({
+        enabled: true,
+        devMode: true,
+        ownerTelegramId: env.owner.telegramId,
+        masterKey: Buffer.alloc(32, 21),
+        voiceDir: path.join(env.home, "voice"),
+      });
+      const providers = new ProviderService(env.store, config, (async () => new Response("{}")) as typeof fetch);
+      const worker = new TurnWorker(env.store, providers, () => new Date(), undefined, undefined, env.vault);
+      const executeTool = (
+        worker as unknown as { executeTool: (turn: unknown, name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>> }
+      ).executeTool.bind(worker);
+      const conv = env.store.createConversation({ tenantId: env.owner.tenantId, userId: env.owner.id, channel: "pwa", title: "w7-20" });
+      const turn = env.store.createTurn({ conversationId: conv.id, userId: env.owner.id, tenantId: env.owner.tenantId, channel: "pwa", mode: "agent", idempotencyKey: "w7-20-1" }).turn;
+      const created = await executeTool(turn, "skill_create", {
+        name: "w7-replay-api",
+        displayName: "Replay API",
+        baseUrl: "https://api.example.com",
+        secretRef: "secret:DEMO_KEY",
+        operations: [{ id: "create_item", method: "POST", path: "/items", risk: "write", replay_policy: "reexecute" }],
+      });
+      assert.equal(created.ok, true, JSON.stringify(created));
+      const createdDefault = await executeTool(turn, "skill_create", {
+        name: "w7-replay-default",
+        displayName: "Replay default",
+        baseUrl: "https://api.example.com",
+        secretRef: "secret:DEMO_KEY",
+        operations: [{ id: "get_items", method: "GET", path: "/items" }],
+      });
+      assert.equal(createdDefault.ok, true, JSON.stringify(createdDefault));
+      const manager = (worker as unknown as { cliSkills: CliSkillManager }).cliSkills;
+      const shown = manager.show(env.owner.tenantId, "w7-replay-api") as { manifest: { operations: Array<{ replay_policy?: string }> } };
+      assert.equal(shown.manifest.operations[0]?.replay_policy, "reexecute");
+      const shownDefault = manager.show(env.owner.tenantId, "w7-replay-default") as { manifest: { operations: Array<{ replay_policy?: string }> } };
+      assert.equal(shownDefault.manifest.operations[0]?.replay_policy, "replay");
+    } finally {
       await env.cleanup();
     }
   });

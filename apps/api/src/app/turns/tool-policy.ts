@@ -7,8 +7,24 @@ export interface EffectiveToolPolicy {
   operationMode?: "plan" | "act";
 }
 
-function isPlanSafe(name: string): boolean {
+/**
+ * Инструменты, которые в plan-режиме недоступны, даже если в каталоге они помечены
+ * `write: false`: http_request умеет POST/DELETE, skill_run* запускает произвольный код.
+ */
+const PLAN_UNSAFE_TOOLS: ReadonlySet<string> = new Set([
+  "http_request",
+  "skill_run",
+  "skill_run_code",
+  "skill_create",
+  "skill_test",
+  "skill_activate",
+  "skill_rollback",
+  "skill_delete",
+]);
+
+export function isPlanSafe(name: string): boolean {
   if (name === "plan_submit") return true;
+  if (PLAN_UNSAFE_TOOLS.has(name)) return false;
   const entry = getToolCatalogEntry(name);
   return Boolean(entry && entry.write === false);
 }

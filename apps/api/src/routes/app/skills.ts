@@ -135,6 +135,13 @@ export function createSkillRoutes(store: SecretaryStore, options: SkillRoutesOpt
   const httpClient = options.httpClient ?? createHttpToolClientFromEnv();
   const nowDate = () => (options.now ? options.now() : new Date());
   const apiSkillCache = new Map<string, { expiresAt: number; result: { ok: boolean; status?: number; body?: unknown; error?: string; errorCode?: string; durationMs: number; cached?: boolean } }>();
+  // apply/rollback меняет активную версию навыка — старые ответы из кэша недействительны.
+  const invalidateApiSkillCache = (skillName: string): void => {
+    const needle = `::${skillName}:`;
+    for (const key of [...apiSkillCache.keys()]) {
+      if (key.includes(needle)) apiSkillCache.delete(key);
+    }
+  };
   const capturedCalls = (input: Record<string, unknown>, user: { id: string; tenantId: string }): CapturedApiCall[] => {
     const turnId = typeof input.turnId === "string" ? input.turnId.trim() : "";
     if (turnId) {
@@ -554,6 +561,7 @@ export function createSkillRoutes(store: SecretaryStore, options: SkillRoutesOpt
   app.post("/api-skills/draft", async (c) => {
     try {
       const user = appUser(c);
+      if (user.role !== "owner" && user.role !== "admin") throw new AppError(403, "api_skill_draft_forbidden");
       const body = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
       const calls = capturedCalls(body, user);
       if (calls.length === 0) throw new AppError(400, "no_captured_calls");
@@ -725,7 +733,9 @@ export function createSkillRoutes(store: SecretaryStore, options: SkillRoutesOpt
       }
       if (draft.manifest.risk !== "read_only") {
         consumeSkillRouteApproval(store, user, body.approvalId, "api_skill_apply", { proposalId, skillName: name, version });
-      } else if (user.role !== "owner" && user.role !== "admin" && String(proposal.created_by ?? "") !== user.id) {
+      } else if (user.role !== "owner" && user.role !== "admin") {
+        // read-only API-скилл попадает в общий каталог и промпты всем пользователям тенанта,
+        // поэтому активировать его может только owner/admin.
         throw new AppError(403, "api_skill_apply_forbidden");
       }
       writeApiSkillPackage(workspaceSkillsRoot, name, draft.files);
@@ -743,6 +753,7 @@ export function createSkillRoutes(store: SecretaryStore, options: SkillRoutesOpt
       store.activateApiSkillVersion(name, version);
       store.updateApiSkillProposalStatus(proposalId, "applied", typeof body.approvalId === "string" ? body.approvalId : undefined);
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "api_skill.applied", targetType: "api_skill", targetId: name, meta: { proposalId, version, risk: draft.manifest.risk } });
+      invalidateApiSkillCache(name);
       return c.json({ ok: true, skill: { name, version, risk: draft.manifest.risk, contentHash } });
     } catch (error) {
       return apiSkillError(error);
@@ -765,6 +776,7 @@ export function createSkillRoutes(store: SecretaryStore, options: SkillRoutesOpt
       });
       store.activateApiSkillVersion(name, version);
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "api_skill.rollback", targetType: "api_skill", targetId: name, meta: { version } });
+      invalidateApiSkillCache(name);
       return c.json({ ok: true, skill: { name, version, active: true } });
     } catch (error) {
       return apiSkillError(error);
@@ -828,6 +840,7 @@ export function createSkillRoutes(store: SecretaryStore, options: SkillRoutesOpt
           return { status: response.status, statusText: response.statusText, headers: response.headers, body: response.body, durationMs: response.durationMs };
         },
         cache: apiSkillCache,
+        cacheScope: `${user.tenantId}:${user.id}`,
         now: () => nowDate().getTime(),
       });
       const runId = `asr_${randomUUID().replace(/-/g, "").slice(0, 16)}`;

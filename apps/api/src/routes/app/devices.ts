@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
+import { sessionScopesAllowGrant } from "../../app/auth/permissions.js";
 
 const DeviceSchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -27,6 +28,19 @@ export function createDeviceRoutes(store: SecretaryStore): Hono {
       const user = appUser(c);
       const parsed = DeviceSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
+      // AUTH-01: a scope-limited session cannot create a device with wider/unscoped access.
+      const session = c.get("appSession");
+      if (!sessionScopesAllowGrant(session?.scopes, parsed.data.scopes)) {
+        store.appendAudit({
+          tenantId: user.tenantId,
+          userId: user.id,
+          action: "device.scope_denied",
+          targetType: "route",
+          targetId: "/devices",
+          meta: { method: "POST", scopes: session?.scopes },
+        });
+        return c.json({ ok: false, error: "scope_denied", details: { scopes: session?.scopes } }, 403);
+      }
       const device = store.createClientDevice({
         tenantId: user.tenantId,
         userId: user.id,

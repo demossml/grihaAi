@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { roomAgentModalHtml, roomThreadScreenHtml, threadComposerScreenHtml, threadTimelineScreenHtml, type ThreadAttachment } from "./thread.js";
+import { roomAgentModalHtml, roomPanelScreenHtml, roomThreadScreenHtml, threadComposerScreenHtml, threadTimelineScreenHtml, type RoomPanelModel, type ThreadAttachment } from "./thread.js";
 
 function renderAttachments(attachments: ThreadAttachment[]): string {
   return roomThreadScreenHtml({
@@ -317,5 +317,58 @@ describe("thread image rendering", () => {
     assert.match(recording, /data-action="note-stop"/);
     assert.match(recording, /data-action="note-cancel"/);
     assert.match(recording, /id="note-hold-hint">Отпустите — отправить</);
+  });
+});
+
+describe("W6-13 FU-A-04 room thread rich content", () => {
+  it("renders parts in a room thread message", () => {
+    const withParts = roomThreadScreenHtml({
+      thread: {
+        rootId: "root",
+        root: { id: "root", role: "assistant", content: "", createdAt: "2026-01-01T00:00:00.000Z", parts: [{ type: "text", id: "p1", text: "hi from parts" }], ui: { type: "card" } },
+        replies: [],
+      },
+      currentUserId: undefined,
+      currentUserDisplayName: undefined,
+    });
+    assert.match(withParts, /hi from parts/);
+    assert.match(withParts, /griha-ui-mount/);
+
+    const plain = roomThreadScreenHtml({
+      thread: { rootId: "root", root: { id: "root", role: "assistant", content: "plain text", createdAt: "2026-01-01T00:00:00.000Z" }, replies: [] },
+      currentUserId: undefined,
+      currentUserDisplayName: undefined,
+    });
+    assert.match(plain, /plain text/);
+  });
+});
+
+function roomPanelModelFixture(overrides: Partial<RoomPanelModel> = {}): RoomPanelModel {
+  return {
+    activeRoomId: "room-1",
+    panel: "invite",
+    canManageMembers: true,
+    canManageRoom: false,
+    spaceMembers: [],
+    roomMembers: [],
+    telegram: null,
+    invites: [
+      { id: "inv-1", role: "editor", usedCount: 0, maxUses: 1, expiresAt: "2026-12-31T00:00:00.000Z", url: "https://app.example.com/invite/secret-token" },
+    ],
+    ...overrides,
+  };
+}
+
+describe("room panel invites defense-in-depth", () => {
+  it("renders no invite links when canManageInvites is not granted", () => {
+    const html = roomPanelScreenHtml(roomPanelModelFixture());
+    assert.equal(html, "");
+    assert.doesNotMatch(html, /invite\/secret-token/);
+  });
+
+  it("renders invite links for a caller with canManageInvites", () => {
+    const html = roomPanelScreenHtml(roomPanelModelFixture({ canManageInvites: true }));
+    assert.match(html, /invite\/secret-token/);
+    assert.match(html, /data-action="room-invite-create"/);
   });
 });

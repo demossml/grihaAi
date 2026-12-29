@@ -61,7 +61,9 @@ export class SkillSandboxUnavailableError extends Error {
 export function resolveSkillSandboxMode(env: NodeJS.ProcessEnv = process.env): SkillSandboxMode {
   const raw = (env.GRIHA_SKILL_SANDBOX ?? "").trim().toLowerCase();
   if (raw === "off" || raw === "shadow" || raw === "enforce") return raw;
-  return "shadow";
+  // CLI-03: safe default — refuse to run without a real sandbox backend.
+  // Operators opt into host execution explicitly with GRIHA_SKILL_SANDBOX=shadow|off.
+  return "enforce";
 }
 
 function splitLines(onLine: (line: string) => void): { push: (chunk: Buffer) => void; flush: () => void } {
@@ -85,13 +87,15 @@ function splitLines(onLine: (line: string) => void): { push: (chunk: Buffer) => 
   };
 }
 
-export function buildProgramSource(code: string): string {
+export function buildProgramSource(code: string, input: unknown = {}): string {
   const sourceJson = JSON.stringify(code);
+  const inputJson = JSON.stringify(input ?? {});
   return `import readline from "node:readline";
 
 const logs = [];
 const pending = new Map();
 let callSeq = 0;
+let rpcCount = 0;
 function write(msg) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
 const rl = readline.createInterface({ input: process.stdin, terminal: false });
 rl.on("line", (line) => {
@@ -110,6 +114,7 @@ rl.on("line", (line) => {
   } catch {}
 });
 function rpc(kind, payload) {
+  rpcCount += 1;
   const requestId = "r" + (++callSeq);
   return new Promise((resolve, reject) => {
     pending.set(requestId, { resolve, reject });
@@ -145,6 +150,9 @@ const __console = {
   error: (...args) => __console.log(...args),
 };
 const source = ${sourceJson};
+const input = ${inputJson};
+// new Function/AsyncFunction bodies resolve free variables in the global scope, not module scope.
+globalThis.input = input;
 const finish = (payload) => {
   process.stdout.write(JSON.stringify(payload) + "\\n", () => {
     try { rl.close(); } catch {}
@@ -160,6 +168,11 @@ try {
   }
   let __result = typeof __fn === "function" ? await __fn(skills, __console, __console.log) : __fn;
   if (__result === undefined) __result = null;
+  if (__result === null && rpcCount === 0) {
+    const empty = new Error("Программа завершилась без единого вызова skills.*. Оформи её как async () => { ... return ... } и вызови хотя бы одну операцию/шаг.");
+    empty.code = "script_no_calls";
+    throw empty;
+  }
   const serialized = JSON.stringify(__result);
   if (serialized === undefined) throw new Error("invalid_output");
   finish({ type: "result", ok: true, value: JSON.parse(serialized), logs: logs.slice(0, 200) });
@@ -247,15 +260,19 @@ export class SkillSandboxExecutor {
       memoryMb: input.limits.memoryMb,
       maxOutputBytes: input.limits.maxOutputBytes,
     };
-    const report = (enforcement: "full" | "partial", backend: SandboxBackend, reasons: string[] = []): SandboxReport => ({
-      mode: "strict",
-      enforcement,
-      backend,
-      filesystem: backend === "host" || enforcement === "partial" ? "host-readwrite" : "read-only-package+tmp",
-      network: "host-bridge-only",
-      limits: baseLimits,
-      ...(reasons.length ? { reasons } : {}),
-    });
+    // CLI-15: report what is actually enforced, not what was requested.
+    const report = (enforcement: "full" | "partial", backend: SandboxBackend, reasons: string[] = []): SandboxReport => {
+      const strict = enforcement === "full" && backend !== "host";
+      return {
+        mode: strict ? "strict" : "host-fallback",
+        enforcement,
+        backend,
+        filesystem: strict ? "read-only-package+tmp" : "host-readwrite",
+        network: strict ? "deny" : "host-bridge-only",
+        limits: baseLimits,
+        ...(reasons.length ? { reasons } : {}),
+      };
+    };
     if (this.mode === "off") {
       return {
         command: process.execPath,
@@ -544,7 +561,7 @@ export class SkillSandboxExecutor {
     }
     if (this.mode === "shadow" && invocation.sandbox.backend !== "host" && this.isSandboxLaunchFailure(first)) {
       const fallbackReport: SandboxReport = {
-        mode: "strict",
+        mode: "host-fallback",
         enforcement: "partial",
         backend: "host",
         filesystem: "host-readwrite",
@@ -567,7 +584,7 @@ export class SkillSandboxExecutor {
 
   private unavailableReport(limits: SkillRunLimits, message: string): SandboxReport {
     return {
-      mode: "strict",
+      mode: "host-fallback",
       enforcement: "partial",
       backend: "host",
       filesystem: "unavailable",
@@ -670,6 +687,7 @@ export class SkillSandboxExecutor {
 
   async runProgram(input: {
     code: string;
+    input?: unknown;
     limits: SkillRunLimits;
     signal?: AbortSignal;
     onCall: (call: SkillBrokerCall) => Promise<unknown>;
@@ -677,7 +695,7 @@ export class SkillSandboxExecutor {
     const workDir = this.createWorkDir();
     try {
       const script = path.join(workDir, "program.mjs");
-      fs.writeFileSync(script, buildProgramSource(input.code), "utf8");
+      fs.writeFileSync(script, buildProgramSource(input.code, input.input), "utf8");
       return await this.spawnWithProtocol<{ value: unknown; logs: string[] }>({
         workDir,
         script,

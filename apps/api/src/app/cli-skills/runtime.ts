@@ -158,6 +158,11 @@ export class CliSkillRuntime {
     this.codeLimits = opts.codeLimits ?? {};
     const testModeActive = opts.testMode ?? process.env.GRIHA_CLI_SKILL_TEST_MODE === "1";
     const testBaseUrl = opts.testBaseUrl ?? process.env.GRIHA_CLI_SKILL_TEST_BASE_URL ?? "";
+    // Тестовый режим снимает SSRF-политику (allowPrivate/allowHttp и подмена baseUrl).
+    // В production он запрещён так же жёстко, как GRIHA_SECRETARY_DEV (см. config.ts).
+    if ((testModeActive || testBaseUrl) && process.env.NODE_ENV === "production") {
+      throw new Error("GRIHA_CLI_SKILL_TEST_MODE is forbidden when NODE_ENV=production");
+    }
     let testPort = "";
     if (testBaseUrl) {
       try {
@@ -608,11 +613,27 @@ export class CliSkillRuntime {
     if (!operation) {
       return { ok: false, error: "skill-operation-not-found", errorCode: "skill-operation-not-found", available_operations: manifest.operations.map((op) => op.id) };
     }
-    const params = input.params && typeof input.params === "object" && !Array.isArray(input.params) ? input.params : {};
+    const params: Record<string, unknown> = {
+      ...(input.params && typeof input.params === "object" && !Array.isArray(input.params) ? input.params : {}),
+    };
     const inputErrors = validateJsonSchema(operation.input_schema, params);
     if (inputErrors.length > 0) {
       this.audit(input, "skill.policy.denied", skillName, { operation: operation.id, reason: "input_validation", errors: inputErrors.slice(0, 5) }, String(row.version));
       return { ok: false, error: "validation-error", errorCode: "validation-error", message: inputErrors.slice(0, 5).join("; "), hint: "Проверь параметры операции по skill_show / skills.describe." };
+    }
+    // CLI-14: auto-derived keys expire after a TTL bucket; explicit keys stay forever.
+    const rawTtl = Number(process.env.GRIHA_SKILL_IDEMPOTENCY_TTL_MS ?? "");
+    const ttlMs = Number.isFinite(rawTtl) && rawTtl > 0 ? Math.floor(rawTtl) : 300_000;
+    const autoIdemBucket = Math.floor(this.now().getTime() / ttlMs);
+    // FU-CLI-02: брокер требует operation-level idempotency_key (params.idempotency_key),
+    // а модель передаёт только верхнеуровневый idempotencyKey. Подставляем его сюда.
+    if (
+      operation.idempotency_key === "required" &&
+      operation.method !== "GET" &&
+      operation.method !== "HEAD" &&
+      (typeof params.idempotency_key !== "string" || !params.idempotency_key.trim())
+    ) {
+      params.idempotency_key = input.idempotencyKey ?? `${hashArgs(params)}:${autoIdemBucket}`;
     }
     const precheck = this.pipeline.preExecute({
       tenantId: input.tenantId,
@@ -633,7 +654,7 @@ export class CliSkillRuntime {
     const derivedKey = input.idempotencyKey
       ?? (typeof params.idempotency_key === "string" && params.idempotency_key.trim()
         ? `${skillName}:${operation.id}:${params.idempotency_key}`
-        : isWriteOperation ? `${skillName}:${operation.id}:${hashArgs(params)}` : undefined);
+        : isWriteOperation ? `${skillName}:${operation.id}:${hashArgs(params)}:${autoIdemBucket}` : undefined);
     const idempotencyKey = derivedKey;
     const argsHash = hashArgs(params);
     const existingIdem = idempotencyKey ? this.store.findCliSkillExecutionByIdempotencyKey(input.tenantId, idempotencyKey) : null;
@@ -918,6 +939,7 @@ export class CliSkillRuntime {
     };
     const run = await this.executor.runProgram({
       code,
+      input: parseJson<Record<string, unknown>>(execution.input_json, {}),
       limits: { timeoutMs: limits.timeoutMs, memoryMb: limits.maxMemoryMb, maxOutputBytes: limits.maxOutputBytes },
       ...(ctx.signal ? { signal: ctx.signal } : {}),
       onCall: async (call) => {

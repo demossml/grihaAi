@@ -56,7 +56,7 @@ export interface TurnLoopResult {
 }
 
 const EMPTY_TOOL_RETRY_PROMPT =
-  "Твой предыдущий ответ был пустым и без вызова инструментов. Вызови нужный инструмент сейчас (для рейтинга/продаж 6.7 Coffee — coffee_sales_sellers) и дай ответ по его данным. Не отвечай «Готово» без результата.";
+  "Твой предыдущий ответ был пустым и без вызова инструментов. Вызови подходящий инструмент из доступного списка tools и дай ответ по его данным. Не отвечай «Готово» без результата.";
 const NO_TOOL_CALL_RETRY_PROMPT =
   "В прошлом ответе ты пообещал выполнить действие, но не вызвал инструмент. Вызови подходящий инструмент из доступного списка или прямо скажи, что не можешь выполнить действие без инструмента. Не пиши «сейчас проверю/отправлю/сохраню», если инструмент не вызван.";
 
@@ -114,7 +114,7 @@ export async function runTurnLoop<M extends TurnLoopMessage>(
     if (call.toolCalls.length === 0 && lateSteering === 0) {
       if (!text.trim() && options.mode === "agent" && options.hasTools && emptyResponseRetries < maxEmptyRetries) {
         emptyResponseRetries += 1;
-        messages.push({ role: "user", content: EMPTY_TOOL_RETRY_PROMPT } as M);
+        messages.push({ role: "system", content: EMPTY_TOOL_RETRY_PROMPT } as M);
         continue;
       }
       if (
@@ -125,7 +125,7 @@ export async function runTurnLoop<M extends TurnLoopMessage>(
         options.shouldRetryWithoutToolCall?.(text)
       ) {
         noToolCallRetries += 1;
-        messages.push({ role: "user", content: NO_TOOL_CALL_RETRY_PROMPT } as M);
+        messages.push({ role: "system", content: NO_TOOL_CALL_RETRY_PROMPT } as M);
         continue;
       }
       const memoryText = options.tryMemoryAutoSave ? await options.tryMemoryAutoSave(text) : null;
@@ -137,56 +137,27 @@ export async function runTurnLoop<M extends TurnLoopMessage>(
       continue;
     }
 
-    const repeated = call.toolCalls.filter((toolCall) => {
+    // TRN-03: judge each call individually — a repeated call no longer blocks fresh calls in the same batch.
+    const blockedCalls: Array<{ toolCall: TurnLoopToolCall; reason: "repeated_tool_call_blocked" | "tool_loop_guard_blocked" }> = [];
+    const allowedCalls: TurnLoopToolCall[] = [];
+    for (const toolCall of call.toolCalls) {
       const key = `${toolCall.name}:${toolCall.arguments}`;
-      return (toolCallCounts.get(key) ?? 0) >= 2;
-    });
-    const v2Blocked = loopGuardV2
-      ? call.toolCalls.some((toolCall) => {
-          const nextSequence = [...toolSequence, toolCall.name].slice(-12);
-          const pingPong = [2, 3].some((period) => {
-            if (nextSequence.length < period * 2) return false;
-            const tail = nextSequence.slice(-period * 2);
-            return tail.every((name, index) => name === tail[index % period]);
-          });
-          const pollExceeded = (perToolCounts.get(toolCall.name) ?? 0) >= 5;
-          return pingPong || pollExceeded;
-        })
-      : false;
-    if (repeated.length > 0 || v2Blocked) {
-      messages.push({
-        role: "assistant",
-        content: text,
-        tool_calls: call.toolCalls.map((toolCall) => ({
-          id: toolCall.id,
-          type: "function",
-          function: { name: toolCall.name, arguments: toolCall.arguments },
-        })),
-      } as M);
-      for (const toolCall of call.toolCalls) {
-        messages.push({
-          role: "tool",
-          tool_call_id: toolCall.id,
-          content: JSON.stringify({
-            ok: false,
-            error: v2Blocked ? "tool_loop_guard_blocked" : "repeated_tool_call_blocked",
-            message: v2Blocked
-              ? "Repetitive or excessive tool calling detected; change approach or answer with the data you have."
-              : "The same tool call failed repeatedly; change arguments, use another tool, or answer honestly.",
-          }),
-        } as unknown as M);
+      let reason: "repeated_tool_call_blocked" | "tool_loop_guard_blocked" | null = null;
+      if ((toolCallCounts.get(key) ?? 0) >= 2) {
+        reason = "repeated_tool_call_blocked";
+      } else if (loopGuardV2) {
+        const nextSequence = [...toolSequence, toolCall.name].slice(-12);
+        const pingPong = [2, 3].some((period) => {
+          if (nextSequence.length < period * 2) return false;
+          const tail = nextSequence.slice(-period * 2);
+          return tail.every((name, index) => name === tail[index % period]);
+        });
+        const pollExceeded = (perToolCounts.get(toolCall.name) ?? 0) >= 5;
+        if (pingPong || pollExceeded) reason = "tool_loop_guard_blocked";
       }
-      continue;
+      if (reason) blockedCalls.push({ toolCall, reason });
+      else allowedCalls.push(toolCall);
     }
-    for (const toolCall of call.toolCalls) {
-      toolSequence.push(toolCall.name);
-      perToolCounts.set(toolCall.name, (perToolCounts.get(toolCall.name) ?? 0) + 1);
-    }
-    for (const toolCall of call.toolCalls) {
-      const key = `${toolCall.name}:${toolCall.arguments}`;
-      toolCallCounts.set(key, (toolCallCounts.get(key) ?? 0) + 1);
-    }
-    hadToolCalls = true;
     messages.push({
       role: "assistant",
       content: text,
@@ -196,7 +167,30 @@ export async function runTurnLoop<M extends TurnLoopMessage>(
         function: { name: toolCall.name, arguments: toolCall.arguments },
       })),
     } as M);
-    const outcome = await options.processToolBatch(messages, call.toolCalls);
+    for (const { toolCall, reason } of blockedCalls) {
+      messages.push({
+        role: "tool",
+        tool_call_id: toolCall.id,
+        content: JSON.stringify({
+          ok: false,
+          error: reason,
+          message: reason === "tool_loop_guard_blocked"
+            ? "Repetitive or excessive tool calling detected; change approach or answer with the data you have."
+            : "The same tool call failed repeatedly; change arguments, use another tool, or answer honestly.",
+        }),
+      } as unknown as M);
+    }
+    if (allowedCalls.length === 0) continue;
+    for (const toolCall of allowedCalls) {
+      toolSequence.push(toolCall.name);
+      perToolCounts.set(toolCall.name, (perToolCounts.get(toolCall.name) ?? 0) + 1);
+    }
+    for (const toolCall of allowedCalls) {
+      const key = `${toolCall.name}:${toolCall.arguments}`;
+      toolCallCounts.set(key, (toolCallCounts.get(key) ?? 0) + 1);
+    }
+    hadToolCalls = true;
+    const outcome = await options.processToolBatch(messages, allowedCalls);
     if (outcome === "waiting") {
       return { finalText, budgetStopped, hadToolCalls, iterationsRun, waiting: true, cancelled: false };
     }

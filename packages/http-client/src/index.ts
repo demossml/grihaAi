@@ -74,8 +74,20 @@ export type HttpSecretResolver = (
   context: { targetHost: string },
 ) => Promise<string | null | undefined> | string | null | undefined;
 
+/**
+ * D5/CON-03: sentinel for a secret the server resolved itself (e.g. the 6.7 Coffee token
+ * read from GRIHA_COFFEE_TOKEN). Never resolvable from model-supplied arguments.
+ */
+export const SERVER_TRUSTED_SECRET_REF = "server:trusted";
+
 export interface HttpToolRequestOptions {
   secretResolver?: HttpSecretResolver;
+  /**
+   * Server-only value for `auth.secretRef === SERVER_TRUSTED_SECRET_REF`.
+   * Passed as a separate request option by trusted server code; `HttpRequestInput`
+   * (i.e. tool arguments) deliberately has no such field.
+   */
+  resolvedSecret?: string;
 }
 
 export interface HttpToolClientOptions {
@@ -106,6 +118,12 @@ const SENSITIVE_RESPONSE_HEADERS: Record<string, true> = {
   authorization: true,
   "proxy-authorization": true,
 };
+
+/**
+ * CON-03: env: secretRefs must never expose process credentials.
+ * Sensitive names are refused even when explicitly listed in GRIHA_HTTP_ALLOWED_SECRET_REFS.
+ */
+const FORBIDDEN_ENV_SECRET_NAME = /^GRIHA_|_KEY$|_SECRET$|_TOKEN$|_PASSWORD$|MASTER/i;
 
 function defaultMax(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
   const value = Number(env[key]);
@@ -330,19 +348,23 @@ export class HttpToolClient {
       if (/[\r\n]/.test(value)) throw new HttpToolError("invalid_secret", "Secret contains forbidden control characters");
       return value;
     }
-    if (this.policy.allowedSecretRefs.length > 0 && !this.policy.allowedSecretRefs.includes(ref)) {
-      throw new HttpToolError("secret_not_allowed", "Secret reference is not in GRIHA_HTTP_ALLOWED_SECRET_REFS");
-    }
     if (ref.startsWith("env:")) {
       const name = ref.slice(4).trim();
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new HttpToolError("invalid_secret_ref", "Invalid env secret ref");
-      if (this.policy.allowedSecretRefs.length === 0 && !name.startsWith("GRIHA_")) {
-        throw new HttpToolError("secret_not_allowed", "Env secret refs must start with GRIHA_ or be listed in GRIHA_HTTP_ALLOWED_SECRET_REFS");
+      // CON-03: env: refs are opt-in only, and never resolve credentials — even if listed.
+      if (FORBIDDEN_ENV_SECRET_NAME.test(name)) {
+        throw new HttpToolError("secret_not_allowed", "Env secret refs must not target sensitive process variables");
+      }
+      if (!this.policy.allowedSecretRefs.includes(ref)) {
+        throw new HttpToolError("secret_not_allowed", "Env secret reference is not listed in GRIHA_HTTP_ALLOWED_SECRET_REFS");
       }
       const value = this.env[name];
       if (!value) throw new HttpToolError("secret_not_found", `Secret env is not configured: ${name}`);
       if (/[\r\n]/.test(value)) throw new HttpToolError("invalid_secret", "Secret contains forbidden control characters");
       return value;
+    }
+    if (this.policy.allowedSecretRefs.length > 0 && !this.policy.allowedSecretRefs.includes(ref)) {
+      throw new HttpToolError("secret_not_allowed", "Secret reference is not in GRIHA_HTTP_ALLOWED_SECRET_REFS");
     }
     if (ref.startsWith("file:")) {
       const filePath = ref.slice(5).trim();
@@ -372,7 +394,18 @@ export class HttpToolClient {
       if (/[\r\n]/.test(value)) throw new HttpToolError("invalid_secret", "Secret contains forbidden control characters");
       return value;
     }
+    if (ref === SERVER_TRUSTED_SECRET_REF) {
+      throw new HttpToolError("secret_not_allowed", "server:trusted is only available to trusted server callers");
+    }
     throw new HttpToolError("invalid_secret_ref", "Use env:NAME, file:/absolute/path or secret:NAME");
+  }
+
+  private useResolvedSecret(value: string | undefined): string {
+    if (value === undefined || value.length === 0) {
+      throw new HttpToolError("secret_not_allowed", "server:trusted requires a server-resolved secret");
+    }
+    if (/[\r\n]/.test(value)) throw new HttpToolError("invalid_secret", "Secret contains forbidden control characters");
+    return value;
   }
 
   private async sendOnce(
@@ -470,7 +503,10 @@ export class HttpToolClient {
       } catch {
         /* invalid_url is reported by resolveTarget */
       }
-      const secret = await this.resolveSecret(input.auth.secretRef, targetHost, requestOptions.secretResolver);
+      const secret =
+        input.auth.secretRef === SERVER_TRUSTED_SECRET_REF
+          ? this.useResolvedSecret(requestOptions.resolvedSecret)
+          : await this.resolveSecret(input.auth.secretRef, targetHost, requestOptions.secretResolver);
       secrets.push(secret);
       if (input.auth.type === "bearer") {
         headers.Authorization = `Bearer ${secret}`;

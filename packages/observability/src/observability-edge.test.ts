@@ -4,14 +4,17 @@ import { mkdtempSync, writeFileSync, readdirSync, rmSync, readFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createJsonlSink, defaultObsDir } from "./jsonl-sink.js";
+import { emit, resetObsForTests } from "./obs.js";
 import { redactData, redactString } from "./redact.js";
 import { readObsEvents, summarizeObsEvents } from "./query.js";
 
 const originalEnv = {
   GRIHA_OBS_DIR: process.env.GRIHA_OBS_DIR,
   GRIHA_HOME: process.env.GRIHA_HOME,
+  GRISH_AI_HOME: process.env.GRISH_AI_HOME,
 };
 afterEach(() => {
+  resetObsForTests();
   for (const [key, value] of Object.entries(originalEnv)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -53,6 +56,9 @@ describe("observability edge coverage", () => {
       delete process.env.GRIHA_OBS_DIR;
       process.env.GRIHA_HOME = join(dir, "home");
       assert.equal(defaultObsDir(), join(dir, "home", "obs"));
+      process.env.GRISH_AI_HOME = join(dir, "home2");
+      assert.equal(defaultObsDir(), join(dir, "home2", ".grish-ai", "obs"));
+      delete process.env.GRISH_AI_HOME;
       delete process.env.GRIHA_HOME;
 
       const sink = createJsonlSink({ dir });
@@ -100,6 +106,21 @@ describe("observability edge coverage", () => {
       }));
       assert.equal(summarizeObsEvents(manyErrors).lastErrors.length, 10);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not throw when the obs dir is unusable", () => {
+    const dir = mkdtempSync(join(tmpdir(), "obs-edge-err-"));
+    try {
+      const asFile = join(dir, "not-a-dir");
+      writeFileSync(asFile, "x", "utf8");
+      process.env.GRIHA_OBS_DIR = asFile;
+      resetObsForTests();
+      assert.doesNotThrow(() => emit({ component: "c", event: "evt.err" }));
+    } finally {
+      resetObsForTests();
+      delete process.env.GRIHA_OBS_DIR;
       rmSync(dir, { recursive: true, force: true });
     }
   });

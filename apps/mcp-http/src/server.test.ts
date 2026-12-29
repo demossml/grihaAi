@@ -49,6 +49,20 @@ describe("griha-mcp-http handler", () => {
     assert.equal(bad.result.isError, true);
   });
 
+  it("rejects env: secret references on the MCP boundary", async () => {
+    const rejected = (await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: { name: "http_request", arguments: { url: "https://example.com", auth: { type: "bearer", secretRef: "env:GRIHA_MASTER_KEY" } } },
+      },
+      fakeClient,
+    )) as { result: { isError: boolean; content: Array<{ text: string }> } };
+    assert.equal(rejected.result.isError, true);
+    assert.match(rejected.result.content[0]!.text, /secret_not_allowed/);
+  });
+
   it("ignores notifications and rejects unknown methods", async () => {
     assert.equal(await handleMcpRequest({ jsonrpc: "2.0", method: "notifications/initialized" }, fakeClient), undefined);
     const unknown = (await handleMcpRequest({ jsonrpc: "2.0", id: 5, method: "nope" }, fakeClient)) as { error: { code: number } };

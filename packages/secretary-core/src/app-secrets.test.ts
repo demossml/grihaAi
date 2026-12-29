@@ -75,6 +75,33 @@ describe("app-secrets", () => {
     assert.equal(single.secrets[0]?.usageMode, "single_use");
   });
 
+  it("a coffee token sent with a subdomain host normalises to the agent secret name", () => {
+    for (const host of ["api.app.67coffee.ru", "app.67coffee.ru"]) {
+      const result = captureSecretsInText(`Вот тебе токен для ${host}: agt_test_0001, подключайся`);
+      assert.equal(result.secrets.length, 1, host);
+      assert.equal(result.secrets[0]?.name, "API_APP_67COFFEE_RU", host);
+      assert.equal(result.secrets[0]?.host, "app.67coffee.ru", host);
+    }
+  });
+
+  it("a token sent after an https:// link is captured once and named after the coffee host", () => {
+    const variants = [
+      "Держи токен для https://app.67coffee.ru: agt_test_0001",
+      "Вот тебе токен для app.67coffee.ru: agt_test_0001",
+      "Вот тебе токен для https://app.67coffee.ru: agt_test_0001",
+      "Вот тебе токен для api.app.67coffee.ru: agt_test_0001",
+      "Вот тебе токен для app.67coffee.ru и api.app.67coffee.ru: agt_test_0001",
+    ];
+    for (const input of variants) {
+      const result = captureSecretsInText(input);
+      assert.equal(result.secrets.length, 1, `${input} -> ${JSON.stringify(result.secrets.map((s) => s.name))}`);
+      assert.equal(result.secrets[0]?.name, "API_APP_67COFFEE_RU", input);
+      assert.equal(result.secrets[0]?.host, "app.67coffee.ru", input);
+      assert.equal(result.secrets[0]?.token, "agt_test_0001", input);
+      assert.equal(extractSecretTokens(input).some((token) => token.startsWith("//")), false, input);
+    }
+  });
+
   it("names external scx_ keys distinctly from the agt_ agent token", () => {
     const agt = captureSecretsInText("Вот тебе токен для app.67coffee.ru: agt_abcdefghijklmnop1234");
     const scx = captureSecretsInText("Вот тебе ключ внешнего API для app.67coffee.ru: scx_abcdefghijklmnop1234");

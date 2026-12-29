@@ -263,4 +263,49 @@ describe("pairing, scoped tokens and remote streams", () => {
     const forbiddenJson = (await forbidden.json()) as { error?: { code: number } };
     assert.equal(forbiddenJson.error?.code, -32003);
   });
+
+  it("griha_approve_proposal rejects an unknown action", async () => {
+    const dir = tempDir();
+    const authStore = new AuthStore({ filePath: path.join(dir, "auth.json") });
+    const decided: Array<{ id: string; action: string }> = [];
+    const base = provider();
+    const custom: ControlPlaneProvider = {
+      ...base,
+      decideLearningProposal: async (id, action) => {
+        decided.push({ id, action });
+        return { ok: true };
+      },
+    };
+    const app = createApp({ apiKey: KEY, authStore, controlProvider: custom });
+    const pairing = await authStore.createPairingCode({ scopes: ["read", "supervised"] });
+    const claim = authStore.claimPairingCode(pairing.code);
+    const bearer = { "Content-Type": "application/json", Authorization: `Bearer ${claim.token}` };
+    const invalid = await app.request("/mcp", {
+      method: "POST",
+      headers: bearer,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: { name: "griha_approve_proposal", arguments: { id: "p1", action: "deny" } },
+      }),
+    });
+    const invalidJson = (await invalid.json()) as { error?: { code: number } };
+    assert.equal(invalidJson.error?.code, -32602);
+    assert.equal(decided.length, 0, "unknown action must not decide the proposal");
+
+    const valid = await app.request("/mcp", {
+      method: "POST",
+      headers: bearer,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: { name: "griha_approve_proposal", arguments: { id: "p1", action: "approve" } },
+      }),
+    });
+    const validJson = (await valid.json()) as { result?: { isError: boolean } };
+    assert.equal(validJson.result?.isError, false);
+    assert.deepEqual(decided, [{ id: "p1", action: "approve" }]);
+  });
 });

@@ -63,6 +63,8 @@
 
 # 1. Текущее состояние и разрыв с целевым
 
+> **Исторический раздел.** §1.1–§1.2 описывают состояние ДО реализации 2.0 и не являются перечнем открытых задач. Актуальное состояние — в коде: `executor.ts` (env allowlist, broker), `packages/skills/src/cli-skills.ts` (prune/retention).
+
 ## 1.1. Что уже есть в WIP
 
 Локально реализован базовый вертикальный срез:
@@ -80,7 +82,7 @@
 | Проблема сейчас | Последствие | Что делаем |
 |---|---|---|
 | `execFile(node, entrypoint)` с очисткой env — не sandbox | CLI может читать host FS, наследовать окружение, делать сетевые вызовы | настоящий sandbox + host broker |
-| `GRIHA_SKILL_SECRET` передаётся в env дочернего процесса | секрет доступен процессу и потенциально утечке | host-side secret broker / egress proxy |
+| ~~GRIHA_SKILL_SECRET передаётся в env дочернего процесса~~ (закрыто) | секрет доступен процессу и потенциально утечке | host-side secret broker / egress proxy |
 | Нет output schema validation | модель получает что угодно, ошибки ломают данные | `output.schema` + canonical JSON |
 | Нет единого tool pipeline | policy/approval/timeout размазаны | pre/guard/execute/post/result pipeline |
 | Модель вызывает `skill_run` по одному | main turn упирается в 5 итераций | `run_skill_code` / PTC code mode |

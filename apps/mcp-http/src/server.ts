@@ -25,7 +25,7 @@ const HTTP_INPUT_SCHEMA = {
       type: "object",
       properties: {
         type: { type: "string", enum: ["bearer", "header"] },
-        secretRef: { type: "string", description: "env:NAME or file:/absolute/path" },
+        secretRef: { type: "string", description: "secret:NAME or file:/absolute/path (`env:` refs are rejected over MCP)" },
         header: { type: "string" },
       },
       required: ["type", "secretRef"],
@@ -99,6 +99,18 @@ export async function handleMcpRequest(request: unknown, client: McpClientLike):
     const args = params.arguments && typeof params.arguments === "object" ? (params.arguments as Record<string, unknown>) : {};
     if (typeof args.url !== "string" || !args.url.trim()) {
       return { jsonrpc: "2.0", id: id ?? null, result: { content: [{ type: "text", text: "url is required" }], isError: true } };
+    }
+    // CON-03: the MCP boundary never resolves process env credentials.
+    const mcpAuth = args.auth && typeof args.auth === "object" ? (args.auth as Record<string, unknown>) : undefined;
+    if (typeof mcpAuth?.secretRef === "string" && /^env:/i.test(mcpAuth.secretRef.trim())) {
+      return {
+        jsonrpc: "2.0",
+        id: id ?? null,
+        result: {
+          content: [{ type: "text", text: "HTTP error [secret_not_allowed]: env: secret references are not allowed over MCP; use secret:NAME or file:/absolute/path" }],
+          isError: true,
+        },
+      };
     }
     try {
       const result = await client.request(args as unknown as HttpRequestInput);

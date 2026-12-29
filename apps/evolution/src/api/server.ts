@@ -105,6 +105,7 @@ export class EvolutionApiServer {
   private server: Server | null = null;
   private readonly rateWindowStart = new Map<string, number>();
   private readonly rateCounts = new Map<string, number>();
+  private lastRateSweep = 0;
 
   constructor(
     private readonly app: EvolutionApp,
@@ -587,6 +588,15 @@ export class EvolutionApiServer {
     const tokenHash = createHash("sha256").update(token).digest("hex").slice(0, 16);
     const key = `${req.socket.remoteAddress ?? "unknown"}:${tokenHash}`;
     const now = Date.now();
+    if (now - this.lastRateSweep >= 60_000) {
+      this.lastRateSweep = now;
+      for (const [entryKey, startedAt] of this.rateWindowStart) {
+        if (now - startedAt >= 60_000) {
+          this.rateWindowStart.delete(entryKey);
+          this.rateCounts.delete(entryKey);
+        }
+      }
+    }
     const windowStart = this.rateWindowStart.get(key) ?? now;
     if (now - windowStart >= 60_000) {
       this.rateWindowStart.set(key, now);

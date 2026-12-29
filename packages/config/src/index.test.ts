@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import {
@@ -9,6 +9,7 @@ import {
   CONFIG_FILE_NAME,
   configExists,
   getConfigDir,
+  getGrishAiHome,
   getConfigPath,
   loadConfig,
   migrateLegacyConfigFile,
@@ -60,6 +61,31 @@ describe("@griha/config", () => {
       assert.equal(readFileSync(keyFile, "utf8").trim(), first.toString("base64"));
       assert.throws(() => resolveMasterKey({ GRIHA_MASTER_KEY: "bad" }), /32 bytes/);
     });
+  });
+
+  it("GRISH_AI_HOME wins over the deprecated GRIHA_HOME", () => {
+    const keys = ["GRISH_AI_HOME", "GRIHA_HOME", "HOME"] as const;
+    const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+    try {
+      assert.equal(getGrishAiHome({ GRISH_AI_HOME: "/a", GRIHA_HOME: "/b" } as NodeJS.ProcessEnv), "/a");
+      assert.equal(getGrishAiHome({ GRIHA_HOME: "/b" } as NodeJS.ProcessEnv), "/b");
+      assert.equal(getGrishAiHome({} as NodeJS.ProcessEnv), homedir());
+      const home = mkdtempSync(join(tmpdir(), "griha-config-griha-home-"));
+      try {
+        delete process.env.GRISH_AI_HOME;
+        process.env.GRIHA_HOME = home;
+        process.env.HOME = home;
+        assert.equal(getConfigDir(), join(home, CONFIG_DIR_NAME));
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    } finally {
+      for (const key of keys) {
+        const value = saved[key];
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 
   it("loads and saves config with validation", () => {

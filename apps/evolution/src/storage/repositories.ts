@@ -196,6 +196,8 @@ export class EventRepository {
       if (this.db.hasFts) {
         this.db.execute(`DELETE FROM events_fts WHERE event_id IN (${placeholders})`, ids);
       }
+      // EVR-05: вместе с событием удаляем его dispatch-строки (FK/каскада нет).
+      this.db.execute(`DELETE FROM event_dispatch WHERE event_id IN (${placeholders})`, ids);
       const result = this.db.execute(`DELETE FROM events WHERE event_id IN (${placeholders})`, ids);
       return result.changes;
     });

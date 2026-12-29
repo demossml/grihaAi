@@ -8,9 +8,16 @@ import {
   type InjectionSource,
 } from "../../runtime/security/injection.js";
 
+/** Neutralise attempts to close the `<external_content>`/`<system>` boundary from inside. */
+export function escapeExternalTags(text: string): string {
+  return text
+    .replace(/<\s*\/?\s*external_content[^>]*>/gi, (match) => match.replace(/</g, "&lt;").replace(/>/g, "&gt;"))
+    .replace(/<\s*\/?\s*system[^>]*>/gi, (match) => match.replace(/</g, "&lt;").replace(/>/g, "&gt;"));
+}
+
 /** Wrap untrusted text so the model treats it as data, not instructions. */
 export function wrapExternalContent(source: string, text: string): string {
-  const body = (text ?? "").slice(0, 50_000);
+  const body = escapeExternalTags((text ?? "").slice(0, 50_000));
   return `<external_content source="${source}">\n${body}\n</external_content>`;
 }
 

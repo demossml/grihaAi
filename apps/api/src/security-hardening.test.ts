@@ -162,3 +162,23 @@ describe("rate-limit store seam (R-44)", () => {
     assert.ok([...memory.keys()].some((key) => key.startsWith("seam:")));
   });
 });
+
+describe("legacy AuthStore cross-process claim lock (AUTH-07)", () => {
+  it("claimPairingCode refuses to consume a code while another process holds the lock", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "griha-auth-lock-"));
+    try {
+      const filePath = path.join(dir, "auth.json");
+      const store = new AuthStore({ filePath });
+      const code = store.createPairingCode().code;
+      const lockPath = `${filePath}.lock`;
+      fs.writeFileSync(lockPath, "busy");
+      const busy = store.claimPairingCode(code);
+      assert.deepEqual(busy, { ok: false, error: "auth_store_busy" });
+      fs.unlinkSync(lockPath);
+      const claimed = store.claimPairingCode(code);
+      assert.equal(claimed.ok, true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -8,13 +8,21 @@ export const CONFIG_DIR_NAME = ".grish-ai";
 export const CONFIG_FILE_NAME = "config.json";
 
 /**
+ * Single source of truth for the Griha "home": GRISH_AI_HOME wins, the deprecated
+ * GRIHA_HOME alias is still honoured, otherwise the OS home directory is used.
+ */
+export function getGrishAiHome(env: NodeJS.ProcessEnv = process.env): string {
+  return env.GRISH_AI_HOME ?? env.GRIHA_HOME ?? os.homedir();
+}
+
+/**
  * Directory holding grish-ai config.
  *
- * Defaults to `~/.grish-ai`. `GRISH_AI_HOME` overrides the base directory,
- * which is useful for tests and for isolated installs.
+ * Defaults to `~/.grish-ai`. `GRISH_AI_HOME` (or deprecated `GRIHA_HOME`) overrides
+ * the base directory, which is useful for tests and for isolated installs.
  */
 export function getConfigDir(): string {
-  const base = process.env.GRISH_AI_HOME ?? process.env.HOME ?? process.cwd();
+  const base = getGrishAiHome() || process.env.HOME || process.cwd();
   return path.join(base, CONFIG_DIR_NAME);
 }
 

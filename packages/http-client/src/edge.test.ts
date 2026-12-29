@@ -4,7 +4,7 @@ import http from "node:http";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HttpToolClient, HttpToolError } from "./index.js";
+import { HttpToolClient, HttpToolError, SERVER_TRUSTED_SECRET_REF, loadHttpToolPolicy } from "./index.js";
 
 let server: http.Server;
 let port = 0;
@@ -108,12 +108,12 @@ describe("HttpToolClient edge validation", () => {
     await expectCode(() => invalidMethod.request({ url: base(), auth: { type: "bearer", secretRef: "secret:MY" } }), "secret_not_found");
     await expectCode(() => invalidMethod.request({ url: base(), auth: { type: "bearer", secretRef: "env:BAD" } }), "secret_not_allowed");
     await expectCode(() => invalidMethod.request({ url: base(), auth: { type: "bearer", secretRef: "env:BAD NAME" } }), "invalid_secret_ref");
-    await expectCode(() => invalidMethod.request({ url: base(), auth: { type: "bearer", secretRef: "env:GRIHA_MISSING" } }), "secret_not_found");
+    await expectCode(() => invalidMethod.request({ url: base(), auth: { type: "bearer", secretRef: "env:GRIHA_MISSING" } }), "secret_not_allowed");
     const envClient = new HttpToolClient({
-      env: { GRIHA_TOKEN: "line\nbreak" },
-      policy: policy(),
+      env: { DEMO_LINE_VALUE: "line\nbreak" },
+      policy: policy({ allowedSecretRefs: ["env:DEMO_LINE_VALUE"] }),
     });
-    await expectCode(() => envClient.request({ url: base(), auth: { type: "bearer", secretRef: "env:GRIHA_TOKEN" } }), "invalid_secret");
+    await expectCode(() => envClient.request({ url: base(), auth: { type: "bearer", secretRef: "env:DEMO_LINE_VALUE" } }), "invalid_secret");
     await expectCode(() => invalidMethod.request({ url: base(), auth: { type: "header", secretRef: "secret:MY", header: "Bad Header" } }, { secretResolver: async () => "x" }), "invalid_auth");
     await expectCode(() => invalidMethod.request({ url: base(), auth: { type: "other" as never, secretRef: "secret:MY" } }), "invalid_auth");
     await expectCode(
@@ -156,6 +156,75 @@ describe("HttpToolClient edge validation", () => {
         }),
       "secret_not_allowed",
     );
+  });
+
+  it("refuses env: secret refs without an explicit allowlist entry", async () => {
+    const secretEnv = { GRIHA_MASTER_KEY: "test-master-key", DEMO_PUBLIC_VALUE: "test-demo-value" };
+    const open = new HttpToolClient({ env: secretEnv, policy: policy() });
+    await expectCode(
+      () => open.request({ url: base(), auth: { type: "bearer", secretRef: "env:GRIHA_MASTER_KEY" } }),
+      "secret_not_allowed",
+    );
+    const allowlistedSensitive = new HttpToolClient({
+      env: secretEnv,
+      policy: policy({ allowedSecretRefs: ["env:GRIHA_MASTER_KEY"] }),
+    });
+    await expectCode(
+      () => allowlistedSensitive.request({ url: base(), auth: { type: "bearer", secretRef: "env:GRIHA_MASTER_KEY" } }),
+      "secret_not_allowed",
+    );
+    const allowlistedSafe = new HttpToolClient({
+      env: secretEnv,
+      policy: policy({ allowedSecretRefs: ["env:DEMO_PUBLIC_VALUE"] }),
+    });
+    const res = await allowlistedSafe.request({
+      url: base(),
+      auth: { type: "bearer", secretRef: "env:DEMO_PUBLIC_VALUE" },
+    });
+    assert.equal(res.status, 200);
+  });
+
+  it("never exposes a trusted server secret to model-supplied arguments", async () => {
+    const secretEnv = {
+      GRIHA_MASTER_KEY: "test-master-key",
+      GRIHA_COFFEE_TOKEN: "test-coffee-token",
+      GRIHA_APP_API_TOKEN: "test-app-api-token",
+    };
+    const open = new HttpToolClient({ env: secretEnv, policy: policy() });
+    for (const ref of ["env:GRIHA_COFFEE_TOKEN", "env:GRIHA_APP_API_TOKEN", "server:trusted"]) {
+      await expectCode(
+        () => open.request({ url: base(), auth: { type: "bearer", secretRef: ref } }),
+        "secret_not_allowed",
+      );
+    }
+    const allowlisted = new HttpToolClient({
+      env: secretEnv,
+      policy: loadHttpToolPolicy({ GRIHA_HTTP_ALLOWED_SECRET_REFS: "env:GRIHA_MASTER_KEY,GRIHA_COFFEE_TOKEN" }),
+    });
+    await expectCode(
+      () => allowlisted.request({ url: base(), auth: { type: "bearer", secretRef: "env:GRIHA_MASTER_KEY" } }),
+      "secret_not_allowed",
+    );
+    await expectCode(
+      () => allowlisted.request({ url: base(), auth: { type: "bearer", secretRef: "env:GRIHA_COFFEE_TOKEN" } }),
+      "secret_not_allowed",
+    );
+    const server = new HttpToolClient({ env: {}, policy: policy() });
+    const res = await server.request(
+      { url: base(), auth: { type: "bearer", secretRef: SERVER_TRUSTED_SECRET_REF } },
+      { resolvedSecret: "test-coffee-token" },
+    );
+    assert.equal(res.status, 200);
+    await expectCode(
+      () => server.request({ url: base(), auth: { type: "bearer", secretRef: SERVER_TRUSTED_SECRET_REF } }),
+      "secret_not_allowed",
+    );
+    const smuggled = {
+      url: base(),
+      auth: { type: "bearer" as const, secretRef: SERVER_TRUSTED_SECRET_REF },
+      resolvedSecret: "test-attacker-value",
+    } as unknown as Parameters<HttpToolClient["request"]>[0];
+    await expectCode(() => server.request(smuggled), "secret_not_allowed");
   });
 
   it("resolves file secrets safely and sends custom auth headers", async () => {

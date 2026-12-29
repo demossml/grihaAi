@@ -7,8 +7,8 @@ import { z } from "zod";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const ROOT = resolve(__dirname, "../..");
 export const CONFIG_DIR = join(ROOT, "config");
-export const DATA_DIR = join(ROOT, "data");
-export const LOGS_DIR = join(ROOT, "logs");
+export const DATA_DIR = process.env.EVOLUTION_DATA_DIR ? resolve(process.env.EVOLUTION_DATA_DIR) : join(ROOT, "data");
+export const LOGS_DIR = process.env.EVOLUTION_LOGS_DIR ? resolve(process.env.EVOLUTION_LOGS_DIR) : join(ROOT, "logs");
 
 const EvolutionSchema = z.object({
   enabled: z.boolean().default(true),

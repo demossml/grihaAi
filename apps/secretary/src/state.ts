@@ -1,6 +1,7 @@
 /** Single mutable UI state store for the Secretary PWA. */
 import type { AppState, DialogueMode } from "./types.js";
 import { emptyControlState } from "./screens/control.js";
+import { readLoginToken } from "./lib/login-link.js";
 
 export const state: AppState = {
   control: emptyControlState(),
@@ -71,7 +72,7 @@ export const state: AppState = {
   assignmentEventsTitle: "",
   shareInviteUrl: null,
   shareTelegramUrl: null,
-  inviteCode: new URLSearchParams(location.search).get("invite") ?? "",
+  inviteCode: readLoginToken("invite").value ?? "",
   jobs: [],
   connectors: [],
   connectorResult: null,
@@ -80,6 +81,8 @@ export const state: AppState = {
   devices: [],
   devicesPairCode: null,
   skills: [],
+  cliSkills: [],
+  cliSkillExecutions: [],
   skillPacks: [],
   skillSpaceId: null,
   skillRoomId: null,

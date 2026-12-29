@@ -16,11 +16,12 @@ export interface ModelPriceTable {
   readonly [model: string]: ModelPrice;
 }
 
+/** Legacy-алиасы и копия MODEL_PRICING; источник правды — @griha/providers (pricing.ts). */
 export const DEFAULT_PRICE_TABLE: ModelPriceTable = {
   "griha-fast": { inputPerMillionUsd: 0.14, outputPerMillionUsd: 0.28, cachePerMillionUsd: 0.014 },
   "griha-main": { inputPerMillionUsd: 0.27, outputPerMillionUsd: 1.1, cachePerMillionUsd: 0.027 },
   "griha-reasoning": { inputPerMillionUsd: 0.55, outputPerMillionUsd: 2.19, cachePerMillionUsd: 0.055 },
-  "deepseek-flash": { inputPerMillionUsd: 0.07, outputPerMillionUsd: 0.27, cachePerMillionUsd: 0.007 },
+  "deepseek-flash": { inputPerMillionUsd: 0.3, outputPerMillionUsd: 1.2, cachePerMillionUsd: 0.006 },
   "deepseek-chat": { inputPerMillionUsd: 0.27, outputPerMillionUsd: 1.1 },
   "deepseek-reasoner": { inputPerMillionUsd: 0.55, outputPerMillionUsd: 2.19 },
 };

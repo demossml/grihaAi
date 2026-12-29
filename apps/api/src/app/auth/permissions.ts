@@ -21,6 +21,7 @@ const RULES: CapabilityRule[] = [
   { method: "PATCH", pattern: /^\/assistant-style$/, capability: undefined },
   { method: "*", pattern: /^\/dev(?:\/|$)/, capability: "system.dev" },
   { method: "GET", pattern: /^\/audit$/, capability: "audit.read" },
+  { method: "*", pattern: /^\/auth\//, capability: undefined },
   { method: "GET", pattern: /^\/security(?:\/|$)/, capability: "audit.read" },
   { method: "GET", pattern: /^\/usage$/, capability: "usage.read" },
   { method: "GET", pattern: /^\/observability(?:\/|$)/, capability: "usage.read" },
@@ -116,6 +117,15 @@ const RULES: CapabilityRule[] = [
   { method: "PUT", pattern: /^\/push\/preferences$/, capability: "notifications.manage" },
   { method: "PATCH", pattern: /^\/push\/preferences$/, capability: "notifications.manage" },
   { method: "DELETE", pattern: /^\/push\/subscriptions\/[^/]+$/, capability: "notifications.manage" },
+  // FU-SEC-01: запуск операции API-скилла — capability "chat" (viewer ⇒ viewerWriteBlocked ⇒ 403).
+  { method: "POST", pattern: /^\/skills\/[^/]+\/operations\/[^/]+\/run$/, capability: "chat" },
+  // FU-SEC-01: драфты/approvals API-скиллов — только с remote.control (у viewer/member его нет).
+  { method: "*", pattern: /^\/skills\/api-skills(?:\/|$)/, capability: "remote.control" },
+  // FU-SEC-01: fail-closed — любой неописанный не-GET /skills/* требует "chat".
+  { method: "*", pattern: /^\/skills(?:\/|$)/, capability: "chat" },
+  { method: "GET", pattern: /^\/artifacts(?:\/|$)/, capability: "usage.read" },
+  { method: "GET", pattern: /^\/runs(?:\/|$)/, capability: "usage.read" },
+  { method: "*", pattern: /^\/action-center(?:\/|$)/, capability: "usage.read" },
 ];
 
 export function normalizeAppPath(path: string): string {
@@ -147,7 +157,9 @@ export function sessionScopeAllowsRequest(method: string, fullPath: string, scop
   if (!scopes || scopes.length === 0 || scopes.includes("*")) return true;
   const path = normalizeAppPath(fullPath);
   const read = READ_ONLY_METHODS.has(method.toUpperCase());
-  if (path === "/me" || path.startsWith("/auth/")) return true;
+  if (path === "/me") return true;
+  if (path === "/auth/logout") return true;
+  if (path.startsWith("/auth/")) return read ? scopes.includes("read") : scopes.includes("write");
   if (path.startsWith("/host")) {
     if (read) return scopes.includes("host:read");
     return scopes.includes("host:write") || scopes.includes("host:exec") || scopes.includes("host:install") || scopes.includes("host:self_update");
@@ -167,6 +179,21 @@ export function sessionScopeAllowsRequest(method: string, fullPath: string, scop
     return read ? scopes.includes("read") || scopes.includes("chat:read") : scopes.includes("write") || scopes.includes("chat:write");
   }
   return read ? scopes.includes("read") : scopes.includes("write") || scopes.includes("chat:write");
+}
+
+/**
+ * AUTH-01: scopes granted to a new device/session must be a subset of the caller's scopes.
+ * A scope-limited session may not mint an unscoped (unlimited) or a wider-scoped grant.
+ */
+export function sessionScopesAllowGrant(
+  sessionScopes: readonly string[] | undefined,
+  grantedScopes: readonly string[] | undefined,
+): boolean {
+  const sessionList = (sessionScopes ?? []).map((scope) => scope.trim()).filter(Boolean);
+  if (sessionScopes === undefined || sessionList.length === 0 || sessionList.includes("*")) return true;
+  const grantedList = (grantedScopes ?? []).map((scope) => scope.trim()).filter(Boolean);
+  if (grantedList.length === 0 || grantedList.includes("*")) return false;
+  return grantedList.every((scope) => sessionList.includes(scope));
 }
 
 export function viewerWriteBlocked(method: string, fullPath: string): boolean {

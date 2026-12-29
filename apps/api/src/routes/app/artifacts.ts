@@ -16,7 +16,8 @@ export function createArtifactRoutes(kernel: ApiKernel, store: SecretaryStore): 
       const user = appUser(c);
       const limitRaw = Number(c.req.query("limit") ?? "50");
       const limit = Number.isFinite(limitRaw) ? Math.min(200, Math.max(1, Math.floor(limitRaw))) : 50;
-      const artifacts = await kernel.artifacts.list(user.tenantId, limit);
+      const all = await kernel.artifacts.list(user.tenantId, limit);
+      const artifacts = isAdminRole(user.role) ? all : all.filter((item) => item.ownerUserId === user.id);
       return c.json({ ok: true, artifacts });
     } catch (error) {
       return appErrorResponse(error);
@@ -28,6 +29,7 @@ export function createArtifactRoutes(kernel: ApiKernel, store: SecretaryStore): 
       const user = appUser(c);
       const record = await kernel.artifacts.get(c.req.param("id"), user.tenantId);
       if (!record) throw new AppError(404, "artifact_not_found");
+      if (!isAdminRole(user.role) && record.ownerUserId !== user.id) throw new AppError(404, "artifact_not_found");
       if (c.req.query("raw") === "1") {
         return new Response(record.content, {
           status: 200,

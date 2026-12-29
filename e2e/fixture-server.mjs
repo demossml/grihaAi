@@ -5,8 +5,6 @@ import { serve } from "@hono/node-server";
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-e2e-"));
 process.env.GRISH_AI_HOME = home;
-process.env.GRIHA_SECRETARY_PWA = "1";
-process.env.GRIHA_SECRETARY_DEV = "1";
 process.env.GRIHA_SECRETARY_WORKER = "1";
 process.env.GRIHA_MINI_OWNER_IDS = "777000111";
 process.env.GRIHA_MASTER_KEY = Buffer.alloc(32, 9).toString("base64");
@@ -21,7 +19,11 @@ delete process.env.DEEPSEEK_BASE_URL;
 
 const { createAppWithRuntime } = await import("../apps/api/dist/index.js");
 const { attachLiveVoiceWebSocket } = await import("../apps/api/dist/app/voice/live/ws.js");
-const { app, secretaryRuntime } = createAppWithRuntime({});
+const { app, secretaryRuntime } = createAppWithRuntime({
+  // AUTH-03: dev-login is forbidden in the production PWA flag mode, so the e2e
+  // fixture enables the PWA shell explicitly with devMode overrides on loopback.
+  secretary: { config: { enabled: true, devMode: true } },
+});
 const server = serve({ fetch: app.fetch, port: 8795, hostname: "127.0.0.1" });
 if (secretaryRuntime) attachLiveVoiceWebSocket(server, secretaryRuntime);
 console.log(`E2E server ready (${home})`);

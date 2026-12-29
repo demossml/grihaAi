@@ -5,7 +5,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { getConfigDir } from "@griha/config";
+import { getConfigDir, resolveMasterKey } from "@griha/config";
 
 export interface EncryptedToken {
   ciphertext: string;
@@ -13,20 +13,16 @@ export interface EncryptedToken {
   tag: string;
 }
 
-export function defaultVaultKey(): Buffer {
-  const env = process.env.GRIHA_SECRET_KEY;
-  if (env && env.trim().length > 0) {
-    return createHash("sha256").update(env).digest();
+export function defaultVaultKey(env: NodeJS.ProcessEnv = process.env): Buffer {
+  if (!env.GRIHA_MASTER_KEY) {
+    if (env.GRIHA_SECRET_KEY?.trim()) return createHash("sha256").update(env.GRIHA_SECRET_KEY).digest(); // legacy
+    const legacyPath = path.join(getConfigDir(), ".vault-key");
+    if (fs.existsSync(legacyPath)) {
+      const raw = fs.readFileSync(legacyPath);
+      if (raw.length === 32) return raw;
+    }
   }
-  const keyPath = path.join(getConfigDir(), ".vault-key");
-  if (fs.existsSync(keyPath)) {
-    const raw = fs.readFileSync(keyPath);
-    if (raw.length === 32) return raw;
-  }
-  fs.mkdirSync(path.dirname(keyPath), { recursive: true, mode: 0o700 });
-  const key = randomBytes(32);
-  fs.writeFileSync(keyPath, key, { mode: 0o600 });
-  return key;
+  return resolveMasterKey(env); // GRIHA_MASTER_KEY → master.key → новый ключ
 }
 
 export class TokenVault {

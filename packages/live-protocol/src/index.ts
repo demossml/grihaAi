@@ -1,7 +1,11 @@
 /** Shared live voice protocol v2/v3 (Griha PWA <-> API). */
 
 export const LIVE_PROTOCOL_VERSION_V2 = 2;
-export const LIVE_PROTOCOL_VERSION = 3;
+export type LiveProtocolVersion = 2 | 3;
+export function resolveLiveProtocolVersion(env: NodeJS.ProcessEnv = process.env): LiveProtocolVersion {
+  return env.GRIHA_LIVE_PROTOCOL_VERSION?.trim() === "2" ? 2 : 3;
+}
+export const LIVE_PROTOCOL_VERSION: LiveProtocolVersion = resolveLiveProtocolVersion();
 export const LIVE_SAMPLE_RATE = 16000;
 export const LIVE_FRAME_MS = 20;
 export const LIVE_FRAME_SAMPLES = 320;

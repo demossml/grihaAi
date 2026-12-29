@@ -22,6 +22,11 @@ Environment=GRIHA_SECRETARY_WORKER=1
 Environment=PORT=8787
 Volume=/var/lib/griha/clients/%i:/data:Z
 PublishPort=127.0.0.1:8787:8787
+# CLI-03: the image ships bubblewrap; self-authored CLI skills run in enforce mode only when
+# unprivileged user namespaces are available inside the container.
+# Host requirement: user.max_user_namespaces >= 1024 and kernel.unprivileged_userns_clone=1 (Debian/Ubuntu).
+# Verify: podman run --rm localhost/griha-api:latest node /app/scripts/check-sandbox.mjs
+# If namespaces are blocked, skills fail closed (sandbox-unavailable) and /api/app/meta shows sandbox.backend: null.
 HealthCmd=node -e "fetch('http://127.0.0.1:8787/ready').then(r=>r.json()).then(j=>process.exit(j.ok&&j.status==='ready'?0:1)).catch(()=>process.exit(1))"
 HealthInterval=30s
 HealthTimeout=5s

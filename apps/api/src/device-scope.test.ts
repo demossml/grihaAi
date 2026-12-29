@@ -40,6 +40,55 @@ describe("client device scopes", () => {
     fs.rmSync(home, { recursive: true, force: true });
   });
 
+  it("blocks scope escalation through pair/create from a read-only device session", async () => {
+    const deviceRes = await app.request("/api/app/devices", {
+      method: "POST",
+      headers: { Cookie: ownerCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Kiosk read only", platform: "web", scopes: ["read"] }),
+    });
+    assert.equal(deviceRes.status, 201);
+    const device = (await deviceRes.json()) as { device: { id: string } };
+
+    const pairRes = await app.request("/api/app/auth/pair/create", {
+      method: "POST",
+      headers: { Cookie: ownerCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceId: device.device.id }),
+    });
+    assert.equal(pairRes.status, 200);
+    const pair = (await pairRes.json()) as { code: string };
+
+    const claim = await app.request("/api/app/auth/pair/claim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: pair.code }),
+    });
+    assert.equal(claim.status, 200);
+    const readOnlyCookie = cookieFrom(claim);
+
+    const unscoped = await app.request("/api/app/auth/pair/create", {
+      method: "POST",
+      headers: { Cookie: readOnlyCookie, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(unscoped.status, 403);
+    assert.equal(((await unscoped.json()) as { error?: string }).error, "scope_denied");
+
+    const wider = await app.request("/api/app/auth/pair/create", {
+      method: "POST",
+      headers: { Cookie: readOnlyCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ scopes: ["write"] }),
+    });
+    assert.equal(wider.status, 403);
+    assert.equal(((await wider.json()) as { error?: string }).error, "scope_denied");
+
+    const ownerPair = await app.request("/api/app/auth/pair/create", {
+      method: "POST",
+      headers: { Cookie: ownerCookie, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(ownerPair.status, 200);
+  });
+
   it("enforces pairing scopes and revokes device sessions immediately", async () => {
     const deviceRes = await app.request("/api/app/devices", {
       method: "POST",

@@ -128,6 +128,8 @@ export class StorageManager {
       if (this.db.hasFts) {
         this.db.execute(`DELETE FROM events_fts WHERE event_id IN (${placeholders})`, ids);
       }
+      // EVR-05: производные строки уходят вместе с событием (FK/каскада у таблицы нет).
+      this.db.execute(`DELETE FROM event_dispatch WHERE event_id IN (${placeholders})`, ids);
       this.db.execute(`DELETE FROM events WHERE event_id IN (${placeholders})`, ids);
     });
     this.prunedEvents += ids.length;
@@ -139,16 +141,30 @@ export class StorageManager {
     for (let round = 0; round < 10_000; round += 1) {
       if (this.totalBytes() <= targetBytes) break;
       const removed = this.pruneOldest();
-      if (removed === 0) break;
+      if (removed === 0) {
+        // EVR-05: события кончились, но место могут держать сироты event_dispatch.
+        if (this.pruneOrphanDispatch() === 0) break;
+        this.incrementalVacuum();
+        continue;
+      }
       this.incrementalVacuum();
     }
     this.lastPruneAt = new Date().toISOString();
+  }
+
+  /** EVR-05: удалить dispatch-строки, чьих событий больше нет («сироты» после прунинга/ручной чистки). */
+  private pruneOrphanDispatch(): number {
+    const result = this.db.execute(
+      `DELETE FROM event_dispatch WHERE event_id NOT IN (SELECT event_id FROM events)`,
+    );
+    return result.changes;
   }
 
   maintain(): StorageStatus {
     const before = this.totalBytes();
     if (before > this.options.softBytes || before > this.usableBytes) {
       this.pruneUntil(Math.min(this.options.softBytes, this.usableBytes));
+      this.pruneOrphanDispatch();
       this.incrementalVacuum();
     }
     const after = this.totalBytes();

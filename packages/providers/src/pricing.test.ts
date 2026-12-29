@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { PRICING_VERSION, estimateCostUsd, isModelPriced, priceForModel } from "./pricing.js";
+import { PRICING_VERSION, estimateCostUsd, estimateCostUsdDetailed, isModelPriced, priceForModel } from "./pricing.js";
 import { defaultModelsFor, legacyModelsFor } from "./model-catalog.js";
 import { bundledModelCatalog } from "./model-catalog.js";
 
@@ -17,11 +17,14 @@ describe("model pricing (R-07)", () => {
     assert.ok(Math.abs(mixed - (0.5 * 0.3 + 0.5 * 0.006 + 0.25 * 1.2)) < 1e-9);
   });
 
-  it("prices deepseek-v4-pro and leaves unknown models unpriced", () => {
+  it("prices deepseek-v4-pro and prices unknown models with the fallback tariff", () => {
     assert.equal(estimateCostUsd("deepseek-v4-pro", { inputTokens: 0, outputTokens: 1_000_000 }), 3.96);
     assert.equal(isModelPriced("deepseek-v4-pro"), true);
     assert.equal(isModelPriced("unknown-model"), false);
-    assert.equal(estimateCostUsd("unknown-model", { inputTokens: 1_000_000, outputTokens: 1_000_000 }), 0);
+    // EVR-08: неоценённая модель получает fallback-тариф (0.99 / 3.96 за 1M), а не 0
+    assert.equal(estimateCostUsd("unknown-model", { inputTokens: 1_000_000, outputTokens: 1_000_000 }), 4.95);
+    assert.equal(estimateCostUsdDetailed("unknown-model", { inputTokens: 0, outputTokens: 0 }).priced, false);
+    // модель не указана — считать нечем
     assert.equal(estimateCostUsd(undefined, { inputTokens: 1000, outputTokens: 1000 }), 0);
   });
 });

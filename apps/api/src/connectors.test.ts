@@ -14,6 +14,9 @@ let runtime: SecretaryRuntime;
 let app: Hono;
 let cookie = "";
 const calls: string[] = [];
+let gmailProfileAvailable = true;
+let messageInFlight = 0;
+let maxMessageInFlight = 0;
 
 function jsonResponse(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
@@ -42,7 +45,15 @@ const fakeFetch: typeof fetch = async (input, init) => {
       ],
     });
   }
+  if (url.includes("gmail.googleapis.com/gmail/v1/users/me/profile")) {
+    if (!gmailProfileAvailable) return jsonResponse({ error: "not_found" }, 404);
+    return jsonResponse({ emailAddress: "owner@example.com" });
+  }
   if (url.includes("gmail.googleapis.com/gmail/v1/users/me/messages/")) {
+    messageInFlight++;
+    maxMessageInFlight = Math.max(maxMessageInFlight, messageInFlight);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    messageInFlight--;
     return jsonResponse({
       payload: {
         headers: [
@@ -54,7 +65,7 @@ const fakeFetch: typeof fetch = async (input, init) => {
     });
   }
   if (url.includes("gmail.googleapis.com/gmail/v1/users/me/messages?")) {
-    return jsonResponse({ messages: [{ id: "msg-1" }] });
+    return jsonResponse({ messages: [{ id: "msg-1" }, { id: "msg-2" }, { id: "msg-3" }, { id: "msg-4" }, { id: "msg-5" }] });
   }
   return jsonResponse({ error: "unexpected" }, 404);
 };
@@ -189,6 +200,37 @@ describe("OAuth connectors", () => {
     assert.equal(disconnect.status, 200);
     const afterDisconnect = await authed("/api/app/connectors/gmail/email/summary");
     assert.equal(afterDisconnect.status, 409);
+  });
+
+  it("stores the connected Gmail account label, not the provider title", async () => {
+    await connect("gmail");
+    const owner = runtime.store.getUserByTelegramId(OWNER);
+    assert.ok(owner);
+    const record = runtime.store.getConnector(owner.tenantId, owner.id, "gmail");
+    assert.equal(record?.accountLabel, "owner@example.com");
+    gmailProfileAvailable = false;
+    try {
+      await connect("gmail");
+      const fallback = runtime.store.getConnector(owner.tenantId, owner.id, "gmail");
+      assert.equal(fallback?.accountLabel, "Gmail");
+    } finally {
+      gmailProfileAvailable = true;
+    }
+  });
+
+  it("fetches Gmail message details concurrently", async () => {
+    await connect("gmail");
+    messageInFlight = 0;
+    maxMessageInFlight = 0;
+    const res = await authed("/api/app/connectors/gmail/email/summary?limit=5");
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { messages: Array<{ id: string; subject: string }> };
+    assert.ok(maxMessageInFlight >= 2, `expected concurrent detail fetches, got max ${maxMessageInFlight}`);
+    assert.deepEqual(
+      body.messages.map((m) => m.id),
+      ["msg-1", "msg-2", "msg-3", "msg-4", "msg-5"],
+    );
+    assert.equal(body.messages[0]?.subject, "Письмо от команды");
   });
 
   it("supports mock OAuth connector", async () => {

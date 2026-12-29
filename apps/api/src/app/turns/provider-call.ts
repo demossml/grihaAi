@@ -15,6 +15,7 @@ import {
 } from "@griha/providers";
 import type { ProviderService } from "../providers/service.js";
 import { BoundaryGuard } from "@griha/core";
+import { recordBoundaryAudit } from "./boundary-audit.js";
 import { estimateTokens } from "./context-builder.js";
 import { computePromptMetrics } from "./token-efficiency.js";
 
@@ -149,9 +150,24 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
   let outboundMessages = options.messages;
   if (!localKinds.has(config.kind)) {
     const guard = new BoundaryGuard();
+    let audited = false;
     outboundMessages = options.messages.map((message) => {
       if (typeof message.content !== "string" || !message.content) return message;
       const scan = guard.scanOutbound(message.content, "llm_cloud");
+      if (!audited) {
+        audited = true;
+        recordBoundaryAudit(
+          store,
+          {
+            tenantId: attribution.tenantId,
+            userId: attribution.userId,
+            ...(attribution.turnId ? { turnId: attribution.turnId } : {}),
+            ...(attribution.conversationId ? { conversationId: attribution.conversationId } : {}),
+          },
+          scan,
+          { destination: "llm_cloud", direction: "llm_cloud" },
+        );
+      }
       if (scan.blocked) throw new Error("boundary_blocked");
       return scan.redacted ? { ...message, content: scan.content } : message;
     });
@@ -237,6 +253,8 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
         // or when the provider asked us to wait (long Retry-After → cooldown instead).
         const longRetryAfter = providerError?.retryAfterSec !== undefined && providerError.retryAfterSec > 2;
         if (!retryable || started || longRetryAfter || attempt >= maxRetries || options.signal?.aborted) {
+          // PRV-01: the failed call frees its RPM slot (decrements the DB hit).
+          providers.releaseRpmHit(config);
           throw error;
         }
         attempt++;

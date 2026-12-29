@@ -235,20 +235,16 @@ export class ProviderService {
     }
   }
 
-  private readonly rpmHits = new Map<string, number[]>();
-
   checkLimits(user: User, config: ProviderConfig): string | null {
     if (config.limits?.rpm) {
-      // R-27: RPM is tracked per provider config (shared by all users of that config).
+      // R-27 / PRV-01: RPM is tracked per provider config in SQLite so replicas/restarts share the window.
       const key = config.id;
       const now = Date.now();
-      const recent = (this.rpmHits.get(key) ?? []).filter((ts) => ts > now - 60_000);
-      if (recent.length >= config.limits.rpm) {
-        this.rpmHits.set(key, recent);
+      const since = new Date(now - 60_000).toISOString();
+      if (this.store.countProviderRpmHits(key, since) >= config.limits.rpm) {
         return "provider_rpm_limit_exceeded";
       }
-      recent.push(now);
-      this.rpmHits.set(key, recent);
+      this.store.recordProviderRpmHit(key, new Date(now).toISOString());
     }
     if (config.limits?.dailyTokens || config.limits?.monthlyCostUsd) {
       const usage = this.store.getUsageSummary(user.tenantId, user.id);
@@ -260,6 +256,10 @@ export class ProviderService {
       }
     }
     return null;
+  }
+
+  releaseRpmHit(config: ProviderConfig): void {
+    this.store.releaseLatestProviderRpmHit(config.id);
   }
 
   getRuntime(user: User): ProviderRuntimeConfig | null {

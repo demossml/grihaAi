@@ -53,6 +53,34 @@ describe("SecretaryStore retention cleanup", () => {
     }
   });
 
+  it("keeps the audit chain verifiable after retention trims the head", () => {
+    let now = new Date("2026-01-01T00:00:00.000Z");
+    const store = openSecretaryStore(":memory:", () => now);
+    try {
+      const owner = store.ensureOwner("777000333", "Owner");
+      store.appendAudit({ tenantId: owner.tenantId, userId: owner.id, action: "old.one" });
+      store.appendAudit({ tenantId: owner.tenantId, userId: owner.id, action: "old.two" });
+      store.appendAudit({ tenantId: owner.tenantId, userId: owner.id, action: "old.three" });
+      now = new Date("2026-06-01T00:00:00.000Z");
+      store.appendAudit({ tenantId: owner.tenantId, userId: owner.id, action: "new.one" });
+      store.appendAudit({ tenantId: owner.tenantId, userId: owner.id, action: "new.two" });
+
+      const result = store.cleanupRetention({ now, auditDays: 90, turnEventsDays: 30, usageDays: 30, jobsDays: 30, notificationsDays: 30 });
+      assert.equal(result.auditEvents, 3);
+
+      const verify = store.verifyAuditChain();
+      assert.equal(verify.ok, true);
+      assert.equal(verify.checked, 2);
+      assert.equal(verify.brokenAt, null);
+      assert.equal(typeof verify.trimmedFromId, "number");
+
+      store.db.prepare(`UPDATE audit_events SET action = 'tampered' WHERE id = (SELECT MAX(id) FROM audit_events)`).run();
+      assert.equal(store.verifyAuditChain().ok, false);
+    } finally {
+      store.close();
+    }
+  });
+
   it("removes prompt contexts of expired turns and stale tool packs", () => {
     let now = new Date("2026-01-01T00:00:00.000Z");
     const store = openSecretaryStore(":memory:", () => now);
@@ -255,6 +283,51 @@ describe("SecretaryStore retention: voice/messages/turns/attachments and indexes
 
       const usagePlan = plan("SELECT COALESCE(SUM(input_tokens), 0) FROM provider_usage WHERE tenant_id = ? AND user_id = ? AND created_at >= ?");
       assert.ok(usagePlan.some((line) => line.includes("idx_provider_usage_user")), `usage plan: ${usagePlan.join(" | ")}`);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("SecretaryStore retention: audit chain integrity (TST-02)", () => {
+  it("keeps verifyAuditChain ok after retention removes old audit rows", () => {
+    let now = new Date("2026-01-01T00:00:00.000Z");
+    const store = openSecretaryStore(":memory:", () => now);
+    try {
+      const owner = store.ensureOwner("777000333", "Owner");
+      for (const action of ["audit.one", "audit.two", "audit.three"]) {
+        store.appendAudit({ tenantId: owner.tenantId, userId: owner.id, action });
+      }
+      assert.equal(store.verifyAuditChain().ok, true);
+      now = new Date("2026-06-01T00:00:00.000Z");
+      const result = store.cleanupRetention({ now, auditDays: 30 });
+      assert.ok(result.auditEvents >= 1, "old audit rows must be removed by retention");
+      const after = store.verifyAuditChain();
+      assert.equal(after.ok, true, `audit chain must stay verifiable after retention (brokenAt=${after.brokenAt})`);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("detects a tampered audit row after retention", () => {
+    let now = new Date("2026-01-01T00:00:00.000Z");
+    const store = openSecretaryStore(":memory:", () => now);
+    try {
+      const owner = store.ensureOwner("777000334", "Owner");
+      for (const action of ["audit.one", "audit.two", "audit.three"]) {
+        store.appendAudit({ tenantId: owner.tenantId, userId: owner.id, action });
+      }
+      // Keep one recent row so the post-retention tamper actually updates a surviving row.
+      now = new Date("2026-05-31T00:00:00.000Z");
+      store.appendAudit({ tenantId: owner.tenantId, userId: owner.id, action: "audit.recent" });
+      now = new Date("2026-06-01T00:00:00.000Z");
+      store.cleanupRetention({ now, auditDays: 30 });
+      const db = (store as unknown as {
+        db: { prepare: (sql: string) => { run: (...args: unknown[]) => unknown } };
+      }).db;
+      db.prepare("UPDATE audit_events SET meta_json = ? WHERE id = (SELECT MAX(id) FROM audit_events)").run('{"tampered":true}');
+      const after = store.verifyAuditChain();
+      assert.equal(after.ok, false, "tampered meta must break the audit chain");
     } finally {
       store.close();
     }

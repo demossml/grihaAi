@@ -77,7 +77,27 @@ Legacy voice path may still lack scan — see STATUS.
 
 ## Audit hash chain
 - New `audit_events` rows carry `prev_hash`/`row_hash` (SHA-256 chain over canonical event payload).
-- `GET /api/app/security/audit/verify` returns `{ ok, checked, brokenAt, legacyRows }`; rows written before the migration remain valid legacy rows.
+- `GET /api/app/security/audit/verify` returns `{ ok, checked, brokenAt, legacyRows, trimmedFromId, headVerified }`; rows written before the migration remain valid legacy rows.
+- Retention trims the chain head; the hash of the last removed row is kept in `schema_meta` (`audit.chain.anchor`) and verification starts from it (`trimmedFromId` = first surviving row).
+- The tail is anchored in `schema_meta` (`audit.chain.head`): deleting the newest rows or wiping their `row_hash` yields `ok:false`. A `row_hash` gap after the chain start is treated as tampering.
+- `brokenAt` is disclosed only for rows of the caller's tenant; a break in another tenant returns `brokenAt: null` with `brokenOutsideScope: true`. This is a limitation of the single global chain, not a per-tenant proof.
+
+## CLI skill execution sandbox
+- Self-authored CLI skills run as a child Node process under `@griha/runtime` (bwrap / seatbelt / container).
+- `GRIHA_SKILL_SANDBOX` = `enforce` (default) | `shadow` | `off`. In `enforce` the run is refused with `sandbox-unavailable` when no backend is available — self-authored code never falls back to the host silently.
+- `shadow` allows a host fallback; it additionally requires `GRIHA_SANDBOX_ALLOW_HOST=1`. `off` disables the sandbox entirely (development only).
+- `GRIHA_SANDBOX_BACKEND` (`auto|bwrap|seatbelt|container|host`), `GRIHA_SANDBOX_IMAGE` tune backend selection.
+- `SandboxReport` is honest: `enforcement: "full"` + `mode: "strict"` + `network: "deny"` only for a real backend; host execution is reported as `mode: "host-fallback"`, `enforcement: "partial"`, `network: "host-bridge-only"`.
+- The runtime image (`Containerfile`, stage `runtime`) installs `bubblewrap`; inside the container `bwrap` is the only
+  backend (`docker`/`podman` are not present there).
+- `bwrap` needs unprivileged user namespaces: `user.max_user_namespaces >= 1024` and
+  `kernel.unprivileged_userns_clone=1` on the host (Debian/Ubuntu). Without them `enforce` refuses with
+  `sandbox-unavailable` and `/api/app/meta` reports `"sandbox": {"backend": null, "enforced": false}`.
+- Check the runtime: `node scripts/check-sandbox.mjs` (inside the image) or
+  `node scripts/check-sandbox.mjs --image localhost/griha-api:latest` (when podman/docker is available; otherwise it
+  prints `{"status":"SKIPPED","reason":...}`).
+- `GET /api/app/meta` → `"sandbox": {"backend": "bwrap", "enforced": true, "mode": "enforce"}`;
+  `enforced === (mode === "enforce" && backend !== null)`.
 
 ## Outbound secret/PII boundary
 - `packages/core/src/boundary.ts` scans outbound cloud-provider messages and tool arguments for high-confidence secrets/PII.

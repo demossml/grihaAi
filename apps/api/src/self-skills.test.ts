@@ -65,9 +65,12 @@ describe("self-authored CLI skills", () => {
     const prevHome = process.env.GRISH_AI_HOME;
     const prevTestMode = process.env.GRIHA_CLI_SKILL_TEST_MODE;
     const prevTestBase = process.env.GRIHA_CLI_SKILL_TEST_BASE_URL;
+    const prevSandboxMode = process.env.GRIHA_SKILL_SANDBOX;
     process.env.GRISH_AI_HOME = home;
     process.env.GRIHA_CLI_SKILL_TEST_MODE = "1";
     process.env.GRIHA_CLI_SKILL_TEST_BASE_URL = mock.baseUrl;
+    // CLI-03: tests execute generated skills on the host explicitly.
+    process.env.GRIHA_SKILL_SANDBOX = "shadow";
     const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     try {
       const owner = store.ensureOwner("777000601", "Skills Owner");
@@ -96,9 +99,10 @@ describe("self-authored CLI skills", () => {
       assert.equal(fs.existsSync(path.join(skill.package_dir, "tests/cases.json")), true);
       assert.equal(fs.existsSync(path.join(skill.package_dir, "fixtures/sample.json")), true);
 
-      // Draft is not listed/executable until tested and activated.
-      const listedDraft = manager.list(owner.tenantId) as { count: number; skills: Array<{ skill_name: string }> };
-      assert.equal(listedDraft.count, 0);
+      // CLI-09 (W2-09): draft is listed with status "draft", but not executable until tested and activated.
+      const listedDraft = manager.list(owner.tenantId) as { count: number; skills: Array<{ skill_name: string; status: string }> };
+      assert.equal(listedDraft.count, 1);
+      assert.equal(listedDraft.skills[0]?.status, "draft");
       const untestedRun = await manager.run({ tenantId: owner.tenantId, userId: owner.id, name: "demo-api", operation: "get_items" });
       assert.equal(untestedRun.ok, false);
 
@@ -153,6 +157,8 @@ describe("self-authored CLI skills", () => {
       else process.env.GRIHA_CLI_SKILL_TEST_MODE = prevTestMode;
       if (prevTestBase === undefined) delete process.env.GRIHA_CLI_SKILL_TEST_BASE_URL;
       else process.env.GRIHA_CLI_SKILL_TEST_BASE_URL = prevTestBase;
+      if (prevSandboxMode === undefined) delete process.env.GRIHA_SKILL_SANDBOX;
+      else process.env.GRIHA_SKILL_SANDBOX = prevSandboxMode;
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
@@ -163,9 +169,12 @@ describe("self-authored CLI skills", () => {
     const prevHome = process.env.GRISH_AI_HOME;
     const prevTestMode = process.env.GRIHA_CLI_SKILL_TEST_MODE;
     const prevTestBase = process.env.GRIHA_CLI_SKILL_TEST_BASE_URL;
+    const prevSandboxMode = process.env.GRIHA_SKILL_SANDBOX;
     process.env.GRISH_AI_HOME = home;
     process.env.GRIHA_CLI_SKILL_TEST_MODE = "1";
     process.env.GRIHA_CLI_SKILL_TEST_BASE_URL = mock.baseUrl;
+    // CLI-03: tests execute generated skills on the host explicitly.
+    process.env.GRIHA_SKILL_SANDBOX = "shadow";
     const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     try {
       const owner = store.ensureOwner("777000602", "Worker Owner");
@@ -236,6 +245,8 @@ describe("self-authored CLI skills", () => {
       else process.env.GRIHA_CLI_SKILL_TEST_MODE = prevTestMode;
       if (prevTestBase === undefined) delete process.env.GRIHA_CLI_SKILL_TEST_BASE_URL;
       else process.env.GRIHA_CLI_SKILL_TEST_BASE_URL = prevTestBase;
+      if (prevSandboxMode === undefined) delete process.env.GRIHA_SKILL_SANDBOX;
+      else process.env.GRIHA_SKILL_SANDBOX = prevSandboxMode;
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
@@ -246,9 +257,12 @@ describe("self-authored CLI skills", () => {
     const prevHome = process.env.GRISH_AI_HOME;
     const prevTestMode = process.env.GRIHA_CLI_SKILL_TEST_MODE;
     const prevTestBase = process.env.GRIHA_CLI_SKILL_TEST_BASE_URL;
+    const prevSandboxMode = process.env.GRIHA_SKILL_SANDBOX;
     process.env.GRISH_AI_HOME = home;
     process.env.GRIHA_CLI_SKILL_TEST_MODE = "1";
     process.env.GRIHA_CLI_SKILL_TEST_BASE_URL = mock.baseUrl;
+    // CLI-03: tests execute generated skills on the host explicitly.
+    process.env.GRIHA_SKILL_SANDBOX = "shadow";
     const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     try {
       const owner = store.ensureOwner("777000603", "Code Owner");
@@ -312,6 +326,8 @@ describe("self-authored CLI skills", () => {
       else process.env.GRIHA_CLI_SKILL_TEST_MODE = prevTestMode;
       if (prevTestBase === undefined) delete process.env.GRIHA_CLI_SKILL_TEST_BASE_URL;
       else process.env.GRIHA_CLI_SKILL_TEST_BASE_URL = prevTestBase;
+      if (prevSandboxMode === undefined) delete process.env.GRIHA_SKILL_SANDBOX;
+      else process.env.GRIHA_SKILL_SANDBOX = prevSandboxMode;
       fs.rmSync(home, { recursive: true, force: true });
     }
   });

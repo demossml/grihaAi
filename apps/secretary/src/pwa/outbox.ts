@@ -26,6 +26,16 @@ export interface OutboxStorage {
 }
 
 export const OUTBOX_KEY = "griha_secretary_outbox_v1";
+let storageUser = "";
+
+/** FU-A-06: привязка outbox к текущему пользователю. */
+export function setOutboxUser(userId: string | null | undefined): void {
+  storageUser = String(userId ?? "").trim();
+}
+
+function outboxStorageKey(): string {
+  return `${OUTBOX_KEY}:${storageUser || "anon"}`;
+}
 const MAX_TEXT = 20_000;
 const MAX_ATTACHMENTS = 5;
 
@@ -74,7 +84,7 @@ function normalizeOutboxItem(value: unknown): OutboxItem | null {
 
 export function readOutbox(storage: Pick<OutboxStorage, "getItem"> = localStorage): OutboxItem[] {
   try {
-    const raw = storage.getItem(OUTBOX_KEY);
+    const raw = storage.getItem(outboxStorageKey());
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -91,8 +101,8 @@ export function readOutbox(storage: Pick<OutboxStorage, "getItem"> = localStorag
 
 export function writeOutbox(items: readonly OutboxItem[], storage: Pick<OutboxStorage, "setItem"> = localStorage): void {
   try {
-    if (items.length === 0) storage.setItem(OUTBOX_KEY, "[]");
-    else storage.setItem(OUTBOX_KEY, JSON.stringify(items));
+    if (items.length === 0) storage.setItem(outboxStorageKey(), "[]");
+    else storage.setItem(outboxStorageKey(), JSON.stringify(items));
   } catch {
     /* storage full or unavailable */
   }

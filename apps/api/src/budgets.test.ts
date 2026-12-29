@@ -8,7 +8,7 @@ import { buildDialogueContext } from "./app/turns/context-builder.js";
 import { resolveSecretaryConfig } from "./app/config.js";
 import { ProviderService } from "./app/providers/service.js";
 import { TurnWorker } from "./app/turns/worker.js";
-import type { User } from "@griha/secretary-core";
+import type { Conversation, Turn, User } from "@griha/secretary-core";
 
 const OWNER_TG = "777000111";
 
@@ -201,6 +201,35 @@ describe("group chat billing owner (R-18)", () => {
       assert.equal(counter.calls, callsBefore, "personal budget must block the personal chat before the provider");
       const blockedMsg = ctx.store.listMessages(personal.id, { limit: 10 }).find((m) => m.role === "assistant");
       assert.ok(blockedMsg?.content.includes("Дневной лимит токенов"));
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it("personal daily budget ignores group spend billed to the owner", async () => {
+    const { ctx, owner, employee, counter } = prodSetup();
+    try {
+      const config = resolveSecretaryConfig({ enabled: true, devMode: false, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 6), voiceDir: path.join(ctx.home, "voice") });
+      const providers = new ProviderService(ctx.store, config, textFetch(counter));
+      providers.create(owner, { kind: "deepseek", apiKey: "sk-test" });
+      const worker = new TurnWorker(ctx.store, providers);
+      const group = ctx.store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", kind: "group", title: "Group spend", createdBy: owner.id });
+      ctx.store.recordUsage({
+        tenantId: owner.tenantId,
+        userId: employee.id,
+        conversationId: group.id,
+        billingUserId: owner.id,
+        inputTokens: 10,
+        outputTokens: 5,
+      });
+      assert.equal(ctx.store.getUsageSummary(owner.tenantId, owner.id, { personalOnly: true }).today.totalTokens, 0);
+      assert.ok(ctx.store.getUsageSummary(owner.tenantId, owner.id).today.totalTokens > 0, "reports still include group spend billed to the owner");
+
+      ctx.store.setDailyTokenBudget(owner.id, 1);
+      const personal = ctx.store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "Owner personal" });
+      const personalTurn: Turn = ctx.store.createTurn({ conversationId: personal.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "owner-personal-1" }).turn;
+      const budgetBlocked = (worker as unknown as { budgetBlocked: (t: Turn, u: User, c: Conversation | null) => boolean }).budgetBlocked(personalTurn, owner, personal);
+      assert.equal(budgetBlocked, false, "group spend billed to the owner must not block the personal chat");
     } finally {
       ctx.cleanup();
     }

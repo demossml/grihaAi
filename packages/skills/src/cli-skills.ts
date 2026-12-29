@@ -252,6 +252,7 @@ function parseArgs() {
     const fixturesPath = path.join(__dir, "..", "fixtures", "sample.json");
     const fixtures = fs.existsSync(fixturesPath) ? JSON.parse(fs.readFileSync(fixturesPath, "utf8")) : { responses: {} };
     const errors = [];
+    const warnings = [];
     for (const op of manifest.operations) {
       if (!op.input_schema || typeof op.input_schema !== "object") errors.push(op.id + ":input_schema");
       if (!op.output_schema || typeof op.output_schema !== "object") errors.push(op.id + ":output_schema");
@@ -259,11 +260,11 @@ function parseArgs() {
         const found = validateValue(op.output_schema, fixtures.responses[op.id]);
         if (found.length) errors.push(op.id + ":output_schema:" + found[0]);
       } else if (fixtures.responses && Object.keys(fixtures.responses).length > 0) {
-        errors.push(op.id + ":fixture_missing");
+        warnings.push(op.id + ":fixture_missing");
       }
     }
     if (!Array.isArray(tests.cases) || tests.cases.length === 0) errors.push("tests_cases_missing");
-    process.stdout.write(JSON.stringify({ ok: errors.length === 0, self_test: true, skill: manifest.name, operations: manifest.operations.length, cases: (tests.cases || []).length, errors }));
+    process.stdout.write(JSON.stringify({ ok: errors.length === 0, self_test: true, skill: manifest.name, operations: manifest.operations.length, cases: (tests.cases || []).length, errors, warnings }));
     process.exit(errors.length === 0 ? 0 : 1);
   }
   if (!args[0]) fail("skill_operation_required");

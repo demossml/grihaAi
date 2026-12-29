@@ -1,6 +1,7 @@
 /** Chat, auth, voice, tasks, memory, providers and settings action handlers. */
 import { state } from "../state.js";
 import { draftKey, readDraft, removeDraft } from "../pwa/drafts.js";
+import { clearLoginTokenHref } from "../lib/login-link.js";
 import type { Conversation, DialogueMode, RoomItem, Screen } from "../types.js";
 
 export interface WorkspaceActionContext {
@@ -246,9 +247,7 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
       state.error = null;
       await apiFetch("/auth/invite/claim", { method: "POST", body: JSON.stringify({ code, displayName }) });
       state.inviteCode = "";
-      const url = new URL(location.href);
-      url.searchParams.delete("invite");
-      history.replaceState(null, "", url.toString());
+      history.replaceState(null, "", clearLoginTokenHref("invite", location.href));
       await boot();
       return true;
     }

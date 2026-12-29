@@ -32,7 +32,7 @@ describe("visual redesign contracts", () => {
   it("uses thumbnails in chat while keeping full image for lightbox", () => {
     assert.match(thread, /variant=thumb/);
     assert.match(thread, /data-src="\$\{esc\(base\)\}"/);
-    assert.match(thread, /src="\$\{esc\(thumb\)\}"/);
+    assert.match(thread, /src="\$\{esc\(safeUrl\(thumb\)\)\}"/);
     assert.equal(thread.includes('class="msg-image"${dimensions} src="${esc(base)}"'), false);
   });
 });

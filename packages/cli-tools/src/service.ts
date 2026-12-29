@@ -1217,7 +1217,7 @@ export function dynamicManifestEntriesFromDescriptors(descriptors: readonly CliT
   keywords: string[];
 }> {
   return descriptors.map((descriptor) => ({
-    channels: ["pwa"],
+    channels: ["pwa", "telegram"],
     name: descriptor.toolName,
     domain: "cli" as const,
     toolset: "cli",

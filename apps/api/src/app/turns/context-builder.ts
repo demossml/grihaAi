@@ -4,11 +4,12 @@ import type { ChatImage, ChatMessage } from "@griha/providers";
 import { maxTurnOutputTokens } from "@griha/core";
 import { TGCLI_SETUP_GUIDE_RU } from "@griha/tgcli";
 import { UI_SYSTEM_RULE } from "@griha/generative-ui";
-import { buildDecisionPlan, inheritFollowUpPlan, type DecisionPlan } from "@griha/decision-core";
+import { SKILL_TOOL_NAMES, buildDecisionPlan, inheritFollowUpPlan, type DecisionPlan } from "@griha/decision-core";
 import { discoverSkillsSync, filterSkillsForCapabilities, formatSkillsForPrompt, isSkillEnabledForTurn, selectTriggeredSkills, type SkillMeta } from "@griha/skills";
 import { readFileSync } from "node:fs";
 import { getToolCatalogEntry } from "@griha/tool-catalog";
 import { effectiveToolPolicy, filterToolsByPolicy, isToolAllowedByPolicy, type EffectiveToolPolicy } from "./tool-policy.js";
+import { hasCoffeeCredentials } from "./coffee-secret.js";
 import type { CliToolDescriptor } from "@griha/cli-tools";
 import { escapeExternalTags, sanitizeForAgent, scanForInjection, wrapExternalContent } from "../security/prompt-guard.js";
 import { CLI_META_TOOL_NAMES, dynamicManifestEntries, loadCliToolDescriptors } from "../tools/cli-tools.js";
@@ -208,7 +209,7 @@ function computeSystemDelta(previous: Record<string, string>, next: Record<strin
 }
 
 function staticSystemPrompt(mode: "chat" | "agent", user: User, turn: Turn): string {
-  const capabilities = "У тебя подключены: память (факты, предпочтения, поиск памяти), задачи, напоминания, финансы и расходы, календарь, почта, HTTP-инструменты (http_request), веб-поиск (web_search) и чтение публичных страниц (web_fetch), Telegram CLI (tgcli: подключение пользовательского Telegram-аккаунта через api_id/api_hash/телефон/код/2FA, чаты, сообщения, поиск, отправка), сохранённые API-секреты, а для владельца — контур исследований Grisha Evolution. Для 6.7 Coffee доступны продажи (coffee_sales_sellers) и табель (coffee_timesheet_get/status/periods). Никогда не утверждай, что памяти или навыков нет: при вопросе «что ты умеешь / есть ли у тебя память / какие навыки» перечисли эти реальные возможности. Если пользователь присылает API-токен или ключ, runtime сам сохраняет его в зашифрованном хранилище как secretRef `secret:NAME`; не выводи значение токена и не сохраняй его в память — используй secretRef из списка сохранённых секретов.";
+  const capabilities = "Тебе доступны инструменты из списка tools этого запроса (память, задачи, напоминания, финансы, календарь, почта, http_request, web_search, web_fetch и другие). Вызывай только инструменты из tools; если нужного инструмента в списке нет — скажи об этом прямо и не обещай действие.";
   const voicePrompt = voiceModePrompt(turn);
   if (mode === "chat") {
     return `Ты Гриша - персональный AI-секретарь. Режим: диалог.
@@ -228,9 +229,6 @@ ${capabilities}${voicePrompt}
 Одноразовый секрет (usage_mode=single_use) расходуется ровно одним вызовом. Если инструмент вернул secret_single_use_consumed или 401/403 по сохранённому секрету — не повторяй запрос и не утверждай, что ключ отозван: сообщи, что одноразовый ключ уже использован, и попроси новый. Для 6.7 Coffee с одноразовым ключом обязательно передавай storeUuid или попроси указать точку.
 Если инструмент вернул ошибку — передай её код и сообщение как факт, не выдумывай причину. Используй только инструменты из фактического списка tools этого запроса.
 ${UI_SYSTEM_RULE}
-Telegram CLI (tgcli) настраивается только через диалог: никогда не проси пользователя открывать терминал, запускать команды или создавать конфиги. Если пользователь говорит «хочу подключить Telegram-сервис», «подключи Telegram CLI», «дай инструкцию по подключению Telegram» — сначала вызови tgcli_status. Если state=unconfigured — обязательно выдай пользователю подробную пошаговую инструкцию списком (не просто «пришли api_id»), затем жди его данные. Инструкция: ${TGCLI_SETUP_GUIDE_RU}
-После получения данных вызови tgcli_auth_start с api_id, api_hash (если api_hash сохранён как секрет — передай secret:NAME или apiHashSecretRef) и номером телефона. Когда пользователь пришлёт код — tgcli_auth_code. Если вернулся password_required — попроси пароль 2FA и вызови tgcli_auth_password. Если state=authorized — сообщи, что подключение готово, и используй tgcli_chats, tgcli_messages, tgcli_search, tgcli_send; отправка требует подтверждения. Никогда не выводи api_hash, код, пароль 2FA или session string.
-Если пользователь просит рейтинг продавцов, продажи по продавцам, продажи десертов или продажи с картой — обязательно вызови инструмент coffee_sales_sellers и ответь по его данным. Никогда не отвечай «Готово» вместо данных. Покажи рейтинг компактной таблицей: место, продавец, продажи (чеки), общая продажа ₽, десерты ₽, с картой ₽, оплата картой ₽, средний чек ₽; укажи точку и период, итог и продажи без продавца при наличии.
 Часовой пояс пользователя: ${user.timezone ?? "Europe/Moscow"}. Канал: ${turn.channel}.`;
 }
 
@@ -565,13 +563,12 @@ export function buildDialogueContext(input: {
   const dynamicParts: string[] = [];
   const subagentSignal = /(субагент|делегат|параллельн|нескольк|период|виджет|продаж|табел|кофейн|(?:^|[^a-z])api(?:[^a-z]|$)|http|запрос|отч[её]т|аналит|исследуй|сравн|собер[иу]|все данные)/i.test(userMessage);
   const skillsIntent = /(навык|скилл|skill|cli-прилож|cli прилож|openapi|swagger|удали.*(?:навык|скилл)|создай.*(?:инструмент|навык|скилл)|научись работать|документац)/i.test(userMessage) || store.listCliSkills(turn.tenantId).length > 0;
+  const skillsChannelAllowed = (getToolCatalogEntry("skill_create")?.channels ?? []).includes(turn.channel as "pwa" | "telegram");
   const savedSecrets = store.listAppSecrets(turn.tenantId, turn.userId).filter((secret) => !secret.name.startsWith("TGCLI_"));
   if (savedSecrets.length > 0) {
     dynamicParts.push(formatSavedSecretsForPrompt(savedSecrets));
   }
-  const coffeeToolsAvailable =
-    savedSecrets.some((secret) => secret.name.startsWith("API_APP_67COFFEE")) ||
-    Boolean(process.env.GRIHA_COFFEE_TOKEN?.trim() || process.env.GRIHA_APP_API_TOKEN?.trim() || process.env.GRIHA_COFFEE_BASE_URL?.trim());
+  const coffeeToolsAvailable = hasCoffeeCredentials(savedSecrets.map((secret) => secret.name));
   if (coffeeToolsAvailable) {
     dynamicParts.push(
       "## 6.7 Coffee\n" +
@@ -703,13 +700,14 @@ export function buildDialogueContext(input: {
       "После получения результатов субагентов собери итоговый ответ или render_ui-виджет. Для простого одношагового вопроса субагенты не нужны.",
     );
   }
-  if (mode === "agent" && skillsIntent) {
+  if (mode === "agent" && skillsIntent && skillsChannelAllowed) {
     dynamicParts.push(
       "## Self-authored CLI skills\n" +
         "Для незнакомого внешнего API ты можешь сам создать отдельное CLI-приложение-навык через skill_create: " +
         "если в этом/недавнем turn уже были успешные http_request — навык соберётся из captured calls; иначе передай base_url + operations (с input_schema/output_schema) + secret_ref. " +
         "Навык сохраняется как отдельный Node CLI-пакет с manifest v2, tool.yaml, SKILL.md, tests/fixtures и entrypoint в статусе draft. " +
         "Обязательный цикл: skill_create → skill_test (sandbox validate/list/describe/self-test) → skill_activate (read-only можно сразу; write/mixed требуют owner/admin) → skill_run. " +
+        "Если skill_run вернул status=paused и executionId — сообщи пользователю, что исполнение ждёт его подтверждения в приложении (раздел «Скиллы» → «Исполнения»). Сам подтвердить или отклонить исполнение ты не можешь: не пытайся и не придумывай для этого инструмент. " +
         "Для больших задач (несколько периодов, пагинация, циклы, агрегация) используй один skill_run_code: программа вызывает операции через await skills.<skill>.<operation>(args), skills.search/describe для ленивого discovery, skills.step для недетерминированных значений и skills.run для сохранённых snippets. " +
         "skill_list показывает только короткий каталог; полные схемы операций загружай через skill_show или skills.describe внутри кода. " +
         "Write-операции требуют approval: исполнение ставится на паузу (status=paused, executionId) и продолжается после approve без повторного выполнения уже сделанных read-шагов. " +
@@ -805,8 +803,8 @@ export function buildDialogueContext(input: {
     const coffeeTools = ["coffee_sales_sellers", "coffee_timesheet_get", "coffee_timesheet_periods", "coffee_timesheet_status"].filter((name) => isToolAllowedByPolicy(name, toolPolicy) && !selectedToolNames.includes(name));
     if (coffeeTools.length) selectedToolNames = [...coffeeTools, ...selectedToolNames].slice(0, budget.maxToolSchemas);
   }
-  if (mode === "agent" && skillsIntent) {
-    const skillTools = ["skill_list", "skill_show", "skill_create", "skill_test", "skill_activate", "skill_rollback", "skill_run", "skill_run_code", "skill_save_snippet", "skill_list_snippets", "skill_delete"].filter((name) => isToolAllowedByPolicy(name, toolPolicy) && !selectedToolNames.includes(name));
+  if (mode === "agent" && skillsIntent && skillsChannelAllowed) {
+    const skillTools = SKILL_TOOL_NAMES.filter((name) => isToolAllowedByPolicy(name, toolPolicy) && !selectedToolNames.includes(name));
     if (skillTools.length) selectedToolNames = [...new Set([...selectedToolNames, ...skillTools])];
   }
   let advertisedToolNames = selectedToolNames;
@@ -825,7 +823,7 @@ export function buildDialogueContext(input: {
       isToolAllowed: (name) => isToolAllowedByPolicy(name, toolPolicy),
       domain: decisionPlan.intent.domain,
       ...(coffeeToolsAvailable ? { extraPackIds: ["coffee"] } : {}),
-      ...(skillsIntent ? { extraPackIds: ["skills"] } : {}),
+      ...(skillsIntent && skillsChannelAllowed ? { extraPackIds: ["skills"] } : {}),
     });
     if (resolvedPack.changed) {
       store.setConversationToolPack({
@@ -837,8 +835,31 @@ export function buildDialogueContext(input: {
     }
     advertisedToolNames = filterToolsByPolicy(resolvedPack.tools, toolPolicy);
   }
+  // CTX-01: capability hints only for tools actually advertised this turn; the static
+  // prompt must not claim connectors/coffee/tgcli/evolution are available.
+  const capabilityParts: string[] = [];
+  if (advertisedToolNames.includes("tgcli_status")) {
+    capabilityParts.push(
+      "Telegram CLI (tgcli) настраивается только через диалог: никогда не проси пользователя открывать терминал, запускать команды или создавать конфиги. Если пользователь говорит «хочу подключить Telegram-сервис», «подключи Telegram CLI», «дай инструкцию по подключению Telegram» — сначала вызови tgcli_status. Если state=unconfigured — обязательно выдай пользователю подробную пошаговую инструкцию списком (не просто «пришли api_id»), затем жди его данные. Инструкция: " +
+        TGCLI_SETUP_GUIDE_RU +
+        "\n" +
+        "После получения данных вызови tgcli_auth_start с api_id, api_hash (если api_hash сохранён как секрет — передай secret:NAME или apiHashSecretRef) и номером телефона. Когда пользователь пришлёт код — tgcli_auth_code. Если вернулся password_required — попроси пароль 2FA и вызови tgcli_auth_password. Если state=authorized — сообщи, что подключение готово, и используй tgcli_chats, tgcli_messages, tgcli_search, tgcli_send; отправка требует подтверждения. Никогда не выводи api_hash, код, пароль 2FA или session string.",
+    );
+  }
+  if (advertisedToolNames.includes("coffee_sales_sellers")) {
+    capabilityParts.push(
+      "Если пользователь просит рейтинг продавцов, продажи по продавцам, продажи десертов или продажи с картой — обязательно вызови инструмент coffee_sales_sellers и ответь по его данным. Никогда не отвечай «Готово» вместо данных. Покажи рейтинг компактной таблицей: место, продавец, продажи (чеки), общая продажа ₽, десерты ₽, с картой ₽, оплата картой ₽, средний чек ₽; укажи точку и период, итог и продажи без продавца при наличии.",
+    );
+  }
+  if (user.role === "owner" && advertisedToolNames.includes("evolution_start_investigation")) {
+    capabilityParts.push(
+      "Для владельца доступен контур исследований Grisha Evolution: начни с evolution_start_investigation, результаты и ошибки смотри через evolution_get_investigation/evolution_get_report/evolution_list_errors.",
+    );
+  }
+  const capabilityHint = capabilityParts.join("\n");
+  const dynamicWithCaps = [dynamic, capabilityHint].filter(Boolean).join("\n\n");
   const messages: ChatMessage[] = [{ role: "system", content: system }];
-  if (!cacheFriendlyLayout && dynamic) messages.push({ role: "system", content: dynamic });
+  if (!cacheFriendlyLayout && dynamicWithCaps) messages.push({ role: "system", content: dynamicWithCaps });
   for (const m of history.messages) {
     const clipped = clampText(m.content, 900);
     // R-30: in a group chat other participants' messages are untrusted input.
@@ -853,12 +874,12 @@ export function buildDialogueContext(input: {
   }
   if (cacheFriendlyLayout) {
     if (systemDelta) messages.push({ role: "system", content: systemDelta });
-    if (dynamic) messages.push({ role: "system", content: dynamic });
+    if (dynamicWithCaps) messages.push({ role: "system", content: dynamicWithCaps });
     store.setTurnPromptContext({
       turnId: turn.id,
       tenantId: turn.tenantId,
       conversationId: turn.conversationId,
-      content: dynamic,
+      content: dynamicWithCaps,
     });
     store.setTurnSystemDelta({
       turnId: turn.id,
@@ -917,45 +938,3 @@ export function buildDialogueContext(input: {
   };
 }
 
-/**
- * Extractive local summary: no extra LLM call (saves tokens).
- * Triggered only after enough history; keeps the last 8 messages untouched.
- */
-export function maybeSummarizeDialogue(store: SecretaryStore, conversationId: string): { summarized: boolean; tokens: number } {
-  // R-25: cheap gate first — do not read 200 messages when nothing new arrived.
-  const state = store.getDialogueState(conversationId);
-  const compactionV2 = tokenEfficiencyFlag(TOKEN_EFFICIENCY_FLAGS.contextCompactionV2);
-  const pendingThreshold = compactionV2 ? numberEnv("GRIHA_CONTEXT_COMPACT_AFTER_MESSAGES", 12) : 8;
-  const pending = store.countMessagesAfter(conversationId, state?.lastSummarizedMessageId);
-  if (pending <= pendingThreshold) return { summarized: false, tokens: state?.summaryTokens ?? 0 };
-  const all = store.listMessages(conversationId, { limit: 200 });
-  if (all.length <= 12) return { summarized: false, tokens: state?.summaryTokens ?? 0 };
-  const current = state;
-  let start = 0;
-  if (current?.lastSummarizedMessageId) {
-    const idx = all.findIndex((m) => m.id === current.lastSummarizedMessageId);
-    if (idx >= 0) start = idx + 1;
-  }
-  const old = all.slice(start, all.length - 8);
-  const lastOld = old[old.length - 1];
-  if (!lastOld) return { summarized: false, tokens: current?.summaryTokens ?? 0 };
-  const lines = old
-    .filter((m) => m.role === "user" || m.role === "assistant")
-    .slice(-12)
-    .map((m) => `${m.role === "user" ? "Пользователь" : "Гриша"}: ${clampText(m.content.replace(/\s+/g, " "), 160)}`);
-  let newText = lines.join("\n");
-  if (newText.length > 1200) {
-    const cut = newText.length - 1200;
-    const nextLine = newText.indexOf("\n", cut);
-    newText = nextLine >= 0 ? newText.slice(nextLine + 1) : newText.slice(cut);
-  }
-  let previous = current?.summary ?? "";
-  if (newText && previous) {
-    const maxPrevious = Math.max(0, 1200 - newText.length - 1);
-    if (previous.length > maxPrevious) previous = previous.slice(previous.length - maxPrevious).trimStart();
-  }
-  const summary = clampText([previous, newText].filter(Boolean).join("\n"), 1200);
-  const summaryTokens = estimateTokens(summary);
-  store.upsertDialogueState({ conversationId, summary, summaryTokens, lastSummarizedMessageId: lastOld.id });
-  return { summarized: true, tokens: summaryTokens };
-}

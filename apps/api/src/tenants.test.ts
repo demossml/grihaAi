@@ -127,4 +127,21 @@ describe("multi-tenant isolation and quotas (R-45)", () => {
       ctx.cleanup();
     }
   });
+
+  it("redeemInvite enforces the tenant quota inside the transaction", async () => {
+    const ctx = await setup();
+    try {
+      const owner = ctx.store.getUser(ctx.ownerId)!;
+      ctx.store.createUser({ tenantId: owner.tenantId, telegramId: "777000222", displayName: "Second", role: "employee" });
+      assert.equal(ctx.store.tenantUserCount(owner.tenantId), 2);
+      process.env.GRIHA_TENANT_MAX_USERS = "2";
+      const inv = ctx.store.createInvite({ tenantId: owner.tenantId, createdBy: owner.id, role: "employee" });
+      const result = ctx.store.redeemInvite(inv.code, null, "Overflow", { maxUsers: 2 });
+      assert.equal(result, null);
+      assert.equal(ctx.store.tenantUserCount(owner.tenantId), 2);
+      assert.equal(ctx.store.peekInvite(inv.code)?.valid, true);
+    } finally {
+      ctx.cleanup();
+    }
+  });
 });

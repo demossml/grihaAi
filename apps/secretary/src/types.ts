@@ -315,6 +315,8 @@ export interface AppState {
   devices: Array<{ id: string; name: string; platform?: string; scopes: string[]; createdAt: string; revokedAt?: string }>;
   devicesPairCode: string | null;
   skills: SkillSummary[];
+  cliSkills: import("./screens/cli-skills.js").CliSkillItem[];
+  cliSkillExecutions: import("./screens/cli-skills.js").CliSkillExecutionItem[];
   skillPacks: SkillPack[];
   skillSpaceId: string | null;
   skillRoomId: string | null;

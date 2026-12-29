@@ -153,4 +153,28 @@ describe("W3: compaction, verification, queue, deferral, repo map", () => {
     const next = buildDialogueContext({ store, turn, user, userMessage: "проверь проект", requestedMode: "agent" });
     assert.equal(next.selectedToolNames.includes("expense_list"), true);
   });
+
+  it("pin path cannot escape the workspace through a symlink", async () => {
+    const workspaceDir = path.join(home, "workspace-pin");
+    const outsideDir = path.join(home, "outside-pin");
+    fs.mkdirSync(path.join(workspaceDir, "src"), { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(path.join(workspaceDir, "src", "core.ts"), "export const core = 1;\n");
+    fs.writeFileSync(path.join(outsideDir, "secret.ts"), "export const secret = 1;\n");
+    fs.symlinkSync(outsideDir, path.join(workspaceDir, "escape"));
+    const created = await authed("/api/app/workspaces", { method: "POST", body: JSON.stringify({ name: "pin-ws", path: workspaceDir }) });
+    assert.equal(created.status, 201);
+    const workspaceId = ((await created.json()) as { workspace: { id: string } }).workspace.id;
+    const escaped = await authed(`/api/app/workspaces/${workspaceId}/pins`, {
+      method: "POST",
+      body: JSON.stringify({ path: "escape", mode: "read_only" }),
+    });
+    assert.equal(escaped.status, 400);
+    assert.equal(((await escaped.json()) as { error: string }).error, "path_outside_workspace");
+    const inside = await authed(`/api/app/workspaces/${workspaceId}/pins`, {
+      method: "POST",
+      body: JSON.stringify({ path: "src/core.ts", mode: "read_only" }),
+    });
+    assert.equal(inside.status, 201);
+  });
 });

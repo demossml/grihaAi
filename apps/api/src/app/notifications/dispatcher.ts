@@ -4,6 +4,7 @@ import type { NotificationRecord, PushSubscriptionRecord } from "@griha/secretar
 import type { SecretaryStore } from "@griha/secretary-data";
 import { resolveVapidConfig } from "../push/vapid.js";
 import { isPushNotificationAllowed } from "./preferences.js";
+import { APPROVAL_ACTION_TTL_MS, signApprovalAction } from "./approval-action.js";
 
 export interface TelegramNotificationSender {
   send(input: { telegramId: string; text: string }): Promise<{
@@ -30,6 +31,7 @@ export interface NotificationDispatcherOptions {
   maxAttempts?: number;
   retryDelayMs?: number;
   fetchImpl?: typeof fetch;
+  approvalActionSecret?: Buffer;
 }
 
 export interface NotificationDispatchResult {
@@ -139,14 +141,14 @@ function createDefaultWebPushSender(store?: SecretaryStore): WebPushNotification
 }
 
 /** Keep Web Push payload under the 4KB protocol limit; large data stays in the app. */
-function trimPushPayload(payload: NotificationRecord["payload"]): NotificationRecord["payload"] {
+export function trimPushPayload(payload: NotificationRecord["payload"]): NotificationRecord["payload"] {
   const text = (value: string, max: number): string => (value.length > max ? `${value.slice(0, max - 1)}…` : value);
   const rawData = payload.data ?? {};
   const fullData = JSON.stringify(rawData);
   const data = fullData.length <= 1800
     ? rawData
     : Object.fromEntries(
-        ["badgeCount", "notificationId", "roomId", "messageId", "spaceId", "reminder"]
+        ["badgeCount", "notificationId", "roomId", "messageId", "spaceId", "reminder", "approvalId", "actionToken"]
           .filter((key) => key in rawData)
           .map((key) => [key, rawData[key]]),
       );
@@ -156,6 +158,8 @@ function trimPushPayload(payload: NotificationRecord["payload"]): NotificationRe
     ...(payload.url ? { url: text(String(payload.url), 500) } : {}),
     ...(payload.tag ? { tag: text(String(payload.tag), 120) } : {}),
     ...(payload.renotify ? { renotify: true } : {}),
+    ...(payload.requireInteraction ? { requireInteraction: true } : {}),
+    ...(payload.actions?.length ? { actions: payload.actions.slice(0, 2).map((item) => ({ action: item.action, title: item.title.slice(0, 60) })) } : {}),
     ...(Object.keys(data).length > 0 ? { data } : {}),
   };
 }
@@ -165,6 +169,7 @@ export class NotificationDispatcher {
   private readonly webpush?: WebPushNotificationSender;
   private readonly maxAttempts: number;
   private readonly retryDelayMs: number;
+  private readonly approvalActionSecret?: Buffer;
 
   constructor(
     private readonly store: SecretaryStore,
@@ -175,6 +180,7 @@ export class NotificationDispatcher {
     this.webpush = options.webpush ?? createDefaultWebPushSender(store);
     this.maxAttempts = Math.max(1, options.maxAttempts ?? 3);
     this.retryDelayMs = Math.max(1000, options.retryDelayMs ?? 60_000);
+    this.approvalActionSecret = options.approvalActionSecret;
   }
 
   async dispatchDue(limit = 20): Promise<NotificationDispatchResult> {
@@ -285,6 +291,8 @@ export class NotificationDispatcher {
         retryable: false,
       }));
     }
+    const approvalId = notification.kind === "approval" && typeof notification.payload.data?.approvalId === "string" ? notification.payload.data.approvalId : "";
+    const nowMs = this.now().getTime();
     for (const channel of notification.channels) {
       if (skip.has(channel)) continue;
       if (channel === "telegram") {
@@ -346,6 +354,7 @@ export class NotificationDispatcher {
             badgeCount: summary.badgeCount,
             ...(roomId ? { roomId, roomUnreadCount } : {}),
             ...(notification.reminderCount && notification.reminderCount > 0 ? { reminder: true } : {}),
+            ...(approvalId && this.approvalActionSecret ? { actionToken: signApprovalAction({ approvalId, userId: user.id, tenantId: notification.tenantId, expiresAtMs: nowMs + APPROVAL_ACTION_TTL_MS, secret: this.approvalActionSecret }) } : {}),
           },
         },
       });

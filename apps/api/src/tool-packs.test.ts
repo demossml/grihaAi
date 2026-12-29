@@ -111,6 +111,31 @@ describe("stable tool packs (stage 2)", () => {
     assert.deepEqual(resolved.tools, ["task_create"]);
   });
 
+  it("core pack does not advertise unselected write tools", () => {
+    const readOnly = resolveStableToolPack({
+      conversationId: "c-core",
+      tenantId: "t1",
+      mode: "agent",
+      selectedToolNames: ["web_search"],
+      previous: null,
+      allowedToolNames: null,
+      skillToolAllowlist: null,
+    });
+    for (const writeTool of ["task_create", "reminder_create", "memory_save"]) {
+      assert.equal(readOnly.tools.includes(writeTool), false, `${writeTool} must not be advertised without selection`);
+    }
+    const withWrite = resolveStableToolPack({
+      conversationId: "c-core",
+      tenantId: "t1",
+      mode: "agent",
+      selectedToolNames: ["task_create"],
+      previous: null,
+      allowedToolNames: null,
+      skillToolAllowlist: null,
+    });
+    assert.equal(withWrite.tools.includes("task_create"), true);
+  });
+
   it("keeps advertised tools byte-stable across volatile context changes in a conversation", () => {
     const store = openSecretaryStore(":memory:");
     try {

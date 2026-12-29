@@ -73,6 +73,36 @@ describe("AppSecretVault", () => {
     );
   });
 
+  it("host binding is exact unless the wildcard is explicit", () => {
+    const owner = store.ensureOwner("777000124", "Owner");
+    vault.save({
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      name: "EXACT_HOST_SECRET",
+      value: "exact_value",
+      host: "app.67coffee.ru",
+    });
+    assert.equal(
+      vault.resolveRef({ tenantId: owner.tenantId, userId: owner.id, ref: "secret:EXACT_HOST_SECRET", targetHost: "app.67coffee.ru" }),
+      "exact_value",
+    );
+    assert.throws(
+      () => vault.resolveRef({ tenantId: owner.tenantId, userId: owner.id, ref: "secret:EXACT_HOST_SECRET", targetHost: "evil.67coffee.ru" }),
+      (error: unknown) => error instanceof AppSecretError && error.code === "secret_not_allowed",
+    );
+    vault.save({
+      tenantId: owner.tenantId,
+      userId: owner.id,
+      name: "WILDCARD_HOST_SECRET",
+      value: "wild_value",
+      host: "*.67coffee.ru",
+    });
+    assert.equal(
+      vault.resolveRef({ tenantId: owner.tenantId, userId: owner.id, ref: "secret:WILDCARD_HOST_SECRET", targetHost: "api.67coffee.ru" }),
+      "wild_value",
+    );
+  });
+
   it("captures and consumes single-use secrets exactly once", () => {
     const owner = store.ensureOwner("777000123", "Owner");
     const captured = captureAndStoreSecrets({

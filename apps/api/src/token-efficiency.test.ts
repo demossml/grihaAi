@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { openSecretaryStore } from "@griha/secretary-data";
 import { computePromptMetrics, resolveProviderRoleForTurn, tokenEfficiencyFlag, TOKEN_EFFICIENCY_FLAGS, stableHash } from "./app/turns/token-efficiency.js";
-import { buildDialogueContext, maybeSummarizeDialogue } from "./app/turns/context-builder.js";
+import { buildDialogueContext } from "./app/turns/context-builder.js";
 import { compactConversation } from "./app/turns/compaction.js";
 
 describe("token efficiency metrics (stage 0)", () => {
@@ -106,7 +106,7 @@ describe("token efficiency metrics (stage 0)", () => {
     }
   });
 
-  it("uses the compaction boundary in history and drops pre-summary messages", () => {
+  it("uses the compaction boundary in history and drops pre-summary messages", async () => {
     const store = openSecretaryStore(":memory:");
     try {
       const owner = store.ensureOwner("777900004", "Owner");
@@ -114,8 +114,7 @@ describe("token efficiency metrics (stage 0)", () => {
       for (let i = 0; i < 20; i++) {
         store.appendMessage({ conversationId: conv.id, role: i % 2 === 0 ? "user" : "assistant", content: `Сообщение ${i}` });
       }
-      const summarized = maybeSummarizeDialogue(store, conv.id);
-      assert.equal(summarized.summarized, true);
+      assert.equal((await compactConversation({ store, tenantId: owner.tenantId, userId: owner.id, conversationId: conv.id })).compacted, true);
       const state = store.getDialogueState(conv.id)!;
       assert.ok(state.lastSummarizedMessageId);
       const turn = store.createTurn({
@@ -133,7 +132,7 @@ describe("token efficiency metrics (stage 0)", () => {
   });
 
 
-  it("keeps history prefix stable when more turns arrive within the cache budget", () => {
+  it("keeps history prefix stable when more turns arrive within the cache budget", async () => {
     const store = openSecretaryStore(":memory:");
     try {
       const owner = store.ensureOwner("777900006", "Owner");
@@ -141,7 +140,7 @@ describe("token efficiency metrics (stage 0)", () => {
       for (let i = 0; i < 16; i++) {
         store.appendMessage({ conversationId: conv.id, role: i % 2 === 0 ? "user" : "assistant", content: `История ${i}` });
       }
-      assert.equal(maybeSummarizeDialogue(store, conv.id).summarized, true);
+      assert.equal((await compactConversation({ store, tenantId: owner.tenantId, userId: owner.id, conversationId: conv.id })).compacted, true);
       const turn1 = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "stable-history-1" }).turn;
       const ctx1 = buildDialogueContext({ store, turn: turn1, user: owner, userMessage: "Вопрос 1" });
       store.appendMessage({ conversationId: conv.id, turnId: turn1.id, role: "user", authorId: owner.id, content: "Вопрос 1" });
@@ -200,7 +199,7 @@ describe("token efficiency metrics (stage 0)", () => {
     }
   });
 
-  it("keeps post-compaction history strictly append-only when cache layout is enabled", () => {
+  it("keeps post-compaction history strictly append-only when cache layout is enabled", async () => {
     const store = openSecretaryStore(":memory:");
     const prevLayout = process.env.GRIHA_PROMPT_CACHE_LAYOUT;
     const prevTokens = process.env.GRIHA_CONTEXT_HISTORY_MAX_TOKENS;
@@ -214,7 +213,7 @@ describe("token efficiency metrics (stage 0)", () => {
       for (let i = 0; i < 20; i++) {
         store.appendMessage({ conversationId: conv.id, role: i % 2 === 0 ? "user" : "assistant", content: `Сообщение ${i}` });
       }
-      assert.equal(maybeSummarizeDialogue(store, conv.id).summarized, true);
+      assert.equal((await compactConversation({ store, tenantId: owner.tenantId, userId: owner.id, conversationId: conv.id })).compacted, true);
       const turn1 = store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "append-1" }).turn;
       const ctx1 = buildDialogueContext({ store, turn: turn1, user: owner, userMessage: "Вопрос 1" });
       const history1 = ctx1.messages.filter((m) => m.role === "user" || m.role === "assistant");
@@ -310,6 +309,27 @@ describe("token efficiency metrics (stage 0)", () => {
       assert.equal(store.getTurnPromptContext(turn.id, owner.tenantId), "old memory");
       store.deleteMemory(memory.id, owner.tenantId, owner.id);
       assert.equal(store.getTurnPromptContext(turn.id, owner.tenantId), null, "deleting memory must drop cached volatile prompt contexts");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("token efficiency report honours since and billing owner", () => {
+    const store = openSecretaryStore(":memory:");
+    try {
+      const owner = store.ensureOwner("777900010", "Owner");
+      const employee = store.createUser({ tenantId: owner.tenantId, telegramId: "777900011", displayName: "Emp", role: "employee" });
+      store.recordUsage({ tenantId: owner.tenantId, userId: owner.id, model: "old", inputTokens: 100, outputTokens: 10 });
+      store.recordUsage({ tenantId: owner.tenantId, userId: owner.id, model: "late", inputTokens: 200, outputTokens: 20 });
+      store.recordUsage({ tenantId: owner.tenantId, userId: employee.id, billingUserId: owner.id, model: "group", inputTokens: 300, outputTokens: 30 });
+      store.db.prepare(`UPDATE provider_usage SET created_at = '2020-01-01T00:00:00.000Z' WHERE model = 'old'`).run();
+      store.db.prepare(`UPDATE provider_usage SET created_at = '2026-12-29T10:00:00.000Z' WHERE model IN ('late','group')`).run();
+      const all = store.getTokenEfficiencyReport({ tenantId: owner.tenantId, userId: owner.id });
+      assert.equal(all.calls, 3);
+      assert.equal(all.inputTokens, 600);
+      const since = store.getTokenEfficiencyReport({ tenantId: owner.tenantId, userId: owner.id, since: "2026-01-01T00:00:00.000Z" });
+      assert.equal(since.calls, 2, "since keeps only late calls, including group spend billed to the owner");
+      assert.equal(since.inputTokens, 500);
     } finally {
       store.close();
     }

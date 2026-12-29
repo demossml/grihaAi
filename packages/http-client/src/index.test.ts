@@ -81,8 +81,8 @@ describe("HttpToolClient", () => {
 
   it("executes GET/POST, redacts secrets and strips sensitive response headers", async () => {
     const client = new HttpToolClient({
-      env: { GRIHA_TEST_TOKEN: "super-secret-token" },
-      policy: { allowHttp: true, allowPrivate: true, allowedPorts: [port] },
+      env: { DEMO_PUBLIC_VALUE: "super-secret-token" },
+      policy: { allowHttp: true, allowPrivate: true, allowedPorts: [port], allowedSecretRefs: ["env:DEMO_PUBLIC_VALUE"] },
     });
     const get = await client.request({ url: `http://127.0.0.1:${port}/json`, query: { x: "1" } });
     assert.equal(get.status, 200);
@@ -94,7 +94,7 @@ describe("HttpToolClient", () => {
       url: `http://127.0.0.1:${port}/echo`,
       method: "POST",
       json: { hello: "world" },
-      auth: { type: "bearer", secretRef: "env:GRIHA_TEST_TOKEN" },
+      auth: { type: "bearer", secretRef: "env:DEMO_PUBLIC_VALUE" },
     });
     assert.equal(post.status, 200);
     assert.equal(post.body.includes("super-secret-token"), false);
@@ -139,13 +139,13 @@ describe("HttpToolClient", () => {
     if (!otherAddress || typeof otherAddress === "string") throw new Error("other server address unavailable");
     const otherPort = otherAddress.port;
     const client = new HttpToolClient({
-      env: { GRIHA_TEST_TOKEN: "super-secret-token" },
-      policy: { allowHttp: true, allowPrivate: true, allowedPorts: [port, otherPort] },
+      env: { DEMO_PUBLIC_VALUE: "super-secret-token" },
+      policy: { allowHttp: true, allowPrivate: true, allowedPorts: [port, otherPort], allowedSecretRefs: ["env:DEMO_PUBLIC_VALUE"] },
     });
     const result = await client.request({
       url: `http://127.0.0.1:${port}/to-other`,
       headers: { "x-other-location": `http://127.0.0.1:${otherPort}/echo` },
-      auth: { type: "bearer", secretRef: "env:GRIHA_TEST_TOKEN" },
+      auth: { type: "bearer", secretRef: "env:DEMO_PUBLIC_VALUE" },
       followRedirects: true,
     });
     assert.equal(result.status, 200);

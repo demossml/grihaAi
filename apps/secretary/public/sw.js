@@ -1,14 +1,24 @@
-const CACHE = "griha-secretary-v35";
+const CACHE = "griha-secretary-v36";
 const SHELL = [
   "./",
   "./index.html",
   "./app.js",
+  "./griha-runtime.js",
+  "./griha-widgets.js",
   "./live-pcm-worklet.js",
-  "./lib/html.js",
+  "./lib/deep-link.js",
   "./lib/helpers.js",
+  "./lib/html.js",
+  "./lib/login-link.js",
   "./lib/qr.js",
+  "./lib/room-stream.js",
+  "./lib/run-stream.js",
+  "./lib/thread-scroll.js",
+  "./media/note-recorder.js",
   "./voice/frames.js",
+  "./voice/live-diagnostics.js",
   "./voice/playback.js",
+  "./pwa/deep-link.js",
   "./pwa/lifecycle.js",
   "./pwa/install.js",
   "./pwa/update.js",
@@ -19,14 +29,18 @@ const SHELL = [
   "./pwa/perf.js",
   "./pwa/outbox.js",
   "./pwa/drafts.js",
-  "./ui/classes.js",
   "./ui/a11y.js",
-  "./ui/overlay.js",
-  "./ui/view-transition.js",
-  "./ui/theme.js",
-  "./ui/motion.js",
-  "./ui/command-palette.js",
   "./ui/builtin-ai.js",
+  "./ui/classes.js",
+  "./ui/command-palette.js",
+  "./ui/composer-parts.js",
+  "./ui/hold.js",
+  "./ui/motion.js",
+  "./ui/overlay.js",
+  "./ui/registry.js",
+  "./ui/theme.js",
+  "./ui/transcript-parts.js",
+  "./ui/view-transition.js",
   "./ui/webmcp.js",
   "./state.js",
   "./types.js",
@@ -36,14 +50,19 @@ const SHELL = [
   "./events/people.js",
   "./events/workspace.js",
   "./events/control.js",
+  "./screens/action-center.js",
+  "./screens/artifacts.js",
+  "./screens/cli-skills.js",
   "./screens/traces.js",
   "./screens/skills.js",
   "./screens/tasks.js",
   "./screens/finance.js",
   "./screens/host.js",
+  "./screens/inbox.js",
   "./screens/more.js",
   "./screens/memory.js",
   "./screens/ops.js",
+  "./screens/run-detail.js",
   "./screens/search.js",
   "./screens/providers.js",
   "./screens/connectors.js",
@@ -165,6 +184,8 @@ self.addEventListener("push", (event) => {
         messageId: typeof data.messageId === "string" ? data.messageId : data.data?.messageId,
         spaceId: typeof data.spaceId === "string" ? data.spaceId : data.data?.spaceId,
         threadRootId: typeof data.threadRootId === "string" ? data.threadRootId : data.data?.threadRootId,
+        approvalId: typeof data.approvalId === "string" ? data.approvalId : data.data?.approvalId,
+        actionToken: typeof data.actionToken === "string" ? data.actionToken : data.data?.actionToken,
       },
     }),
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
@@ -180,8 +201,9 @@ self.addEventListener("notificationclick", (event) => {
   const action = event.action || "";
   const base = event.notification.data?.url || "./";
   const notificationId = typeof event.notification.data?.notificationId === "string" ? event.notification.data.notificationId : "";
-  const baseTarget = action === "approve" ? `${base}${base.includes("?") ? "&" : "?"}approval=approve` : action === "reject" ? `${base}${base.includes("?") ? "&" : "?"}approval=reject` : base;
-  const target = notificationId ? `${baseTarget}${baseTarget.includes("?") ? "&" : "?"}notificationId=${encodeURIComponent(notificationId)}` : baseTarget;
+  const approvalId = typeof event.notification.data?.approvalId === "string" ? event.notification.data.approvalId : "";
+  const actionToken = typeof event.notification.data?.actionToken === "string" ? event.notification.data.actionToken : "";
+  const target = notificationId ? `${base}${base.includes("?") ? "&" : "?"}notificationId=${encodeURIComponent(notificationId)}` : base;
   const clickedBadge = typeof event.notification.data?.badgeCount === "number" ? Math.max(0, event.notification.data.badgeCount - 1) : undefined;
   if (typeof clickedBadge === "number") {
     try {
@@ -195,8 +217,21 @@ self.addEventListener("notificationclick", (event) => {
   const markRead = notificationId
     ? fetch(`${scopePath}/api/app/push/notifications/${encodeURIComponent(notificationId)}/read`, { method: "POST", credentials: "include" }).catch(() => undefined)
     : Promise.resolve();
+  const decide = approvalId && actionToken && (action === "approve" || action === "reject")
+    ? fetch(`${scopePath}/api/app/approvals/${encodeURIComponent(approvalId)}/decide`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "x-griha-push-action": "1",
+          "x-griha-approval-token": actionToken,
+        },
+        body: JSON.stringify({ decision: action }),
+      }).catch(() => undefined)
+    : Promise.resolve();
   event.waitUntil(Promise.all([
     markRead,
+    decide,
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
         if (notificationId) client.postMessage({ type: "griha-notification-click", notificationId });

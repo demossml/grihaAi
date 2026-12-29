@@ -1,5 +1,5 @@
 /** Thread mode: app bar, composer, timeline, room panels and thread panel (pure renderers). */
-import { esc, fmtDate, icon } from "../lib/html.js";
+import { esc, fmtDate, icon, safeUrl } from "../lib/html.js";
 import { normalizeTranscriptParts, transcriptPartsHtml } from "../ui/transcript-parts.js";
 import type { LiveVoiceStatus, RoomAgentExample } from "../types.js";
 
@@ -207,7 +207,7 @@ function noteAttachmentHtml(attachment: ThreadAttachment): string {
   const transcript = noteTranscriptParts(attachment);
   if (attachment.noteType === "voice_note") {
     return `<div class="voice-note" data-note-id="${id}" data-note-kind="voice_note">
-      <audio id="note-media-${id}" class="note-media" src="${esc(base)}" preload="metadata"></audio>
+      <audio id="note-media-${id}" class="note-media" src="${esc(safeUrl(base))}" preload="metadata"></audio>
       <button class="voice-note-play" type="button" data-action="note-toggle" data-id="${id}" aria-label="Воспроизвести голосовое сообщение">${icon("play")}</button>
       <div class="voice-note-main">
         <div class="voice-wave" data-action="note-seek" data-id="${id}" role="slider" aria-label="Перемотка голосового сообщения" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
@@ -225,7 +225,7 @@ function noteAttachmentHtml(attachment: ThreadAttachment): string {
   const poster = attachment.thumbnailUrl || `${base}${base.includes("?") ? "&" : "?"}variant=thumb`;
   return `<div class="video-note-wrap" data-note-id="${id}">
     <div class="video-note" data-note-kind="video_note">
-      <video id="note-media-${id}" class="video-note-media note-media" data-action="note-toggle" data-id="${id}" src="${esc(base)}" poster="${esc(poster)}" playsinline preload="metadata" loop></video>
+      <video id="note-media-${id}" class="video-note-media note-media" data-action="note-toggle" data-id="${id}" src="${esc(safeUrl(base))}" poster="${esc(safeUrl(poster))}" playsinline preload="metadata" loop></video>
       <svg class="video-note-ring" viewBox="0 0 48 48" aria-hidden="true">
         <circle class="video-note-ring-track" cx="24" cy="24" r="22" pathLength="100"></circle>
         <circle class="video-note-ring-progress" cx="24" cy="24" r="22" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"></circle>
@@ -252,7 +252,7 @@ function attachmentsHtml(attachments: readonly ThreadAttachment[] | undefined): 
           const base = attachmentBaseUrl(attachment);
           const thumb = `${base}${base.includes("?") ? "&" : "?"}variant=thumb`;
           const dimensions = attachment.width && attachment.height ? ` width="${attachment.width}" height="${attachment.height}"` : "";
-          return `<button class="msg-image-btn" type="button" data-action="open-image" data-src="${esc(base)}" data-name="${esc(label)}"><img class="msg-image"${dimensions} src="${esc(thumb)}" loading="lazy" decoding="async" alt="${esc(label)}" /></button>`;
+          return `<button class="msg-image-btn" type="button" data-action="open-image" data-src="${esc(base)}" data-name="${esc(label)}"><img class="msg-image"${dimensions} src="${esc(safeUrl(thumb))}" loading="lazy" decoding="async" alt="${esc(label)}" /></button>`;
         })
         .join("")}</div>`
     : "";
@@ -586,6 +586,8 @@ export interface RoomPanelModel {
   panel: "members" | "invite" | "telegram" | null;
   canManageMembers: boolean;
   canManageRoom: boolean;
+  /** Defense-in-depth (FU-A-05): рендерер сам решает, показывать ли ссылки-инвайты. */
+  canManageInvites?: boolean;
   spaceMembers: RoomMemberRow[];
   roomMembers: RoomMemberRow[];
   telegram: { enabled: boolean; binding: RoomTelegramBindingRow | null } | null;
@@ -673,7 +675,9 @@ export function roomPanelScreenHtml(input: RoomPanelModel): string {
       </div>` : `<div class="tiny" style="margin-top:8px">Управлять привязкой может только владелец комнаты.</div>`}
     </section>`;
   }
-  const canInvite = input.canManageMembers;
+  if (input.panel !== "invite") return "";
+  const canInvite = input.canManageInvites === true;
+  if (!canInvite) return "";
   return `<section class="card" style="margin:8px 12px">
     <div class="row between"><b>Приглашения</b><button class="icon-btn" type="button" data-action="room-panel-close">${icon("close")}</button></div>
     ${canInvite ? `<div class="room-create-row" style="margin-top:8px"><select id="room-invite-role"><option value="editor">editor</option><option value="viewer">viewer</option></select><input id="room-invite-max" type="number" min="1" value="1" style="max-width:90px" /><button class="btn small" type="button" data-action="room-invite-create">Создать ссылку</button></div>` : ""}
@@ -706,13 +710,17 @@ export function roomThreadScreenHtml(input: RoomThreadModel): string {
       ? `<div class="msg-action-bar" role="toolbar" aria-label="Действия с сообщением">${canDelete ? `<button type="button" class="btn small danger" data-action="delete-message" data-id="${esc(m.id)}">${icon("trash")}<span>Удалить</span></button>` : ""}<button type="button" class="btn small sec" data-action="clear-selection" aria-label="Снять выделение">${icon("close")}</button></div>`
       : "";
     const authorLine = `<div class="thread-author-row"><div class="tiny thread-author"><span class="thread-author-name">${esc(author)}</span><span class="thread-author-date"> · ${esc(fmtDate(m.createdAt))}</span></div>${selectButton}</div>`;
+    const parts = normalizeTranscriptParts(m.parts);
+    const partsHtml = parts.length > 0 ? transcriptPartsHtml(parts) : "";
+    const widget = m.ui ? `<div class="griha-ui-mount" data-griha-ui="${esc(JSON.stringify(m.ui))}"></div>` : "";
+    const contentHtml = `${partsHtml}${!partsHtml && m.content ? esc(m.content) : ""}${widget}`;
     if (isDeleted) {
       return `<div class="thread-msg ${root ? "root" : ""} deleted">${authorLine}<div class="deleted-label">Сообщение удалено</div></div>`;
     }
     if (hasPhoto) {
-      return `<div class="thread-msg ${root ? "root" : ""} media${isSelected ? " selected" : ""}" data-action="select-message" data-id="${esc(m.id)}">${authorLine}<div class="thread-media-wrap">${attachments}<div class="photo-overlay">${m.content ? `<div class="photo-caption">${esc(m.content)}</div>` : ""}<div class="msg-meta"><span></span></div>${actionBar}</div></div></div>`;
+      return `<div class="thread-msg ${root ? "root" : ""} media${isSelected ? " selected" : ""}" data-action="select-message" data-id="${esc(m.id)}">${authorLine}<div class="thread-media-wrap">${attachments}<div class="photo-overlay">${contentHtml ? `<div class="photo-caption">${contentHtml}</div>` : ""}<div class="msg-meta"><span></span></div>${actionBar}</div></div></div>`;
     }
-    return `<div class="thread-msg ${root ? "root" : ""}${isSelected ? " selected" : ""}" data-action="select-message" data-id="${esc(m.id)}">${authorLine}<div class="thread-msg-content">${m.content ? esc(m.content) : ""}</div>${attachments}${actionBar}</div>`;
+    return `<div class="thread-msg ${root ? "root" : ""}${isSelected ? " selected" : ""}" data-action="select-message" data-id="${esc(m.id)}">${authorLine}<div class="thread-msg-content">${contentHtml}</div>${attachments}${actionBar}</div>`;
   };
   const replies = thread.replies.length
     ? thread.replies.map((m) => renderMessage(m, false)).join("")

@@ -20,6 +20,40 @@ describe("PWA installable contract", () => {
     assert.ok(fs.existsSync(path.join(root, "public/icons/apple-touch-icon.png")));
   });
 
+  it("precache covers every client module", () => {
+    const srcDir = path.join(root, "src");
+    const modules: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full);
+          continue;
+        }
+        if (!entry.name.endsWith(".ts") || entry.name.endsWith(".test.ts") || entry.name.endsWith(".d.ts") || entry.name === "widgets-renderer.ts") continue;
+        const rel = path.relative(srcDir, full).split(path.sep).join("/");
+        modules.push(`./${rel.replace(/\.ts$/, ".js")}`);
+      }
+    };
+    walk(srcDir);
+    assert.ok(modules.length > 0);
+    for (const mod of modules) assert.ok(sw.includes(`"${mod}"`), `SHELL must precache ${mod}`);
+    assert.match(sw, /"\.\/griha-runtime\.js"/);
+    assert.match(sw, /"\.\/griha-widgets\.js"/);
+    assert.match(sw, /griha-secretary-v36/);
+  });
+
+  it("sends signed approval decisions from push notification actions", () => {
+    assert.match(sw, /\/api\/app\/approvals\/\$\{encodeURIComponent\(approvalId\)\}\/decide/);
+    assert.match(sw, /JSON\.stringify\(\{ decision: action \}\)/);
+    assert.doesNotMatch(sw, /\?approval=/);
+    assert.match(sw, /approvalId:\s*typeof data\.approvalId === "string"/);
+    assert.match(sw, /actionToken:\s*typeof data\.actionToken === "string"/);
+    assert.match(sw, /"x-griha-push-action": "1"/);
+    assert.match(sw, /"x-griha-approval-token": actionToken/);
+    assert.match(sw, /actionToken && \(action === "approve" \|\| action === "reject"\)/);
+  });
+
   it("controls service worker updates and supports notification actions", () => {
     assert.match(sw, /SKIP_WAITING/);
     assert.doesNotMatch(sw, /install[\s\S]{0,160}skipWaiting\(\)/);

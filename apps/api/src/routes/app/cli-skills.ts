@@ -26,7 +26,7 @@ function isAdmin(user: { role: string }): boolean {
 function statusFor(result: Record<string, unknown>): number {
   if (result.ok === true) return 200;
   const error = String(result.error ?? "");
-  if (error === "forbidden" || error === "policy-denied" || error === "permission_denied") return 403;
+  if (error === "forbidden" || error === "policy-denied" || error === "permission_denied" || error === "approval-invalid") return 403;
   if (error === "skill-not-found" || error === "skill-version-not-found" || error === "execution-not-found" || error === "approval-not-found") return 404;
   if (error === "skill-not-tested" || error === "idempotency-conflict") return 409;
   if (error === "validation-error") return 400;
@@ -316,7 +316,11 @@ export function createCliSkillRoutes(store: SecretaryStore, options: CliSkillRou
   app.get("/:name", (c) => {
     try {
       const user = appUser(c);
-      const result = manager.show(user.tenantId, c.req.param("name"), c.req.query("version") || undefined);
+      const result = manager.show(user.tenantId, c.req.param("name"), c.req.query("version") || undefined, {
+        userId: user.id,
+        userRole: user.role,
+        ...(c.req.query("workspaceId") ? { workspaceId: String(c.req.query("workspaceId")) } : {}),
+      });
       return respond(c, result);
     } catch (error) {
       return appErrorResponse(error);
@@ -326,7 +330,11 @@ export function createCliSkillRoutes(store: SecretaryStore, options: CliSkillRou
   app.get("/:name/versions", (c) => {
     try {
       const user = appUser(c);
-      const result = manager.versions(user.tenantId, c.req.param("name"));
+      const result = manager.versions(user.tenantId, c.req.param("name"), {
+        userId: user.id,
+        userRole: user.role,
+        ...(c.req.query("workspaceId") ? { workspaceId: String(c.req.query("workspaceId")) } : {}),
+      });
       return respond(c, result);
     } catch (error) {
       return appErrorResponse(error);

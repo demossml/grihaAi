@@ -78,7 +78,7 @@ function toRecord(item: MemoryItem): MemoryRecord {
  * Contracts:
  * - tenant/user isolation comes from SecretaryStore queries;
  * - personal recall excludes memories whose source conversation is a group chat;
- * - group recall requires conversationId and only returns that group's memories;
+ * - group recall requires conversationId and only returns that conversation's memories (значения без source_conversation_id — личные и в группу не попадают);
  * - recall is lexical (SQLite LIKE/importance); no vector store or embeddings.
  */
 export class SqliteSecretaryMemoryPort implements MemoryPort {
@@ -142,7 +142,10 @@ export class SqliteSecretaryMemoryPort implements MemoryPort {
     if (kind === "group" || kind === "workspace") {
       if (kind === "group" && !scope.conversationId) return false;
       if (scope.conversationId) {
-        return !item.sourceConversationId || item.sourceConversationId === scope.conversationId;
+        // MEM-1: в групповом скоупе — только воспоминания ЭТОЙ комнаты.
+        // Воспоминания без source_conversation_id — личные (личный чат/заметка),
+        // в промпт общей комнаты они попадать не должны.
+        return item.sourceConversationId === scope.conversationId;
       }
       return true;
     }

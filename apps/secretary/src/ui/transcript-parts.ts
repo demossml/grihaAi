@@ -1,4 +1,4 @@
-import { esc } from "../lib/html.js";
+import { esc, safeUrl } from "../lib/html.js";
 
 export type TranscriptPart =
   | { type: "text"; id: string; text: string; streaming?: boolean }
@@ -48,11 +48,11 @@ export function transcriptPartsHtml(parts: readonly TranscriptPart[]): string {
       case "approval":
         return `<div class="card flat" data-part="approval" data-id="${esc(part.id)}"><div class="row between"><b>Нужно подтверждение: ${esc(part.toolName)}</b><span class="chip warn">${esc(part.risk ?? "medium")}</span></div><div class="row-actions"><button class="btn small" data-action="approval-approve" data-id="${esc(part.approvalId)}">Разрешить</button><button class="btn small sec" data-action="approval-reject" data-id="${esc(part.approvalId)}">Отклонить</button></div></div>`;
       case "artifact":
-        return `<div class="card flat" data-part="artifact" data-id="${esc(part.id)}"><b>${esc(part.title)}</b>${part.kind ? `<span class="chip">${esc(part.kind)}</span>` : ""}${part.url ? `<a class="btn small sec" href="${esc(part.url)}" target="_blank" rel="noopener">Открыть</a>` : ""}</div>`;
+        return `<div class="card flat" data-part="artifact" data-id="${esc(part.id)}"><b>${esc(part.title)}</b>${part.kind ? `<span class="chip">${esc(part.kind)}</span>` : ""}${part.url ? `<a class="btn small sec" href="${esc(safeUrl(part.url))}" target="_blank" rel="noopener">Открыть</a>` : ""}</div>`;
       case "run-line":
         return `<details class="card flat" data-part="run-line" data-id="${esc(part.id)}"><summary>${esc(part.label)}${part.status ? ` · ${esc(part.status)}` : ""}</summary>${(part.steps ?? []).map((step) => `<div class="tiny">• ${esc(step)}</div>`).join("")}</details>`;
       case "file":
-        return `<span class="chip" data-part="file">${part.url ? `<a href="${esc(part.url)}" target="_blank" rel="noopener">${esc(part.name)}</a>` : esc(part.name)}</span>`;
+        return `<span class="chip" data-part="file">${part.url ? `<a href="${esc(safeUrl(part.url))}" target="_blank" rel="noopener">${esc(part.name)}</a>` : esc(part.name)}</span>`;
       case "mention":
         return `<span class="chip" data-part="mention">@${esc(part.label)}</span>`;
       case "compaction":

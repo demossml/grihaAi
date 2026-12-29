@@ -36,6 +36,23 @@ export function isModelPriced(model: string | undefined): boolean {
   return priceForModel(model) !== undefined;
 }
 
+/**
+ * EVR-08: тариф для модели, которой нет в MODEL_PRICING (кастомная/legacy/другой провайдер).
+ * По умолчанию — самая дорогая известная цена (deepseek-v4-pro), чтобы лимит monthlyCostUsd
+ * нельзя было обойти «неизвестной» моделью. Переопределяется окружением (USD за 1M токенов).
+ */
+export function fallbackModelPrice(env: NodeJS.ProcessEnv = process.env): ModelPrice {
+  const num = (raw: string | undefined, def: number): number => {
+    const parsed = Number(raw?.trim());
+    return raw?.trim() && Number.isFinite(parsed) && parsed >= 0 ? parsed : def;
+  };
+  return {
+    inputMissPerMillion: num(env.GRIHA_PROVIDER_FALLBACK_PRICE_INPUT_MISS, 0.99),
+    inputCacheHitPerMillion: num(env.GRIHA_PROVIDER_FALLBACK_PRICE_INPUT_CACHE_HIT, 0.02),
+    outputPerMillion: num(env.GRIHA_PROVIDER_FALLBACK_PRICE_OUTPUT, 3.96),
+  };
+}
+
 export interface CostUsage {
   inputTokens?: number;
   outputTokens?: number;
@@ -61,7 +78,12 @@ export function estimateCostUsdDetailed(model: string | undefined, usage: CostUs
   const cacheReadTokens = Math.min(inputTokens, Math.max(0, Number(usage.cacheReadTokens ?? usage.cacheHitTokens ?? 0)));
   const cacheWriteTokens = Math.min(inputTokens - cacheReadTokens, Math.max(0, Number(usage.cacheWriteTokens ?? 0)));
   const uncachedInputTokens = Math.max(0, inputTokens - cacheReadTokens - cacheWriteTokens);
-  const price = priceForModel(model);
+  const known = priceForModel(model);
+  // EVR-08: непустая, но неизвестная модель считается по fallback-тарифу —
+  // иначе cost_usd = 0 и лимит monthlyCostUsd (providers/service.ts:253-259) не срабатывает.
+  // Модель отсутствует/пустая — считать нечем, остаётся costUsd = 0.
+  const price = known ?? (model?.trim() ? fallbackModelPrice() : undefined);
+  const priced = known !== undefined;
   if (!price) {
     return {
       costUsd: 0,
@@ -84,14 +106,14 @@ export function estimateCostUsdDetailed(model: string | undefined, usage: CostUs
     cacheWriteTokens,
     uncachedInputTokens,
     cacheHitRate: inputTokens > 0 ? cacheReadTokens / inputTokens : 0,
-    priced: true,
+    priced,
   };
 }
 
 /**
  * Estimate USD cost for a call. `inputTokens` is the total prompt tokens
  * (including cache hits); cache-hit tokens are billed at the cache-hit rate.
- * Unknown models return 0 — callers should mark such rows as estimated.
+ * Unknown (non-empty) models are priced with fallbackModelPrice(); an empty/undefined model returns 0.
  */
 export function estimateCostUsd(model: string | undefined, usage: CostUsage): number {
   return estimateCostUsdDetailed(model, usage).costUsd;

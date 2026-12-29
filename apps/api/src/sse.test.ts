@@ -175,4 +175,62 @@ describe("SSE push delivery and stream limits (R-26)", () => {
       ctx.cleanup();
     }
   });
+  it("stream sends stream.truncated before closing when the budget is exhausted", async () => {
+    const ctx = await setup();
+    try {
+      const owner = ctx.store.getUser(ctx.ownerId)!;
+      const conv = ctx.store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "SSE budget" });
+      const turn = ctx.store.createTurn({ conversationId: conv.id, userId: owner.id, tenantId: owner.tenantId, channel: "pwa", idempotencyKey: "sse-budget-1" }).turn;
+      for (let i = 0; i < 5001; i++) ctx.store.appendEvent(turn.id, "message.delta", { text: "x" });
+      const res = await ctx.app.request(`/api/app/chat/turns/${turn.id}/stream?afterSeq=0`, { headers: { Cookie: ctx.cookie } });
+      assert.equal(res.status, 200);
+      const body = await res.text();
+      const marker = "event: stream.truncated\ndata: ";
+      const markerIndex = body.lastIndexOf(marker);
+      assert.ok(markerIndex >= 0, "budget exhaustion must emit stream.truncated");
+      const after = body.slice(markerIndex + marker.length);
+      const dataLine = after.split("\n")[0] ?? "";
+      assert.equal(JSON.parse(dataLine).lastSeq, 5000);
+      const tail = body.slice(body.lastIndexOf("event:"));
+      assert.ok(tail.startsWith("event: stream.truncated"), "stream.truncated must be the last event before close");
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it("room SSE replays no history when the client passes afterSeq", async () => {
+    const ctx = await setup();
+    try {
+      const owner = ctx.store.getUser(ctx.ownerId)!;
+      const tenantId = owner.tenantId;
+      const space = ctx.store.listSpacesForUser(tenantId, owner.id)[0]!;
+      const room = ctx.store.createRoom({
+        tenantId,
+        spaceId: space.id,
+        creatorId: owner.id,
+        title: "SSE afterSeq",
+        visibility: "members",
+        memberIds: [owner.id],
+      });
+      ctx.store.appendMessage({ conversationId: room.id, role: "user", authorId: owner.id, content: "first" });
+      ctx.store.appendMessage({ conversationId: room.id, role: "user", authorId: owner.id, content: "second" });
+
+      const full = await ctx.app.request(`/api/app/rooms/${room.id}/events`, { headers: { Cookie: ctx.cookie } });
+      assert.equal(full.status, 200);
+      const fullReader = full.body!.getReader();
+      const history = (await readWithTimeout(fullReader, 400)) + (await readWithTimeout(fullReader, 400));
+      assert.ok(history.includes("message.created"), `expected history replay without afterSeq, got: ${history.slice(0, 200)}`);
+      await fullReader.cancel().catch(() => undefined);
+
+      const tail = await ctx.app.request(`/api/app/rooms/${room.id}/events?afterSeq=999`, { headers: { Cookie: ctx.cookie } });
+      assert.equal(tail.status, 200);
+      const tailReader = tail.body!.getReader();
+      const afterCursor = (await readWithTimeout(tailReader, 400)) + (await readWithTimeout(tailReader, 400));
+      assert.equal(afterCursor.includes("message.created"), false, `afterSeq must suppress history replay, got: ${afterCursor.slice(0, 200)}`);
+      await tailReader.cancel().catch(() => undefined);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
 });

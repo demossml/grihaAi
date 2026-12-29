@@ -1,6 +1,7 @@
 import { openSecretaryStore } from "@griha/secretary-data";
 import { parseMasterKey } from "@griha/providers";
-import { rotateMasterKey } from "../apps/api/dist/app/providers/key-rotation.js";
+// CFG-02: импорт из исходников API (через tsx), без зависимости от собранного dist.
+import { rotateMasterKey } from "../apps/api/src/app/providers/key-rotation.js";
 
 const oldRaw = process.env.GRIHA_MASTER_KEY_OLD?.trim();
 const newRaw = process.env.GRIHA_MASTER_KEY_NEW?.trim();
@@ -14,6 +15,8 @@ const store = openSecretaryStore();
 try {
   const result = rotateMasterKey(store, oldKey, newKey);
   console.log(JSON.stringify(result, null, 2));
+  // Сводка в stderr, чтобы stdout оставался чистым JSON (CFG-02-тест парсит stdout).
+  console.error(`rotate-master-key: providers=${result.providers} connectors=${result.connectors} appSecrets=${result.appSecrets} errors=${result.errors.length}`);
   if (result.errors.length > 0) process.exitCode = 1;
 } finally {
   store.close();

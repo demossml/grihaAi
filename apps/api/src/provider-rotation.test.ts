@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { openSecretaryStore, type SecretaryStore } from "@griha/secretary-data";
+import { AppSecretVault, openSecretaryStore, type SecretaryStore } from "@griha/secretary-data";
 import { decryptSecret, encryptSecret, generateMasterKey, parseMasterKey, providerKeyAad } from "@griha/providers";
 import { rotateMasterKey } from "./app/providers/key-rotation.js";
 
@@ -61,6 +61,32 @@ describe("master key rotation", () => {
     assert.ok(rotatedConnector.refreshTokenEncrypted);
     assert.equal(decryptSecret(rotatedConnector.refreshTokenEncrypted, newKey, aad), "refresh-old");
     assert.equal(rotatedConnector.id, connector.id);
+  });
+
+  it("re-encrypts app_secrets with the new master key", () => {
+    const freshStore = openSecretaryStore(":memory:");
+    try {
+      const owner = freshStore.ensureOwner("777000222", "Secrets Owner");
+      const vault = new AppSecretVault(freshStore, oldKey);
+      vault.save({ tenantId: owner.tenantId, userId: owner.id, name: "DEMO_ROTATE_KEY", value: "test-rotate-value", host: "api.example.com" });
+
+      const result = rotateMasterKey(freshStore, oldKey, newKey);
+      assert.equal(result.errors.length, 0);
+      assert.equal(result.appSecrets, 1);
+
+      const rotated = new AppSecretVault(freshStore, newKey);
+      assert.equal(
+        rotated.resolveRef({ tenantId: owner.tenantId, userId: owner.id, ref: "secret:DEMO_ROTATE_KEY", targetHost: "api.example.com" }),
+        "test-rotate-value",
+      );
+      assert.throws(
+        () => new AppSecretVault(freshStore, oldKey).resolveRef({ tenantId: owner.tenantId, userId: owner.id, ref: "secret:DEMO_ROTATE_KEY", targetHost: "api.example.com" }),
+      );
+      const audit = freshStore.listAudit({ tenantId: owner.tenantId, action: "security.master_key.rotate", limit: 10 });
+      assert.ok(audit.some((entry) => entry.targetId === "DEMO_ROTATE_KEY"));
+    } finally {
+      freshStore.close();
+    }
   });
 
   it("rejects invalid key lengths", () => {

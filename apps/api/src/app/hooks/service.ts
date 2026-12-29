@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { invokePluginHook } from "../plugins/service.js";
 
@@ -123,6 +125,22 @@ export async function evaluateHooksWithPlugins(store: SecretaryStore, input: { t
     });
     if (!result.ok) {
       store.appendAudit({ tenantId: input.tenantId, userId: "system", action: "plugin.hook_failed", targetType: "plugin", targetId: String(plugin.name), meta: { event: input.event, error: result.error ?? "plugin_error" } });
+      // fail-closed для плагинов, объявивших onFailure:"block" (в manifest.json плагина).
+      let rawOnFailure = typeof manifest.onFailure === "string" ? manifest.onFailure : "";
+      if (!rawOnFailure && typeof plugin.source_ref === "string" && plugin.source_ref.trim()) {
+        try {
+          const diskManifest = JSON.parse(fs.readFileSync(path.join(plugin.source_ref, "manifest.json"), "utf8")) as Record<string, unknown>;
+          if (typeof diskManifest.onFailure === "string") rawOnFailure = diskManifest.onFailure;
+        } catch {
+          /* manifest.json may be unavailable; treat as default allow */
+        }
+      }
+      const onFailure = rawOnFailure.trim().toLowerCase();
+      if (onFailure === "block" || onFailure === "deny") {
+        decisions.push("deny");
+        matched.push({ hookId: String(plugin.id ?? plugin.name), name: `plugin:${String(plugin.name)}`, decision: "deny", reason: "plugin_hook_failed" });
+        reasons.push("plugin_hook_failed");
+      }
       continue;
     }
     const decision = pluginDecision(result.result);

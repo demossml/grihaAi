@@ -49,7 +49,10 @@ const LATE_COLUMNS = [
 ];
 
 export function defaultTraceDbPath(): string {
-  return path.join(getConfigDir(), "traces.sqlite");
+  // EVR-07: тот же оверрайд, что у TraceReader/TraceWriter в API
+  // (apps/api/src/app/observability/trace-reader.ts:73) и в docs/OBSERVABILITY.md:37 —
+  // иначе writer и reader разъезжаются по разным файлам и трейсы «пропадают».
+  return process.env.GRIHA_TRACE_DB?.trim() || path.join(getConfigDir(), "traces.sqlite");
 }
 
 export class TraceStore {

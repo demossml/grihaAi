@@ -4,7 +4,9 @@ import { ArtifactStore } from "@griha/agent-kernel";
 import {
   BrowserPolicyError,
   BrowserWorker,
+  DEFAULT_BROWSER_POLICY,
   redactBrowserText,
+  validateBrowserUrl,
   type BrowserDriver,
   type BrowserActor,
 } from "./index.js";
@@ -121,5 +123,26 @@ describe("browser worker", () => {
     await assert.rejects(() => worker.download(actor, sessionId, "big.bin"), (error: unknown) => error instanceof BrowserPolicyError && error.code === "browser_download_too_large");
     const redacted = redactBrowserText("x".repeat(100), 20);
     assert.ok(redacted.length <= 21);
+  });
+});
+
+describe("browser policy private IPv6 literals (SEC-08)", () => {
+  it("denies private IPv6 literals in bracket notation", () => {
+    const policy = { ...DEFAULT_BROWSER_POLICY, allowedDomains: ["*"] };
+    assert.throws(
+      () => validateBrowserUrl("http://[::ffff:7f00:1]/", policy),
+      (error: unknown) => error instanceof BrowserPolicyError && error.code === "browser_private_host_denied",
+    );
+    assert.throws(
+      () => validateBrowserUrl("http://[fd00::1]/", policy),
+      (error: unknown) => error instanceof BrowserPolicyError && error.code === "browser_private_host_denied",
+    );
+    let code: string | null = null;
+    try {
+      validateBrowserUrl("http://[2001:4860:4860::8888]/", policy);
+    } catch (error) {
+      if (error instanceof BrowserPolicyError) code = error.code;
+    }
+    assert.notEqual(code, "browser_private_host_denied");
   });
 });

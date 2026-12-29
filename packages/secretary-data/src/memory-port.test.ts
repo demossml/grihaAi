@@ -76,6 +76,23 @@ describe("SqliteSecretaryMemoryPort", () => {
     assert.equal(missingGroupId.records.length, 0);
   });
 
+  it("escapes LIKE wildcards when searching episodic memories", () => {
+    const user = store.createUser({ tenantId, telegramId: "777001112", displayName: "Like User", role: "employee" });
+    store.createEpisodicMemory({
+      tenantId,
+      userId: user.id,
+      title: "кот Вася",
+      summary: "любит 1000 рублей",
+      facts: ["кот"],
+      citations: [],
+      contentHash: "like-wildcard-1",
+    });
+    assert.equal(store.searchEpisodicMemories({ tenantId, userId: user.id, query: "%" }).length, 0);
+    assert.equal(store.searchEpisodicMemories({ tenantId, userId: user.id, query: "_" }).length, 0);
+    assert.equal(store.searchEpisodicMemories({ tenantId, userId: user.id, query: "кот" }).length, 1);
+    assert.equal(store.searchEpisodicMemories({ tenantId, userId: user.id, query: "100%" }).length, 0);
+  });
+
   it("deduplicates remember, respects limit/maxChars and supports async recall/forget", async () => {
     const port = new SqliteSecretaryMemoryPort(store);
     const scope = { tenantId, userId: ownerId, conversationId: personalConversationId, scope: "personal" as const };

@@ -1,7 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { openSecretaryStore } from "@griha/secretary-data";
-import { buildDialogueContext, maybeSummarizeDialogue } from "./app/turns/context-builder.js";
+import { buildDialogueContext } from "./app/turns/context-builder.js";
+import { compactConversation } from "./app/turns/compaction.js";
 
 const OWNER_TG = "777000111";
 
@@ -43,7 +44,7 @@ describe("context-builder performance (R-25)", () => {
     }
   });
 
-  it("does not read 200 messages when there is nothing new to summarize", () => {
+  it("does not read 200 messages when there is nothing new to summarize", async () => {
     const store = openSecretaryStore(":memory:");
     try {
       const owner = store.ensureOwner(OWNER_TG, "Owner");
@@ -51,8 +52,8 @@ describe("context-builder performance (R-25)", () => {
       for (let i = 0; i < 20; i++) {
         store.appendMessage({ conversationId: conv.id, role: i % 2 === 0 ? "user" : "assistant", content: `Сообщение ${i}` });
       }
-      const first = maybeSummarizeDialogue(store, conv.id);
-      assert.equal(first.summarized, true);
+      const first = await compactConversation({ store, tenantId: owner.tenantId, conversationId: conv.id });
+      assert.equal(first.compacted, true);
 
       let listMessagesCalls = 0;
       const original = store.listMessages.bind(store);
@@ -61,8 +62,8 @@ describe("context-builder performance (R-25)", () => {
         return original(...args);
       }) as typeof store.listMessages;
 
-      const second = maybeSummarizeDialogue(store, conv.id);
-      assert.equal(second.summarized, false);
+      const second = await compactConversation({ store, tenantId: owner.tenantId, conversationId: conv.id });
+      assert.equal(second.compacted, false);
       assert.equal(listMessagesCalls, 0, "no message read when there are no new messages");
     } finally {
       store.close();

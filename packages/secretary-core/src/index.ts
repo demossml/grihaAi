@@ -539,7 +539,7 @@ export interface NotificationRecord {
   userId: string;
   kind: "reminder" | "approval" | "task" | "digest" | "system" | "chat";
   channels: Array<"telegram" | "webpush">;
-  payload: { title: string; body: string; url?: string; tag?: string; renotify?: boolean; requireInteraction?: boolean; data?: Record<string, unknown> };
+  payload: { title: string; body: string; url?: string; tag?: string; renotify?: boolean; requireInteraction?: boolean; actions?: Array<{ action: string; title: string }>; data?: Record<string, unknown> };
   status: "pending" | "sending" | "delivered" | "partial" | "failed" | "cancelled";
   attempts: number;
   nextAttemptAt?: string;

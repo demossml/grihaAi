@@ -209,6 +209,26 @@ function normalizePathname(pathname: string): { path: string; params: string[] }
   return { path: segments.join("/") || "/", params };
 }
 
+function commonBasePath(paths: string[]): string {
+  if (paths.length === 0) return "";
+  const dirs = paths.map((path) => path.split("/").filter(Boolean).slice(0, -1));
+  const first = dirs[0]!;
+  let length = first.length;
+  for (const candidate of dirs.slice(1)) {
+    let shared = 0;
+    while (shared < length && shared < candidate.length && candidate[shared] === first[shared]) shared += 1;
+    length = shared;
+  }
+  return length === 0 ? "" : `/${first.slice(0, length).join("/")}`;
+}
+
+function stripBasePath(path: string, basePath: string): string {
+  if (!basePath) return path;
+  if (path === basePath) return "/";
+  if (path.startsWith(`${basePath}/`)) return path.slice(basePath.length) || "/";
+  return path;
+}
+
 function operationId(method: string, path: string): string {
   const parts = path.split("/").filter(Boolean).map((part) => part.replace(/^\{|\}$/g, "").replace(/[^a-z0-9]+/gi, "_").toLowerCase());
   const tail = parts.slice(-2).join("_") || "root";
@@ -320,7 +340,10 @@ export function generateApiSkillPackage(input: GenerateApiSkillInput): ApiSkillP
   });
   const origin = parsedUrls[0]!.url.origin;
   if (parsedUrls.some((entry) => entry.url.origin !== origin)) throw new ApiSkillValidationError("multiple_origins", "captured calls must share one origin");
-  const base = new URL(origin);
+  // CLI-07: общий префикс пути — в base_url, пути операций — относительно него.
+  const basePath = commonBasePath(parsedUrls.map((entry) => entry.url.pathname));
+  const baseUrl = `${origin}${basePath}`;
+  const base = new URL(baseUrl);
   const hosts = [...new Set(parsedUrls.map((entry) => entry.url.hostname.toLowerCase()))];
   const displayName = input.displayName?.trim() || base.hostname;
   const defaultName = displayName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "api-skill";
@@ -349,10 +372,11 @@ export function generateApiSkillPackage(input: GenerateApiSkillInput): ApiSkillP
       inputSchema.properties = properties;
     }
     const responseSchema = call.responseBody !== undefined ? inferSchema(call.responseBody) : undefined;
+    const relativePath = stripBasePath(normalized.path, basePath);
     let id = operationId(method, normalized.path);
     if (operations.has(id)) {
       const existing = operations.get(id)!;
-      if (existing.method !== method || existing.path !== normalized.path) id = `${id}_${operations.size + 1}`;
+      if (existing.method !== method || existing.path !== relativePath) id = `${id}_${operations.size + 1}`;
     }
     const write = method !== "GET" && method !== "HEAD";
     const existing = operations.get(id);
@@ -360,7 +384,7 @@ export function generateApiSkillPackage(input: GenerateApiSkillInput): ApiSkillP
       operations.set(id, {
         id,
         method: method as ApiSkillOperation["method"],
-        path: normalized.path,
+        path: relativePath,
         summary: `${method} ${normalized.path}`,
         input_schema: inputSchema,
         ...(responseSchema ? { output_schema: responseSchema } : {}),
@@ -393,7 +417,7 @@ export function generateApiSkillPackage(input: GenerateApiSkillInput): ApiSkillP
     name: skillName,
     display_name: displayName,
     description: `Auto-generated API skill for ${displayName} with ${ops.length} operations`,
-    base_url: origin,
+    base_url: baseUrl,
     auth: { type: "secret_ref", secret_ref: secretRef, placement: "bearer" },
     allowed_hosts: hosts,
     risk,
@@ -561,6 +585,8 @@ function bumpPatch(version: string): string {
 export interface ApiSkillExecutorDeps {
   request: (input: { url: string; method: string; headers?: Record<string, string>; query?: Record<string, string | number | boolean>; json?: unknown; auth?: ApiSkillAuth; timeoutMs?: number; maxBytes?: number; responseFormat?: "auto" | "text" | "json" }) => Promise<{ status: number; statusText?: string; headers?: Record<string, string>; body: string; durationMs: number; ok?: boolean }>;
   cache?: Map<string, { expiresAt: number; result: ApiSkillRunResult }>;
+  /** Пространство кэша (например `tenantId:userId`): ответы разных пользователей не смешиваются. */
+  cacheScope?: string;
   now?: () => number;
 }
 
@@ -568,7 +594,7 @@ export async function executeApiSkillOperation(manifest: ApiSkillManifest, opera
   const started = (deps.now ?? Date.now)();
   const built = buildOperationRequest(manifest, operationId, input);
   const op = built.operation;
-  const cacheKey = `${manifest.name}:${manifest.base_url}:${operationId}:${JSON.stringify(input)}`;
+  const cacheKey = `${deps.cacheScope ?? "global"}::${manifest.name}:${manifest.base_url}:${operationId}:${JSON.stringify(input)}`;
   if (op.risk !== "write" && op.cache_ttl_sec && op.cache_ttl_sec > 0 && deps.cache) {
     const cached = deps.cache.get(cacheKey);
     if (cached && cached.expiresAt > started) return { ...cached.result, cached: true };

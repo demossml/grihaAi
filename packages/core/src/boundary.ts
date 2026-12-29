@@ -76,7 +76,7 @@ export class BoundaryGuard {
     const raw = (options.mode ?? process.env.GRIHA_BOUNDARY_MODE ?? "warn").trim().toLowerCase();
     this.mode = raw === "off" || raw === "redact" || raw === "block" ? raw : "warn";
     this.enabled = options.enabled !== false && this.mode !== "off";
-    const defaultSinks = (process.env.GRIHA_BOUNDARY_BLOCK_SINKS ?? "llm_cloud,http_request,web_fetch,web_search,mcp_call_tool,cli_tool_call")
+    const defaultSinks = (process.env.GRIHA_BOUNDARY_BLOCK_SINKS ?? "llm_cloud,http_request,web_*,mcp_call_tool,cli_tool_call,browser_*,coffee_*,tgcli_send,host_exec")
       .split(",")
       .map((item) => item.trim())
       .filter(Boolean);
@@ -91,7 +91,7 @@ export class BoundaryGuard {
     if (findings.length === 0) {
       return { content, mode: this.mode, findings, blocked: false, redacted: false };
     }
-    const shouldBlock = this.mode === "block" && (this.blockSinks.size === 0 || this.blockSinks.has(destination));
+    const shouldBlock = this.mode === "block" && (this.blockSinks.size === 0 || this.isBlockedSink(destination));
     if (shouldBlock) {
       return { content, mode: this.mode, findings, blocked: true, redacted: false };
     }
@@ -100,6 +100,15 @@ export class BoundaryGuard {
       return { content: redacted, mode: this.mode, findings, blocked: false, redacted: redacted !== content };
     }
     return { content, mode: this.mode, findings, blocked: false, redacted: false };
+  }
+
+  /** Совпадение по точному имени или по шаблону `prefix_*`. */
+  isBlockedSink(destination: string): boolean {
+    for (const sink of this.blockSinks) {
+      if (sink === destination) return true;
+      if (sink.endsWith("*") && destination.startsWith(sink.slice(0, -1))) return true;
+    }
+    return false;
   }
 }
 

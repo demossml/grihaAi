@@ -8,6 +8,7 @@ import type { User } from "@griha/secretary-core";
 import type { SecretaryAppConfig } from "../config.js";
 import { AppError, appErrorResponse } from "../errors.js";
 import { APP_SESSION_COOKIE, clearSessionCookie, setSessionCookie } from "./middleware.js";
+import { sessionScopesAllowGrant } from "./permissions.js";
 
 function ensureOwner(store: SecretaryStore, config: SecretaryAppConfig): User {
   if (!config.ownerTelegramId) {
@@ -28,24 +29,27 @@ function isLoopbackAddress(address: string): boolean {
   return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1" || addr.startsWith("127.");
 }
 
-function assertDevAccess(
+export function assertDevAccess(
   c: { req: { url: string; header: (name: string) => string | undefined } },
   config: SecretaryAppConfig,
 ): void {
   if (!config.devMode) throw new AppError(404, "not_found");
   const token = c.req.header("x-griha-dev-token")?.trim() ?? "";
-  if (token && config.devToken && devTokenMatches(token, config.devToken)) return;
-  // R-29: trust the socket address, not Host/X-Forwarded-For. A proxied request can
-  // set Host: localhost, so only a real loopback peer is allowed.
+  // Если dev-токен задан, он обязателен всегда — loopback больше не «пропуск».
+  if (config.devToken) {
+    if (!token || !devTokenMatches(token, config.devToken)) throw new AppError(403, "dev_access_denied");
+    return;
+  }
+  // R-29: за локальным reverse-proxy у любого внешнего клиента socket-адрес равен
+  // 127.0.0.1. Поэтому любой признак проксирования отменяет доверие к loopback.
+  const forwarded = (c.req.header("x-forwarded-for") ?? c.req.header("x-real-ip") ?? c.req.header("forwarded") ?? "").trim();
+  if (forwarded) throw new AppError(403, "dev_access_denied");
   const remote = (c as unknown as { env?: { incoming?: { socket?: { remoteAddress?: string } } } }).env?.incoming?.socket?.remoteAddress;
   if (remote) {
     if (isLoopbackAddress(remote)) return;
     throw new AppError(403, "dev_access_denied");
   }
-  // Embedded/test callers without a socket (app.request): keep the header guard and
-  // the Host check.
-  const forwarded = (c.req.header("x-forwarded-for") ?? c.req.header("x-real-ip") ?? "").trim();
-  if (forwarded) throw new AppError(403, "dev_access_denied");
+  // Embedded/test callers without a socket (app.request): keep the Host check.
   try {
     const host = new URL(c.req.url).hostname;
     if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]") return;
@@ -100,8 +104,16 @@ export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConf
       if (invite?.valid && maxUsers > 0 && store.tenantUserCount(invite.tenantId) >= maxUsers) {
         throw new AppError(429, "tenant_user_quota_exceeded", { limit: maxUsers });
       }
-      const user = store.redeemInvite(parsed.data.code, null, parsed.data.displayName);
-      if (!user) throw new AppError(400, "invite_invalid");
+      const user = store.redeemInvite(parsed.data.code, null, parsed.data.displayName, { maxUsers });
+      if (!user) {
+        // AUTH-04: the quota check also runs inside redeemInvite's transaction; distinguish the
+        // race-loser (quota reached) from an invalid invite.
+        const raced = store.peekInvite(parsed.data.code);
+        if (raced?.valid && maxUsers > 0 && store.tenantUserCount(raced.tenantId) >= maxUsers) {
+          throw new AppError(429, "tenant_user_quota_exceeded", { limit: maxUsers });
+        }
+        throw new AppError(400, "invite_invalid");
+      }
       const session = store.createSession(user.id);
       setSessionCookie(c, session.token, session.expiresAt);
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "auth.invite.claim" });
@@ -179,6 +191,18 @@ export function createAuthRoutes(store: SecretaryStore, config: SecretaryAppConf
       });
       deviceId = device.id;
       scopes = device.scopes;
+    }
+    // AUTH-01: a scope-limited session may only re-grant a subset of its own scopes.
+    if (!sessionScopesAllowGrant(found.session.scopes, scopes)) {
+      store.appendAudit({
+        tenantId: found.user.tenantId,
+        userId: found.user.id,
+        action: "device.scope_denied",
+        targetType: "route",
+        targetId: "/auth/pair/create",
+        meta: { method: "POST", scopes: found.session.scopes },
+      });
+      return c.json({ ok: false, error: "scope_denied", details: { scopes: found.session.scopes } }, 403);
     }
     const pair = store.createPairCode(found.user.id, undefined, {
       ...(deviceId ? { deviceId } : {}),

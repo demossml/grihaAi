@@ -618,7 +618,7 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
     case "share-chat": {
       if (!state.conversationId) return true;
       const res = await apiFetch<{ invite: { code: string } }>("/invites", { method: "POST", body: JSON.stringify({ conversationId: state.conversationId, role: "member", conversationRole: "editor", ttlHours: 24 }) });
-      state.shareInviteUrl = `${location.origin}/app/?invite=${res.invite.code}`;
+      state.shareInviteUrl = `${location.origin}/app/#invite=${res.invite.code}`;
       state.shareTelegramUrl = state.meta?.botUsername ? `https://t.me/${state.meta.botUsername}?start=inv_${res.invite.code}` : null;
       try { await navigator.clipboard.writeText(state.shareInviteUrl); toast("Ссылка-приглашение скопирована"); } catch { toast("Ссылка готова"); }
       render();

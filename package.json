@@ -2,19 +2,21 @@
   "name": "griha-ai",
   "type": "module",
   "private": true,
-  "packageManager": "npm@11.12.1",
+  "packageManager": "npm@12.0.2",
   "workspaces": [
     "apps/*",
     "packages/*"
   ],
   "scripts": {
+    "prebuild": "node scripts/check-node-modules.mjs",
+    "test:scripts": "node --test scripts/*.test.mjs",
     "build": "turbo run build",
     "dev": "turbo run dev",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "lint": "eslint apps packages",
     "test:e2e": "playwright test",
-    "rotate-master-key": "node scripts/rotate-master-key.mjs",
+    "rotate-master-key": "tsx scripts/rotate-master-key.ts",
     "smoke:deepseek": "node scripts/deepseek-smoke.mjs",
     "migrate:memory": "node scripts/migrate-memory.mjs",
     "migrate:approvals": "node scripts/migrate-approvals.mjs",
@@ -51,6 +53,7 @@
   "devDependencies": {
     "@babel/core": "^8.0.5",
     "@babel/eslint-parser": "^8.0.5",
+    "@babel/plugin-syntax-jsx": "^8.1.5",
     "@babel/preset-typescript": "^8.0.1",
     "@playwright/test": "^1.66.1",
     "@types/node": "^26.4.1",
@@ -59,6 +62,6 @@
     "typescript": "^7.0.2"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   }
 }

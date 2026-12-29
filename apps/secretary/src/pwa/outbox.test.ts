@@ -33,7 +33,7 @@ describe("outbox persistence", () => {
 
   it("drops malformed optional fields and entries without failing", () => {
     const storage = memoryStorage({
-      [OUTBOX_KEY]: JSON.stringify([
+      [`${OUTBOX_KEY}:anon`]: JSON.stringify([
         {
           id: "o1",
           text: "ok",
@@ -63,7 +63,7 @@ describe("outbox persistence", () => {
   });
 
   it("returns empty array for corrupt JSON", () => {
-    const storage = memoryStorage({ [OUTBOX_KEY]: "{" });
+    const storage = memoryStorage({ [`${OUTBOX_KEY}:anon`]: "{" });
     assert.deepEqual(readOutbox(storage), []);
   });
 });

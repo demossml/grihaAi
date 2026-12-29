@@ -74,7 +74,7 @@ export function createMemberRoutes(store: SecretaryStore): Hono {
       if (user.role !== "owner" && user.role !== "admin") throw new AppError(403, "reentry_forbidden");
       const target = store.getUser(c.req.param("id"));
       if (!target || target.tenantId !== user.tenantId) throw new AppError(404, "user_not_found");
-      if (target.role === "owner" && user.role !== "owner") throw new AppError(403, "reentry_forbidden");
+      if (!canGrantRole(user.role, target.role)) throw new AppError(403, "reentry_forbidden");
       const parsed = ReentryLinkSchema.safeParse((await c.req.json().catch(() => ({}))) ?? {});
       if (!parsed.success) throw new AppError(400, "validation_error");
       const ttlHours = parsed.data.ttlHours ?? 24;

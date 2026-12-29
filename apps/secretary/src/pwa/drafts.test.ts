@@ -34,7 +34,7 @@ describe("composer drafts", () => {
     removeDraft("chat:c1", storage);
     assert.equal(readDraft("chat:c1", storage), "");
     assert.equal(readDraft("chat:c2", storage), "other");
-    storage.data["griha_secretary_drafts_v1"] = "{broken";
+    storage.data["griha_secretary_drafts_v1:anon"] = "{broken";
     assert.equal(readDraft("chat:c2", storage), "");
   });
 });

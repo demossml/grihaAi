@@ -17,19 +17,20 @@ function currentSpaceId(): string {
 }
 
 function pwaAppUrl(param: "invite" | "reentry", value: string): string {
+  const fragment = `#${param}=${encodeURIComponent(value)}`;
   const base = state.meta?.appBaseUrl?.trim().replace(/\/+$/, "");
   if (base) {
-    if (/\/app$/i.test(base)) return `${base}/?${param}=${encodeURIComponent(value)}`;
+    if (/\/app$/i.test(base)) return `${base}/${fragment}`;
     try {
       const parsed = new URL(base);
-      if (parsed.pathname === "" || parsed.pathname === "/") return `${parsed.origin}/app/?${param}=${encodeURIComponent(value)}`;
+      if (parsed.pathname === "" || parsed.pathname === "/") return `${parsed.origin}/app/${fragment}`;
     } catch {
       /* fall through to current origin */
     }
-    return `${base}/?${param}=${encodeURIComponent(value)}`;
+    return `${base}/${fragment}`;
   }
   const prefix = location.pathname.startsWith("/pult/app") ? "/pult/app/" : "/app/";
-  return `${location.origin}${prefix}?${param}=${encodeURIComponent(value)}`;
+  return `${location.origin}${prefix}${fragment}`;
 }
 
 function pwaInviteUrl(code: string): string {

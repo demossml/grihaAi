@@ -122,6 +122,8 @@ export function extractSecretTokens(text: string): string[] {
     while ((match = pattern.re.exec(text)) !== null) {
       const token = (pattern.group ? match[pattern.group] : match[0]) ?? "";
       const tokenIndex = match.index + match[0].indexOf(token);
+      // FU-COF-01: never capture URL fragments as secrets (e.g. `https://host:`).
+      if (/^\/\//.test(token) || token.includes("://")) continue;
       if (!token || seen.has(token) || UUID_PATTERN.test(token) || insideUrl(text, tokenIndex)) continue;
       if (pattern.requireDigit && (!/[0-9]/.test(token) || !/[A-Za-z]/.test(token))) continue;
       if (pattern.skipHostname && HOSTNAME_PATTERN.test(token)) continue;
@@ -149,7 +151,7 @@ function nameForToken(textWithoutTokens: string, token: string): { name: string;
   const hostMatch =
     /https?:\/\/([a-z0-9.-]+)/i.exec(textWithoutTokens) ??
     /\b((?:[a-z0-9-]+\.)+[a-z]{2,})\b/i.exec(textWithoutTokens);
-  const host = hostMatch?.[1]?.toLowerCase().replace(/^www\./, "");
+  let host = hostMatch?.[1]?.toLowerCase().replace(/^www\./, "");
   const labelMatch =
     /(?:токен|ключ|token|key|api[\s_-]?key)\s*(?:для|от|of|for)\s+["'«]?([A-Za-z0-9][A-Za-z0-9._-]{1,30})/i.exec(
       textWithoutTokens,
@@ -158,7 +160,11 @@ function nameForToken(textWithoutTokens: string, token: string): { name: string;
   const hintSource = (label ?? host ?? textWithoutTokens.replace(token, " ")).replace(/\s+/g, " ").trim();
   const hint = hintSource ? hintSource.slice(0, 100) : undefined;
   let base: string;
-  if (host) {
+  if (host && /(^|\.)67coffee\.ru$/i.test(host)) {
+    // COF-09 + SEC-07: worker looks for exactly API_APP_67COFFEE_RU bound to app.67coffee.ru.
+    base = "API_APP_67COFFEE_RU";
+    host = "app.67coffee.ru";
+  } else if (host) {
     base = `API_${sanitizeNamePart(host)}`;
   } else if (label) {
     base = `API_${sanitizeNamePart(label)}`;

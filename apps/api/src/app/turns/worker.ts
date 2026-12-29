@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { getConfigDir } from "@griha/config";
 import { BoundaryGuard } from "@griha/core";
+import { recordBoundaryAudit } from "./boundary-audit.js";
 import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, capToolResultContent, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, prepareToolMessagesForCall, resolveToolOutputPolicy, resolveToolSwitches, toolApprovalDecision, type BackgroundJob, type Conversation, type PermissionMode, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, buildFeedbackCandidates, type SecretaryStore, type TurnFeedbackCandidateRecord } from "@griha/secretary-data";
 import {
@@ -15,6 +16,7 @@ import {
 } from "@griha/providers";
 import type { ProviderRuntimeConfig, ProviderService } from "../providers/service.js";
 import type { NotificationDispatcher } from "../notifications/dispatcher.js";
+import { buildApprovalNotification } from "../notifications/approval-push.js";
 import { cleanupOrphanVoiceFiles } from "../voice/cleanup.js";
 import { notifyRoomMessage } from "../rooms/notifications.js";
 import { dispatchRoomTelegramOutbox } from "../rooms/telegram-bridge.js";
@@ -23,13 +25,14 @@ import type { ConnectorService } from "../connectors/service.js";
 import { createEvolutionClientFromEnv, createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, DEFAULT_SUBAGENT_LIMITS, emptyResponseText, evaluateToolPolicy, EvolutionTelemetry, MAX_DELEGATION_PROMPT_CHARS, parseEvolutionCommand, requiredHostScope, resolveHostPath as resolvePolicyHostPath, sanitizeHostEnv, scopeAllowsHostTool, runTurnLoop, SubagentLimitManager, type EvolutionClient, type EvolutionSink, type SubagentLimits, type TelemetryCorrelation } from "@griha/core";
 import { enforceDecisionRouter, isForbiddenModelTool, toolManifestFor } from "@griha/decision-core";
 import { TOOL_CATALOG } from "@griha/tool-catalog";
-import { HttpToolError, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
+import { HttpToolError, SERVER_TRUSTED_SECRET_REF, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
 import { createWebFetchService, createWebSearchService, loadWebToolsConfig } from "@griha/web-tools";
 import { createTgCliService, createTgCliVaultStore } from "@griha/tgcli";
 import { validateUiSpec } from "@griha/generative-ui";
 import { getWorkflowDefinition, isSafeWorkflowTool, resolveWorkflowSteps, WORKFLOW_DEFINITIONS } from "@griha/workflows";
 
 import { buildDialogueContext, type DialogueContext } from "./context-builder.js";
+import { resolveCoffeeToken } from "./coffee-token.js";
 import { TOOL_PACKS } from "./tool-packs.js";
 import { compactConversation } from "./compaction.js";
 import { TOKEN_EFFICIENCY_FLAGS, resolveProviderRoleForTurn, tokenEfficiencyFlag } from "./token-efficiency.js";
@@ -42,7 +45,7 @@ import { evaluateExecPolicy, parsePolicyDocument, type ExecPolicyDocument } from
 import { defaultSandboxPolicy, normalizeSandboxPolicy, RuntimeManager, type SandboxPolicy } from "@griha/runtime";
 import { runEditVerification } from "../workspace/verify.js";
 import { buildRepoMap, createShadowCheckpoint } from "@griha/workspace";
-import { isToolAllowedByPolicy, type EffectiveToolPolicy } from "./tool-policy.js";
+import { isPlanSafe, isToolAllowedByPolicy, type EffectiveToolPolicy } from "./tool-policy.js";
 import { evaluateHooksWithPlugins } from "../hooks/service.js";
 import { processDueAutomations } from "../automations/service.js";
 import type { CliToolDescriptor, CliPrepareCommand } from "@griha/cli-tools";
@@ -52,8 +55,11 @@ import { ensureApiKernel, actorFromTurn, actorFromUser, buildKernelRegistry, typ
 import { createBrowserTools } from "../browser/browser-tools.js";
 import { RunExecutor, RunRecovery, type ToolResult } from "@griha/agent-kernel";
 import { resolveSecretaryConfig } from "../config.js";
+import { sandboxMeta } from "../cli-skills/sandbox-probe.js";
 
 const execFileAsync = promisify(execFile);
+// COF-02: один auto-seed coffee67 на арендатора одновременно внутри процесса.
+const coffeeSeedInFlight = new Map<string, Promise<void>>();
 
 function storeAuditHost(store: SecretaryStore, turn: Turn, action: string, targetId: string): void {
   store.appendAudit({
@@ -162,6 +168,7 @@ function readSkillOperations(value: unknown): Array<Partial<SkillOperationV2> & 
       ...(outputSchema ? { output_schema: outputSchema } : {}),
       risk: "risk" in raw && raw.risk === "write" ? "write" : write ? "write" : "read_only",
       ...(write || ("risk" in raw && raw.risk === "write") ? { requires_approval: true } : {}),
+      ...("replay_policy" in raw && (raw.replay_policy === "replay" || raw.replay_policy === "reexecute") ? { replay_policy: raw.replay_policy } : {}),
       ...(write ? { idempotency_key: "required" as const } : {}),
       ...(revertRef ? { revert_ref: revertRef } : {}),
       ...("cache_ttl_sec" in raw && typeof raw.cache_ttl_sec === "number" ? { cache_ttl_sec: raw.cache_ttl_sec } : {}),
@@ -228,6 +235,49 @@ export function nextRecurrence(schedule: ReminderRecord["schedule"], fromIso: st
   if (freq === "DAILY") return addTimeInTimeZone(fromIso, { days: interval }, timeZone);
   if (freq === "WEEKLY") return addTimeInTimeZone(fromIso, { days: 7 * interval }, timeZone);
   return addTimeInTimeZone(fromIso, { months: interval }, timeZone);
+}
+
+/** Имя сохранённого в чате секрета 6.7 Coffee (слаг хоста app.67coffee.ru). */
+export const COFFEE_AGENT_SECRET_NAME = "API_APP_67COFFEE_RU";
+
+export interface CoffeeSecretRefInput {
+  explicitAgentRef?: string;
+  hasAgentSecret: boolean;
+  hasEnvToken: boolean;
+}
+
+/**
+ * COF-04/D13(в): приоритет источника токена 6.7 Coffee.
+ * Явный `GRIHA_COFFEE_AGENT_SECRET_REF` → env (через `resolveCoffeeToken` из
+ * `./coffee-token.js`, W1-01) → сохранённый в чате секрет.
+ * Env-ветка возвращает `SERVER_TRUSTED_SECRET_REF` (значение едет отдельной
+ * серверной опцией `resolvedSecret`, см. W1-01) — `env:`-ref из модели запрещён.
+ */
+export function resolveCoffeeSecretRef(input: CoffeeSecretRefInput): string | undefined {
+  const explicit = input.explicitAgentRef?.trim();
+  if (explicit) return explicit;
+  if (input.hasEnvToken) return SERVER_TRUSTED_SECRET_REF;
+  if (input.hasAgentSecret) return `secret:${COFFEE_AGENT_SECRET_NAME}`;
+  return undefined;
+}
+
+/** Коды сбоя `coffee67`-скилла, при которых имеет смысл откатиться на legacy-обработчик (COF-05). */
+export const COFFEE_SKILL_FALLBACK_CODES: readonly string[] = [
+  "skill-secret-missing",
+  "validation-error",
+  "skill-not-found",
+  "skill-operation-not-found",
+];
+
+/** Достаёт код сбоя из ответа `CliSkillManager.run`. */
+export function coffeeSkillFailureCode(skillResult: Record<string, unknown>): string | undefined {
+  if (typeof skillResult.errorCode === "string") return skillResult.errorCode;
+  if (typeof skillResult.error === "string") return skillResult.error;
+  return undefined;
+}
+
+export function shouldFallbackToLegacyCoffee(errorCode: string | undefined): boolean {
+  return typeof errorCode === "string" && COFFEE_SKILL_FALLBACK_CODES.includes(errorCode);
 }
 
 export class TurnWorker {
@@ -700,7 +750,7 @@ export class TurnWorker {
       artifacts: this.kernel.artifacts,
       hooks: {
         verify: async ({ run, state, output }) => this.kernel.verification.verify({ tenantId: run.tenantId, userId: run.userId, output: output ?? state }).ok,
-        artifact: async ({ run, state, node }) => this.kernel.artifacts.put({ tenantId: run.tenantId, kind: `node_${node.id}`, mime: "application/json", data: state, summary: `run ${run.runId} node ${node.id}` }),
+        artifact: async ({ run, state, node }) => this.kernel.artifacts.put({ tenantId: run.tenantId, ownerUserId: run.userId, kind: `node_${node.id}`, mime: "application/json", data: state, summary: `run ${run.runId} node ${node.id}` }),
       },
       now: this.now,
       workerId: this.workerId,
@@ -1274,19 +1324,108 @@ export class TurnWorker {
     }
   }
 
+  /**
+   * D5: какой secretRef отдать навыку coffee67 при авто-сиде.
+   * skill-путь (broker) понимает только `secret:<имя>`; env-токен обслуживает legacy-путь.
+   */
+  private coffee67SeedSecretRef(tenantId: string, userId: string): { secretRef?: string; skip?: "env_token_only" | "no_token" } {
+    const explicit = process.env.GRIHA_COFFEE_AGENT_SECRET_REF?.trim();
+    if (explicit && explicit.startsWith("secret:")) return { secretRef: explicit };
+    // D13(в)/D5: env-токен приоритетнее сохранённого секрета. Skill-broker не умеет env-токен
+    // (только secret:<имя>), поэтому при наличии env-токена навык не сидим — legacy-путь
+    // обработает запрос через trusted-резолвер W1-01.
+    if (resolveCoffeeToken(process.env)) return { skip: "env_token_only" };
+    const saved = this.store.listAppSecrets(tenantId, userId).some((secret) => secret.name === COFFEE_AGENT_SECRET_NAME);
+    if (saved) return { secretRef: `secret:${COFFEE_AGENT_SECRET_NAME}` };
+    if (explicit) return { skip: "env_token_only" };
+    return { skip: "no_token" };
+  }
+
+  /**
+   * COF-02 (вариант A) + D6 + D5: авто-сид coffee67 при первом обращении к кофейне.
+   * Только при доступном sandbox backend; без него — лог и legacy-путь (первый запрос не ломается).
+   * create (seedCoffeeSkill) → test → activate; идемпотентно, один запуск на арендатора в процессе,
+   * между процессами — повторная проверка версий перед сидом.
+   */
+  private async ensureCoffee67Skill(tenantId: string, userId: string, userRole: string | undefined): Promise<void> {
+    const inFlight = coffeeSeedInFlight.get(tenantId);
+    if (inFlight) {
+      await inFlight.catch(() => undefined);
+      return;
+    }
+    const task = (async () => {
+      if (this.store.getActiveCliSkill(tenantId, "coffee67")) return;
+      // D6: enforce без backend = навык не запустится (W1-06) — сид не начинаем, пользователь получает legacy-ответ.
+      const sandbox = sandboxMeta(process.env);
+      if (sandbox.mode === "enforce" && sandbox.backend === null) {
+        console.warn("[coffee67] coffee_skill_seed_skipped", { reason: "sandbox_unavailable", detail: sandbox.reason });
+        return;
+      }
+      // D5: без сохранённого секрета skill-ветка не резолвит токен (broker умеет только secret:<имя>).
+      const choice = this.coffee67SeedSecretRef(tenantId, userId);
+      if (!choice.secretRef) {
+        console.warn("[coffee67] coffee_skill_seed_skipped", { reason: choice.skip ?? "no_token" });
+        return;
+      }
+      const existing = this.store.listCliSkillVersions(tenantId, "coffee67");
+      if (existing.length === 0) {
+        const seeded = this.cliSkills.seedCoffeeSkill({ tenantId, userId, secretRef: choice.secretRef });
+        if (seeded.ok !== true) {
+          console.warn("[coffee67] auto-seed failed", {
+            error: seeded.error ?? seeded.errorCode ?? "unknown",
+            message: typeof seeded.message === "string" ? seeded.message : undefined,
+          });
+          return;
+        }
+      }
+      const latest = this.store.listCliSkillVersions(tenantId, "coffee67")[0];
+      if (!latest) return;
+      if (String(latest.status) === "active") return;
+      const version = String(latest.version);
+      const tested = await this.cliSkills.test(tenantId, userId, "coffee67", version);
+      if (tested.ok !== true) {
+        console.warn("[coffee67] auto-seed test failed", {
+          error: tested.error ?? tested.errorCode ?? "unknown",
+          message: typeof tested.message === "string" ? tested.message : undefined,
+        });
+        return;
+      }
+      const activated = this.cliSkills.activate(tenantId, userId, "coffee67", version, {
+        ...(userRole ? { userRole } : {}),
+      });
+      if (activated.ok !== true) {
+        console.warn("[coffee67] auto-seed activate failed", {
+          error: activated.error ?? activated.errorCode ?? "unknown",
+          message: typeof activated.message === "string" ? activated.message : undefined,
+        });
+      }
+    })().finally(() => {
+      coffeeSeedInFlight.delete(tenantId);
+    });
+    coffeeSeedInFlight.set(tenantId, task);
+    await task.catch(() => undefined);
+  }
+
   private executeCliSkillCreate(turn: Turn, user: User | null, args: Record<string, unknown>): Record<string, unknown> {
     if (!user || (user.role !== "owner" && user.role !== "admin")) return { ok: false, error: "permission_denied" };
-    const currentCalls = this.store
-      .listApiSkillCaptures(turn.id, turn.tenantId, turn.userId, 100)
-      .map((row) => parseCapturedCallJson(row.call_json))
-      .filter((call): call is CapturedApiCall => call !== null);
-    const recentCalls = currentCalls.length > 0
-      ? currentCalls
-      : this.store
-          .listRecentApiSkillCaptures(turn.tenantId, turn.userId, 100)
-          .map((row) => parseCapturedCallJson(row.call_json))
-          .filter((call): call is CapturedApiCall => call !== null);
     const operations = readSkillOperations(args.operations);
+    // CLI-02: явные operations и захваченные calls не смешиваем — иначе --self-test
+    // падает на fixture_missing и версия получает статус rejected.
+    const recentCalls =
+      operations.length > 0
+        ? []
+        : (() => {
+            const currentCalls = this.store
+              .listApiSkillCaptures(turn.id, turn.tenantId, turn.userId, 100)
+              .map((row) => parseCapturedCallJson(row.call_json))
+              .filter((call): call is CapturedApiCall => call !== null);
+            return currentCalls.length > 0
+              ? currentCalls
+              : this.store
+                  .listRecentApiSkillCaptures(turn.tenantId, turn.userId, 100)
+                  .map((row) => parseCapturedCallJson(row.call_json))
+                  .filter((call): call is CapturedApiCall => call !== null);
+          })();
     const allowedHosts = Array.isArray(args.allowedHosts)
       ? args.allowedHosts.filter((host): host is string => typeof host === "string" && host.length > 0)
       : undefined;
@@ -1648,7 +1787,10 @@ export class TurnWorker {
     if (name === "subagent_run") {
       return this.executeSubagentRun(turn, user, args, options.signal);
     }
-    if (name === "skill_list") return this.cliSkills.list(turn.tenantId, { userId: turn.userId });
+    if (name === "skill_list") {
+      const workspaceId = typeof args.workspaceId === "string" && args.workspaceId.trim() ? args.workspaceId.trim() : undefined;
+      return this.cliSkills.list(turn.tenantId, { userId: turn.userId, ...(workspaceId ? { workspaceId } : {}) });
+    }
     if (name === "skill_show") return this.cliSkills.show(turn.tenantId, typeof args.name === "string" ? args.name : "", typeof args.version === "string" && args.version.trim() ? args.version.trim() : undefined);
     if (name === "skill_create") return this.executeCliSkillCreate(turn, user, args);
     if (name === "skill_delete") {
@@ -1672,6 +1814,7 @@ export class TurnWorker {
         tenantId: turn.tenantId,
         userId: turn.userId,
         userRole: user.role,
+        ...(typeof args.workspaceId === "string" && args.workspaceId.trim() ? { workspaceId: args.workspaceId.trim() } : {}),
         name: typeof args.name === "string" ? args.name : "",
         operation: typeof args.operation === "string" ? args.operation : "",
         params,
@@ -1688,7 +1831,7 @@ export class TurnWorker {
         tenantId: turn.tenantId,
         userId: turn.userId,
         userRole: user.role,
-        workspaceId: turn.conversationId,
+        ...(typeof args.workspaceId === "string" && args.workspaceId.trim() ? { workspaceId: args.workspaceId.trim() } : {}),
         code: typeof args.code === "string" ? args.code : "",
         input,
         ...(typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) ? { timeoutMs: args.timeoutMs } : {}),
@@ -2559,12 +2702,23 @@ export class TurnWorker {
               ? "timesheet_periods"
               : "me";
       const coffeeNeedsStore = coffeeSkillOperation !== "me";
-      const coffeeHasStore = (typeof args.storeUuid === "string" && args.storeUuid.trim().length > 0) || Boolean(process.env.GRIHA_COFFEE_STORE_UUID?.trim());
-      if (user && this.store.getActiveCliSkill(turn.tenantId, "coffee67") && (!coffeeNeedsStore || coffeeHasStore)) {
+      const envCoffeeStoreUuid = process.env.GRIHA_COFFEE_STORE_UUID?.trim();
+      const coffeeHasStore = (typeof args.storeUuid === "string" && args.storeUuid.trim().length > 0) || Boolean(envCoffeeStoreUuid);
+      if (user && (!coffeeNeedsStore || coffeeHasStore)) {
+        // COF-02 (вариант A): при первом кофейном обращении автосеем coffee67 и идём по ветке скилла.
+        // При недоступном sandbox / env-only токене ensureCoffee67Skill логирует пропуск и мы остаёмся на legacy.
+        let activeCoffeeSkill = this.store.getActiveCliSkill(turn.tenantId, "coffee67");
+        if (!activeCoffeeSkill) {
+          await this.ensureCoffee67Skill(turn.tenantId, turn.userId, user.role);
+          activeCoffeeSkill = this.store.getActiveCliSkill(turn.tenantId, "coffee67");
+        }
+        if (activeCoffeeSkill) {
         const coffeeParams: Record<string, unknown> = {};
         for (const key of ["storeUuid", "storeName", "month", "year", "day", "staffId"]) {
           if (args[key] !== undefined) coffeeParams[key] = args[key];
         }
+        // COF-03: магазин по умолчанию из окружения должен доехать до требуемого поля storeUuid.
+        if (coffeeParams.storeUuid === undefined && envCoffeeStoreUuid) coffeeParams.storeUuid = envCoffeeStoreUuid;
         const skillResult = await this.cliSkills.run({
           tenantId: turn.tenantId,
           userId: turn.userId,
@@ -2579,28 +2733,34 @@ export class TurnWorker {
           if (body && typeof body === "object" && !Array.isArray(body)) return body;
           return { ok: true, data: body ?? skillResult };
         }
-        return {
-          ok: false,
-          error: skillResult.errorCode ?? skillResult.error ?? "coffee_skill_failed",
-          ...(typeof skillResult.message === "string" ? { message: skillResult.message } : {}),
-          ...(typeof skillResult.status === "number" ? { status: skillResult.status } : {}),
-          ...(skillResult.status === "paused" ? { executionId: skillResult.executionId, approval: skillResult.approval } : {}),
-        };
+        const failureCode = coffeeSkillFailureCode(skillResult);
+        if (!shouldFallbackToLegacyCoffee(failureCode)) {
+          return {
+            ok: false,
+            error: skillResult.errorCode ?? skillResult.error ?? "coffee_skill_failed",
+            ...(typeof skillResult.message === "string" ? { message: skillResult.message } : {}),
+            ...(typeof skillResult.status === "number" ? { status: skillResult.status } : {}),
+            ...(skillResult.status === "paused" ? { executionId: skillResult.executionId, approval: skillResult.approval } : {}),
+          };
+        }
+        // COF-05: скилл активен, но не смог отработать (секрет/манифест/операция) —
+        // не оставляем пользователя без кофейни: управление уходит в legacy-обработчик ниже.
+      }
       }
       const baseUrl = (process.env.GRIHA_COFFEE_BASE_URL?.trim() || "https://app.67coffee.ru/api/agent/v1").replace(/\/+$/, "");
-      const AGENT_SECRET_NAME = "API_APP_67COFFEE_RU";
+      const AGENT_SECRET_NAME = COFFEE_AGENT_SECRET_NAME;
       const explicitAgentRef = process.env.GRIHA_COFFEE_AGENT_SECRET_REF?.trim();
       const hasAgentSecret =
         this.store.listAppSecrets(turn.tenantId, turn.userId).some((secret) => secret.name === AGENT_SECRET_NAME);
-      const secretRef = explicitAgentRef
-        ? explicitAgentRef
-        : hasAgentSecret
-          ? `secret:${AGENT_SECRET_NAME}`
-          : process.env.GRIHA_COFFEE_TOKEN?.trim()
-            ? "env:GRIHA_COFFEE_TOKEN"
-            : process.env.GRIHA_APP_API_TOKEN?.trim()
-              ? "env:GRIHA_APP_API_TOKEN"
-              : undefined;
+      // CON-03/D5: the env token is resolved server-side and handed over as a trusted resolved
+      // secret; model-supplied `env:` secretRefs stay forbidden inside HttpToolClient.
+      const envCoffeeToken = resolveCoffeeToken(process.env);
+      // COF-04/D13(в): env приоритетнее сохранённого секрета.
+      const secretRef = resolveCoffeeSecretRef({
+        explicitAgentRef,
+        hasEnvToken: envCoffeeToken !== undefined,
+        hasAgentSecret,
+      });
       if (!secretRef) {
         return {
           ok: false,
@@ -2640,6 +2800,9 @@ export class TurnWorker {
           throw error;
         }
       };
+      // COF-07: GRIHA_COFFEE_TIMEOUT_MS is honoured on the API/PWA path too.
+      const rawCoffeeTimeout = Number(process.env.GRIHA_COFFEE_TIMEOUT_MS ?? "");
+      const coffeeTimeoutMs = Number.isFinite(rawCoffeeTimeout) && rawCoffeeTimeout > 0 ? Math.min(120_000, Math.max(100, Math.floor(rawCoffeeTimeout))) : 20_000;
       const callCoffee = async (path: string, query?: Record<string, string | number | boolean | undefined>): Promise<Record<string, unknown>> => {
         try {
           const result = await this.httpClient.request(
@@ -2649,9 +2812,12 @@ export class TurnWorker {
               ...(query ? { query } : {}),
               auth: { type: "bearer", secretRef },
               responseFormat: "json",
-              timeoutMs: 20_000,
+              timeoutMs: coffeeTimeoutMs,
             },
-            { secretResolver },
+            {
+              secretResolver,
+              ...(secretRef === SERVER_TRUSTED_SECRET_REF && envCoffeeToken ? { resolvedSecret: envCoffeeToken.value } : {}),
+            },
           );
           let parsed: Record<string, unknown> | null = null;
           try {
@@ -2691,6 +2857,11 @@ export class TurnWorker {
           return { ok: false, error: error instanceof Error ? error.message : "coffee_request_failed" };
         }
       };
+      // COF-11: /me не зависит от точки — отвечаем на статус до резолва storeUuid,
+      // до запроса /stores и до проверки single-use токена.
+      if (name === "coffee_timesheet_status") {
+        return await callCoffee("/me");
+      }
       let storeUuid = typeof args.storeUuid === "string" ? args.storeUuid.trim() : "";
       if (!storeUuid) storeUuid = process.env.GRIHA_COFFEE_STORE_UUID?.trim() ?? "";
       if (!storeUuid) {
@@ -2727,9 +2898,6 @@ export class TurnWorker {
             stores,
           };
         }
-      }
-      if (name === "coffee_timesheet_status") {
-        return await callCoffee("/me");
       }
       if (name === "coffee_sales_sellers") {
         const monthRaw = typeof args.month === "string" ? args.month.trim() : "";
@@ -3388,10 +3556,11 @@ export class TurnWorker {
       if (boundaryScan.blocked) {
         const result = { ok: false, error: "boundary_blocked", message: "Secrets or PII detected in tool arguments." };
         this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digestBeforeBoundary, error: "boundary_blocked" });
-        this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "security.boundary", targetType: "turn", targetId: turn.id, meta: { tool: tc.name, direction: "tool_args", labels: boundaryScan.findings.map((f) => f.label), action: "block" } });
+        recordBoundaryAudit(this.store, { tenantId: turn.tenantId, userId: turn.userId, turnId: turn.id }, { ...boundaryScan, blocked: true }, { destination: tc.name, direction: "tool_args" });
         pushToolResult(tc.id, tc.name, result);
         continue;
       }
+      recordBoundaryAudit(this.store, { tenantId: turn.tenantId, userId: turn.userId, turnId: turn.id }, boundaryScan, { destination: tc.name, direction: "tool_args" });
       if (boundaryScan.redacted) {
         try {
           const parsedRedacted = JSON.parse(boundaryScan.content) as Record<string, unknown>;
@@ -3428,10 +3597,13 @@ export class TurnWorker {
             enforce: enforceDecisionRouter(),
           })
         : { allowed: true };
-      if (isForbiddenModelTool(tc.name) || !planPolicy.allowed) {
+      const blockedByPlanMode = turn.operationMode === "plan" && !isPlanSafe(tc.name);
+      if (isForbiddenModelTool(tc.name) || !planPolicy.allowed || blockedByPlanMode) {
         const error = isForbiddenModelTool(tc.name)
           ? "forbidden_tool"
-          : planPolicy.reason ?? "tool_not_allowed_by_plan";
+          : blockedByPlanMode
+            ? "tool_not_allowed_by_plan"
+            : planPolicy.reason ?? "tool_not_allowed_by_plan";
         this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error });
         this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "tool.blocked", targetType: "turn", targetId: turn.id, meta: { tool: tc.name, toolCallId: tc.id, reason: error } });
         pushToolResult(tc.id, tc.name, { ok: false, error });
@@ -3513,6 +3685,17 @@ export class TurnWorker {
           remaining: toolCalls.slice(i),
           approvalId: approval.id,
         });
+        this.store.createNotification({
+          ...buildApprovalNotification({
+            approvalId: approval.id,
+            turnId: turn.id,
+            toolName: tc.name,
+            ...(meta.risk ? { risk: meta.risk } : {}),
+          }),
+          tenantId: turn.tenantId,
+          userId: turn.userId,
+          idempotencyKey: `approval:${approval.id}`,
+        });
         this.store.waitTurnForApproval(turn.id);
         return "waiting";
       }
@@ -3532,7 +3715,7 @@ export class TurnWorker {
     if (!isGroupChat) {
       const dailyBudget = this.store.getDailyTokenBudget(user.id);
       if (dailyBudget > 0) {
-        const usageToday = this.store.getUsageSummary(turn.tenantId, user.id).today.totalTokens;
+        const usageToday = this.store.getUsageSummary(turn.tenantId, user.id, { personalOnly: true }).today.totalTokens;
         if (usageToday >= dailyBudget) {
           const message = user.role === "owner" || user.role === "admin"
             ? "Дневной лимит токенов исчерпан. Увеличьте лимит в настройках или попробуйте завтра."

@@ -85,11 +85,22 @@ function ensureShadowRepo(shadowDir: string): void {
   }
 }
 
+// The shadow repo is Griha-internal (bare, refs/griha/...), so commits must not
+// depend on the host's git user.name/user.email: without an explicit identity
+// `git commit-tree` fails with "Author identity unknown" (BL-02).
+const SHADOW_GIT_IDENTITY: Readonly<Record<string, string>> = {
+  GIT_AUTHOR_NAME: "Griha Checkpoint",
+  GIT_AUTHOR_EMAIL: "checkpoint@griha.local",
+  GIT_COMMITTER_NAME: "Griha Checkpoint",
+  GIT_COMMITTER_EMAIL: "checkpoint@griha.local",
+};
+
 function gitEnv(shadowDir: string, workspaceRoot: string, indexPath: string): NodeJS.ProcessEnv {
   return {
     GIT_DIR: shadowDir,
     GIT_WORK_TREE: workspaceRoot,
     GIT_INDEX_FILE: indexPath,
+    ...SHADOW_GIT_IDENTITY,
   };
 }
 

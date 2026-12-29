@@ -83,7 +83,7 @@ export function convertMcpToolsToSkill(input: McpConversionInput): McpConversion
   if (operations.length === 0) throw new Error("mcp_no_tools");
   const secretRef = input.secretRef?.trim() || `secret:API_${base.hostname.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_TOKEN`;
   return {
-    baseUrl: base.origin,
+    baseUrl: `${base.origin}${base.pathname === "/" ? "" : base.pathname.replace(/\/+$/, "")}`,
     name,
     displayName,
     secretRef,

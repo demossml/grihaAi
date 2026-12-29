@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -359,7 +359,7 @@ describe("runTurnLoop", () => {
     assert.equal(result.finalText, "ok");
     assert.equal(result.iterationsRun, 2);
     assert.deepEqual(retries, ["i0", "i1"]);
-    assert.equal(m.some((msg) => msg.role === "user" && String(msg.content).includes("пустым")), true);
+    assert.equal(m.some((msg) => msg.role === "system" && String(msg.content).includes("пустым")), true);
 
     const exhausted = await runTurnLoop({
       mode: "agent",
@@ -375,6 +375,64 @@ describe("runTurnLoop", () => {
     });
     assert.equal(exhausted.finalText, "");
     assert.equal(exhausted.iterationsRun, 1);
+  });
+
+  it("empty-tool retry prompt is neutral and injected as a system message", async () => {
+    const messages: TurnLoopMessage[] = [{ role: "user", content: "hi" }];
+    let calls = 0;
+    const result = await runTurnLoop({
+      mode: "agent",
+      maxOutputTokens: 100,
+      maxIterations: 2,
+      maxEmptyResponseRetries: 1,
+      hasTools: true,
+      messages,
+      isCancelled: () => false,
+      applySteering: () => 0,
+      callProvider: async () => {
+        calls += 1;
+        return calls === 1 ? { text: "", toolCalls: [] } : { text: "ok", toolCalls: [] };
+      },
+      processToolBatch: async () => "continue",
+    });
+    assert.equal(result.finalText, "ok");
+    const retry = messages.find((message) => message.role === "system" && String(message.content ?? "").includes("предыдущий ответ был пустым"));
+    assert.ok(retry, "retry prompt must be a system message");
+    assert.equal(String(retry?.content ?? "").includes("coffee_sales_sellers"), false);
+    assert.equal(messages.some((message) => message.role === "user" && String(message.content ?? "").includes("предыдущий ответ был пустым")), false);
+  });
+
+  it("loop guard blocks only the repeated call in a batch", async () => {
+    const batches: Array<Array<{ name: string; arguments: string }>> = [];
+    const messages: TurnLoopMessage[] = [{ role: "user", content: "hi" }];
+    const result = await runTurnLoop({
+      mode: "agent",
+      maxOutputTokens: 100,
+      maxIterations: 3,
+      hasTools: true,
+      messages,
+      isCancelled: () => false,
+      applySteering: () => 0,
+      callProvider: async ({ iteration }) => ({
+        text: "",
+        toolCalls: iteration < 2
+          ? [{ id: `list-${iteration}`, name: "task_list", arguments: "{}" }]
+          : [
+              { id: "list-repeat", name: "task_list", arguments: "{}" },
+              { id: "create-fresh", name: "task_create", arguments: "{\"title\":\"new\"}" },
+            ],
+      }),
+      processToolBatch: async (current, toolCalls) => {
+        batches.push(toolCalls.map((call) => ({ name: call.name, arguments: call.arguments })));
+        current.push({ role: "tool", content: "{}" });
+        return "continue";
+      },
+    });
+    assert.equal(result.hadToolCalls, true);
+    assert.deepEqual(batches[2], [{ name: "task_create", arguments: "{\"title\":\"new\"}" }]);
+    const blocked = messages.find((message) => message.role === "tool" && message.tool_call_id === "list-repeat");
+    assert.ok(blocked, "blocked repeated call must get a tool result");
+    assert.equal(JSON.parse(String(blocked?.content ?? "{}")).error, "repeated_tool_call_blocked");
   });
 
   it("handles late steering and tool loop exhaustion", async () => {
@@ -602,6 +660,24 @@ describe("EvolutionSink configuration and lifecycle edges", () => {
     assert.equal(createEvolutionSinkFromEnv({}), undefined);
     assert.equal(createEvolutionSinkFromEnv({ EVOLUTION_ENABLED: "true" }), undefined);
     assert.equal(createEvolutionSinkFromEnv({ EVOLUTION_ENABLED: "1", EVOLUTION_URL: "http://x", EVOLUTION_INGEST_TOKEN: "" }), undefined);
+  });
+
+  it("defaults the outbox to $GRISH_AI_HOME/.grish-ai", () => {
+    const dir = mkdtempSync(join(tmpdir(), "core-sink-home-"));
+    const prevHome = process.env.GRISH_AI_HOME;
+    try {
+      process.env.GRISH_AI_HOME = dir;
+      const sink = new EvolutionSink({ url: "http://127.0.0.1:1", token: "test-token", enabled: true });
+      try {
+        assert.equal(existsSync(join(dir, ".grish-ai", "evolution-outbox.db")), true);
+      } finally {
+        sink.stop();
+      }
+    } finally {
+      if (prevHome === undefined) delete process.env.GRISH_AI_HOME;
+      else process.env.GRISH_AI_HOME = prevHome;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("starts/stops idempotently and deduplicates event ids", async () => {
