@@ -2704,6 +2704,9 @@ export class TurnWorker {
       const coffeeNeedsStore = coffeeSkillOperation !== "me";
       const envCoffeeStoreUuid = process.env.GRIHA_COFFEE_STORE_UUID?.trim();
       const coffeeHasStore = (typeof args.storeUuid === "string" && args.storeUuid.trim().length > 0) || Boolean(envCoffeeStoreUuid);
+      // COF-07: GRIHA_COFFEE_TIMEOUT_MS is honoured on both the skill and legacy API paths.
+      const rawCoffeeTimeout = Number(process.env.GRIHA_COFFEE_TIMEOUT_MS ?? "");
+      const coffeeTimeoutMs = Number.isFinite(rawCoffeeTimeout) && rawCoffeeTimeout > 0 ? Math.min(120_000, Math.max(100, Math.floor(rawCoffeeTimeout))) : 20_000;
       if (user && (!coffeeNeedsStore || coffeeHasStore)) {
         // COF-02 (вариант A): при первом кофейном обращении автосеем coffee67 и идём по ветке скилла.
         // При недоступном sandbox / env-only токене ensureCoffee67Skill логирует пропуск и мы остаёмся на legacy.
@@ -2726,6 +2729,7 @@ export class TurnWorker {
           name: "coffee67",
           operation: coffeeSkillOperation,
           params: coffeeParams,
+          timeoutMs: coffeeTimeoutMs,
           ...(options.signal ? { signal: options.signal } : {}),
         });
         if (skillResult.ok) {
@@ -2800,9 +2804,6 @@ export class TurnWorker {
           throw error;
         }
       };
-      // COF-07: GRIHA_COFFEE_TIMEOUT_MS is honoured on the API/PWA path too.
-      const rawCoffeeTimeout = Number(process.env.GRIHA_COFFEE_TIMEOUT_MS ?? "");
-      const coffeeTimeoutMs = Number.isFinite(rawCoffeeTimeout) && rawCoffeeTimeout > 0 ? Math.min(120_000, Math.max(100, Math.floor(rawCoffeeTimeout))) : 20_000;
       const callCoffee = async (path: string, query?: Record<string, string | number | boolean | undefined>): Promise<Record<string, unknown>> => {
         try {
           const result = await this.httpClient.request(

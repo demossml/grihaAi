@@ -43,6 +43,20 @@ describe("PWA installable contract", () => {
     assert.match(sw, /griha-secretary-v36/);
   });
 
+  it("emits the precached runtime bundles during build", () => {
+    const buildScript = fs.readFileSync(path.join(root, "scripts/build-runtime.mjs"), "utf8");
+    const distDir = path.join(root, "dist");
+    for (const bundle of ["griha-runtime.js", "griha-widgets.js"]) {
+      assert.match(buildScript, new RegExp(`"${bundle.replace(".", "\\.")}"`), `${bundle} must be emitted by build-runtime.mjs`);
+      assert.ok(sw.includes(`"./${bundle}"`), `${bundle} must be in SHELL`);
+      const built = path.join(distDir, bundle);
+      if (fs.existsSync(distDir)) {
+        assert.ok(fs.existsSync(built), `${built} must exist after build`);
+        assert.ok(fs.statSync(built).size > 0, `${built} must not be empty`);
+      }
+    }
+  });
+
   it("sends signed approval decisions from push notification actions", () => {
     assert.match(sw, /\/api\/app\/approvals\/\$\{encodeURIComponent\(approvalId\)\}\/decide/);
     assert.match(sw, /JSON\.stringify\(\{ decision: action \}\)/);
@@ -60,5 +74,114 @@ describe("PWA installable contract", () => {
     assert.match(sw, /self\.addEventListener\("message"/);
     assert.match(sw, /actions/);
     assert.match(sw, /notificationclick/);
+  });
+});
+
+import vm from "node:vm";
+
+describe("PWA service worker notificationclick contract", () => {
+  function loadServiceWorker() {
+    const listeners: Record<string, (event: Record<string, unknown>) => void> = {};
+    const fetchCalls: Array<{ url: string; init?: RequestInit }> = [];
+    const opened: string[] = [];
+    const closed: string[] = [];
+    const context = {
+      self: {
+        addEventListener(type: string, fn: (event: Record<string, unknown>) => void) {
+          listeners[type] = fn;
+        },
+        registration: {
+          scope: "https://app.example/app/",
+          showNotification: async () => undefined,
+          getNotifications: async () => [],
+        },
+        clients: {
+          matchAll: async () => [],
+          openWindow: async (url: string) => {
+            opened.push(url);
+            return null;
+          },
+        },
+        navigator: { setAppBadge: () => undefined, clearAppBadge: () => undefined },
+        location: { origin: "https://app.example", href: "https://app.example/app/" },
+        skipWaiting: () => undefined,
+      },
+      fetch: async (url: string | URL | Request, init?: RequestInit) => {
+        fetchCalls.push({ url: String(url), ...(init ? { init } : {}) });
+        return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+      },
+      caches: {
+        open: async () => ({ addAll: async () => undefined, put: async () => undefined }),
+        keys: async () => [],
+        match: async () => undefined,
+        delete: async () => true,
+      },
+      URL,
+      URLSearchParams,
+      Response,
+      Request,
+      Headers,
+      console,
+      setTimeout,
+      clearTimeout,
+      encodeURIComponent,
+      Promise,
+      JSON,
+    };
+    vm.runInNewContext(sw, context);
+    const click = async (action: string, data: Record<string, unknown>) => {
+      let waitPromise: Promise<unknown> | undefined;
+      listeners["notificationclick"]!({
+        action,
+        notification: { close: () => closed.push(action), data },
+        waitUntil: (promise: Promise<unknown>) => {
+          waitPromise = promise;
+        },
+      });
+      await waitPromise;
+    };
+    return { click, fetchCalls, opened, closed };
+  }
+
+  it("decides approve/reject by signed push action and falls back to opening the app", async () => {
+    const harness = loadServiceWorker();
+    await harness.click("approve", {
+      url: "https://app.example/app/",
+      notificationId: "notif-1",
+      approvalId: "apr-1",
+      actionToken: "token-1",
+      badgeCount: 1,
+    });
+    const decideCall = harness.fetchCalls.find((call) => call.url.includes("/api/app/approvals/apr-1/decide"));
+    assert.ok(decideCall, "approve action must call the decide route");
+    assert.equal(decideCall.init?.method, "POST");
+    assert.equal(decideCall.init?.credentials, "include");
+    const headers = decideCall.init?.headers as Record<string, string>;
+    assert.equal(headers["x-griha-push-action"], "1");
+    assert.equal(headers["x-griha-approval-token"], "token-1");
+    assert.equal(headers["Content-Type"], "application/json");
+    assert.equal(decideCall.init?.body, JSON.stringify({ decision: "approve" }));
+    assert.ok(harness.opened.some((url) => url.includes("notificationId=notif-1")));
+    assert.equal(harness.closed[0], "approve");
+
+    const rejectHarness = loadServiceWorker();
+    await rejectHarness.click("reject", {
+      url: "https://app.example/app/",
+      notificationId: "notif-2",
+      approvalId: "apr-2",
+      actionToken: "token-2",
+    });
+    const rejectCall = rejectHarness.fetchCalls.find((call) => call.url.includes("/api/app/approvals/apr-2/decide"));
+    assert.equal(rejectCall?.init?.body, JSON.stringify({ decision: "reject" }));
+
+    const fallbackHarness = loadServiceWorker();
+    await fallbackHarness.click("", {
+      url: "https://app.example/app/",
+      notificationId: "notif-3",
+      approvalId: "apr-3",
+      actionToken: "token-3",
+    });
+    assert.equal(fallbackHarness.fetchCalls.some((call) => call.url.includes("/decide")), false, "no action must not decide");
+    assert.ok(fallbackHarness.opened.length >= 1, "plain click must open/focus the app");
   });
 });

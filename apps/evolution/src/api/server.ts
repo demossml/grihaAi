@@ -218,7 +218,7 @@ export class EvolutionApiServer {
       const body = await readJson(req, this.config.maxBodyBytes);
       const query = typeof body.query === "string" ? body.query : "";
       try {
-        const result = this.app.logQuery.readSql(query);
+        const result = await this.app.logQuery.readSqlAsync(query);
         this.audit("logs.sql", {
           method,
           path,

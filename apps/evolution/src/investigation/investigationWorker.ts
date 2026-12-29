@@ -265,7 +265,7 @@ export class InvestigationWorker {
             }
             let toolResult: unknown;
             try {
-              toolResult = this.executeTool(call);
+              toolResult = await this.executeTool(call);
             } catch (error) {
               toolResult = { error: error instanceof Error ? error.message : String(error) };
             }
@@ -392,7 +392,7 @@ export class InvestigationWorker {
     return text;
   }
 
-  private executeTool(call: LlmToolCall): unknown {
+  private async executeTool(call: LlmToolCall): Promise<unknown> {
     const args = parseJsonObject(call.arguments);
     switch (call.name) {
       case "query_logs": {
@@ -438,7 +438,7 @@ export class InvestigationWorker {
         );
       }
       case "read_sql":
-        return this.opts.logQuery.readSql(String(args.query ?? ""));
+        return await this.opts.logQuery.readSqlAsync(String(args.query ?? ""));
       default:
         return { error: `unknown_tool:${call.name}` };
     }

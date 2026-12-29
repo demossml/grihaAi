@@ -18,6 +18,7 @@ const ENV_KEYS = [
   "GRIHA_COFFEE_BASE_URL",
   "GRIHA_COFFEE_STORE_UUID",
   "GRIHA_COFFEE_TOKEN",
+  "GRIHA_COFFEE_TIMEOUT_MS",
   "GRIHA_APP_API_TOKEN",
   "GRIHA_SKILL_SANDBOX",
   "GRIHA_SANDBOX_ALLOW_HOST",
@@ -33,11 +34,13 @@ interface Harness {
   turn: unknown;
   executeTool: ExecuteTool;
   calls: { count: number; auth: string | undefined };
+  setResponseDelay: (ms: number) => void;
   close: () => Promise<void>;
 }
 
 /** D6: каждый тест явно задаёт sandbox-режим (enforce — «как в проде», shadow — исполнение навыка на хосте). */
 async function harness(opts: { sandbox: "enforce" | "shadow"; savedSecret?: boolean; envToken?: string; forceNoBackend?: boolean }): Promise<Harness> {
+  let responseDelayMs = 0;
   const prev = new Map<string, string | undefined>();
   for (const key of ENV_KEYS) {
     prev.set(key, process.env[key]);
@@ -45,9 +48,11 @@ async function harness(opts: { sandbox: "enforce" | "shadow"; savedSecret?: bool
   }
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-w2-cof02-"));
   const calls = { count: 0, auth: undefined as string | undefined };
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     calls.count += 1;
     calls.auth = req.headers.authorization;
+    if (responseDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, responseDelayMs));
+    if (res.destroyed) return;
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ items: [{ seller: "Ann", total: 10 }], ok: true }));
   });
@@ -92,6 +97,9 @@ async function harness(opts: { sandbox: "enforce" | "shadow"; savedSecret?: bool
     turn,
     executeTool,
     calls,
+    setResponseDelay: (ms: number) => {
+      responseDelayMs = ms;
+    },
     close: async () => {
       store.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -168,6 +176,27 @@ describe("W2-05 COF-02: coffee67 auto-seed on first coffee call", () => {
       assert.equal(first.ok, true, JSON.stringify(first));
       assert.ok(h.store.getActiveCliSkill(h.tenantId, "coffee67"));
       assert.equal(h.calls.auth, "Bearer saved-coffee-token", "secret:API_APP_67COFFEE_RU resolves to the saved secret");
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("honours GRIHA_COFFEE_TIMEOUT_MS on the active coffee67 skill path", async () => {
+    const h = await harness({ sandbox: "shadow", savedSecret: true });
+    try {
+      const first = await h.executeTool(h.turn, "coffee_sales_sellers", { month: "2026-12", storeUuid: "store-env-1" });
+      assert.equal(first.ok, true, JSON.stringify(first));
+      assert.ok(h.store.getActiveCliSkill(h.tenantId, "coffee67"), "coffee67 skill must be active");
+      h.setResponseDelay(1200);
+      const callsBefore = h.calls.count;
+      process.env.GRIHA_COFFEE_TIMEOUT_MS = "100";
+      const timedOut = await h.executeTool(h.turn, "coffee_sales_sellers", { month: "2026-12", storeUuid: "store-env-1" });
+      assert.equal(timedOut.ok, false, JSON.stringify(timedOut));
+      assert.equal(timedOut.error, "timeout");
+      assert.equal(h.calls.count, callsBefore + 1, "timeout came from the skill path, without legacy fallback");
+      process.env.GRIHA_COFFEE_TIMEOUT_MS = "5000";
+      const ok = await h.executeTool(h.turn, "coffee_sales_sellers", { month: "2026-12", storeUuid: "store-env-1" });
+      assert.equal(ok.ok, true, JSON.stringify(ok));
     } finally {
       await h.close();
     }

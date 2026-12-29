@@ -391,9 +391,15 @@ export class CliSkillRuntime {
     return result;
   }
 
-  private brokerLimits(manifest: CliSkillManifestV2): { timeoutMs: number; memoryMb: number; maxOutputBytes: number } {
+  private normalizeTimeoutOverride(timeoutMs: number | undefined): number | undefined {
+    if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return undefined;
+    return Math.min(600_000, Math.max(100, Math.floor(timeoutMs)));
+  }
+
+  private brokerLimits(manifest: CliSkillManifestV2, timeoutOverride?: number): { timeoutMs: number; memoryMb: number; maxOutputBytes: number } {
+    const manifestTimeout = Math.min(600_000, Math.max(1_000, manifest.limits.timeout_ms));
     return {
-      timeoutMs: Math.min(600_000, Math.max(1_000, manifest.limits.timeout_ms)),
+      timeoutMs: this.normalizeTimeoutOverride(timeoutOverride) ?? manifestTimeout,
       memoryMb: 256,
       maxOutputBytes: manifest.limits.max_output_bytes,
     };
@@ -407,6 +413,7 @@ export class CliSkillRuntime {
     params: Record<string, unknown>;
     tenantId: string;
     userId: string;
+    timeoutMs?: number;
     signal?: AbortSignal;
   }): Promise<{ result: BrokerOperationResult; sandbox: SandboxReport }> {
     const brokerCtx: BrokerCallContext = { tenantId: input.tenantId, userId: input.userId };
@@ -415,7 +422,7 @@ export class CliSkillRuntime {
       entrypoint: input.entrypoint,
       operation: input.operation.id,
       params: input.params,
-      limits: this.brokerLimits(input.manifest),
+      limits: this.brokerLimits(input.manifest, input.timeoutMs),
       ...(input.signal ? { signal: input.signal } : {}),
       onCall: async (call: SkillBrokerCall) => {
         if (call.kind !== "call" || call.skill !== input.manifest.name || call.operation !== input.operation.id) {
@@ -464,6 +471,8 @@ export class CliSkillRuntime {
     }
     const cursor = this.loadCursor(executionId);
     const wasReplay = cursor.existing.size > 0;
+    const storedLimits = parseJson<{ timeoutMs?: number }>(execution.limits_json, {});
+    const executionTimeoutMs = this.normalizeTimeoutOverride(storedLimits.timeoutMs);
     const requiresApproval = operation.requires_approval || operation.method !== "GET" && operation.method !== "HEAD";
     try {
       let sandbox: SandboxReport | undefined;
@@ -488,6 +497,7 @@ export class CliSkillRuntime {
             params,
             tenantId: ctx.tenantId,
             userId: ctx.userId,
+            ...(executionTimeoutMs !== undefined ? { timeoutMs: executionTimeoutMs } : {}),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
           sandbox = executed.sandbox;
@@ -622,6 +632,8 @@ export class CliSkillRuntime {
       return { ok: false, error: "validation-error", errorCode: "validation-error", message: inputErrors.slice(0, 5).join("; "), hint: "Проверь параметры операции по skill_show / skills.describe." };
     }
     // CLI-14: auto-derived keys expire after a TTL bucket; explicit keys stay forever.
+    // The auto-injected operation-level key for required writes is also bucketed so an
+    // external API does not deduplicate forever; explicitly passed keys remain untouched.
     const rawTtl = Number(process.env.GRIHA_SKILL_IDEMPOTENCY_TTL_MS ?? "");
     const ttlMs = Number.isFinite(rawTtl) && rawTtl > 0 ? Math.floor(rawTtl) : 300_000;
     const autoIdemBucket = Math.floor(this.now().getTime() / ttlMs);
@@ -679,7 +691,10 @@ export class CliSkillRuntime {
       inputJson: JSON.stringify(params),
       argsHash,
       idempotencyKey,
-      limitsJson: JSON.stringify(manifest.limits),
+      limitsJson: JSON.stringify({
+        ...manifest.limits,
+        ...(this.normalizeTimeoutOverride(input.timeoutMs) !== undefined ? { timeoutMs: this.normalizeTimeoutOverride(input.timeoutMs) } : {}),
+      }),
     });
     this.audit(input, "skill.run.started", skillName, { executionId, operation: operation.id }, String(row.version));
     return this.executeOperationExecution(executionId, input);

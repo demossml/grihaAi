@@ -23,7 +23,7 @@ import {
 } from "../src/storage/repositories.js";
 import { InvestigationRepository } from "../src/investigation/investigationRepository.js";
 import { StorageManager } from "../src/storage/storageManager.js";
-import { LogQueryService, SqlValidationError } from "../src/query/logQueryService.js";
+import { LogQueryService, SqlValidationError, sqlWorkerEnv } from "../src/query/logQueryService.js";
 import { EvolutionApp } from "../src/app/main.js";
 import { EvolutionApiServer } from "../src/api/server.js";
 
@@ -528,43 +528,58 @@ describe("LogQueryService", () => {
     expect(service.getMessageWindow("orphan")).toHaveLength(1);
   });
 
-  it("interrupts a heavy SQL query with sql_timeout", () => {
+  it("runs a heavy SQL query in an isolated process without blocking the event loop", async () => {
     const started = Date.now();
-    expect(() =>
-      service.readSql(
-        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 200000000) SELECT COUNT(*) AS c FROM c",
-      ),
-    ).toThrow("sql_timeout");
+    const pending = service.readSqlAsync(
+      "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 200000000) SELECT COUNT(*) AS c FROM c",
+    );
+    let ticked = false;
+    await new Promise<void>((resolve) => setTimeout(() => { ticked = true; resolve(); }, 100));
+    expect(ticked).toBe(true);
+    expect(Date.now() - started).toBeLessThan(2000);
+    await expect(pending).rejects.toThrow("sql_timeout");
     expect(Date.now() - started).toBeLessThan(7000);
+    const saved = process.env.GRIHA_MASTER_KEY;
+    process.env.GRIHA_MASTER_KEY = "top-secret-master-key";
+    try {
+      const env = sqlWorkerEnv();
+      expect(env.GRIHA_MASTER_KEY).toBeUndefined();
+      expect(env.PATH).toBe(process.env.PATH ?? "");
+    } finally {
+      if (saved === undefined) delete process.env.GRIHA_MASTER_KEY;
+      else process.env.GRIHA_MASTER_KEY = saved;
+    }
   });
 
-  it("validates read-only SQL and truncates at 500 rows", () => {
-    expect(() => service.readSql("")).toThrow("sql_empty");
-    expect(() => service.readSql("SELECT 1; SELECT 2")).toThrow("multiple_statements_not_allowed");
-    expect(() => service.readSql("DELETE FROM events")).toThrow("only_select_or_with");
-    expect(() => service.readSql("WITH x AS (SELECT 1) DELETE FROM events")).toThrow(
+  it("validates read-only SQL and truncates at 500 rows", async () => {
+    await expect(service.readSqlAsync("")).rejects.toThrow("sql_empty");
+    await expect(service.readSqlAsync("SELECT 1; SELECT 2")).rejects.toThrow("multiple_statements_not_allowed");
+    await expect(service.readSqlAsync("DELETE FROM events")).rejects.toThrow("only_select_or_with");
+    await expect(service.readSqlAsync("WITH x AS (SELECT 1) DELETE FROM events")).rejects.toThrow(
       "sql_keyword_not_allowed",
     );
-    expect(() => service.readSql("SELECT * FROM sqlite_master")).toThrow(
+    await expect(service.readSqlAsync("SELECT * FROM sqlite_master")).rejects.toThrow(
       "sqlite_internal_table_not_allowed",
     );
-    expect(() => service.readSql("SELECT * FROM secret_table")).toThrow(
+    await expect(service.readSqlAsync("SELECT * FROM secret_table")).rejects.toThrow(
       "table_not_allowed:secret_table",
     );
-    expect(() => service.readSql("FOO")).toThrow("only_select_or_with");
-    expect(() => service.readSql("WITH")).toThrow("select_required");
+    await expect(service.readSqlAsync("FOO")).rejects.toThrow("only_select_or_with");
+    await expect(service.readSqlAsync("WITH")).rejects.toThrow("select_required");
 
-    expect(service.readSql("SELECT event_id FROM events ORDER BY event_id")).toEqual(
+    expect(await service.readSqlAsync("SELECT event_id FROM events ORDER BY event_id")).toEqual(
       expect.objectContaining({ columns: ["event_id"], truncated: false }),
     );
-    expect(service.readSql("/* comment */ SELECT COUNT(*) AS c FROM events -- tail").rows).toEqual([
+    expect((await service.readSqlAsync("/* comment */ SELECT COUNT(*) AS c FROM events -- tail")).rows).toEqual([
       { c: 2 },
     ]);
     expect(
-      service.readSql(
+      await service.readSqlAsync(
         "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x < 600) SELECT x FROM cnt",
       ),
     ).toEqual(expect.objectContaining({ truncated: true }));
+    // Deprecated synchronous wrapper remains compatible for legacy callers.
+    expect(service.readSql("SELECT 1 AS x").rows).toEqual([{ x: 1 }]);
   });
 });
 

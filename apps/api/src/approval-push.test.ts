@@ -207,6 +207,62 @@ describe("W7-45 approval decide route with signed push token", () => {
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   }
 
+  it("creates an approval push notification with buttons from the require_approval producer", async () => {
+    const conv = runtime.store.createConversation({ tenantId, userId: ownerId, channel: "pwa", title: "approval push" });
+    const turn = runtime.store.createTurn({ conversationId: conv.id, userId: ownerId, tenantId, channel: "pwa", idempotencyKey: "approval-push-producer" }).turn;
+    const messages: Array<Record<string, unknown>> = [];
+    const processToolBatch = (
+      runtime.worker as unknown as {
+        processToolBatch: (
+          t: unknown,
+          m: unknown[],
+          calls: Array<{ id: string; name: string; arguments: string }>,
+        ) => Promise<string>;
+      }
+    ).processToolBatch.bind(runtime.worker);
+    const outcome = await processToolBatch(turn, messages, [{ id: "tc-approval-push", name: "host_exec", arguments: "{}" }]);
+    assert.equal(outcome, "waiting");
+    const approvals = runtime.store.listApprovals(tenantId, ownerId);
+    const created = approvals.find((item) => item.turnId === turn.id && item.status === "pending");
+    assert.ok(created, "require_approval must create an approval record");
+    const notifications = runtime.store.listNotifications(tenantId, ownerId).filter((item) => item.kind === "approval");
+    assert.equal(notifications.length, 1);
+    const notification = notifications[0]!;
+    assert.deepEqual(notification.channels, ["webpush"]);
+    assert.deepEqual(notification.payload.actions, [
+      { action: "approve", title: "Одобрить" },
+      { action: "reject", title: "Отклонить" },
+    ]);
+    assert.equal(notification.payload.requireInteraction, true);
+    assert.equal(notification.payload.data?.approvalId, created.id);
+    assert.equal(notification.payload.data?.turnId, turn.id);
+  });
+
+  it("rejects expired and cross-user push tokens without changing the approval", async () => {
+    const approvalId = createApproval();
+    const expired = await decide(approvalId, { "x-griha-push-action": "1", "x-griha-approval-token": tokenFor(approvalId, ownerId, tenantId, Date.now() - 1000) });
+    assert.equal(expired.status, 401);
+    assert.equal(expired.body.error, "approval_token_expired");
+    assert.equal(runtime.store.getApproval(approvalId)?.status, "pending");
+
+    const otherUser = runtime.store.createUser({ tenantId, telegramId: "777000046", displayName: "Other Admin", role: "admin" });
+    const otherCookie = `griha_app_session=${runtime.store.createSession(otherUser.id).token}`;
+    const ownerToken = tokenFor(approvalId, ownerId, tenantId);
+    const res = await app.request(`/api/app/approvals/${encodeURIComponent(approvalId)}/decide`, {
+      method: "POST",
+      headers: {
+        Cookie: otherCookie,
+        "Content-Type": "application/json",
+        "x-griha-push-action": "1",
+        "x-griha-approval-token": ownerToken,
+      },
+      body: JSON.stringify({ decision: "approve" }),
+    });
+    assert.equal(res.status, 403);
+    assert.equal(((await res.json()) as { error: string }).error, "approval_token_forbidden");
+    assert.equal(runtime.store.getApproval(approvalId)?.status, "pending", "foreign token must not change the approval");
+  });
+
   it("accepts a valid signed push decision once and rejects replay/forgery", async () => {
     const approvalId = createApproval();
     const token = tokenFor(approvalId, ownerId, tenantId);

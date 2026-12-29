@@ -149,7 +149,7 @@ interface TestEnv {
   cleanup: () => Promise<void>;
 }
 
-async function setup(options: { executor?: SkillSandboxExecutor; codeLimits?: Record<string, number> } = {}): Promise<TestEnv> {
+async function setup(options: { executor?: SkillSandboxExecutor; codeLimits?: Record<string, number>; now?: () => Date } = {}): Promise<TestEnv> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-cli-v2-"));
   const prevHome = process.env.GRISH_AI_HOME;
   const prevSandboxMode = process.env.GRIHA_SKILL_SANDBOX;
@@ -166,6 +166,7 @@ async function setup(options: { executor?: SkillSandboxExecutor; codeLimits?: Re
     testMode: true,
     testBaseUrl: mock.baseUrl,
     ...(options.executor ? { executor: options.executor } : {}),
+    ...(options.now ? { now: options.now } : {}),
   });
   if (options.codeLimits) {
     // Code-mode limits are read from env; set them for this isolated file process.
@@ -928,7 +929,8 @@ describe("self-authored CLI skills v2", () => {
   it("auto-derived idempotency key expires after the TTL", async () => {
     const prevTtl = process.env.GRIHA_SKILL_IDEMPOTENCY_TTL_MS;
     process.env.GRIHA_SKILL_IDEMPOTENCY_TTL_MS = "100";
-    const env = await setup();
+    let clock = new Date("2026-12-29T10:00:00.000Z");
+    const env = await setup({ now: () => clock });
     try {
       saveVaultSecret(env, "DEMO_KEY", "api.example.com");
       await activateSkill(env, "orders-ttl", {
@@ -950,9 +952,83 @@ describe("self-authored CLI skills v2", () => {
       const second = await env.manager.run({ tenantId: env.owner.tenantId, userId: env.owner.id, name: "orders-ttl", operation: "create_order", params: { amount: 5 } });
       assert.ok(first.executionId);
       assert.equal(second.executionId, first.executionId, "repeat within TTL deduplicates");
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      clock = new Date(clock.getTime() + 150);
       const third = await env.manager.run({ tenantId: env.owner.tenantId, userId: env.owner.id, name: "orders-ttl", operation: "create_order", params: { amount: 5 } });
       assert.notEqual(third.executionId, first.executionId, "after TTL the write executes as a new execution");
+    } finally {
+      await env.cleanup();
+      if (prevTtl === undefined) delete process.env.GRIHA_SKILL_IDEMPOTENCY_TTL_MS;
+      else process.env.GRIHA_SKILL_IDEMPOTENCY_TTL_MS = prevTtl;
+    }
+  });
+
+  it("keeps explicit idempotency keys stable while auto-derived broker keys expire", async () => {
+    const prevTtl = process.env.GRIHA_SKILL_IDEMPOTENCY_TTL_MS;
+    process.env.GRIHA_SKILL_IDEMPOTENCY_TTL_MS = "500";
+    let clock = new Date("2026-12-29T10:00:00.000Z");
+    const env = await setup({ now: () => clock });
+    try {
+      saveVaultSecret(env, "DEMO_KEY", "api.example.com");
+      await activateSkill(env, "orders-ttl-broker", {
+        name: "orders-ttl-broker",
+        displayName: "Orders (TTL broker)",
+        baseUrl: "https://api.example.com",
+        secretRef: "secret:DEMO_KEY",
+        operations: [
+          {
+            id: "create_order",
+            method: "POST" as const,
+            path: "/orders",
+            input_schema: { type: "object", properties: { amount: { type: "number" }, idempotency_key: { type: "string" } }, required: ["amount"] },
+            output_schema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+          },
+        ],
+      });
+      const run = (extra: Record<string, unknown> = {}) =>
+        env.manager.run({ tenantId: env.owner.tenantId, userId: env.owner.id, name: "orders-ttl-broker", operation: "create_order", params: { amount: 5 }, ...extra });
+
+      const first = await run();
+      assert.equal(first.status, "paused", JSON.stringify(first));
+      assert.equal((await env.manager.approveExecution({ tenantId: env.owner.tenantId, userId: env.owner.id, executionId: String(first.executionId) })).ok, true);
+      assert.equal(env.mock.state.orders.size, 1);
+      const autoKey1 = [...env.mock.state.orders.keys()][0];
+      const repeat = await run();
+      assert.equal(repeat.executionId, first.executionId, "repeat within TTL is deduplicated");
+      assert.equal(env.mock.state.orders.size, 1);
+
+      clock = new Date(clock.getTime() + 600);
+      const next = await run();
+      assert.notEqual(next.executionId, first.executionId, "after TTL the write is a new execution");
+      assert.equal(next.status, "paused");
+      assert.equal((await env.manager.approveExecution({ tenantId: env.owner.tenantId, userId: env.owner.id, executionId: String(next.executionId) })).ok, true);
+      assert.equal(env.mock.state.orders.size, 2);
+      const autoKeys = [...env.mock.state.orders.keys()];
+      assert.notEqual(autoKeys[1], autoKey1, "auto-injected broker idempotency_key also expires with the TTL bucket");
+
+      const explicit = await run({ idempotencyKey: "explicit-top-1" });
+      assert.equal(explicit.status, "paused", JSON.stringify(explicit));
+      assert.equal((await env.manager.approveExecution({ tenantId: env.owner.tenantId, userId: env.owner.id, executionId: String(explicit.executionId) })).ok, true);
+      const explicitParam = await env.manager.run({
+        tenantId: env.owner.tenantId,
+        userId: env.owner.id,
+        name: "orders-ttl-broker",
+        operation: "create_order",
+        params: { amount: 5, idempotency_key: "explicit-param-1" },
+      });
+      assert.equal(explicitParam.status, "paused", JSON.stringify(explicitParam));
+      assert.equal((await env.manager.approveExecution({ tenantId: env.owner.tenantId, userId: env.owner.id, executionId: String(explicitParam.executionId) })).ok, true);
+      clock = new Date(clock.getTime() + 600);
+      const explicitRepeat = await run({ idempotencyKey: "explicit-top-1" });
+      assert.equal(explicitRepeat.executionId, explicit.executionId, "explicit top-level key stays forever");
+      assert.equal(explicitRepeat.idempotent, true);
+      const explicitParamRepeat = await env.manager.run({
+        tenantId: env.owner.tenantId,
+        userId: env.owner.id,
+        name: "orders-ttl-broker",
+        operation: "create_order",
+        params: { amount: 5, idempotency_key: "explicit-param-1" },
+      });
+      assert.equal(explicitParamRepeat.executionId, explicitParam.executionId, "explicit params key stays forever");
     } finally {
       await env.cleanup();
       if (prevTtl === undefined) delete process.env.GRIHA_SKILL_IDEMPOTENCY_TTL_MS;

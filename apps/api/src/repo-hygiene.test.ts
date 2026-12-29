@@ -33,5 +33,10 @@ describe("W7-37/W7-38 repository hygiene", () => {
     const versions = [...ci.matchAll(/node-version:\s*(\d+)/g)].map((m) => m[1]!);
     assert.ok(versions.length >= 2, "expected node-version in both CI jobs");
     for (const version of versions) assert.equal(version, major, `CI node-version ${version} != engines.node >=${major}`);
+    const npmVersion = /^npm@(\d+\.\d+\.\d+)$/.exec(pkg.packageManager ?? "")?.[1];
+    assert.ok(npmVersion, "packageManager must pin an exact npm version");
+    const npmInstalls = [...ci.matchAll(/npm install -g npm@(\d+\.\d+\.\d+)/g)].map((m) => m[1]!);
+    assert.ok(npmInstalls.length >= 2, "both CI jobs must activate the declared npm version");
+    for (const installed of npmInstalls) assert.equal(installed, npmVersion, `CI installs npm@${installed}, packageManager is npm@${npmVersion}`);
   });
 });
