@@ -186,7 +186,7 @@ describe("self-authored CLI skills", () => {
       const owner = store.ensureOwner("777000602", "Worker Owner");
       const vault = new AppSecretVault(store, Buffer.alloc(32, 19));
       vault.save({ tenantId: owner.tenantId, userId: owner.id, name: "WORKER_KEY", value: "test-secret", host: "api.example.com" });
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 19), voiceDir: path.join(home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 19), voiceDir: path.join(home, "voice") });
       let mainCalls = 0;
       const fetchImpl: typeof fetch = async (_input, init) => {
         const body = JSON.parse(String(init?.body ?? "{}")) as {
@@ -292,7 +292,7 @@ describe("self-authored CLI skills", () => {
       assert.equal((await manager.test(owner.tenantId, owner.id, "loop-api")).ok, true);
       assert.equal(manager.activate(owner.tenantId, owner.id, "loop-api", undefined, { userRole: owner.role }).ok, true);
 
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 23), voiceDir: path.join(home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 23), voiceDir: path.join(home, "voice") });
       let mainCalls = 0;
       let sawCodeResult = false;
       const fetchImpl: typeof fetch = async (_input, init) => {

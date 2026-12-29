@@ -70,7 +70,6 @@ before(async () => {
   runtime = createSecretaryRuntime({
     store,
     config: {
-      enabled: true,
       devMode: true,
       ownerTelegramId: OWNER,
       masterKey: MASTER,

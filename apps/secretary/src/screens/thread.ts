@@ -258,7 +258,7 @@ function attachmentsHtml(attachments: readonly ThreadAttachment[] | undefined): 
     : "";
   const filesHtml = files.length
     ? `<div class="msg-attachments">${files
-        .map((attachment) => `<a class="attachment-chip" href="${esc(attachmentBaseUrl(attachment))}" target="_blank" rel="noopener">${esc(attachment.name ?? attachment.kind ?? "Файл")}</a>`)
+        .map((attachment) => `<a class="attachment-chip" href="${esc(safeUrl(attachmentBaseUrl(attachment)))}" target="_blank" rel="noopener">${esc(attachment.name ?? attachment.kind ?? "Файл")}</a>`)
         .join("")}</div>`
     : "";
   const pdfsHtml = pdfs.length
@@ -267,7 +267,7 @@ function attachmentsHtml(attachments: readonly ThreadAttachment[] | undefined): 
           const base = attachmentBaseUrl(pdf);
           const pages = pdf.pageCount && pdf.pageCount > 1 ? ` · ${pdf.pageCount} стр.` : "";
           const label = `${pdf.name ?? "Документ"}${pages}`;
-          return `<button class="pdf-preview-btn" type="button" data-action="open-pdf" data-id="${esc(pdf.id)}" data-name="${esc(pdf.name ?? "Документ")}" data-pages="${pdf.pageCount ?? 1}"><img class="pdf-thumb" src="${esc(`${base}/pages/1`)}" loading="lazy" decoding="async" alt="${esc(label)}" /><span class="pdf-preview-label">${esc(label)}</span></button>`;
+          return `<button class="pdf-preview-btn" type="button" data-action="open-pdf" data-id="${esc(pdf.id)}" data-name="${esc(pdf.name ?? "Документ")}" data-pages="${pdf.pageCount ?? 1}"><img class="pdf-thumb" src="${esc(safeUrl(`${base}/pages/1`))}" loading="lazy" decoding="async" alt="${esc(label)}" /><span class="pdf-preview-label">${esc(label)}</span></button>`;
         })
         .join("")}</div>`
     : "";
@@ -405,12 +405,12 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
   const isRoom = input.isRoom;
   return `<div class="composer-dock" id="composer-dock">
     ${input.outboxCount ? `<div class="outbox-strip"><span>Без сети в очереди: ${input.outboxCount}</span><button class="btn small" type="button" data-action="flush-outbox" ${input.online ? "" : "disabled"}>Отправить</button></div>` : ""}
-    ${input.shareInviteUrl ? `<div class="share-banner"><span>Приглашение:</span><code>${esc(input.shareInviteUrl)}</code>${input.shareTelegramUrl ? `<a class="btn small sec" href="${esc(input.shareTelegramUrl)}" target="_blank" rel="noopener">Telegram</a>` : ""}<button type="button" class="btn small" data-action="copy-share">Копировать</button><button type="button" class="icon-btn" data-action="dismiss-share" aria-label="Закрыть">${icon("close")}</button></div>` : ""}
+    ${input.shareInviteUrl ? `<div class="share-banner"><span>Приглашение:</span><code>${esc(input.shareInviteUrl)}</code>${input.shareTelegramUrl ? `<a class="btn small sec" href="${esc(safeUrl(input.shareTelegramUrl))}" target="_blank" rel="noopener">Telegram</a>` : ""}<button type="button" class="btn small" data-action="copy-share">Копировать</button><button type="button" class="icon-btn" data-action="dismiss-share" aria-label="Закрыть">${icon("close")}</button></div>` : ""}
     <form id="composer-form" class="composer-card" autocomplete="off" data-form="composer">
       ${input.replyToPreview !== null ? `<div class="reply-banner"><span>${input.roomThread ? "Ответ в ветке" : "Ответ"}: «${esc(input.replyToPreview)}»</span><button type="button" class="icon-btn" data-action="cancel-reply" aria-label="Отменить ответ">${icon("close")}</button></div>` : ""}
       ${input.pendingAttachments.length ? `<div class="attachment-chips">${input.pendingAttachments.map((a) => {
         const preview = isInlineImageMime(a.mime) && a.url
-          ? `<img class="pending-thumb" src="${esc(`${a.url}${a.url.includes("?") ? "&" : "?"}variant=thumb`)}" loading="lazy" decoding="async" alt="" />`
+          ? `<img class="pending-thumb" src="${esc(safeUrl(`${a.url}${a.url.includes("?") ? "&" : "?"}variant=thumb`))}" loading="lazy" decoding="async" alt="" />`
           : "";
         return `<span class="attachment-chip${preview ? " image-chip" : ""}">${preview}${esc(a.name ?? "")}<button type="button" data-action="remove-attachment" data-id="${esc(a.id)}" aria-label="Удалить вложение">${icon("close")}</button></span>`;
       }).join("")}</div>` : ""}
@@ -509,8 +509,11 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
         return `<div class="msg ${role} deleted" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content"><span class="deleted-label">Сообщение удалено</span></div><div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span></div></div>`;
       }
       const contentHtml = `${authorLabel}${quote}${partsHtml}${!partsHtml && m.content ? `<span class="msg-text">${esc(m.content)}</span>` : ""}${widget}`;
+      const photoCaptionHtml = partsHtml
+        ? `${authorLabel}${quote}<div class="photo-caption-parts">${partsHtml}</div>${widget}`
+        : contentHtml;
       if (hasPhoto) {
-        return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""} media${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><div class="msg-content msg-content-media">${attachments}<div class="photo-overlay">${contentHtml ? `<div class="photo-caption">${contentHtml}</div>` : ""}${metaHtml}${actionBar}</div></div></div>`;
+        return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""} media${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><div class="msg-content msg-content-media">${attachments}<div class="photo-overlay">${photoCaptionHtml ? `<div class="photo-caption">${photoCaptionHtml}</div>` : ""}${metaHtml}${actionBar}</div></div></div>`;
       }
       return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><div class="msg-content">${contentHtml}${attachments}</div>${metaHtml}${actionBar}</div>`;
     })
@@ -714,11 +717,12 @@ export function roomThreadScreenHtml(input: RoomThreadModel): string {
     const partsHtml = parts.length > 0 ? transcriptPartsHtml(parts) : "";
     const widget = m.ui ? `<div class="griha-ui-mount" data-griha-ui="${esc(JSON.stringify(m.ui))}"></div>` : "";
     const contentHtml = `${partsHtml}${!partsHtml && m.content ? esc(m.content) : ""}${widget}`;
+    const photoCaptionHtml = partsHtml ? `<div class="photo-caption-parts">${partsHtml}</div>${widget}` : contentHtml;
     if (isDeleted) {
       return `<div class="thread-msg ${root ? "root" : ""} deleted">${authorLine}<div class="deleted-label">Сообщение удалено</div></div>`;
     }
     if (hasPhoto) {
-      return `<div class="thread-msg ${root ? "root" : ""} media${isSelected ? " selected" : ""}" data-action="select-message" data-id="${esc(m.id)}">${authorLine}<div class="thread-media-wrap">${attachments}<div class="photo-overlay">${contentHtml ? `<div class="photo-caption">${contentHtml}</div>` : ""}<div class="msg-meta"><span></span></div>${actionBar}</div></div></div>`;
+      return `<div class="thread-msg ${root ? "root" : ""} media${isSelected ? " selected" : ""}" data-action="select-message" data-id="${esc(m.id)}">${authorLine}<div class="thread-media-wrap">${attachments}<div class="photo-overlay">${photoCaptionHtml ? `<div class="photo-caption">${photoCaptionHtml}</div>` : ""}<div class="msg-meta"><span></span></div>${actionBar}</div></div></div>`;
     }
     return `<div class="thread-msg ${root ? "root" : ""}${isSelected ? " selected" : ""}" data-action="select-message" data-id="${esc(m.id)}">${authorLine}<div class="thread-msg-content">${contentHtml}</div>${attachments}${actionBar}</div>`;
   };

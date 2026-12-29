@@ -18,7 +18,7 @@ async function setup(): Promise<{ home: string; store: ReturnType<typeof openSec
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-consistency-"));
   process.env.GRISH_AI_HOME = home;
   const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
-  const runtime = createSecretaryRuntime({ store, config: { enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 91), voiceDir: path.join(home, "voice") } });
+  const runtime = createSecretaryRuntime({ store, config: { devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 91), voiceDir: path.join(home, "voice") } });
   const app = new Hono().route("/api/app", runtime.routes);
   const login = await app.request("/api/app/auth/dev-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
@@ -191,7 +191,7 @@ describe("assistant reply linking (R-33)", () => {
     const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     try {
       const owner = store.ensureOwner(OWNER_TG, "Owner");
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 91), voiceDir: path.join(home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 91), voiceDir: path.join(home, "voice") });
       const encoder = new TextEncoder();
       const body = `data: ${JSON.stringify({ choices: [{ delta: { content: "Ответ Гриши." } }] })}\n\ndata: ${JSON.stringify({ usage: { prompt_tokens: 10, completion_tokens: 3 } })}\n\ndata: [DONE]\n\n`;
       const fetchImpl: typeof fetch = async () => new Response(new ReadableStream({ start(c) { c.enqueue(encoder.encode(body)); c.close(); } }), { status: 200, headers: { "Content-Type": "text/event-stream" } });

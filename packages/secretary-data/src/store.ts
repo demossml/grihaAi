@@ -8797,6 +8797,33 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       .run(providerConfigId);
   }
 
+  /**
+   * V4-15: атомарно проверить окно RPM и занять слот в одной IMMEDIATE-транзакции.
+   * Возвращает rowid слота, чтобы освобождать именно свой слот при сбое вызова.
+   */
+  acquireProviderRpmSlot(providerConfigId: string, rpm: number, now: Date = this.now()): { ok: true; slotId: number } | { ok: false } {
+    const limit = Math.max(1, Math.floor(rpm));
+    const nowMs = now.getTime();
+    const nowIso = now.toISOString();
+    const sinceIso = new Date(nowMs - 60_000).toISOString();
+    const acquire = this.db.transaction(() => {
+      const row = this.db
+        .prepare(`SELECT COUNT(*) AS c FROM provider_rpm_hits WHERE provider_config_id = ? AND hit_at >= ?`)
+        .get(providerConfigId, sinceIso) as { c?: number } | undefined;
+      if (Number(row?.c ?? 0) >= limit) return { ok: false as const };
+      const info = this.db
+        .prepare(`INSERT INTO provider_rpm_hits (provider_config_id, hit_at) VALUES (?, ?)`)
+        .run(providerConfigId, nowIso);
+      return { ok: true as const, slotId: Number(info.lastInsertRowid) };
+    });
+    return acquire.immediate();
+  }
+
+  /** V4-15: освободить только конкретный слот (rowid), занятый этим вызовом. */
+  releaseProviderRpmHit(slotId: number): boolean {
+    return this.db.prepare(`DELETE FROM provider_rpm_hits WHERE rowid = ?`).run(slotId).changes > 0;
+  }
+
   getProviderCooldown(providerConfigId: string): { until: string; reason?: string } | null {
     const row = this.db
       .prepare(`SELECT until, reason FROM provider_cooldowns WHERE provider_config_id = ?`)
@@ -9449,7 +9476,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         legacyRows++;
         continue;
       }
-      if (checked === 0 && anchor !== "") trimmedFromId = id;
+      if (checked === 0 && anchor !== "") {
+        // V4-20: не раскрывать id строки чужого тенанта в trimmedFromId.
+        trimmedFromId = options.tenantId === undefined || tenantId === options.tenantId ? id : null;
+      }
       const storedPrev = row.prev_hash ? String(row.prev_hash) : "";
       if (storedPrev !== expectedPrev) return broken(id, tenantId);
       const payload = {
@@ -9468,7 +9498,8 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       lastHashedId = id;
       lastHashedHash = rowHash;
     }
-    if (legacyRows > 0 && options.allowLegacy !== true) {
+    const allowLegacy = options.allowLegacy === true || process.env.GRIHA_AUDIT_ALLOW_LEGACY === "1";
+    if (legacyRows > 0 && !allowLegacy) {
       return { ok: false, checked, brokenAt: null, legacyRows, trimmedFromId, headVerified: false, legacy: true };
     }
     const legacyOnly = checked === 0 && legacyRows > 0;
@@ -9476,7 +9507,15 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       // Tail records were deleted or their row_hash was wiped.
       return broken(head.id, head.tenantId ?? null);
     }
-    return { ok: true, checked, brokenAt: null, legacyRows, trimmedFromId, headVerified: !legacyOnly && Boolean(head) };
+    return {
+      ok: true,
+      checked,
+      brokenAt: null,
+      legacyRows,
+      trimmedFromId,
+      headVerified: !legacyOnly && Boolean(head),
+      ...(legacyRows > 0 ? { legacy: true } : {}),
+    };
   }
 
   listAudit(

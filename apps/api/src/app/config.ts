@@ -115,8 +115,8 @@ export function resolveSecretaryConfig(overrides: SecretaryConfigOverrides = {})
   const devMode = overrides.devMode ?? process.env.GRIHA_SECRETARY_DEV === "1";
   // dev-вход открывает owner-сессию без пароля: он недопустим ни в production,
   // ни в боевом PWA-режиме (GRIHA_SECRETARY_PWA=1), даже если NODE_ENV не задан.
-  if (devMode && (process.env.NODE_ENV === "production" || process.env.GRIHA_SECRETARY_PWA === "1")) {
-    throw new Error("GRIHA_SECRETARY_DEV is forbidden when NODE_ENV=production or GRIHA_SECRETARY_PWA=1");
+  if (devMode && (process.env.NODE_ENV === "production" || enabled)) {
+    throw new Error("GRIHA_SECRETARY_DEV is forbidden when NODE_ENV=production or GRIHA_SECRETARY_PWA=1 (PWA enabled)");
   }
   const autoStartWorker = overrides.autoStartWorker ?? process.env.GRIHA_SECRETARY_WORKER === "1";
   return {

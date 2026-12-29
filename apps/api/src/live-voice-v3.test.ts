@@ -91,7 +91,7 @@ describe("live voice protocol v3 and resume", () => {
     cookie = `griha_app_session=${session.token}`;
     runtime = createSecretaryRuntime({
       store,
-      config: { enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 7), realtimeVoice: true },
+      config: { devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 7), realtimeVoice: true },
       streamingStt: new MockStreamingSttProvider("Привет Гриша"),
       tts: new MockTtsProvider(),
     });
@@ -181,7 +181,7 @@ describe("live voice protocol v3 and resume", () => {
     const stt = new MockStreamingSttProvider("Я хочу потому что");
     const runtime2 = createSecretaryRuntime({
       store: store2,
-      config: { enabled: true, devMode: true, ownerTelegramId: owner2.telegramId, masterKey: Buffer.alloc(32, 8), realtimeVoice: true },
+      config: { devMode: true, ownerTelegramId: owner2.telegramId, masterKey: Buffer.alloc(32, 8), realtimeVoice: true },
       streamingStt: stt,
       tts: new MockTtsProvider(),
     });

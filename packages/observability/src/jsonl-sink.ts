@@ -5,6 +5,12 @@ import type { ObsEvent, ObsSink } from "./types.js";
 
 export function defaultObsDir(): string {
   if (process.env.GRIHA_OBS_DIR) return process.env.GRIHA_OBS_DIR;
+  // V4-25: приоритет GRISH_AI_HOME над deprecated GRIHA_HOME. Если заданы обе
+  // переменные с разными значениями, предупреждаем — старые установки могут
+  // ожидать путь из GRIHA_HOME, но новый контракт (префикс GRISH_) сохраняется.
+  if (process.env.GRISH_AI_HOME && process.env.GRIHA_HOME && process.env.GRISH_AI_HOME !== process.env.GRIHA_HOME) {
+    console.warn("[observability] both GRISH_AI_HOME and GRIHA_HOME are set; using GRISH_AI_HOME (GRIHA_HOME is deprecated)");
+  }
   if (process.env.GRISH_AI_HOME) return path.join(process.env.GRISH_AI_HOME, ".grish-ai", "obs");
   if (process.env.GRIHA_HOME) return path.join(process.env.GRIHA_HOME, "obs"); // deprecated alias
   return path.join(os.homedir(), ".grish-ai", "obs");

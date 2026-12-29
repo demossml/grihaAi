@@ -110,7 +110,7 @@ describe("PWA coffee seller sales rating", () => {
     };
     runtime = createSecretaryRuntime({
       store,
-      config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
+      config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
       fetchImpl,
     });
     app = new Hono();
@@ -497,7 +497,7 @@ describe("PWA coffee seller sales rating", () => {
     }
   });
 
-  it("coffee block appears when configured only through GRIHA_COFFEE_AGENT_SECRET_REF or GRIHA_COFFEE_STORE_UUID", () => {
+  it("coffee block follows V4-10/D24: store UUID or unresolved agent ref alone do not enable it", () => {
     const keys = ["GRIHA_COFFEE_TOKEN", "GRIHA_APP_API_TOKEN", "GRIHA_COFFEE_BASE_URL", "GRIHA_COFFEE_AGENT_SECRET_REF", "GRIHA_COFFEE_STORE_UUID"] as const;
     const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
     for (const key of keys) delete process.env[key];
@@ -512,10 +512,12 @@ describe("PWA coffee seller sales rating", () => {
       };
       assert.equal(systemText("none").includes("## 6.7 Coffee"), false);
       process.env.GRIHA_COFFEE_STORE_UUID = "store-1";
-      assert.equal(systemText("store").includes("## 6.7 Coffee"), true);
+      assert.equal(systemText("store").includes("## 6.7 Coffee"), false);
       delete process.env.GRIHA_COFFEE_STORE_UUID;
       process.env.GRIHA_COFFEE_AGENT_SECRET_REF = "secret:API_APP_67COFFEE_RU";
-      assert.equal(systemText("secret-ref").includes("## 6.7 Coffee"), true);
+      assert.equal(systemText("secret-ref").includes("## 6.7 Coffee"), false);
+      process.env.GRIHA_COFFEE_TOKEN = "agt_test";
+      assert.equal(systemText("token").includes("## 6.7 Coffee"), true);
     } finally {
       store.close();
       for (const key of keys) {

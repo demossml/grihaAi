@@ -19,7 +19,7 @@ jobs:
       - name: Use declared npm version
         run: npm install -g npm@12.0.2 --no-audit --no-fund
 
-      - run: npm ci
+      - run: npm ci --ignore-scripts
 
       - name: Install ffmpeg for media tests
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
@@ -140,7 +140,7 @@ jobs:
       - name: Use declared npm version
         run: npm install -g npm@12.0.2 --no-audit --no-fund
 
-      - run: npm ci
+      - run: npm ci --ignore-scripts
 
       - run: npm run build
 

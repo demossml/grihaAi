@@ -14,7 +14,7 @@ const DecisionSchema = z.object({
   scopeId: z.string().min(1).max(120).optional(),
 });
 
-export function createApprovalRoutes(store: SecretaryStore, repositories: Repositories = createSqliteRepositories(store), kernel?: ApiKernel, approvalActionSecret?: Buffer): Hono {
+export function createApprovalRoutes(store: SecretaryStore, repositories: Repositories = createSqliteRepositories(store), kernel?: ApiKernel, approvalActionSecret?: Buffer, nowMs: () => number = Date.now): Hono {
   // R-42: approvals + turn events go through repository interfaces.
   const { approvals, turns } = repositories;
   const app = new Hono();
@@ -66,7 +66,7 @@ export function createApprovalRoutes(store: SecretaryStore, repositories: Reposi
           approvalId: c.req.param("id"),
           userId: user.id,
           tenantId: user.tenantId,
-          nowMs: Date.now(),
+          nowMs: nowMs(),
         });
         if (!store.consumePushActionNonce(pushToken.nonce, pushToken.expiresAtMs)) throw new AppError(409, "approval_token_reused");
       }

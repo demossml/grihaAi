@@ -44,7 +44,7 @@ describe("spaces and rooms business logic", () => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-spaces-"));
     process.env.GRISH_AI_HOME = home;
     store = openSecretaryStore(path.join(home, "secretary.sqlite"));
-    runtime = createSecretaryRuntime({ store, config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, attachmentsDir: path.join(home, "attachments") } });
+    runtime = createSecretaryRuntime({ store, config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, attachmentsDir: path.join(home, "attachments") } });
     app = new Hono();
     app.route("/api/app", runtime.routes);
     const login = await app.request("/api/app/auth/dev-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });

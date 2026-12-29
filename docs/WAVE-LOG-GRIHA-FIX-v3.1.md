@@ -31,30 +31,30 @@
 
 | Задача | ID | Файлы | Тесты | Коммит(ы) | Статус | Примечание |
 |---|---|---|---|---|---|---|
-| W1-01 | CON-03 | `packages/http-client/src/index.ts`, `apps/mcp-http/src/server.ts`, `apps/api/src/app/turns/coffee-token.ts` | `packages/http-client/src/edge.test.ts`, `index.test.ts`, `apps/mcp-http/src/server.test.ts`, `apps/api/src/coffee-token-resolver.test.ts` | 4554d0b | DONE |  |
+| W1-01 | CON-03 | `packages/http-client/src/index.ts`, `apps/mcp-http/src/server.ts`, `apps/api/src/app/turns/coffee-token.ts` | `packages/http-client/src/edge.test.ts`, `packages/http-client/src/index.test.ts`, `apps/mcp-http/src/server.test.ts`, `apps/api/src/coffee-token-resolver.test.ts` | 4554d0b | DONE |  |
 | W1-02 | AUTH-01 | `apps/api/src/app/index.ts`, `apps/api/src/app/auth/permissions.ts`, `apps/api/src/app/auth/routes.ts` | `apps/api/src/device-scope.test.ts` | 4554d0b | DONE |  |
 | W1-03 | CFG-01 | `apps/api/src/app/providers/key-rotation.ts`, `scripts/rotate-master-key.mjs` | `apps/api/src/provider-rotation.test.ts` | 4554d0b | DONE |  |
 | W1-04 | EVR-01 | `packages/secretary-data/src/store.ts` | `packages/secretary-data/src/retention.test.ts` | 4554d0b | DONE |  |
 | W1-05 | EVR-04 | `packages/secretary-data/src/store.ts`, `apps/api/src/routes/app/security.ts`, `docs/SECURITY.md` | `packages/secretary-data/src/new-features.test.ts` | 4554d0b | DONE |  |
-| W1-06 | CLI-03 | `apps/api/src/app/cli-skills/executor.ts`, `packages/runtime/src/command-builders.ts`, `packages/skills/src/contracts.ts` | `apps/api/src/cli-skills-sandbox-defaults.test.ts`, `cli-skills-v2.test.ts`, `self-skills.test.ts` | 4554d0b | DONE |  |
+| W1-06 | CLI-03 | `apps/api/src/app/cli-skills/executor.ts`, `packages/runtime/src/command-builders.ts`, `packages/skills/src/contracts.ts` | `apps/api/src/cli-skills-sandbox-defaults.test.ts`, `apps/api/src/cli-skills-v2.test.ts`, `apps/api/src/self-skills.test.ts` | 4554d0b | DONE |  |
 | W1-07 | CLI-03 | `Containerfile`, `apps/api/src/app/index.ts`, `/meta` | `apps/api/src/sandbox-meta.test.ts`, `scripts/check-sandbox.mjs` | 4554d0b | DONE |  |
 
 ### Волна 2
 
 | Задача | ID | Файлы | Тесты | Коммит(ы) | Статус | Примечание |
 |---|---|---|---|---|---|---|
-| W2-01 | CLI-01 | `packages/decision-core/src/index.ts`, `apps/api/src/app/turns/context-builder.ts` | — | 4554d0b | DONE |  |
-| W2-02 | COF-01 | `packages/decision-core/src/index.ts` | — | 4554d0b | DONE |  |
-| W2-03 | CLI-02 | `apps/api/src/app/turns/worker.ts`, `packages/skills/src/cli-skills.ts` | — | 4554d0b | DONE |  |
-| W2-04 | CLI-04 | `apps/secretary/src/screens/cli-skills.ts`, `apps/secretary/src/screens/skills.ts`, `apps/secretary/src/types.ts` | — | 4554d0b | DONE |  |
-| W2-05 | COF-02 | `apps/api/src/app/turns/worker.ts` | — | 4554d0b | DONE |  |
-| W2-06 | COF-03 | `apps/api/src/app/turns/worker.ts` | — | 4554d0b | DONE |  |
-| W2-07 | CLI-05 | `apps/api/src/app/cli-skills/executor.ts` | — | 4554d0b | DONE |  |
-| W2-08 | CLI-07 | `packages/skills/src/connectors/mcp.ts`, `packages/skills/src/api-skills.ts` | — | 4554d0b | DONE |  |
-| W2-09 | CLI-09 | `apps/api/src/app/cli-skills/manager.ts` | — | 4554d0b | DONE |  |
-| W2-10 | CLI-10 | `packages/tool-catalog/src/index.ts`, `apps/api/src/app/cli-skills/manager.ts`, `apps/api/src/app/turns/worker.ts` | — | 4554d0b | DONE |  |
-| W2-11 | FU-CLI-01 | `apps/api/src/app/cli-skills/executor.ts`, `apps/api/src/app/cli-skills/runtime.ts` | — | 4554d0b | DONE |  |
-| W2-12 | FU-CLI-02 | `apps/api/src/app/cli-skills/runtime.ts` | — | 4554d0b | DONE |  |
+| W2-01 | CLI-01 | `packages/decision-core/src/index.ts`, `apps/api/src/app/turns/context-builder.ts` | `packages/decision-core/src/w2-routing.test.ts`, `apps/api/src/cli-context.test.ts` | 4554d0b | DONE |  |
+| W2-02 | COF-01 | `packages/decision-core/src/index.ts` | `packages/decision-core/src/w2-coffee-routing.test.ts` | 4554d0b | DONE |  |
+| W2-03 | CLI-02 | `apps/api/src/app/turns/worker.ts`, `packages/skills/src/cli-skills.ts` | `apps/api/src/w2-cli-skill-fixtures.test.ts` | 4554d0b | DONE |  |
+| W2-04 | CLI-04 | `apps/secretary/src/screens/cli-skills.ts`, `apps/secretary/src/screens/skills.ts`, `apps/secretary/src/types.ts` | `apps/api/src/w2-cli-skill-approval.test.ts`, `apps/secretary/src/screens/cli-skills.test.ts` | 4554d0b | DONE |  |
+| W2-05 | COF-02 | `apps/api/src/app/turns/worker.ts` | `apps/api/src/w2-coffee-autoseed.test.ts` | 4554d0b | DONE |  |
+| W2-06 | COF-03 | `apps/api/src/app/turns/worker.ts` | `apps/api/src/w2-coffee-store-uuid.test.ts` | 4554d0b | DONE |  |
+| W2-07 | CLI-05 | `apps/api/src/app/cli-skills/executor.ts` | `apps/api/src/cli-skills-v2.test.ts`, `apps/api/src/w2-code-mode-empty.test.ts` | 4554d0b | DONE |  |
+| W2-08 | CLI-07 | `packages/skills/src/connectors/mcp.ts`, `packages/skills/src/api-skills.ts` | `packages/skills/src/w2-base-path.test.ts` | 4554d0b | DONE |  |
+| W2-09 | CLI-09 | `apps/api/src/app/cli-skills/manager.ts` | `apps/api/src/w2-skill-draft-visibility.test.ts` | 4554d0b | DONE |  |
+| W2-10 | CLI-10 | `packages/tool-catalog/src/index.ts`, `apps/api/src/app/cli-skills/manager.ts`, `apps/api/src/app/turns/worker.ts` | `apps/api/src/w2-skill-workspace-scope.test.ts` | 4554d0b | DONE |  |
+| W2-11 | FU-CLI-01 | `apps/api/src/app/cli-skills/executor.ts`, `apps/api/src/app/cli-skills/runtime.ts` | `apps/api/src/w2-skill-run-code-input.test.ts` | 4554d0b | DONE |  |
+| W2-12 | FU-CLI-02 | `apps/api/src/app/cli-skills/runtime.ts` | `apps/api/src/cli-skills-v2.test.ts` | 4554d0b | DONE |  |
 
 ### Волна 3
 
@@ -68,21 +68,21 @@
 
 | Задача | ID | Файлы | Тесты | Коммит(ы) | Статус | Примечание |
 |---|---|---|---|---|---|---|
-| W4-01 | AUTH-02 | `apps/api/src/app/auth/permissions.ts`, `packages/agent-kernel/src/artifacts/ArtifactStore.ts`, `apps/api/src/routes/app/artifacts.ts` | — | 4554d0b | DONE |  |
-| W4-02 | AUTH-03 | `apps/api/src/app/auth/routes.ts`, `apps/api/src/app/config.ts` | — | 4554d0b | DONE |  |
-| W4-03 | SEC-01 | `packages/secretary-data/src/store.ts`, `packages/secretary-data/src/app-secrets.ts` | — | 4554d0b | DONE |  |
-| W4-04 | SEC-04 | `packages/core/src/boundary.ts`, `apps/api/src/app/turns/boundary-audit.ts`, `apps/api/src/app/turns/provider-call.ts` | — | 4554d0b | DONE |  |
-| W4-05 | SEC-05 | `apps/agent/src/utils/security/external-content.ts` | — | 4554d0b | DONE |  |
-| W4-06 | SEC-06 | `apps/api/src/app/cli-skills/runtime.ts` | — | 4554d0b | DONE |  |
-| W4-07 | CON-01 | `packages/skills/src/api-skills.ts`, `apps/api/src/routes/app/skills.ts` | — | 4554d0b | DONE |  |
-| W4-08 | CON-02 | `apps/api/src/routes/app/skills.ts` | — | 4554d0b | DONE |  |
-| W4-09 | CON-04 | `packages/cli-tools/src/service.ts` | — | 4554d0b | DONE |  |
-| W4-10 | CON-05 | `apps/api/src/app/hooks/service.ts` | — | 4554d0b | DONE |  |
-| W4-11 | TLS-02 | `apps/api/src/app/turns/tool-policy.ts`, `apps/api/src/app/turns/worker.ts` | — | 4554d0b | DONE |  |
-| W4-12 | TLS-03 | `packages/decision-core/src/tool-packs.ts` | — | 4554d0b | DONE |  |
-| W4-13 | FU-SEC-01 | `apps/api/src/app/auth/permissions.ts` | — | 4554d0b | DONE |  |
-| W4-14 | FU-A-02 | `apps/agent/.pi/extensions/users-acl/index.ts` | — | 4554d0b | DONE |  |
-| W4-16 | A9-01 | `apps/api/src/app/cli-skills/manager.ts`, `apps/api/src/routes/app/cli-skills.ts`, `packages/secretary-data/src/store.ts` | — | 4554d0b | DONE |  |
+| W4-01 | AUTH-02 | `apps/api/src/app/auth/permissions.ts`, `packages/agent-kernel/src/artifacts/ArtifactStore.ts`, `apps/api/src/routes/app/artifacts.ts` | `apps/api/src/auth-artifacts-authz.test.ts` | 4554d0b | DONE |  |
+| W4-02 | AUTH-03 | `apps/api/src/app/auth/routes.ts`, `apps/api/src/app/config.ts` | `apps/api/src/dev-access-guard.test.ts` | 4554d0b | DONE |  |
+| W4-03 | SEC-01 | `packages/secretary-data/src/store.ts`, `packages/secretary-data/src/app-secrets.ts` | `packages/secretary-data/src/app-secrets-ciphertext.test.ts`, `apps/api/src/app-secrets.test.ts` | 4554d0b | DONE |  |
+| W4-04 | SEC-04 | `packages/core/src/boundary.ts`, `apps/api/src/app/turns/boundary-audit.ts`, `apps/api/src/app/turns/provider-call.ts` | `apps/api/src/boundary-audit.test.ts`, `packages/core/src/boundary-wildcard.test.ts` | 4554d0b | DONE |  |
+| W4-05 | SEC-05 | `apps/agent/src/utils/security/external-content.ts` | `apps/agent/tests/unit/security/external-content-escape.test.ts` | 4554d0b | DONE |  |
+| W4-06 | SEC-06 | `apps/api/src/app/cli-skills/runtime.ts` | `apps/api/src/cli-skills-v2.test.ts`, `apps/api/src/cli-skills-testmode-guard.test.ts` | 4554d0b | DONE |  |
+| W4-07 | CON-01 | `packages/skills/src/api-skills.ts`, `apps/api/src/routes/app/skills.ts` | `packages/skills/src/api-skill-cache-scope.test.ts`, `packages/skills/src/api-skills.test.ts` | 4554d0b | DONE |  |
+| W4-08 | CON-02 | `apps/api/src/routes/app/skills.ts` | `apps/api/src/api-skill-role-guard.test.ts` | 4554d0b | DONE |  |
+| W4-09 | CON-04 | `packages/cli-tools/src/service.ts` | `packages/cli-tools/src/channels.test.ts` | 4554d0b | DONE |  |
+| W4-10 | CON-05 | `apps/api/src/app/hooks/service.ts` | `apps/api/src/hook-plugin-onfailure.test.ts` | 4554d0b | DONE |  |
+| W4-11 | TLS-02 | `apps/api/src/app/turns/tool-policy.ts`, `apps/api/src/app/turns/worker.ts` | `apps/api/src/tool-policy-plan.test.ts` | 4554d0b | DONE |  |
+| W4-12 | TLS-03 | `packages/decision-core/src/tool-packs.ts` | `packages/decision-core/src/tool-packs.test.ts` | 4554d0b | DONE |  |
+| W4-13 | FU-SEC-01 | `apps/api/src/app/auth/permissions.ts` | `apps/api/src/skills-route-capability.test.ts` | 4554d0b | DONE |  |
+| W4-14 | FU-A-02 | `apps/agent/.pi/extensions/users-acl/index.ts` | `apps/agent/tests/unit/users-acl-actor.test.ts` | 4554d0b | DONE |  |
+| W4-16 | A9-01 | `apps/api/src/app/cli-skills/manager.ts`, `apps/api/src/routes/app/cli-skills.ts`, `packages/secretary-data/src/store.ts` | `apps/api/src/cli-skills-scope.test.ts`, `apps/api/src/w2-skill-workspace-scope.test.ts` | 4554d0b | DONE |  |
 
 ### Волна 5
 
@@ -108,7 +108,7 @@
 | W6-01 | COF-04 | `apps/api/src/app/turns/worker.ts`, `docs/COFFEE-TIMESHEET.md` | `apps/api/src/coffee-token-priority.test.ts` | 4554d0b | DONE |  |
 | W6-02 | COF-05 | `apps/api/src/app/turns/worker.ts` | `apps/api/src/app/turns/coffee-skill-fallback.test.ts` | 4554d0b | DONE |  |
 | W6-03 | COF-11 | `apps/api/src/app/turns/worker.ts`, `packages/tool-catalog/src/index.ts`, `docs/COFFEE-TIMESHEET.md` | `apps/api/src/coffee-timesheet-status.test.ts` | 4554d0b | DONE |  |
-| W6-04 | RM-01 | `apps/secretary/src/app.ts`, `apps/secretary/src/lib/room-stream.ts` | — | 4554d0b | DONE |  |
+| W6-04 | RM-01 | `apps/secretary/src/app.ts`, `apps/secretary/src/lib/room-stream.ts` | `apps/secretary/src/lib/room-stream.test.ts` | 4554d0b | DONE |  |
 | W6-05 | PWA-01 | `apps/secretary/src/app.ts`, `apps/secretary/src/lib/deep-link.ts` | `apps/secretary/src/lib/deep-link.test.ts` | 4554d0b | DONE |  |
 | W6-06 | PWA-02 | `apps/secretary/src/app.ts`, `apps/secretary/src/lib/thread-scroll.ts` | `apps/secretary/src/lib/thread-scroll.test.ts` | 4554d0b | DONE |  |
 | W6-07 | BL-01 | `scripts/check-node-modules.mjs`, `package.json`, `.github/workflows/ci.yml` | `scripts/check-node-modules.test.mjs` | 4554d0b | DONE |  |
@@ -175,9 +175,12 @@
 | W7-49 | TST-04 | `packages/observability/src/observability-edge.test.ts` | `packages/observability/src/observability-edge.test.ts` | 4554d0b | DONE |  |
 | W7-50 | TST-05 | `.github/workflows/ci.yml`, `scripts/doc-check.sh` | `scripts/doc-check.sh` | 4554d0b | DONE |  |
 | W7-51 | TST-06 | `e2e/zz-media-notes.spec.ts`, `e2e/media-notes.spec.ts`, `apps/evolution/src/app/{config,main}.ts` | `apps/evolution/tests/hygiene.test.ts` | 4554d0b + 418bf56 | DONE |  |
-| W7-52 | TST-07 | `apps/evolution` | — | 4554d0b | DROPPED (D12) | не выполняется: apps/evolution остаётся на vitest |
+| W7-52 | TST-07 | `apps/evolution` | нет теста (D12: задача снята, apps/evolution остаётся на vitest) | 4554d0b | DROPPED (D12) | не выполняется: apps/evolution остаётся на vitest |
 | W7-53 | TST-08 | `packages/secretary-data/src/store.ts:9467`, `:9650` | `packages/secretary-data/src/new-features.test.ts`, `apps/api/src/token-efficiency.test.ts` | 4554d0b | DONE |  |
 | W7-54 | FU-SEC-02 | `packages/secretary-data/src/store.ts` | `packages/secretary-data/src/new-features.test.ts` | 4554d0b | DONE |  |
 | W7-55 | A9-02 | `apps/api/src/app/cli-skills/manager.ts`, `apps/api/src/routes/app/cli-skills.ts` | `apps/api/src/cli-skills-routes.test.ts` | 4554d0b + 4604614 | DONE |  |
 | W7-56 | A9-04 | `deploy/update-safe.sh` | `deploy/test-update-safe.sh` | 4554d0b | DONE |  |
 | W7-57 | FU-A-05 | `apps/secretary/src/screens/thread.ts`, `apps/secretary/src/app.ts` | `apps/secretary/src/screens/thread.test.ts` | 4554d0b | DONE |  |
+
+## Правило ведения журнала
+Колонка «Тесты» обязательна: для каждой задачи указывается `файл::имя теста` (или путь к тест-файлу), либо явное «нет теста (причина)». Строки с прочерком `—` в колонке «Тесты» запрещены (проверяется `apps/api/src/wave-log.test.ts`).

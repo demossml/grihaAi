@@ -70,7 +70,7 @@ describe("PWA attachments and skills API", () => {
     store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     runtime = createSecretaryRuntime({
       store,
-      config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, attachmentsDir: path.join(home, "attachments") },
+      config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, attachmentsDir: path.join(home, "attachments") },
     });
     app = new Hono();
     app.route("/api/app", runtime.routes);
@@ -215,7 +215,6 @@ describe("PWA attachments and skills API", () => {
     const quotaRuntime = createSecretaryRuntime({
       store,
       config: {
-        enabled: true,
         devMode: true,
         ownerTelegramId: OWNER,
         masterKey: MASTER,

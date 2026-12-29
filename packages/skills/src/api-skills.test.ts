@@ -108,6 +108,7 @@ describe("API skills", () => {
         return { status: 200, body: JSON.stringify({ items: [] }), durationMs: 12 };
       },
       cache,
+      cacheScope: "tenant1:userA",
       now: () => 1_000,
     });
     assert.equal(result.ok, true);
@@ -118,6 +119,7 @@ describe("API skills", () => {
         return { status: 200, body: "{}", durationMs: 1 };
       },
       cache,
+      cacheScope: "tenant1:userA",
       now: () => 1_001,
     });
     assert.equal(second.ok, true);
@@ -129,6 +131,7 @@ describe("API skills", () => {
         return { status: 200, body: "{}", durationMs: 1 };
       },
       cache,
+      cacheScope: "tenant1:userA",
       now: () => 40_000,
     });
     assert.equal(afterExpiry.ok, true);

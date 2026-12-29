@@ -36,7 +36,7 @@ describe("auth scope middleware (V4-06)", () => {
     const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     runtime = createSecretaryRuntime({
       store,
-      config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
+      config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
     });
     app = new Hono();
     app.route("/api/app", runtime.routes);

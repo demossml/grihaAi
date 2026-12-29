@@ -29,7 +29,6 @@ describe("PWA subagent delegation", () => {
     try {
       const owner = store.ensureOwner("777000444", "Owner");
       const config = resolveSecretaryConfig({
-        enabled: true,
         devMode: true,
         ownerTelegramId: owner.telegramId,
         masterKey: Buffer.alloc(32, 7),
@@ -137,7 +136,6 @@ describe("PWA subagent delegation", () => {
     try {
       const owner = store.ensureOwner("777000445", "Owner");
       const config = resolveSecretaryConfig({
-        enabled: true,
         devMode: true,
         ownerTelegramId: owner.telegramId,
         masterKey: Buffer.alloc(32, 8),
@@ -230,7 +228,6 @@ describe("PWA subagent delegation", () => {
         host: "app.67coffee.ru",
       });
       const config = resolveSecretaryConfig({
-        enabled: true,
         devMode: true,
         ownerTelegramId: owner.telegramId,
         masterKey: Buffer.alloc(32, 9),

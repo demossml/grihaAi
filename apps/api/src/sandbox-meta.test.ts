@@ -81,7 +81,7 @@ describe("CLI-03 sandbox backend visibility", () => {
     try {
       const runtime = createSecretaryRuntime({
         store,
-        config: { enabled: true, devMode: true, ownerTelegramId: "777000701", masterKey: Buffer.alloc(32, 7) },
+        config: { devMode: true, ownerTelegramId: "777000701", masterKey: Buffer.alloc(32, 7) },
       });
       const app = new Hono();
       app.route("/api/app", runtime.routes);
@@ -89,7 +89,9 @@ describe("CLI-03 sandbox backend visibility", () => {
       assert.equal(res.status, 200);
       const body = (await res.json()) as { sandbox?: { backend: string | null; enforced: boolean; mode: string } };
       assert.ok(body.sandbox, "sandbox field is part of /meta");
-      assert.deepEqual(body.sandbox, sandboxMeta(process.env));
+      const meta = sandboxMeta(process.env);
+      assert.deepEqual(body.sandbox, { backend: meta.backend, enforced: meta.enforced, mode: meta.mode });
+      assert.equal("reason" in (body.sandbox as Record<string, unknown>), false, "V4-16: public /meta must not expose probe error text");
     } finally {
       store.close();
       if (prevHome === undefined) delete process.env.GRISH_AI_HOME;

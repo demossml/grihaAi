@@ -51,6 +51,7 @@ describe("TokenVault", () => {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

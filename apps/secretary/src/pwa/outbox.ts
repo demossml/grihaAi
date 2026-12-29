@@ -23,6 +23,7 @@ export interface OutboxItem {
 export interface OutboxStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
 }
 
 export const OUTBOX_KEY = "griha_secretary_outbox_v1";
@@ -82,8 +83,24 @@ function normalizeOutboxItem(value: unknown): OutboxItem | null {
   };
 }
 
+function migrateLegacyOutbox(storage: Pick<OutboxStorage, "getItem"> & Partial<Pick<OutboxStorage, "setItem" | "removeItem">>): void {
+  try {
+    if (typeof storage.setItem !== "function") return;
+    if (!storageUser) return;
+    const legacy = storage.getItem(OUTBOX_KEY);
+    if (!legacy) return;
+    const targetKey = outboxStorageKey();
+    if (!storage.getItem(targetKey)) storage.setItem(targetKey, legacy);
+    if (typeof storage.removeItem === "function") storage.removeItem(OUTBOX_KEY);
+    else storage.setItem(OUTBOX_KEY, "");
+  } catch {
+    /* migration must not break storage access */
+  }
+}
+
 export function readOutbox(storage: Pick<OutboxStorage, "getItem"> = localStorage): OutboxItem[] {
   try {
+    migrateLegacyOutbox(storage);
     const raw = storage.getItem(outboxStorageKey());
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
@@ -99,8 +116,9 @@ export function readOutbox(storage: Pick<OutboxStorage, "getItem"> = localStorag
   }
 }
 
-export function writeOutbox(items: readonly OutboxItem[], storage: Pick<OutboxStorage, "setItem"> = localStorage): void {
+export function writeOutbox(items: readonly OutboxItem[], storage: Pick<OutboxStorage, "getItem" | "setItem"> = localStorage): void {
   try {
+    migrateLegacyOutbox(storage);
     if (items.length === 0) storage.setItem(outboxStorageKey(), "[]");
     else storage.setItem(outboxStorageKey(), JSON.stringify(items));
   } catch {

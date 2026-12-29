@@ -250,6 +250,7 @@ export class ToolInvoker {
     const summarizer = new ArtifactSummarizer(input.artifacts, { maxPreviewBytes: Math.min(2048, input.spec.maxOutputBytes), maxSummaryChars: 500 });
     const bounded = await summarizer.bound({
       tenantId: input.actor.tenantId,
+      ...(input.actor.userId ? { ownerUserId: input.actor.userId } : {}),
       kind: `${input.spec.name}_result`,
       value: result.value,
       maxBytes: input.spec.maxOutputBytes,

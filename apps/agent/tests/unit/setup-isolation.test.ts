@@ -4,7 +4,11 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { cleanTestDb, cleanupOwnHome, getTestDbPath } from "../setup.js";
+
+const AGENT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const GLOBAL_HOME_URL = pathToFileURL(path.resolve(AGENT_ROOT, "tests/global-home.ts")).href;
 
 describe("test DB isolation (BL-03)", () => {
   it("keeps each test process's databases in a process-private directory", () => {
@@ -20,7 +24,7 @@ describe("test DB isolation (BL-03)", () => {
   });
 
   it("pins test runner concurrency", () => {
-    const pkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), "package.json"), "utf8")) as { scripts?: { test?: string } };
+    const pkg = JSON.parse(fs.readFileSync(path.join(AGENT_ROOT, "package.json"), "utf8")) as { scripts?: { test?: string } };
     assert.match(pkg.scripts?.test ?? "", /--test-concurrency=\d+/);
     assert.match(pkg.scripts?.test ?? "", /--import \.\/tests\/global-home\.ts/);
   });
@@ -36,11 +40,11 @@ describe("test DB isolation (BL-03)", () => {
   // (a) D9: унаследованный общий GRISH_AI_HOME не должен «протекать» в тест-процесс.
   it("preload overrides an inherited shared GRISH_AI_HOME", () => {
     const shared = fs.mkdtempSync(path.join(os.tmpdir(), "griha-shared-home-"));
-    const probe = path.join(process.cwd(), "tests", "unit", "isolation-probe.ts");
+    const probe = path.join(AGENT_ROOT, "tests", "unit", "isolation-probe.ts");
     const run = (): string => {
       const result = spawnSync(
         process.execPath,
-        ["--import", "./tests/global-home.ts", "--import", "tsx", probe],
+        ["--import", GLOBAL_HOME_URL, "--import", "tsx", probe],
         { cwd: process.cwd(), env: { ...process.env, GRISH_AI_HOME: shared }, encoding: "utf8" },
       );
       assert.equal(result.status, 0, result.stderr);
@@ -52,6 +56,29 @@ describe("test DB isolation (BL-03)", () => {
     assert.notEqual(second, shared, "inherited GRISH_AI_HOME must be overridden");
     assert.notEqual(first, second, "each test process must get its own home");
     fs.rmSync(shared, { recursive: true, force: true });
+  });
+
+  it("restores HOME after the test process finishes (V4-41)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "griha-home-restore-"));
+    const script = path.join(dir, "home-check.test.mjs");
+    fs.writeFileSync(
+      script,
+      `import { it } from "node:test";\nimport assert from "node:assert/strict";\nit("runs", () => { assert.ok(process.env.GRISH_AI_HOME); });\nprocess.on("exit", () => { console.log("HOME_AT_EXIT=" + String(process.env.HOME)); });\n`,
+    );
+    const expectedHome = process.env.HOME ?? "";
+    try {
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: expectedHome };
+      delete env.NODE_TEST_CONTEXT;
+      const result = spawnSync(
+        process.execPath,
+        ["--test", "--import", GLOBAL_HOME_URL, "--import", "tsx", script],
+        { cwd: process.cwd(), env, encoding: "utf8" },
+      );
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, new RegExp(`HOME_AT_EXIT=${expectedHome.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`), result.stdout);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   // (b) D9: after() одного процесса не удаляет home другого.

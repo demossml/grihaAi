@@ -724,6 +724,15 @@ function selectCanonicalTools(
     reasons.push(reason);
   };
   if (domain === "chat") {
+    if (skillsIntent(input.text)) {
+      // CLI-01/D25: «CLI-навык для кофейни» — это создание навыка, а не coffee-tools.
+      return {
+        canonical: mergeBase([...SKILL_TOOL_NAMES]),
+        reasons: ["self_authored_skills_intent", "chat_skills_override"],
+        packs: [],
+        baseTools: [...baseTools],
+      };
+    }
     if (coffeeSalesIntent(input.text)) {
       // COF-01: coffee sales/rating questions must not be swallowed by chat mode.
       return {
@@ -739,15 +748,6 @@ function selectCanonicalTools(
         canonical: mergeBase(COFFEE_QUERY_TOOLS),
         reasons: ["coffee_query_intent", "coffee_tools_override", "pack:web.cross_domain"],
         packs: ["web.cross_domain"],
-        baseTools: [...baseTools],
-      };
-    }
-    if (skillsIntent(input.text)) {
-      // CLI-01: «CLI-приложение / CLI-навык / skill» must not be answered in chat mode without tools.
-      return {
-        canonical: mergeBase([...SKILL_TOOL_NAMES]),
-        reasons: ["self_authored_skills_intent", "chat_skills_override"],
-        packs: [],
         baseTools: [...baseTools],
       };
     }

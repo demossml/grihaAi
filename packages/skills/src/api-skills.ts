@@ -586,15 +586,17 @@ export interface ApiSkillExecutorDeps {
   request: (input: { url: string; method: string; headers?: Record<string, string>; query?: Record<string, string | number | boolean>; json?: unknown; auth?: ApiSkillAuth; timeoutMs?: number; maxBytes?: number; responseFormat?: "auto" | "text" | "json" }) => Promise<{ status: number; statusText?: string; headers?: Record<string, string>; body: string; durationMs: number; ok?: boolean }>;
   cache?: Map<string, { expiresAt: number; result: ApiSkillRunResult }>;
   /** Пространство кэша (например `tenantId:userId`): ответы разных пользователей не смешиваются. */
-  cacheScope?: string;
+  cacheScope: string;
   now?: () => number;
 }
 
 export async function executeApiSkillOperation(manifest: ApiSkillManifest, operationId: string, input: Record<string, unknown>, deps: ApiSkillExecutorDeps): Promise<ApiSkillRunResult> {
   const started = (deps.now ?? Date.now)();
+  const cacheScope = typeof deps.cacheScope === "string" ? deps.cacheScope.trim() : "";
+  if (!cacheScope) throw new Error("cacheScope is required for executeApiSkillOperation");
   const built = buildOperationRequest(manifest, operationId, input);
   const op = built.operation;
-  const cacheKey = `${deps.cacheScope ?? "global"}::${manifest.name}:${manifest.base_url}:${operationId}:${JSON.stringify(input)}`;
+  const cacheKey = `${cacheScope}::${manifest.name}:${manifest.base_url}:${operationId}:${JSON.stringify(input)}`;
   if (op.risk !== "write" && op.cache_ttl_sec && op.cache_ttl_sec > 0 && deps.cache) {
     const cached = deps.cache.get(cacheKey);
     if (cached && cached.expiresAt > started) return { ...cached.result, cached: true };

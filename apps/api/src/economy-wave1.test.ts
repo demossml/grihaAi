@@ -41,7 +41,7 @@ function setup(nowFn?: () => Date): Setup {
   process.env.GRISH_AI_HOME = home;
   const store = openSecretaryStore(path.join(home, "secretary.sqlite"), nowFn);
   const owner = store.ensureOwner(OWNER_TG, "Owner");
-  const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 11), voiceDir: path.join(home, "voice") });
+  const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 11), voiceDir: path.join(home, "voice") });
   return {
     home,
     store,

@@ -102,7 +102,7 @@ describe("employee and chat budgets (R-09)", () => {
     const ctx = tempStore();
     try {
       const owner = ctx.store.ensureOwner(OWNER_TG, "Owner");
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 6), voiceDir: path.join(ctx.home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 6), voiceDir: path.join(ctx.home, "voice") });
       const counter = { calls: 0 };
       const providers = new ProviderService(ctx.store, config, textFetch(counter));
       providers.create(owner, { kind: "deepseek", apiKey: "sk-test" });

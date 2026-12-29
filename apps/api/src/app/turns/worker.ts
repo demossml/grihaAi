@@ -55,11 +55,16 @@ import { ensureApiKernel, actorFromTurn, actorFromUser, buildKernelRegistry, typ
 import { createBrowserTools } from "../browser/browser-tools.js";
 import { RunExecutor, RunRecovery, type ToolResult } from "@griha/agent-kernel";
 import { resolveSecretaryConfig } from "../config.js";
-import { sandboxMeta } from "../cli-skills/sandbox-probe.js";
+import { cachedSandboxMeta } from "../cli-skills/sandbox-probe.js";
+import { COFFEE_AGENT_SECRET_NAME } from "./coffee-secret.js";
 
 const execFileAsync = promisify(execFile);
 // COF-02: один auto-seed coffee67 на арендатора одновременно внутри процесса.
 const coffeeSeedInFlight = new Map<string, Promise<void>>();
+// V4-26: отрицательный кэш неудачного авто-сида (tenant:user → until ms), чтобы
+// повторные кофейные запросы не запускали sandbox-тест/активацию на каждый вызов.
+const coffeeSeedNegativeUntil = new Map<string, number>();
+const COFFEE_SEED_NEGATIVE_TTL_MS = 5 * 60_000;
 
 function storeAuditHost(store: SecretaryStore, turn: Turn, action: string, targetId: string): void {
   store.appendAudit({
@@ -236,9 +241,6 @@ export function nextRecurrence(schedule: ReminderRecord["schedule"], fromIso: st
   if (freq === "WEEKLY") return addTimeInTimeZone(fromIso, { days: 7 * interval }, timeZone);
   return addTimeInTimeZone(fromIso, { months: interval }, timeZone);
 }
-
-/** Имя сохранённого в чате секрета 6.7 Coffee (слаг хоста app.67coffee.ru). */
-export const COFFEE_AGENT_SECRET_NAME = "API_APP_67COFFEE_RU";
 
 export interface CoffeeSecretRefInput {
   explicitAgentRef?: string;
@@ -1355,15 +1357,27 @@ export class TurnWorker {
    * между процессами — повторная проверка версий перед сидом.
    */
   private async ensureCoffee67Skill(tenantId: string, userId: string, userRole: string | undefined): Promise<void> {
+    const cacheKey = `${tenantId}:${userId}`;
+    const negativeUntil = coffeeSeedNegativeUntil.get(cacheKey);
+    if (negativeUntil && negativeUntil > this.now().getTime()) return;
     const inFlight = coffeeSeedInFlight.get(tenantId);
     if (inFlight) {
       await inFlight.catch(() => undefined);
       return;
     }
+    const markFailure = (): void => {
+      coffeeSeedNegativeUntil.set(cacheKey, this.now().getTime() + COFFEE_SEED_NEGATIVE_TTL_MS);
+    };
+    const clearFailure = (): void => {
+      coffeeSeedNegativeUntil.delete(cacheKey);
+    };
     const task = (async () => {
-      if (this.store.getActiveCliSkill(tenantId, "coffee67")) return;
+      if (this.store.getActiveCliSkill(tenantId, "coffee67")) {
+        clearFailure();
+        return;
+      }
       // D6: enforce без backend = навык не запустится (W1-06) — сид не начинаем, пользователь получает legacy-ответ.
-      const sandbox = sandboxMeta(process.env);
+      const sandbox = cachedSandboxMeta(process.env);
       if (sandbox.mode === "enforce" && sandbox.backend === null) {
         console.warn("[coffee67] coffee_skill_seed_skipped", { reason: "sandbox_unavailable", detail: sandbox.reason });
         return;
@@ -1382,12 +1396,16 @@ export class TurnWorker {
             error: seeded.error ?? seeded.errorCode ?? "unknown",
             message: typeof seeded.message === "string" ? seeded.message : undefined,
           });
+          markFailure();
           return;
         }
       }
       const latest = this.store.listCliSkillVersions(tenantId, "coffee67")[0];
       if (!latest) return;
-      if (String(latest.status) === "active") return;
+      if (String(latest.status) === "active") {
+        clearFailure();
+        return;
+      }
       const version = String(latest.version);
       const tested = await this.cliSkills.test(tenantId, userId, "coffee67", version);
       if (tested.ok !== true) {
@@ -1395,6 +1413,7 @@ export class TurnWorker {
           error: tested.error ?? tested.errorCode ?? "unknown",
           message: typeof tested.message === "string" ? tested.message : undefined,
         });
+        markFailure();
         return;
       }
       const activated = this.cliSkills.activate(tenantId, userId, "coffee67", version, {
@@ -1405,6 +1424,9 @@ export class TurnWorker {
           error: activated.error ?? activated.errorCode ?? "unknown",
           message: typeof activated.message === "string" ? activated.message : undefined,
         });
+        markFailure();
+      } else {
+        clearFailure();
       }
     })().finally(() => {
       coffeeSeedInFlight.delete(tenantId);
@@ -1798,7 +1820,15 @@ export class TurnWorker {
       const workspaceId = typeof args.workspaceId === "string" && args.workspaceId.trim() ? args.workspaceId.trim() : undefined;
       return this.cliSkills.list(turn.tenantId, { userId: turn.userId, ...(workspaceId ? { workspaceId } : {}) });
     }
-    if (name === "skill_show") return this.cliSkills.show(turn.tenantId, typeof args.name === "string" ? args.name : "", typeof args.version === "string" && args.version.trim() ? args.version.trim() : undefined);
+    if (name === "skill_show") {
+      const workspaceId = typeof args.workspaceId === "string" && args.workspaceId.trim() ? args.workspaceId.trim() : undefined;
+      return this.cliSkills.show(
+        turn.tenantId,
+        typeof args.name === "string" ? args.name : "",
+        typeof args.version === "string" && args.version.trim() ? args.version.trim() : undefined,
+        { userId: turn.userId, ...(user?.role ? { userRole: user.role } : {}), ...(workspaceId ? { workspaceId } : {}) },
+      );
+    }
     if (name === "skill_create") return this.executeCliSkillCreate(turn, user, args);
     if (name === "skill_delete") {
       if (!user || (user.role !== "owner" && user.role !== "admin")) return { ok: false, error: "permission_denied" };
@@ -4056,7 +4086,7 @@ export class TurnWorker {
       this.recordAssignmentProgress(turn.id, "completed");
       return;
     }
-    const providerLimit = this.providers.checkLimits(billingUser, runtime.config);
+    const providerLimit = this.providers.checkLimits(billingUser, runtime.config, { reserveRpm: false });
     if (providerLimit) {
       this.store.appendEvent(turn.id, "turn.failed", { error: providerLimit });
       this.store.appendEvent(turn.id, "done", { status: "failed", error: providerLimit });

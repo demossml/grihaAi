@@ -4,6 +4,11 @@ import { AppError } from "../errors.js";
 export const APPROVAL_ACTION_TTL_MS = 15 * 60_000;
 const KEY_LABEL = "griha:push-approval-action:v1";
 
+/**
+ * D21(A): claims привязаны к approval (`a`), пользователю (`u`), тенанту (`t`),
+ * сроку (`e`) и одноразовому nonce (`n`); решение approve/reject не входит в claims.
+ * Nonce расходуется один раз, TTL 15 минут — повторное использование невозможно.
+ */
 export interface ApprovalActionClaims { v: 1; a: string; u: string; t: string; e: number; n: string }
 
 export function deriveApprovalActionKey(masterKey: Buffer): Buffer {

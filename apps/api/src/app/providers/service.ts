@@ -235,32 +235,37 @@ export class ProviderService {
     }
   }
 
-  checkLimits(user: User, config: ProviderConfig): string | null {
+  checkLimits(user: User, config: ProviderConfig, options: { reserveRpm?: boolean } = {}): string | null {
+    return this.checkLimitsWithSlot(user, config, options).error;
+  }
+
+  checkLimitsWithSlot(user: User, config: ProviderConfig, options: { reserveRpm?: boolean } = {}): { error: string | null; slotId?: number } {
     // Evaluate token/cost limits first so an already-blocked call does not consume an RPM slot.
     if (config.limits?.dailyTokens || config.limits?.monthlyCostUsd) {
       const usage = this.store.getUsageSummary(user.tenantId, user.id);
       if (config.limits.dailyTokens && usage.today.totalTokens >= config.limits.dailyTokens) {
-        return "provider_daily_limit_exceeded";
+        return { error: "provider_daily_limit_exceeded" };
       }
       if (config.limits.monthlyCostUsd !== undefined && usage.month.costUsd >= config.limits.monthlyCostUsd) {
-        return "provider_monthly_cost_limit_exceeded";
+        return { error: "provider_monthly_cost_limit_exceeded" };
       }
     }
-    if (config.limits?.rpm) {
+    if (config.limits?.rpm && options.reserveRpm !== false) {
       // R-27 / PRV-01: RPM is tracked per provider config in SQLite so replicas/restarts share the window.
-      const key = config.id;
-      const now = Date.now();
-      const since = new Date(now - 60_000).toISOString();
-      if (this.store.countProviderRpmHits(key, since) >= config.limits.rpm) {
-        return "provider_rpm_limit_exceeded";
-      }
-      this.store.recordProviderRpmHit(key, new Date(now).toISOString());
+      const slot = this.store.acquireProviderRpmSlot(config.id, config.limits.rpm, new Date());
+      if (!slot.ok) return { error: "provider_rpm_limit_exceeded" };
+      return { error: null, slotId: slot.slotId };
     }
-    return null;
+    return { error: null };
   }
 
+  /** @deprecated совместимость для старых вызовов; новый код освобождает свой слот по id. */
   releaseRpmHit(config: ProviderConfig): void {
     this.store.releaseLatestProviderRpmHit(config.id);
+  }
+
+  releaseRpmSlot(slotId: number): void {
+    this.store.releaseProviderRpmHit(slotId);
   }
 
   getRuntime(user: User): ProviderRuntimeConfig | null {

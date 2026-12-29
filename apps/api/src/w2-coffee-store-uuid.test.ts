@@ -50,7 +50,7 @@ describe("W2-06 COF-03: coffee67 delegation keeps the env store uuid", () => {
       const owner = store.ensureOwner("777002004", "Coffee Owner");
       const vault = new AppSecretVault(store, Buffer.alloc(32, 37));
       vault.save({ tenantId: owner.tenantId, userId: owner.id, name: "API_APP_67COFFEE_RU", value: "test-secret", host: "app.67coffee.ru" });
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 37), voiceDir: path.join(home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 37), voiceDir: path.join(home, "voice") });
       const providers = new ProviderService(store, config, (async () => new Response("{}")) as typeof fetch);
       providers.create(owner, { kind: "deepseek", apiKey: "sk-test", models: { main: "deepseek-chat" } });
       const manager = new CliSkillManager(store, vault, { root: path.join(home, "cli-skills"), artifactsRoot: path.join(home, "artifacts", "skills"), testMode: true, testBaseUrl: baseUrl });

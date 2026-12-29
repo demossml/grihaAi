@@ -89,6 +89,8 @@ PWA — устанавливаемый web-клиент Гриши: чат, го
 
 Полный список — `deploy/griha-ai.env.example`. Ключевые: `GRISH_AI_HOME`, `GRIHA_SECRETARY_PWA=1`, `GRIHA_SECRETARY_WORKER=1`, `GRIHA_SECRETARY_DEV=1` (только local), `GRIHA_MASTER_KEY`, `GRIHA_MINI_OWNER_IDS`, `GRIHA_APP_URL`, `GRIHA_WEB_SEARCH_*`, `GRIHA_HOST_ALLOWED_ROOTS`, `GRIHA_HOST_PROTECTED_PATHS`, `GRIHA_HOST_EXEC_ENV_ALLOW`, VAPID, STT/TTS.
 
+`GRIHA_SECRETARY_PWA=1` и `GRIHA_SECRETARY_DEV=1` — **взаимоисключающие режимы**: одновременная установка (а также программное `enabled: true` при `devMode: true`) приводит к ошибке старта `GRIHA_SECRETARY_DEV is forbidden when NODE_ENV=production or GRIHA_SECRETARY_PWA=1 (PWA enabled)`. Dev-вход без пароля допустим только в локальном режиме без PWA.
+
 ## Ограничения
 
 - PWA — основной клиент; отдельного React Native/Nitro-приложения пока нет (client-runtime готов для него).

@@ -36,7 +36,6 @@ describe("PWA memory auto-capture", () => {
   it("captures explicit preference after a completed turn", async () => {
     const owner = store.ensureOwner(OWNER_TG, "Owner");
     const config = resolveSecretaryConfig({
-      enabled: true,
       devMode: true,
       ownerTelegramId: OWNER_TG,
       masterKey: Buffer.alloc(32, 42),
@@ -85,7 +84,6 @@ describe("PWA memory auto-capture", () => {
     process.env.GRIHA_MEMORY_AUTOCAPTURE = "off";
     try {
       const config = resolveSecretaryConfig({
-        enabled: true,
         devMode: true,
         ownerTelegramId: OWNER_TG,
         masterKey: Buffer.alloc(32, 42),

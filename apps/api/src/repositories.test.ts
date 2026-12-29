@@ -23,7 +23,7 @@ describe("API depends on repository interfaces, not on the concrete store (R-42)
       };
       const runtime = createSecretaryRuntime({
         store,
-        config: { enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 111), voiceDir: path.join(home, "voice") },
+        config: { devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 111), voiceDir: path.join(home, "voice") },
         repositories: { usage: { summary: () => marker } },
       });
       // The default SQLite repositories are exposed on the runtime and cover every repository.
@@ -51,7 +51,7 @@ describe("API depends on repository interfaces, not on the concrete store (R-42)
 
       const runtimeWithOverrides = createSecretaryRuntime({
         store,
-        config: { enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 111), voiceDir: path.join(home, "voice") },
+        config: { devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 111), voiceDir: path.join(home, "voice") },
         repositories: { conversations: { get: () => null } },
       });
       const app2 = new Hono().route("/api/app", runtimeWithOverrides.routes);

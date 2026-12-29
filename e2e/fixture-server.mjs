@@ -20,9 +20,10 @@ delete process.env.DEEPSEEK_BASE_URL;
 const { createAppWithRuntime } = await import("../apps/api/dist/index.js");
 const { attachLiveVoiceWebSocket } = await import("../apps/api/dist/app/voice/live/ws.js");
 const { app, secretaryRuntime } = createAppWithRuntime({
-  // AUTH-03: dev-login is forbidden in the production PWA flag mode, so the e2e
-  // fixture enables the PWA shell explicitly with devMode overrides on loopback.
-  secretary: { config: { enabled: true, devMode: true } },
+  // AUTH-03/V4-30: dev-login is forbidden when PWA is enabled in config, so the e2e
+  // fixture leaves `enabled` unset (createAppWithRuntime still mounts the secretary
+  // shell by default) and uses devMode overrides on loopback.
+  secretary: { config: { devMode: true } },
 });
 const server = serve({ fetch: app.fetch, port: 8795, hostname: "127.0.0.1" });
 if (secretaryRuntime) attachLiveVoiceWebSocket(server, secretaryRuntime);

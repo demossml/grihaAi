@@ -28,7 +28,7 @@ describe("room Telegram bridge", () => {
     const runtime = createSecretaryRuntime({
       store,
       fetchImpl,
-      config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
+      config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
     });
     const app = new Hono().route("/api/app", runtime.routes);
     try {

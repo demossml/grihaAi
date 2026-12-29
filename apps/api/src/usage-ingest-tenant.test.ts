@@ -32,7 +32,7 @@ describe("usage ingest tenant binding (EVR-10)", () => {
       const foreign = store.createUser({ tenantId: "tenant-foreign", displayName: "Foreign", role: "member" });
       const runtime = createSecretaryRuntime({
         store,
-        config: { enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 5) },
+        config: { devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 5) },
       });
       const app = new Hono().route("/api/app", runtime.routes);
       process.env.GRIHA_USAGE_INGEST_TOKEN = TOKEN;
@@ -75,7 +75,7 @@ describe("usage ingest tenant binding (EVR-10)", () => {
       const owner = store.ensureOwner(OWNER_TG, "Owner");
       const runtime = createSecretaryRuntime({
         store,
-        config: { enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 5) },
+        config: { devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 5) },
       });
       const app = new Hono().route("/api/app", runtime.routes);
       process.env.GRIHA_USAGE_INGEST_TOKEN = TOKEN;

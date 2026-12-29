@@ -88,7 +88,7 @@ describe("OpenJarvis adoption features", () => {
       store,
       fetchImpl,
       tts,
-      config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
+      config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
     });
     app = new Hono();
     app.route("/api/app", runtime.routes);

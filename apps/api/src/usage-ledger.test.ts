@@ -61,7 +61,7 @@ function setup(): {
   process.env.GRISH_AI_HOME = home;
   const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
   const owner = store.ensureOwner(OWNER_TG, "Owner");
-  const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 5), voiceDir: path.join(home, "voice") });
+  const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 5), voiceDir: path.join(home, "voice") });
   return {
     home,
     store,
@@ -342,7 +342,7 @@ describe("usage ingest endpoint for Telegram runtime (R-08)", () => {
     const { createSecretaryRuntime } = await import("./app/index.js");
     const ctx = setup();
     try {
-      const runtime = createSecretaryRuntime({ store: ctx.store, config: { enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 5) } });
+      const runtime = createSecretaryRuntime({ store: ctx.store, config: { devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 5) } });
       const app = new Hono().route("/api/app", runtime.routes);
 
       // disabled by default

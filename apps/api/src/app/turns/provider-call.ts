@@ -141,16 +141,6 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
   // until the announced time — no request is attempted during cooldown.
   const cooldown = store.getProviderCooldown(config.id);
   if (cooldown) throw new ProviderLimitError("provider_cooldown");
-  const limit = providers.checkLimits(user, config);
-  if (limit) throw new ProviderLimitError(limit);
-  // PRV-01: a failed call must release the RPM slot recorded by checkLimits().
-  let rpmSlotActive = Boolean(config.limits?.rpm);
-  const releaseRpmSlot = (): void => {
-    if (!rpmSlotActive) return;
-    rpmSlotActive = false;
-    providers.releaseRpmHit(config);
-  };
-
   const model = options.model ?? resolveModel(config, options.role ?? "main");
   const adapter = createProviderAdapter(config);
   const localKinds = new Set(["mock", "ollama", "llama.cpp", "llamacpp", "vllm", "local"]);
@@ -170,7 +160,6 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
       const scan = guard.scanOutbound(message.content, "llm_cloud");
       recordBoundaryAudit(store, auditTarget, scan, { destination: "llm_cloud", direction: "llm_cloud" });
       if (scan.blocked) {
-        releaseRpmSlot();
         throw new Error("boundary_blocked");
       }
       return scan.redacted ? { ...message, content: scan.content } : message;
@@ -195,6 +184,17 @@ export async function runProviderCall(options: RunProviderCallOptions): Promise<
   let firstTokenAt: number | null = null;
   let recorded: { usage: ProviderCallUsage; costUsd: number; estimated: boolean } | null = null;
   const promptMetrics = computePromptMetrics(outboundMessages, options.tools);
+  // V4-15: проверка лимитов и занятие RPM-слота — атомарно и непосредственно перед вызовом;
+  // слот освобождается в finally только при неуспешном вызове (свой slotId).
+  const limitCheck = providers.checkLimitsWithSlot(user, config);
+  if (limitCheck.error) throw new ProviderLimitError(limitCheck.error);
+  const acquiredSlotId = limitCheck.slotId;
+  let rpmSlotActive = acquiredSlotId !== undefined;
+  const releaseRpmSlot = (): void => {
+    if (!rpmSlotActive || acquiredSlotId === undefined) return;
+    rpmSlotActive = false;
+    providers.releaseRpmSlot(acquiredSlotId);
+  };
   let callCompleted = false;
   try {
     attempted = true;

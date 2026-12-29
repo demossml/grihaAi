@@ -31,7 +31,6 @@ describe("V4-07 boundary audit from the subagent tool-argument path", () => {
     try {
       const owner = store.ensureOwner("777000903", "Owner");
       const config = resolveSecretaryConfig({
-        enabled: true,
         devMode: true,
         ownerTelegramId: owner.telegramId,
         masterKey: Buffer.alloc(32, 11),

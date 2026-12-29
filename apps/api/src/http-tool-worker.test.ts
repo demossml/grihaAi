@@ -43,7 +43,7 @@ describe("PWA worker http_request tool", () => {
     const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     try {
       const owner = store.ensureOwner("777000111", "Owner");
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 4), voiceDir: path.join(home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 4), voiceDir: path.join(home, "voice") });
       let providerCalls = 0;
       const fetchImpl: typeof fetch = async (_input, init) => {
         providerCalls += 1;

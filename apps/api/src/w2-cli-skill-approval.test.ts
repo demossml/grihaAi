@@ -109,7 +109,7 @@ describe("W2-04 CLI-04: model has no approve tool", () => {
       const owner = store.ensureOwner("777002002", "Approve Owner");
       const vault = new AppSecretVault(store, Buffer.alloc(32, 33));
       vault.save({ tenantId: owner.tenantId, userId: owner.id, name: "W2_KEY", value: "test-secret", host: "api.example.com" });
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 33), voiceDir: path.join(home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 33), voiceDir: path.join(home, "voice") });
       const providers = new ProviderService(store, config, (async () => new Response("{}")) as typeof fetch);
       providers.create(owner, { kind: "deepseek", apiKey: "sk-test", models: { main: "deepseek-chat" } });
       const worker = new TurnWorker(store, providers, () => new Date(), undefined, undefined, vault);

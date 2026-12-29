@@ -27,7 +27,7 @@ import { createDeviceRoutes } from "../routes/app/devices.js";
 import { createAppMcpRoutes } from "../routes/app/mcp.js";
 import { createHostRoutes } from "../routes/app/host.js";
 import { createCliToolRoutes } from "../routes/app/cli-tools.js";
-import { sandboxMeta } from "./cli-skills/sandbox-probe.js";
+import { cachedSandboxMeta, publicSandboxMeta } from "./cli-skills/sandbox-probe.js";
 import { createRuntimeRoutes } from "../routes/app/runtime.js";
 import { createPolicyRoutes } from "../routes/app/policy.js";
 import { createWorkspaceRoutes } from "../routes/app/workspaces.js";
@@ -214,8 +214,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
         subagentKernelMode: config.subagentKernelMode,
         browserWorker: config.browserWorker,
       },
-      // CLI-03: report what the sandbox can actually do; null means enforce will refuse skills.
-      sandbox: sandboxMeta(process.env),
+      // CLI-03/V4-16: report what the sandbox can actually do; public /meta omits probe error text.
+      sandbox: publicSandboxMeta(cachedSandboxMeta(process.env)),
       devLogin: config.devMode,
       ownerConfigured: Boolean(config.ownerTelegramId),
       appBaseUrl: config.appBaseUrl,
@@ -437,7 +437,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/", createTaskRoutes(store));
   routes.route("/widgets", createAppWidgetRoutes(store, widgetRepo));
   routes.route("/push", createPushRoutes(store, { notifications }));
-  routes.route("/approvals", createApprovalRoutes(store, repositories, kernel, approvalActionSecret));
+  routes.route("/approvals", createApprovalRoutes(store, repositories, kernel, approvalActionSecret, () => now().getTime()));
   routes.route("/inbox", createInboxRoutes(store));
   routes.route("/tool-sets", createToolSetRoutes(store));
   routes.route("/session-states", createSessionStateRoutes(store));

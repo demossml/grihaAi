@@ -40,4 +40,16 @@ describe("W4-07 CON-01 api skill cache scope", () => {
     assert.equal(calls, 2);
     assert.ok([...cache.keys()].every((key) => key.startsWith("tenant1:user")));
   });
+
+  it("fails closed when cacheScope is missing or empty", async () => {
+    const request: ApiSkillExecutorDeps["request"] = async () => ({ status: 200, body: "{}", durationMs: 1, headers: {} });
+    await assert.rejects(
+      () => executeApiSkillOperation(manifest, "list", {}, { request, cache: new Map() } as unknown as ApiSkillExecutorDeps),
+      /cacheScope is required/,
+    );
+    await assert.rejects(
+      () => executeApiSkillOperation(manifest, "list", {}, { request, cache: new Map(), cacheScope: "   " } as ApiSkillExecutorDeps),
+      /cacheScope is required/,
+    );
+  });
 });

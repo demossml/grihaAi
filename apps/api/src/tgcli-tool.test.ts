@@ -29,7 +29,6 @@ describe("PWA worker tgcli tools", () => {
     try {
       const owner = store.ensureOwner("777000222", "Owner");
       const config = resolveSecretaryConfig({
-        enabled: true,
         devMode: true,
         ownerTelegramId: owner.telegramId,
         masterKey: Buffer.alloc(32, 5),
@@ -84,7 +83,6 @@ describe("PWA worker host tools", () => {
     try {
       const owner = store.ensureOwner("777000223", "Owner");
       const config = resolveSecretaryConfig({
-        enabled: true,
         devMode: true,
         ownerTelegramId: owner.telegramId,
         masterKey: Buffer.alloc(32, 6),
@@ -124,7 +122,6 @@ describe("PWA worker workflows", () => {
     try {
       const owner = store.ensureOwner("777000224", "Owner");
       const config = resolveSecretaryConfig({
-        enabled: true,
         devMode: true,
         ownerTelegramId: owner.telegramId,
         masterKey: Buffer.alloc(32, 7),
@@ -161,7 +158,7 @@ describe("PWA worker workflow signals", () => {
     const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     try {
       const owner = store.ensureOwner("777000225", "Owner");
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 8), voiceDir: path.join(home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 8), voiceDir: path.join(home, "voice") });
       const providers = new ProviderService(store, config, async () => sse([]));
       const worker = new TurnWorker(store, providers);
       const run = store.createWorkflowRun({ tenantId: owner.tenantId, userId: owner.id, name: "knowledge_brief_confirm", input: { query: "test" } });
@@ -184,7 +181,7 @@ describe("PWA worker generative UI", () => {
     const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     try {
       const owner = store.ensureOwner("777000226", "Owner");
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 9), voiceDir: path.join(home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 9), voiceDir: path.join(home, "voice") });
       const spec = {
         root: "dashboard",
         elements: {

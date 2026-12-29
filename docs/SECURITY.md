@@ -77,8 +77,8 @@ Legacy voice path may still lack scan — see STATUS.
 
 ## Audit hash chain
 - New `audit_events` rows carry `prev_hash`/`row_hash` (SHA-256 chain over canonical event payload).
-- `GET /api/app/security/audit/verify` returns `{ ok, checked, brokenAt, legacyRows, trimmedFromId, headVerified }`; rows written before the migration remain valid legacy rows.
-- Retention trims the chain head; the hash of the last removed row is kept in `schema_meta` (`audit.chain.anchor`) and verification starts from it (`trimmedFromId` = first surviving row).
+- `GET /api/app/security/audit/verify` returns `{ ok, checked, brokenAt, legacyRows, trimmedFromId, headVerified }`. Legacy rows written before the chain migration are counted in `legacyRows` and fail closed (`ok:false, legacy:true, brokenAt:null`) unless the operator explicitly sets `GRIHA_AUDIT_ALLOW_LEGACY=1` (or calls `verifyAuditChain({ allowLegacy: true })`). Without the opt-in old databases report a broken chain on purpose.
+- Retention trims the chain head; the hash of the last removed row is kept in `schema_meta` (`audit.chain.anchor`) and verification starts from it (`trimmedFromId` = first surviving row of the caller's tenant; if that row belongs to another tenant `trimmedFromId` is `null`). If retention removes the whole chain, `anchor` and `head` are cleared together and `audit.chain.generation` is incremented — the next appended event starts a new chain generation.
 - The tail is anchored in `schema_meta` (`audit.chain.head`): deleting the newest rows or wiping their `row_hash` yields `ok:false`. A `row_hash` gap after the chain start is treated as tampering.
 - `brokenAt` is disclosed only for rows of the caller's tenant; a break in another tenant returns `brokenAt: null` with `brokenOutsideScope: true`. This is a limitation of the single global chain, not a per-tenant proof.
 
@@ -98,6 +98,7 @@ Legacy voice path may still lack scan — see STATUS.
   prints `{"status":"SKIPPED","reason":...}`).
 - `GET /api/app/meta` → `"sandbox": {"backend": "bwrap", "enforced": true, "mode": "enforce"}`;
   `enforced === (mode === "enforce" && backend !== null)`.
+- Public `GET /api/app/meta` never exposes the probe error text (`reason`); the probe result is cached with a TTL (60 s) and is not re-run synchronously on every request (V4-16).
 
 ## Outbound secret/PII boundary
 - `packages/core/src/boundary.ts` scans outbound cloud-provider messages and tool arguments for high-confidence secrets/PII.
@@ -106,6 +107,10 @@ Legacy voice path may still lack scan — see STATUS.
 
 ## Data-boundary diagnostics
 - `GET /api/app/security/data-boundary` (owner/admin via `audit.read`) and `npm run security:scan -- --json [--strict]` report cloud providers, connectors, enabled CLI tools, unreviewed/scripts skills, storage paths, credential env presence (names only) and boundary mode. Secret values are never read or printed.
+
+## Master key rotation
+- `scripts/rotate-master-key.ts` (`GRIHA_MASTER_KEY_OLD` / `GRIHA_MASTER_KEY_NEW`) re-encrypts provider keys, connector tokens and `app_secrets` in place.
+- Pending approval action links/tokens are derived from the master key (`deriveApprovalActionKey`). Rotation invalidates already-issued push approval tokens/links: approvals themselves live at most 10 minutes and push action tokens have a 15-minute TTL, so request/re-issue the action after rotation instead of reusing an old link (V4-35 / D22).
 
 ## Voice settings
 - Per-user TTS voice/speed is stored in `user_settings` (`tts_voice`, `tts_speed`), validated against provider `availableVoices` and bounded to 0.5–2.0. Unknown voice on synthesis falls back to provider default with an audit event; quotas/redaction are unchanged.

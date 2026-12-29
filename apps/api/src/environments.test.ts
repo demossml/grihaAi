@@ -36,7 +36,7 @@ before(async () => {
   runtime = createSecretaryRuntime({
     store,
     peerStore,
-    config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER },
+    config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER },
   });
   app = new Hono();
   app.route("/api/app", runtime.routes);

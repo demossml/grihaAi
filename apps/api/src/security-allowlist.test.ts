@@ -73,7 +73,7 @@ function setup(): {
   const invite = store.createInvite({ tenantId: owner.tenantId, createdBy: owner.id, role: "employee" });
   const employee = store.redeemInvite(invite.code, "777000222", "Employee");
   assert.ok(employee);
-  const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 3), voiceDir: path.join(home, "voice") });
+  const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 3), voiceDir: path.join(home, "voice") });
   return {
     home,
     store,

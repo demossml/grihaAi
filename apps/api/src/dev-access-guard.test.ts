@@ -52,6 +52,11 @@ describe("W4-02 AUTH-03 dev access guard", () => {
     process.env.GRIHA_SECRETARY_PWA = "1";
     assert.throws(() => resolveSecretaryConfig({ masterKey: Buffer.alloc(32, 5) }), /GRIHA_SECRETARY_DEV is forbidden/);
     delete process.env.GRIHA_SECRETARY_PWA;
-    assert.doesNotThrow(() => resolveSecretaryConfig({ masterKey: Buffer.alloc(32, 5), devMode: true, enabled: true }));
+    assert.throws(
+      () => resolveSecretaryConfig({ masterKey: Buffer.alloc(32, 5), devMode: true, enabled: true }),
+      /GRIHA_SECRETARY_DEV is forbidden/,
+      "V4-30: programmatic PWA enabled + devMode must be rejected",
+    );
+    assert.doesNotThrow(() => resolveSecretaryConfig({ masterKey: Buffer.alloc(32, 5), devMode: true, }));
   });
 });

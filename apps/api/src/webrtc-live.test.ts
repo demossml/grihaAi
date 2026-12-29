@@ -27,7 +27,7 @@ before(async () => {
   store = openSecretaryStore(path.join(home, "secretary.sqlite"));
   runtime = createSecretaryRuntime({
     store,
-    config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, realtimeVoice: true },
+    config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, realtimeVoice: true },
     streamingStt: new MockStreamingSttProvider("Проверка WebRTC"),
     tts: new MockTtsProvider(),
   });

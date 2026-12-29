@@ -20,7 +20,7 @@ async function setup(): Promise<{
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-tenants-"));
   process.env.GRISH_AI_HOME = home;
   const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
-  const runtime = createSecretaryRuntime({ store, config: { enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 121), voiceDir: path.join(home, "voice") } });
+  const runtime = createSecretaryRuntime({ store, config: { devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 121), voiceDir: path.join(home, "voice") } });
   const app = new Hono().route("/api/app", runtime.routes);
   const login = await app.request("/api/app/auth/dev-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   const ownerCookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";

@@ -146,7 +146,7 @@ describe("live voice pipeline", () => {
     const owner2 = store2.ensureOwner("777000998", "Owner");
     const runtime2 = createSecretaryRuntime({
       store: store2,
-      config: { enabled: true, devMode: true, ownerTelegramId: owner2.telegramId, masterKey: Buffer.alloc(32, 5), realtimeVoice: true },
+      config: { devMode: true, ownerTelegramId: owner2.telegramId, masterKey: Buffer.alloc(32, 5), realtimeVoice: true },
       streamingStt: missing,
       tts: new MockTtsProvider(),
     });
@@ -181,7 +181,7 @@ describe("live voice pipeline", () => {
       cookie = `griha_app_session=${session.token}`;
       runtime = createSecretaryRuntime({
         store,
-        config: { enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 5), realtimeVoice: true },
+        config: { devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 5), realtimeVoice: true },
         streamingStt: new MockStreamingSttProvider("Привет Гриша"),
         tts: new MockTtsProvider(),
       });

@@ -28,9 +28,19 @@ function statusFor(result: Record<string, unknown>): number {
   const error = String(result.error ?? "");
   if (error === "forbidden" || error === "policy-denied" || error === "permission_denied" || error === "approval-invalid") return 403;
   if (error === "skill-not-found" || error === "skill-version-not-found" || error === "execution-not-found" || error === "approval-not-found") return 404;
-  if (error === "skill-not-tested" || error === "idempotency-conflict") return 409;
+  // V4-33/D20: approval-required (например, активация write-навыка) — 409;
+  // paused write-execution сохраняет свой статус 200 (клиент ждёт executionId/approval).
+  if (error === "skill-not-tested" || error === "idempotency-conflict" || (error === "approval-required" && result.status !== "paused")) return 409;
   if (error === "validation-error") return 400;
   return 200;
+}
+
+function assertWorkspaceAccess(store: SecretaryStore, user: { id: string; tenantId: string; role: string }, workspaceId: string | undefined): void {
+  if (!workspaceId) return;
+  const workspace = store.getHostWorkspace(workspaceId, user.tenantId);
+  if (!workspace || (!isAdmin(user) && workspace.userId !== user.id)) {
+    throw new AppError(403, "workspace_forbidden");
+  }
 }
 
 function parseOperations(value: unknown): Array<Partial<SkillOperationV2> & { id: string; method: SkillOperationV2["method"]; path: string }> {
@@ -85,7 +95,9 @@ export function createCliSkillRoutes(store: SecretaryStore, options: CliSkillRou
   app.get("/", (c) => {
     try {
       const user = appUser(c);
-      return c.json(manager.list(user.tenantId, { userId: user.id, ...(c.req.query("workspaceId") ? { workspaceId: c.req.query("workspaceId") } : {}) }));
+      const workspaceId = c.req.query("workspaceId") ? String(c.req.query("workspaceId")) : undefined;
+      assertWorkspaceAccess(store, user, workspaceId);
+      return c.json(manager.list(user.tenantId, { userId: user.id, ...(workspaceId ? { workspaceId } : {}) }));
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -214,6 +226,7 @@ export function createCliSkillRoutes(store: SecretaryStore, options: CliSkillRou
     try {
       const user = appUser(c);
       const body = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+      assertWorkspaceAccess(store, user, typeof body.workspaceId === "string" ? body.workspaceId : undefined);
       const result = await manager.runCode({
         tenantId: user.tenantId,
         userId: user.id,
@@ -316,10 +329,12 @@ export function createCliSkillRoutes(store: SecretaryStore, options: CliSkillRou
   app.get("/:name", (c) => {
     try {
       const user = appUser(c);
+      const workspaceId = c.req.query("workspaceId") ? String(c.req.query("workspaceId")) : undefined;
+      assertWorkspaceAccess(store, user, workspaceId);
       const result = manager.show(user.tenantId, c.req.param("name"), c.req.query("version") || undefined, {
         userId: user.id,
         userRole: user.role,
-        ...(c.req.query("workspaceId") ? { workspaceId: String(c.req.query("workspaceId")) } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
       });
       return respond(c, result);
     } catch (error) {
@@ -330,10 +345,12 @@ export function createCliSkillRoutes(store: SecretaryStore, options: CliSkillRou
   app.get("/:name/versions", (c) => {
     try {
       const user = appUser(c);
+      const workspaceId = c.req.query("workspaceId") ? String(c.req.query("workspaceId")) : undefined;
+      assertWorkspaceAccess(store, user, workspaceId);
       const result = manager.versions(user.tenantId, c.req.param("name"), {
         userId: user.id,
         userRole: user.role,
-        ...(c.req.query("workspaceId") ? { workspaceId: String(c.req.query("workspaceId")) } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
       });
       return respond(c, result);
     } catch (error) {

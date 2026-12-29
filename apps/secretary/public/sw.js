@@ -197,7 +197,7 @@ self.addEventListener("push", (event) => {
 });
 
 self.addEventListener("notificationclick", (event) => {
-  event.notification.close();
+  const notification = event.notification;
   const action = event.action || "";
   const base = event.notification.data?.url || "./";
   const notificationId = typeof event.notification.data?.notificationId === "string" ? event.notification.data.notificationId : "";
@@ -227,20 +227,31 @@ self.addEventListener("notificationclick", (event) => {
           "x-griha-approval-token": actionToken,
         },
         body: JSON.stringify({ decision: action }),
-      }).catch(() => undefined)
-    : Promise.resolve();
-  event.waitUntil(Promise.all([
-    markRead,
-    decide,
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
-      for (const client of clients) {
-        if (notificationId) client.postMessage({ type: "griha-notification-click", notificationId });
-        if ("focus" in client) {
-          client.navigate(target);
-          return client.focus();
-        }
+      }).then((res) => ({ ok: res.ok, status: res.status })).catch(() => ({ ok: false, status: 0 }))
+    : Promise.resolve({ ok: true, status: 0 });
+  event.waitUntil((async () => {
+    const result = await decide;
+    try {
+      notification.close();
+    } catch {
+      /* already closed */
+    }
+    await markRead;
+    if (!result.ok && typeof self.registration?.showNotification === "function") {
+      await self.registration.showNotification("Не удалось отправить решение", {
+        body: "Откройте приложение, чтобы одобрить или отклонить запрос.",
+        tag: `griha-approval-failed-${approvalId || notificationId || "unknown"}`,
+        data: { url: target },
+      }).catch(() => undefined);
+    }
+    const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const client of clients) {
+      if (notificationId) client.postMessage({ type: "griha-notification-click", notificationId });
+      if ("focus" in client) {
+        client.navigate(target);
+        return client.focus();
       }
-      return self.clients.openWindow(target);
-    }),
-  ]));
+    }
+    return self.clients.openWindow(target);
+  })());
 });

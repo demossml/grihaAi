@@ -31,7 +31,7 @@ before(async () => {
   store = openSecretaryStore(path.join(home, "secretary.sqlite"));
   runtime = createSecretaryRuntime({
     store,
-    config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER },
+    config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER },
   });
   app = new Hono();
   app.route("/api/app", runtime.routes);

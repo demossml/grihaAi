@@ -34,7 +34,7 @@ before(async () => {
   process.env.GRISH_AI_HOME = home;
   process.env.GRIHA_CHANNEL_SLACK_SECRET = "slack-test-secret";
   store = openSecretaryStore(path.join(home, "secretary.sqlite"));
-  runtime = createSecretaryRuntime({ store, config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER } });
+  runtime = createSecretaryRuntime({ store, config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER } });
   app = new Hono();
   app.route("/api/app", runtime.routes);
   const login = await app.request("/api/app/auth/dev-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });

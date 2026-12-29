@@ -87,7 +87,7 @@ describe("PWA user-provided API secrets", () => {
     };
     runtime = createSecretaryRuntime({
       store,
-      config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
+      config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
       fetchImpl,
     });
     app = new Hono();

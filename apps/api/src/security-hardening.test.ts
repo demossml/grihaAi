@@ -34,7 +34,7 @@ describe("rate-limit IP resolution and control-auth limiter (R-29)", () => {
     delete process.env.GRIHA_TRUSTED_PROXY_HOPS;
     const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     try {
-      const runtime = createSecretaryRuntime({ store, config: { enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 31), voiceDir: path.join(home, "voice") } });
+      const runtime = createSecretaryRuntime({ store, config: { devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 31), voiceDir: path.join(home, "voice") } });
       const app = new Hono().route("/api/app", runtime.routes);
       const claim = (xff: string, code: string) =>
         app.request("/api/app/auth/invite/claim", {
@@ -109,7 +109,7 @@ describe("auth hardening: pairing code entropy, timing-safe keys, dev-guard, pat
     process.env.GRISH_AI_HOME = home;
     const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     try {
-      const runtime = createSecretaryRuntime({ store, config: { enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 31) } });
+      const runtime = createSecretaryRuntime({ store, config: { devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 31) } });
       const app = new Hono().route("/api/app", runtime.routes);
 
       // Proxied dev-login attempt (header guard).

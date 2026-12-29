@@ -20,7 +20,7 @@ before(async () => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-finance-"));
   process.env.GRISH_AI_HOME = home;
   const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
-  runtime = createSecretaryRuntime({ store, config: { enabled: true, ownerTelegramId: OWNER, masterKey: MASTER, devMode: true } });
+  runtime = createSecretaryRuntime({ store, config: { ownerTelegramId: OWNER, masterKey: MASTER, devMode: true } });
   app = new Hono();
   app.route("/api/app", runtime.routes);
   const login = await app.request("/api/app/auth/dev-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });

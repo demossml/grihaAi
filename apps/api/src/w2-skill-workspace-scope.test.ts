@@ -53,7 +53,7 @@ describe("W2-10 CLI-10: workspaceId reaches skill tools", () => {
       assert.equal((await manager.test(owner.tenantId, owner.id, "ws-api")).ok, true);
       assert.equal(manager.activate(owner.tenantId, owner.id, "ws-api", undefined, { userRole: owner.role }).ok, true);
 
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 41), voiceDir: path.join(home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 41), voiceDir: path.join(home, "voice") });
       const providers = new ProviderService(store, config, (async () => new Response("{}")) as typeof fetch);
       providers.create(owner, { kind: "deepseek", apiKey: "sk-test", models: { main: "deepseek-chat" } });
       const worker = new TurnWorker(store, providers, () => new Date(), undefined, undefined, vault);

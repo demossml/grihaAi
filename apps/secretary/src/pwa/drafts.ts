@@ -15,6 +15,7 @@ function draftsStorageKey(): string {
 export interface DraftStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
 }
 
 export function draftKey(conversationId: string | null, activeRoomId: string | null): string {
@@ -23,8 +24,26 @@ export function draftKey(conversationId: string | null, activeRoomId: string | n
   return "new";
 }
 
+function migrateLegacyDrafts(storage: Pick<DraftStorage, "getItem"> & Partial<Pick<DraftStorage, "setItem" | "removeItem">>): void {
+  try {
+    if (typeof storage.setItem !== "function") return;
+    // Пока пользователь не известен (/me ещё не ответил), не переносим старый
+    // глобальный ключ в anon-бакет — иначе после логина черновики не найдутся.
+    if (!storageUser) return;
+    const legacy = storage.getItem(DRAFTS_KEY);
+    if (!legacy) return;
+    const targetKey = draftsStorageKey();
+    if (!storage.getItem(targetKey)) storage.setItem(targetKey, legacy);
+    if (typeof storage.removeItem === "function") storage.removeItem(DRAFTS_KEY);
+    else storage.setItem(DRAFTS_KEY, "");
+  } catch {
+    /* migration must not break storage access */
+  }
+}
+
 function readDrafts(storage: Pick<DraftStorage, "getItem">): Record<string, string> {
   try {
+    migrateLegacyDrafts(storage);
     const raw = storage.getItem(draftsStorageKey());
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);

@@ -62,7 +62,7 @@ describe("capability enforcement", () => {
       apiKey: "test",
       secretary: {
         store,
-        config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
+        config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
       },
     });
     const cookie = `${APP_SESSION_COOKIE}=${memberToken.token}`;

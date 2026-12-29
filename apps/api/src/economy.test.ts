@@ -33,7 +33,7 @@ before(async () => {
   const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
   runtime = createSecretaryRuntime({
     store,
-    config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
+    config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
   });
   const owner = store.ensureOwner(OWNER, "Owner");
   runtime.providers.create(owner, { kind: "mock", label: "Mock", models: { main: "mock" } });

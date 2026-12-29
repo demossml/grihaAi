@@ -21,7 +21,7 @@ before(async () => {
   app = createApp({
     apiKey: "test-key",
     secretary: {
-      config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
+      config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
       notifications: {
         webpush: {
           async send({ subscription, payload }) {

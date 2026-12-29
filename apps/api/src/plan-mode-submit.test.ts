@@ -67,7 +67,7 @@ describe("plan mode: the model can submit a plan (TLS-01)", () => {
     const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     try {
       const owner = store.ensureOwner(OWNER_TG, "Owner");
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 3), voiceDir: path.join(home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 3), voiceDir: path.join(home, "voice") });
       const providers = new ProviderService(store, config, planSubmitFetch());
       providers.create(owner, { kind: "deepseek", apiKey: "sk-test", models: { main: "deepseek-chat" } });
       const worker = new TurnWorker(store, providers);

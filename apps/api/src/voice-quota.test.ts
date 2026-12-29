@@ -19,7 +19,7 @@ describe("TTS daily character quota and accounting (R-23)", () => {
     try {
       const runtime = createSecretaryRuntime({
         store,
-        config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice"), ttsDailyChars: 25 },
+        config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice"), ttsDailyChars: 25 },
         tts: new MockTtsProvider(),
       });
       const app = new Hono().route("/api/app", runtime.routes);

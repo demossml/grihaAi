@@ -54,7 +54,7 @@ function workerSetup(nowFn?: () => Date): {
 } {
   const ctx = tempStore(nowFn);
   const owner = ctx.store.ensureOwner(OWNER_TG, "Owner");
-  const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 8), voiceDir: path.join(ctx.home, "voice") });
+  const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 8), voiceDir: path.join(ctx.home, "voice") });
   return {
     ctx,
     owner,
@@ -135,7 +135,7 @@ describe("SSE reconnect position (R-11)", () => {
     const ctx = tempStore();
     try {
       const store = ctx.store;
-      const runtime = createSecretaryRuntime({ store, config: { enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 9) } });
+      const runtime = createSecretaryRuntime({ store, config: { devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 9) } });
       const app = new Hono().route("/api/app", runtime.routes);
       const login = await app.request("/api/app/auth/dev-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
       const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";

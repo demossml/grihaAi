@@ -491,13 +491,26 @@ export class CliSkillManager {
     const row = this.findVersionRow(tenantId, name, version);
     if (!row) return { ok: false, error: "skill-version-not-found", errorCode: "skill-version-not-found" };
     if (String(row.status) === "deleted") return { ok: false, error: "skill-not-found", errorCode: "skill-not-found" };
+    const manifest = parseJson<CliSkillManifestV2 | null>(row.manifest_json, null);
+    const role = this.roleFor(userId, opts.userRole);
+    const mustApprove = manifest ? manifest.risk !== "read_only" : false;
+    const approvalId = typeof opts.approvalId === "string" ? opts.approvalId.trim() : "";
+    // V4-14 / D7: активация write/mixed-навыка — всегда только owner/admin.
+    // approvalId подтверждает конкретное действие, но не заменяет роль.
+    if (mustApprove && !this.isAdmin(role)) {
+      if (approvalId) {
+        const pending = this.validateActivationApproval(tenantId, userId, name, String(row.version), approvalId);
+        if (pending.error) return pending.error;
+        return { ok: false, error: "forbidden", errorCode: "forbidden", message: "activating write/mixed skill requires owner/admin" };
+      }
+      return { ok: false, error: "approval-required", errorCode: "approval-required", message: "activating write/mixed skill requires owner/admin approval" };
+    }
     if (String(row.status) === "active") {
-      const activeApprovalId = typeof opts.approvalId === "string" ? opts.approvalId.trim() : "";
-      if (activeApprovalId) {
-        const manifest = parseJson<CliSkillManifestV2 | null>(row.manifest_json, null);
-        if (manifest && manifest.risk !== "read_only") {
-          const approvalError = this.consumeActivationApproval(tenantId, userId, name, String(row.version), activeApprovalId);
-          if (approvalError) return approvalError;
+      if (approvalId && mustApprove) {
+        const pending = this.validateActivationApproval(tenantId, userId, name, String(row.version), approvalId);
+        if (pending.error) return pending.error;
+        if (!this.store.consumeApproval(pending.approvalId!, pending.expected!)) {
+          return { ok: false, error: "approval-not-found", errorCode: "approval-not-found" };
         }
       }
       return { ok: true, skill: skillSummary(row), version: String(row.version), alreadyActive: true };
@@ -505,21 +518,17 @@ export class CliSkillManager {
     if (String(row.status) !== "tested") {
       return { ok: false, error: "skill-not-tested", errorCode: "skill-not-tested", message: `version status is ${String(row.status)}; run skill_test first` };
     }
-    const manifest = parseJson<CliSkillManifestV2 | null>(row.manifest_json, null);
     if (!manifest) return { ok: false, error: "validation-error", message: "invalid manifest" };
-    const role = this.roleFor(userId, opts.userRole);
-    const mustApprove = manifest.risk !== "read_only";
-    if (mustApprove) {
-      const approvalId = typeof opts.approvalId === "string" ? opts.approvalId.trim() : "";
-      if (approvalId) {
-        const approvalError = this.consumeActivationApproval(tenantId, userId, name, String(row.version), approvalId);
-        if (approvalError) return approvalError;
-      } else if (!this.isAdmin(role)) {
-        return { ok: false, error: "approval-required", errorCode: "approval-required", message: "activating write/mixed skill requires owner/admin approval" };
-      }
-    }
     if (!mustApprove && !this.isAdmin(role) && String(row.created_by ?? "") !== userId) {
       return { ok: false, error: "policy-denied", errorCode: "policy-denied", message: "not allowed to activate this skill" };
+    }
+    // V4-32: approval проверяется заранее, но расходуется только после проверок пакета,
+    // чтобы сбой валидации (hash mismatch / missing files) не сжигал одобрение.
+    let pendingApproval: { approvalId: string; expected: string } | undefined;
+    if (mustApprove && approvalId) {
+      const pending = this.validateActivationApproval(tenantId, userId, name, String(row.version), approvalId);
+      if (pending.error) return pending.error;
+      pendingApproval = { approvalId: pending.approvalId!, expected: pending.expected! };
     }
     const packageDir = String(row.package_dir ?? "");
     const entrypoint = String(row.entrypoint ?? "");
@@ -527,6 +536,9 @@ export class CliSkillManager {
     const storedHash = String(row.package_hash ?? row.content_hash ?? "");
     if (!onDiskHash || !fs.existsSync(entrypoint)) return { ok: false, error: "validation-error", message: "package files missing" };
     if (onDiskHash !== storedHash) return { ok: false, error: "validation-error", message: "package hash mismatch" };
+    if (pendingApproval && !this.store.consumeApproval(pendingApproval.approvalId, pendingApproval.expected)) {
+      return { ok: false, error: "approval-not-found", errorCode: "approval-not-found" };
+    }
     const previous = this.store.getActiveCliSkill(tenantId, name);
     const rowVersion = String(row.version);
     this.store.activateCliSkillVersion(tenantId, name, rowVersion);
@@ -547,26 +559,24 @@ export class CliSkillManager {
     };
   }
 
-  private consumeActivationApproval(
+  private validateActivationApproval(
     tenantId: string,
     userId: string,
     name: string,
     version: string,
     approvalId: string,
-  ): Record<string, unknown> | null {
+  ): { error: Record<string, unknown> | null; approvalId?: string; expected?: string } {
     const expected = actionHash({ scope: "skill_route", tool: "skill_activate", payload: { skillName: name, version } });
     const approval = this.store.getApproval(approvalId);
-    const expired = approval?.expiresAt ? String(approval.expiresAt) <= new Date().toISOString() : false;
+    const expiresAtMs = approval?.expiresAt ? Date.parse(String(approval.expiresAt)) : NaN;
+    const expired = approval?.expiresAt ? (!Number.isFinite(expiresAtMs) || expiresAtMs <= this.now().getTime()) : false;
     if (!approval || approval.tenantId !== tenantId || approval.userId !== userId || approval.toolName !== "skill_activate" || approval.status !== "approved" || expired) {
-      return { ok: false, error: "approval-not-found", errorCode: "approval-not-found" };
+      return { error: { ok: false, error: "approval-not-found", errorCode: "approval-not-found" } };
     }
     if (approval.actionHash !== expected) {
-      return { ok: false, error: "approval-invalid", errorCode: "approval-invalid", message: "approval payload does not match this activation" };
+      return { error: { ok: false, error: "approval-invalid", errorCode: "approval-invalid", message: "approval payload does not match this activation" } };
     }
-    if (!this.store.consumeApproval(approval.id, expected)) {
-      return { ok: false, error: "approval-not-found", errorCode: "approval-not-found" };
-    }
-    return null;
+    return { error: null, approvalId: approval.id, expected };
   }
 
   rollback(tenantId: string, userId: string, name: string, version?: string, opts: { userRole?: string } = {}): Record<string, unknown> {

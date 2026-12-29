@@ -83,7 +83,7 @@ async function harness(opts: { sandbox: "enforce" | "shadow"; savedSecret?: bool
   if (opts.savedSecret) {
     vault.save({ tenantId: owner.tenantId, userId: owner.id, name: "API_APP_67COFFEE_RU", value: "saved-coffee-token" });
   }
-  const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 43), voiceDir: path.join(home, "voice") });
+  const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 43), voiceDir: path.join(home, "voice") });
   const providers = new ProviderService(store, config, (async () => new Response("{}")) as typeof fetch);
   providers.create(owner, { kind: "deepseek", apiKey: "sk-test", models: { main: "deepseek-chat" } });
   const worker = new TurnWorker(store, providers, () => new Date(), undefined, undefined, vault);

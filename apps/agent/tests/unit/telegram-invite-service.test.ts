@@ -80,7 +80,8 @@ describe("Telegram invite parsing and links", () => {
     assert.equal(buildPwaAppUrl("https://pwa.example"), "https://pwa.example/app/");
     assert.equal(buildPwaAppUrl("https://pwa.example/app"), "https://pwa.example/app/");
     assert.equal(buildPwaAppUrl("https://pwa.example/custom/"), "https://pwa.example/custom/");
-    assert.equal(buildPwaInviteUrl("https://pwa.example", "ABCDEFGH"), "https://pwa.example/app/?invite=ABCDEFGH");
+    assert.equal(buildPwaInviteUrl("https://pwa.example", "ABCDEFGH"), "https://pwa.example/app/#invite=ABCDEFGH");
+    assert.equal(buildPwaInviteUrl("https://pwa.example", "A B"), "https://pwa.example/app/#invite=A%20B");
     assert.equal(buildPwaAppUrl(""), null);
     assert.equal(buildPwaAppUrl("not a url"), null);
   });
@@ -92,7 +93,7 @@ describe("Telegram-native invite flow", () => {
     const inviteReply = await handleTelegramInviteCommand(deps, "user 12", { userId: "900", displayName: "Owner" });
     const code = extractCode(inviteReply);
     assert.match(inviteReply, /Роль: Пользователь · действует 12 ч/);
-    assert.match(inviteReply, new RegExp(`Ссылка: https://pwa\\.example/app/\\?invite=${code}`));
+    assert.match(inviteReply, new RegExp(`Ссылка: https://pwa\\.example/app/#invite=${code}`));
     assert.match(inviteReply, /одноразовый/);
     assert.doesNotMatch(inviteReply, /t\.me\//);
     inspect((store) => {

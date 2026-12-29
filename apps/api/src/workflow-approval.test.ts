@@ -19,7 +19,7 @@ describe("workflow approval", () => {
     const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     try {
       const owner = store.ensureOwner("777000401", "Owner");
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 12), voiceDir: path.join(home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 12), voiceDir: path.join(home, "voice") });
       const providers = new ProviderService(store, config, async () => sse([]));
       const worker = new TurnWorker(store, providers);
       const run = store.createWorkflowRun({ tenantId: owner.tenantId, userId: owner.id, name: "task_overview_confirm", input: {} });

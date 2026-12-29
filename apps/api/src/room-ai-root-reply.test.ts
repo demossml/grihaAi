@@ -51,7 +51,7 @@ describe("room Grisha replies stay in the correct timeline", () => {
     store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     runtime = createSecretaryRuntime({
       store,
-      config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER },
+      config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER },
     });
     const owner = store.ensureOwner(OWNER, "Owner");
     runtime.providers.create(owner, { kind: "mock", label: "Mock", models: { main: "mock" } });

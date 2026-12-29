@@ -14,8 +14,9 @@ import { APPROVAL_ACTION_TTL_MS, assertPushApprovalToken, deriveApprovalActionKe
 const OWNER = "777000045";
 const MASTER = Buffer.alloc(32, 45);
 const SECRET = deriveApprovalActionKey(MASTER);
+const NOW_MS = Date.UTC(2026, 11, 30, 12, 0, 0);
 
-function tokenFor(approvalId: string, userId: string, tenantId: string, expiresAtMs = Date.now() + 60_000): string {
+function tokenFor(approvalId: string, userId: string, tenantId: string, expiresAtMs = NOW_MS + 60_000): string {
   return signApprovalAction({ approvalId, userId, tenantId, expiresAtMs, secret: SECRET });
 }
 
@@ -56,25 +57,25 @@ describe("W7-45 approval push payload and signed action token", () => {
 
   it("signs and verifies approval action tokens", () => {
     const token = tokenFor("apr_1", "user_1", "tenant_1");
-    const verified = assertPushApprovalToken({ token, secret: SECRET, approvalId: "apr_1", userId: "user_1", tenantId: "tenant_1", nowMs: Date.now() });
+    const verified = assertPushApprovalToken({ token, secret: SECRET, approvalId: "apr_1", userId: "user_1", tenantId: "tenant_1", nowMs: NOW_MS });
     assert.ok(verified.nonce.length > 8);
-    assert.ok(verified.expiresAtMs > Date.now());
+    assert.ok(verified.expiresAtMs > NOW_MS);
     assert.throws(
-      () => assertPushApprovalToken({ token, secret: SECRET, approvalId: "apr_other", userId: "user_1", tenantId: "tenant_1", nowMs: Date.now() }),
+      () => assertPushApprovalToken({ token, secret: SECRET, approvalId: "apr_other", userId: "user_1", tenantId: "tenant_1", nowMs: NOW_MS }),
       (error: unknown) => errorCode(error) === "approval_token_forbidden",
     );
-    const expired = tokenFor("apr_1", "user_1", "tenant_1", Date.now() - 1000);
+    const expired = tokenFor("apr_1", "user_1", "tenant_1", NOW_MS - 1000);
     assert.throws(
-      () => assertPushApprovalToken({ token: expired, secret: SECRET, approvalId: "apr_1", userId: "user_1", tenantId: "tenant_1", nowMs: Date.now() }),
+      () => assertPushApprovalToken({ token: expired, secret: SECRET, approvalId: "apr_1", userId: "user_1", tenantId: "tenant_1", nowMs: NOW_MS }),
       (error: unknown) => errorCode(error) === "approval_token_expired",
     );
     const otherSecret = deriveApprovalActionKey(Buffer.alloc(32, 99));
     assert.throws(
-      () => assertPushApprovalToken({ token, secret: otherSecret, approvalId: "apr_1", userId: "user_1", tenantId: "tenant_1", nowMs: Date.now() }),
+      () => assertPushApprovalToken({ token, secret: otherSecret, approvalId: "apr_1", userId: "user_1", tenantId: "tenant_1", nowMs: NOW_MS }),
       (error: unknown) => errorCode(error) === "approval_token_invalid",
     );
     assert.throws(
-      () => assertPushApprovalToken({ token: "garbage", secret: SECRET, approvalId: "apr_1", userId: "user_1", tenantId: "tenant_1", nowMs: Date.now() }),
+      () => assertPushApprovalToken({ token: "garbage", secret: SECRET, approvalId: "apr_1", userId: "user_1", tenantId: "tenant_1", nowMs: NOW_MS }),
       (error: unknown) => errorCode(error) === "approval_token_invalid",
     );
   });
@@ -82,10 +83,10 @@ describe("W7-45 approval push payload and signed action token", () => {
   it("consumes push action nonces once and ignores expired nonces", () => {
     const store = openSecretaryStore(":memory:");
     try {
-      assert.equal(store.consumePushActionNonce("nonce-1", Date.now() + 60_000), true);
-      assert.equal(store.consumePushActionNonce("nonce-1", Date.now() + 60_000), false);
-      store.consumePushActionNonce("expired-nonce", Date.now() - 1000);
-      assert.equal(store.consumePushActionNonce("nonce-2", Date.now() + 60_000), true);
+      assert.equal(store.consumePushActionNonce("nonce-1", NOW_MS + 60_000), true);
+      assert.equal(store.consumePushActionNonce("nonce-1", NOW_MS + 60_000), false);
+      store.consumePushActionNonce("expired-nonce", NOW_MS - 1000);
+      assert.equal(store.consumePushActionNonce("nonce-2", NOW_MS + 60_000), true);
     } finally {
       store.close();
     }
@@ -165,10 +166,11 @@ describe("W7-45 approval decide route with signed push token", () => {
   before(async () => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), "griha-approval-push-"));
     process.env.GRISH_AI_HOME = home;
-    const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
+    const store = openSecretaryStore(path.join(home, "secretary.sqlite"), () => new Date(NOW_MS));
     runtime = createSecretaryRuntime({
       store,
-      config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
+      config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
+      now: () => new Date(NOW_MS),
     });
     app = new Hono();
     app.route("/api/app", runtime.routes);
@@ -194,7 +196,7 @@ describe("W7-45 approval decide route with signed push token", () => {
       actionHash: "a".repeat(16),
       argsRedacted: {},
       risk: "high",
-      expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+      expiresAt: new Date(NOW_MS + 10 * 60_000).toISOString(),
     }).id;
   }
 
@@ -240,7 +242,7 @@ describe("W7-45 approval decide route with signed push token", () => {
 
   it("rejects expired and cross-user push tokens without changing the approval", async () => {
     const approvalId = createApproval();
-    const expired = await decide(approvalId, { "x-griha-push-action": "1", "x-griha-approval-token": tokenFor(approvalId, ownerId, tenantId, Date.now() - 1000) });
+    const expired = await decide(approvalId, { "x-griha-push-action": "1", "x-griha-approval-token": tokenFor(approvalId, ownerId, tenantId, NOW_MS - 1000) });
     assert.equal(expired.status, 401);
     assert.equal(expired.body.error, "approval_token_expired");
     assert.equal(runtime.store.getApproval(approvalId)?.status, "pending");

@@ -197,7 +197,7 @@ tool(
   ),
   tool(
     "http_request",
-    "Выполнить внешний HTTP-запрос (GET/POST/PUT/PATCH/DELETE/HEAD) к API/сайту с SSRF-политикой, таймаутом, лимитом ответа и secretRef для токена (secret:NAME из сохранённых секретов, env:NAME или file:/path). Используй для health-check, API и внешних IP; не для внутренних адресов без allowlist.",
+    "Выполнить внешний HTTP-запрос (GET/POST/PUT/PATCH/DELETE/HEAD) к API/сайту с SSRF-политикой, таймаутом, лимитом ответа и secretRef для токена (secret:NAME из сохранённых секретов). Серверные env-переменные (GRIHA_*, *_TOKEN, *_KEY, *_SECRET) из модели запрещены (secret_not_allowed). Используй для health-check, API и внешних IP; не для внутренних адресов без allowlist.",
     {
       type: "object",
       properties: {
@@ -212,7 +212,7 @@ tool(
           type: "object",
           properties: {
             type: { type: "string", enum: ["bearer", "header"] },
-            secretRef: { type: "string", description: "env:NAME, file:/absolute/path или secret:NAME (сохранённый пользователем токен)" },
+            secretRef: { type: "string", description: "secret:NAME (сохранённый пользователем токен); серверные env-переменные GRIHA_* / *_TOKEN / *_KEY / *_SECRET из модели запрещены" },
             header: { type: "string" },
           },
           required: ["type", "secretRef"],
@@ -418,10 +418,10 @@ tool(
    { type: "object", properties: { workspaceId: { type: "string", description: "ID workspace, если нужны навыки, созданные в области workspace." } } },
    { domain: "chat", toolset: "skills", risk: "low", write: false, channels: ["pwa"], availability: ["always"] },
  ),
- tool(
-   "skill_show",
+  tool(
+    "skill_show",
    "Показать manifest, SKILL.md и последние запуски созданного CLI-навыка.",
-   { type: "object", properties: { name: { type: "string", description: "Имя CLI-навыка." }, version: { type: "string", description: "Необязательная версия." } }, required: ["name"] },
+   { type: "object", properties: { name: { type: "string", description: "Имя CLI-навыка." }, version: { type: "string", description: "Необязательная версия." }, workspaceId: { type: "string", description: "Необязательный workspace для workspace-scoped навыка." } }, required: ["name"] },
    { domain: "chat", toolset: "skills", risk: "low", write: false, channels: ["pwa"], availability: ["always"] },
  ),
  tool(

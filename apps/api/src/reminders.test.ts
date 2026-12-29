@@ -52,7 +52,7 @@ describe("reminders: fan-out, idempotency and recurrence TZ (R-28)", () => {
       const employee = ctx.store.createUser({ tenantId: owner.tenantId, telegramId: "777000222", displayName: "Emp", role: "employee" });
       const conv = ctx.store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", kind: "group", title: "Team" });
       ctx.store.addConversationMember({ conversationId: conv.id, tenantId: owner.tenantId, userId: employee.id, role: "editor" });
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 61), voiceDir: path.join(ctx.home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 61), voiceDir: path.join(ctx.home, "voice") });
       const providers = new ProviderService(ctx.store, config, async () => sse([{ choices: [{ delta: { content: "ok" } }] }]));
       const worker = new TurnWorker(ctx.store, providers, () => now);
 
@@ -212,7 +212,7 @@ describe("reminder_create tool respects proactiveReminders (R-28)", () => {
     const ctx = tempStore();
     try {
       const owner = ctx.store.ensureOwner(OWNER_TG, "Owner");
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 62), voiceDir: path.join(ctx.home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 62), voiceDir: path.join(ctx.home, "voice") });
       const fetchImpl: typeof fetch = async (_input, init) => {
         const body = JSON.parse(String(init?.body ?? "{}")) as { messages?: Array<{ role?: string }> };
         if ((body.messages ?? []).some((m) => m.role === "tool")) return sse([{ choices: [{ delta: { content: "Не могу." } }] }]);

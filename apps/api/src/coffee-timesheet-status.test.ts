@@ -69,7 +69,6 @@ describe("coffee_timesheet_status does not need a store (COF-11)", () => {
 
       const owner = store.ensureOwner(OWNER, "Owner");
       const config = resolveSecretaryConfig({
-        enabled: true,
         devMode: true,
         ownerTelegramId: owner.telegramId,
         masterKey: MASTER,

@@ -2,7 +2,7 @@
  * Telegram-native invitation flow.
  *
  * - Owner sends /invite in the bot DM → gets a single-use Grisha invite code
- *   (default TTL 24h) plus a PWA link `GRIHA_APP_URL/app/?invite=<code>`.
+ *   (default TTL 24h) plus a PWA link `GRIHA_APP_URL/app/#invite=<code>`.
  * - Invitee opens the PWA link in a browser (no Telegram required), enters the
  *   code and their name and is registered immediately via /auth/invite/claim.
  * - The same code also works through the bot: `/start inv_<CODE>` or
@@ -110,7 +110,10 @@ export function buildPwaAppUrl(appBaseUrl: string | undefined): string | null {
 
 export function buildPwaInviteUrl(appBaseUrl: string | undefined, code: string): string | null {
   const url = buildPwaAppUrl(appBaseUrl);
-  return url ? `${url}?invite=${encodeURIComponent(code)}` : null;
+  if (!url) return null;
+  const hashIndex = url.indexOf("#");
+  const base = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
+  return `${base}#invite=${encodeURIComponent(code)}`;
 }
 
 function pwaAccessLine(store: SecretaryStore, userId: string, deps: TelegramInviteDeps): string | null {

@@ -131,7 +131,6 @@ before(async () => {
       fetchImpl: fakeFetch,
       transcribe: async () => "напомни завтра",
       config: {
-        enabled: true,
         devMode: true,
         ownerTelegramId: OWNER,
         masterKey: MASTER,

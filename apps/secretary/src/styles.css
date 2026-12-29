@@ -653,6 +653,7 @@ input:focus, select:focus, textarea:focus, .search:focus { border-color: var(--r
 .msg.media .msg-content-media .msg-attachments, .msg.media .msg-content-media .msg-pdfs { margin-top: 6px; padding: 0 4px 4px; }
 .photo-overlay { position: absolute; left: 0; right: 0; bottom: 0; padding: 26px 8px 6px; background: linear-gradient(to top, rgba(0, 0, 0, .62), rgba(0, 0, 0, 0)); color: #fff; display: flex; flex-direction: column; gap: 4px; line-height: 1.35; pointer-events: none; }
 .photo-caption { font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+.photo-caption .photo-caption-parts { white-space: normal; }
 .photo-caption .tiny { color: rgba(255, 255, 255, .85); }
 .photo-caption .reply-quote { color: rgba(255, 255, 255, .9); border-left-color: rgba(255, 255, 255, .6); }
 .photo-overlay .msg-meta { color: rgba(255, 255, 255, .9); margin: 0; justify-content: space-between; }

@@ -73,7 +73,6 @@ async function runCoffeeTurn(env: { coffeeToken?: string }, savedToken?: string)
 
     const owner = store.ensureOwner(OWNER, "Owner");
     const config = resolveSecretaryConfig({
-      enabled: true,
       devMode: true,
       ownerTelegramId: owner.telegramId,
       masterKey: MASTER,

@@ -12,6 +12,11 @@ import { resolveSecretaryConfig } from "./app/config.js";
 import { ProviderService } from "./app/providers/service.js";
 import { TurnWorker } from "./app/turns/worker.js";
 
+// V4-42: именованные константы таймаутов с запасом (без магических 4000/1200).
+const SLOW_ENDPOINT_DELAY_MS = 1200;
+const CODE_TIMEOUT_MS = 1000;
+const CODE_SLEEP_MS = CODE_TIMEOUT_MS * 4;
+
 interface MockState {
   hits: Record<string, number>;
   writes: number;
@@ -65,7 +70,7 @@ async function startMockApi(): Promise<MockApi> {
     }
     if (requestPath === "/slow") {
       state.hits.slow = (state.hits.slow ?? 0) + 1;
-      await new Promise((resolve) => setTimeout(resolve, 1200));
+      await new Promise((resolve) => setTimeout(resolve, SLOW_ENDPOINT_DELAY_MS));
       return jsonResponse(200, { items: [] });
     }
     if (requestPath === "/periods") {
@@ -565,8 +570,8 @@ describe("self-authored CLI skills v2", () => {
       const timedOut = await env.manager.runCode({
         tenantId: env.owner.tenantId,
         userId: env.owner.id,
-        timeoutMs: 1000,
-        code: `async () => { await new Promise((resolve) => setTimeout(resolve, 4000)); return 1; }`,
+        timeoutMs: CODE_TIMEOUT_MS,
+        code: `async () => { await new Promise((resolve) => setTimeout(resolve, ${CODE_SLEEP_MS})); return 1; }`,
       });
       assert.equal(timedOut.ok, false);
       assert.equal(timedOut.errorCode, "timeout");
@@ -1104,7 +1109,6 @@ describe("self-authored CLI skills v2", () => {
     try {
       saveVaultSecret(env, "DEMO_KEY", "api.example.com");
       const config = resolveSecretaryConfig({
-        enabled: true,
         devMode: true,
         ownerTelegramId: env.owner.telegramId,
         masterKey: Buffer.alloc(32, 21),

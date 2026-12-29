@@ -37,7 +37,7 @@ before(async () => {
   const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
   runtime = createSecretaryRuntime({
     store,
-    config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, appBaseUrl: "https://app.example.com/app" },
+    config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, appBaseUrl: "https://app.example.com/app" },
     now: () => new Date("2026-12-19T10:00:00.000Z"),
   });
   app = new Hono();

@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,17 +8,33 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
 describe("W7-37/W7-38 repository hygiene", () => {
-  it("every packages/* directory has a package.json and the embeddings orphan is gone", () => {
+  it("every tracked packages/* directory has a package.json and the embeddings orphan is gone", () => {
     const packagesDir = path.join(ROOT, "packages");
-    const dirs = fs.readdirSync(packagesDir, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+    const tracked = execFileSync("git", ["ls-files", "packages"], { cwd: ROOT, encoding: "utf8" })
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const dirs = [...new Set(tracked.map((file) => file.split("/")[1]).filter((name): name is string => Boolean(name)))];
+    assert.ok(dirs.length > 0, "git ls-files must enumerate packages");
     for (const dir of dirs) {
       assert.equal(
-        fs.existsSync(path.join(packagesDir, dir.name, "package.json")),
+        fs.existsSync(path.join(packagesDir, dir, "package.json")),
         true,
-        `packages/${dir.name} is missing package.json`,
+        `packages/${dir} is missing package.json`,
       );
     }
     assert.equal(fs.existsSync(path.join(packagesDir, "embeddings")), false);
+  });
+
+  it("ignores untracked temporary directories in packages/", () => {
+    const probe = path.join(ROOT, "packages", `__untracked_probe_${process.pid}`);
+    fs.mkdirSync(probe, { recursive: true });
+    try {
+      const tracked = execFileSync("git", ["ls-files", "packages"], { cwd: ROOT, encoding: "utf8" }).split("\n");
+      assert.equal(tracked.some((line) => line.startsWith(`packages/${path.basename(probe)}/`)), false);
+    } finally {
+      fs.rmSync(probe, { recursive: true, force: true });
+    }
   });
 
   it("declares a single npm/Node baseline shared with CI", () => {

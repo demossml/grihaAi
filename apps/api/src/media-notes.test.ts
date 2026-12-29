@@ -99,7 +99,6 @@ before(async () => {
     apiKey: "test-key",
     secretary: {
       config: {
-        enabled: true,
         devMode: true,
         ownerTelegramId: OWNER,
         masterKey: MASTER,

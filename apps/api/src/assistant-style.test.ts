@@ -51,7 +51,7 @@ describe("assistant style shared settings", () => {
     store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     runtime = createSecretaryRuntime({
       store,
-      config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER },
+      config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER },
       miniProvider,
     });
     app = new Hono();

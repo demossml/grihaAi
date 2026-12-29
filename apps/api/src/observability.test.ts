@@ -16,7 +16,7 @@ describe("metrics and readiness (R-34)", () => {
     try {
       const app = createApp({
         apiKey: "metrics-key",
-        secretary: { store, config: { enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 81), voiceDir: path.join(home, "voice") } },
+        secretary: { store, config: { devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 81), voiceDir: path.join(home, "voice") } },
       });
       const owner = store.ensureOwner(OWNER_TG, "Owner");
       const conv = store.createConversation({ tenantId: owner.tenantId, userId: owner.id, channel: "pwa", title: "Metrics" });
@@ -66,7 +66,7 @@ describe("metrics and readiness (R-34)", () => {
     try {
       const app = createApp({
         apiKey: "k",
-        secretary: { store, config: { enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 81), voiceDir: path.join(home, "voice") } },
+        secretary: { store, config: { devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 81), voiceDir: path.join(home, "voice") } },
       });
       const res = await app.request("/ready");
       assert.equal(res.status, 200);
@@ -105,7 +105,6 @@ describe("metrics and readiness (R-34)", () => {
       secretary: {
         store,
         config: {
-          enabled: true,
           devMode: true,
           autoStartWorker: true,
           ownerTelegramId: OWNER_TG,

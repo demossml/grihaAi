@@ -96,7 +96,7 @@ describe("prompt-injection boundary in the dialogue (R-30)", () => {
     const originalFetch = globalThis.fetch;
     try {
       const owner = store.ensureOwner(OWNER_TG, "Owner");
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 41), voiceDir: path.join(home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 41), voiceDir: path.join(home, "voice") });
       const prompts: string[] = [];
       const fetchImpl: typeof fetch = async (_input, init) => {
         const body = JSON.parse(String(init?.body ?? "{}")) as { messages: Array<{ role?: string; content?: unknown }> };

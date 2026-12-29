@@ -33,7 +33,7 @@ describe("approval and permission flow", () => {
     const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     try {
       const owner = store.ensureOwner("777000111", "Owner");
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 3), voiceDir: path.join(home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 3), voiceDir: path.join(home, "voice") });
       const fetchImpl: typeof fetch = async (_input, init) => {
         const body = JSON.parse(String(init?.body ?? "{}")) as { messages?: Array<{ role?: string }> };
         const hasToolResult = (body.messages ?? []).some((m) => m.role === "tool");
@@ -105,7 +105,7 @@ describe("approval and permission flow", () => {
     const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     try {
       const owner = store.ensureOwner("777000111", "Owner");
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 3), voiceDir: path.join(home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 3), voiceDir: path.join(home, "voice") });
       const fetchImpl: typeof fetch = async (_input, init) => {
         const body = JSON.parse(String(init?.body ?? "{}")) as { messages?: Array<{ role?: string }> };
         const hasToolResult = (body.messages ?? []).some((m) => m.role === "tool");
@@ -154,7 +154,7 @@ describe("approval and permission flow", () => {
     const store = openSecretaryStore(path.join(home, "secretary.sqlite"));
     try {
       const owner = store.ensureOwner("777000111", "Owner");
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 3), voiceDir: path.join(home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 3), voiceDir: path.join(home, "voice") });
       const runtime = createSecretaryRuntime({ store, config });
       const app = new Hono().route("/api/app", runtime.routes);
       const login = await app.request("/api/app/auth/dev-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });

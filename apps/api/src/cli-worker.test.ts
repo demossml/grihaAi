@@ -58,7 +58,6 @@ describe("PWA worker CLI lifecycle", () => {
     try {
       const owner = store.ensureOwner("777000333", "Owner");
       const config = resolveSecretaryConfig({
-        enabled: true,
         devMode: true,
         ownerTelegramId: owner.telegramId,
         masterKey: Buffer.alloc(32, 9),

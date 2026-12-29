@@ -41,7 +41,7 @@ before(async () => {
   app = createApp({
     apiKey: "test-key",
     secretary: {
-      config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
+      config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, voiceDir: path.join(home, "voice") },
       fetchImpl: fakeFetch,
       transcribe: async () => "напомни завтра",
       tts: new MockTtsProvider(),

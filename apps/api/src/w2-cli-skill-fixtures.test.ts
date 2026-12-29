@@ -26,7 +26,7 @@ describe("W2-03 CLI-02: operations-based skill_create must ignore stale captures
       const owner = store.ensureOwner("777002001", "Fixture Owner");
       const vault = new AppSecretVault(store, Buffer.alloc(32, 31));
       vault.save({ tenantId: owner.tenantId, userId: owner.id, name: "W2_KEY", value: "test-secret", host: "api.example.com" });
-      const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 31), voiceDir: path.join(home, "voice") });
+      const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: owner.telegramId, masterKey: Buffer.alloc(32, 31), voiceDir: path.join(home, "voice") });
       const providers = new ProviderService(store, config, (async () => new Response("{}")) as typeof fetch);
       providers.create(owner, { kind: "deepseek", apiKey: "sk-test", models: { main: "deepseek-chat" } });
       const worker = new TurnWorker(store, providers, () => new Date(), undefined, undefined, vault);

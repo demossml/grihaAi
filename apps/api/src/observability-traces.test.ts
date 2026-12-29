@@ -31,7 +31,7 @@ describe("working chat traces", () => {
     runtime = createSecretaryRuntime({
       store,
       now: () => new Date(runtimeNow),
-      config: { enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 21), voiceDir: path.join(home, "voice") },
+      config: { devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 21), voiceDir: path.join(home, "voice") },
     });
     app = new Hono().route("/api/app", runtime.routes);
     const login = await app.request("/api/app/auth/dev-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });

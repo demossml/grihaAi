@@ -96,3 +96,33 @@ export function sandboxMeta(env: NodeJS.ProcessEnv = process.env): SandboxMeta {
     ...(probe.reason ? { reason: probe.reason } : {}),
   };
 }
+
+interface CachedSandboxMeta {
+  key: string;
+  expiresAt: number;
+  meta: SandboxMeta;
+}
+
+let cachedMeta: CachedSandboxMeta | null = null;
+
+/**
+ * V4-16: TTL-кэш sandboxMeta, чтобы /meta и авто-сид не запускали пробу на каждый запрос.
+ * Возвращает копию, чтобы вызывающий код не мог испортить кэш.
+ */
+export function cachedSandboxMeta(env: NodeJS.ProcessEnv = process.env, ttlMs: number = 60_000, nowMs: number = Date.now()): SandboxMeta {
+  const requested = env.GRIHA_SANDBOX_BACKEND?.trim() ?? "";
+  const key = `${process.platform}|${env.PATH ?? ""}|${requested}|${resolveSkillSandboxMode(env)}`;
+  if (cachedMeta && cachedMeta.key === key && nowMs < cachedMeta.expiresAt) return { ...cachedMeta.meta };
+  const meta = sandboxMeta(env);
+  cachedMeta = { key, expiresAt: nowMs + Math.max(0, ttlMs), meta };
+  return { ...meta };
+}
+
+/** Публичное представление /meta: без текста ошибки/деталей окружения (V4-16). */
+export function publicSandboxMeta(meta: SandboxMeta): Pick<SandboxMeta, "backend" | "enforced" | "mode"> {
+  return { backend: meta.backend, enforced: meta.enforced, mode: meta.mode };
+}
+
+export function resetSandboxMetaCacheForTests(): void {
+  cachedMeta = null;
+}

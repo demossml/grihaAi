@@ -39,7 +39,7 @@ describe("PWA image attachment -> DeepSeek Vision", () => {
     runtime = createSecretaryRuntime({
       store,
       fetchImpl,
-      config: { enabled: true, devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, attachmentsDir: path.join(home, "attachments") },
+      config: { devMode: true, ownerTelegramId: OWNER, masterKey: MASTER, attachmentsDir: path.join(home, "attachments") },
     });
     app = new Hono();
     app.route("/api/app", runtime.routes);

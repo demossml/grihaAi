@@ -39,6 +39,7 @@ export class ArtifactSummarizer {
 
   async bound(input: {
     readonly tenantId: string;
+    readonly ownerUserId?: string;
     readonly kind: string;
     readonly value: unknown;
     readonly maxBytes?: number;
@@ -68,6 +69,7 @@ export class ArtifactSummarizer {
     }
     const ref = await this.artifacts.put({
       tenantId: input.tenantId,
+      ...(input.ownerUserId ? { ownerUserId: input.ownerUserId } : {}),
       kind: input.kind,
       mime: "application/json",
       data: raw,

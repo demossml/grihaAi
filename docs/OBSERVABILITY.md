@@ -15,6 +15,7 @@ JSONL-файлы `events-YYYY-MM-DD.jsonl` хранятся `GRIHA_OBS_RETENTION
 | `GRIHA_HOME` | **deprecated** алиас → `<GRIHA_HOME>/obs` | 3 |
 | `GRIHA_OBS=0` | полностью выключает запись событий | — |
 | `GRIHA_OBS_RETENTION_DAYS` | срок хранения JSONL-файлов, дней (default 14) | — |
+- Приоритет `GRISH_AI_HOME` над deprecated `GRIHA_HOME` (V4-25): если заданы обе переменные с разными значениями, используется `GRISH_AI_HOME` (`<home>/.grish-ai/obs`), а в лог пишется предупреждение `[observability] both GRISH_AI_HOME and GRIHA_HOME are set...`. Для старых установок с `GRIHA_HOME` оставьте только её или перенесите obs-файлы.
 - Формат: один файл на день (`events-YYYY-MM-DD.jsonl`), дозапись, без сжатия.
 - Автоматическая ретенция: файлы старше `GRIHA_OBS_RETENTION_DAYS` удаляются при первом write sink (`pruneObsFiles`); при необходимости старые файлы можно удалить вручную (`find <dir> -name 'events-*.jsonl' -mtime +N -delete`).
 - Трассы (`traces.sqlite`) ретенцией obs-логов не управляются (см. ниже).

@@ -12,7 +12,7 @@ Use `http_request` for external HTTP APIs (GET/POST/PUT/PATCH/DELETE/HEAD, JSON/
 ## Workflow
 1. Choose the right tool: `web_search` to find pages, `web_fetch` for public pages, `http_request` for authenticated APIs/JSON and non-GET methods.
 2. State the target URL and why you need it. Prefer `GET` and read-only calls first; use the smallest useful response (`maxBytes`/timeout for `http_request`, `maxChars`/`offset` for `web_fetch`).
-3. For authentication use `auth: { type: "bearer" | "header", secretRef: "secret:NAME" }` for user-saved tokens, or `env:NAME` / `file:/path` for server-configured secrets. If the user pastes a token in chat, the runtime automatically stores it encrypted and replaces it with `secret:NAME`; use that reference. Never print the token or ask the user to edit env files for a chat-provided token.
+3. For authentication use `auth: { type: "bearer" | "header", secretRef: "secret:NAME" }` for user-saved tokens. Server environment references are not available to the model: `env:` references to server variables (`GRIHA_*`, `*_KEY`, `*_SECRET`, `*_TOKEN`, `*_PASSWORD`) are rejected with `secret_not_allowed` (do not try to reference server credentials through the model). If the user pastes a token in chat, the runtime automatically stores it encrypted and replaces it with `secret:NAME`; use that reference. Never print the token or ask the user to edit env files for a chat-provided token.
 4. A saved secret may be reusable or single-use (`usage_mode=single_use`). A single-use key is consumed by exactly one request. Do not make preflight requests, retries, or a second call with the same key; if the tool returns `secret_single_use_consumed` or 401/403, tell the user the one-time key was already used and ask for a new token. Never claim the key was revoked if the error says it was consumed.
 5. For public APIs use `https://`. For private/loopback addresses ask the owner to add the host to the allowlist first.
 6. If the response is JSON, read the structure and use only the needed fields. Do not dump huge bodies.
@@ -24,7 +24,7 @@ Use `http_request` for external HTTP APIs (GET/POST/PUT/PATCH/DELETE/HEAD, JSON/
 - Search: `web_search({ "query": "6.7 coffee api docs", "count": 5 })`
 - Health check: `http_request({ "url": "https://app.67coffee.ru/health", "method": "GET" })`
 - Authenticated call: `http_request({ "url": "https://app.67coffee.ru/api/...", "method": "GET", "auth": { "type": "bearer", "secretRef": "secret:API_APP_67COFFEE_RU" } })`
-- Env fallback: `auth: { "type": "bearer", "secretRef": "env:GRIHA_APP_API_TOKEN" }`
+- User-saved token: `auth: { "type": "bearer", "secretRef": "secret:MY_API_TOKEN" }` (use the exact `secret:NAME` from the saved-secrets list; sensitive `env:` refs are rejected).
 - JSON POST: `http_request({ "url": "https://api.example.com/v1/items", "method": "POST", "json": { "name": "x" } })`
 
 ## Rules
