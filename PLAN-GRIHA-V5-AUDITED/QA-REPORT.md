@@ -42,3 +42,7 @@
 - [x] Существующие тесты пакетов зелёные (`npm run test` — 70/70).
 - [x] `tsc --noEmit`/typecheck, lint, build, security scan, deploy update-safe — зелёные.
 - [x] Отчёты волн `waves/W0…W6-REPORT.md`, ADR D1–D18 в `docs/DECISIONS.md`, реестр adoption и backlog обновлены.
+
+## Коммит реализации
+
+Основной коммит V5: `2f4ab17` (`feat: execute PLAN-GRIHA-V5-AUDITED (G5-00..G5-34)`). Ссылки в реестре adoption обновлены на `2f4ab17`.
