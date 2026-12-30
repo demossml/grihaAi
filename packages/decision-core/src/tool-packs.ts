@@ -115,6 +115,9 @@ export const TOOL_PACKS: readonly ToolPack[] = [
   { id: "web.search", domains: ["web"], actions: ["http.search"], tools: ["web_search"] },
   { id: "web.fetch", domains: ["web"], actions: ["http.fetch"], tools: ["web_fetch"] },
   { id: "documents.timesheet", domains: ["documents"], actions: ["documents.timesheet"], tools: ["coffee_timesheet_get", "coffee_timesheet_status", "coffee_timesheet_periods"] },
+  { id: "rooms.list", domains: ["rooms"], actions: ["rooms.list"], tools: ["room_list"] },
+  { id: "rooms.history", domains: ["rooms"], actions: ["rooms.history"], tools: ["room_list", "room_history"] },
+  { id: "rooms.search", domains: ["rooms"], actions: ["rooms.search"], tools: ["room_list", "room_search"] },
 ];
 
 export function resolveToolPacks(domain: Domain, action: string): ToolPack[] {

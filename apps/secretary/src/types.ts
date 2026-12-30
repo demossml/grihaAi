@@ -313,6 +313,8 @@ export interface AppState {
   } | null;
   notifications: AppNotification[];
   notificationBadgeCount: number;
+  secretaryCrossRoomAccess: boolean;
+  canManageSecretaryAccess: boolean;
   roomLastEventSeq: number | null;
   notificationSummaryRooms: Array<{ roomId: string; unreadCount: number }>;
   members: MemberSummary[];

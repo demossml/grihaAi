@@ -48,6 +48,8 @@ export interface SettingsModel {
   };
   notifications: Array<{ id: string; payload: { title: string }; status: string; error?: string | null; readAt?: string | null }>;
   unreadNotificationCount?: number;
+  secretaryCrossRoomAccess?: boolean;
+  canManageSecretaryAccess?: boolean;
   origin: string;
   builtinAi?: { prompt: boolean; summarizer: boolean; translator: boolean; languageDetector: boolean };
   assistantStyle?: AssistantStyle | null;
@@ -330,6 +332,16 @@ function appearanceCard(input: SettingsModel): string {
     </div>`;
 }
 
+function secretaryRoomsCard(input: SettingsModel): string {
+  if (!input.canManageSecretaryAccess) return "";
+  return `<div class="card" data-card="secretary-rooms">
+    <div class="card-title">Доступ Гриши к комнатам</div>
+    <div class="tiny">Разрешить Грише по запросу читать историю и вложения всех комнат пространства (только чтение). Запись в комнаты и публикация сообщений не разрешаются.</div>
+    <label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input type="checkbox" id="secretary-cross-room-access"${input.secretaryCrossRoomAccess ? " checked" : ""}> <span>Разрешить чтение контекста комнат (read-only)</span></label>
+    <div class="btn-row" style="margin-top:8px"><button class="btn small" type="button" data-action="save-secretary-cross-room-access">Сохранить доступ</button></div>
+  </div>`;
+}
+
 function diagnosticsCard(input: SettingsModel): string {
   const ai = input.builtinAi;
   const aiSummary = ai?.summarizer
@@ -355,6 +367,7 @@ export function settingsScreenHtml(input: SettingsModel): string {
     ${notificationsCard(input)}
     ${usageCard(input)}
     ${securityCard(input)}
+    ${secretaryRoomsCard(input)}
     ${appearanceCard(input)}
     ${diagnosticsCard(input)}
   `;

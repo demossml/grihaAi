@@ -20,7 +20,8 @@ export type Domain =
   | "cli"
   | "workflow"
   | "automation"
-  | "progress";
+  | "progress"
+  | "rooms";
 
 export type MemoryScope =
   | "session"
@@ -260,6 +261,9 @@ export const DEFAULT_TOOL_MANIFEST: ToolManifestEntry[] = [
   { channels: ["telegram", "pwa"], name: "automation_set_enabled", domain: "automation", toolset: "automation", risk: "medium", scopes: ["tools:write"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "automation_runs", domain: "automation", toolset: "automation", risk: "low", scopes: ["tools:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "progress_card", domain: "progress", toolset: "progress", risk: "low", scopes: ["tools:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["pwa"], name: "room_list", domain: "rooms", toolset: "rooms", risk: "low", scopes: ["rooms:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["pwa"], name: "room_history", domain: "rooms", toolset: "rooms", risk: "low", scopes: ["rooms:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["pwa"], name: "room_search", domain: "rooms", toolset: "rooms", risk: "low", scopes: ["rooms:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "cron_create", domain: "reminder", toolset: "reminder", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "cron_list", domain: "reminder", toolset: "reminder", risk: "low", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "task_create", domain: "task", toolset: "tasks", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
@@ -495,6 +499,11 @@ const APPROVAL_ACTIONS: ReadonlySet<string> = new Set([
   { domain: "crm", pattern: /(контакт|клиент|перезвон|сделк|воронк|почт|письм|email|gmail)/i, weight: 5 },
   { domain: "travel", pattern: /(поезд|рейс|билет|отел|гостиниц|маршрут)/i, weight: 5 },
   { domain: "group", pattern: /(что\s+решили|решения\s+чата|follow[- ]?up|итоги\s+чата|саммари\s+чата|открытые\s+вопросы)/i, weight: 5 },
+  {
+    domain: "rooms",
+    pattern: /(?:(?:истори|контекст|переписк|сообщени|письм|обсужд|список|покажи|перечисли|что\s+(?:писали|обсуждали|решили|происходило)|найди|поиск|поищи|посмотри|прочитай|проверь|есть\s+ли)[\s\S]{0,80}(?:комнат|чатал?|чате\b)|(?:комнат|чатал?|чате\b)[\s\S]{0,80}(?:истори|контекст|переписк|сообщени|что\s+(?:писали|обсуждали|решили)|найди|поиск|поищи|есть\s+ли)|(?:^|\s)room_(?:list|history|search)\b)/i,
+    weight: 13,
+  },
 ];
 
 const DOMAIN_ACTIONS: Record<Domain, Array<{ pattern: RegExp; action: string; weight: number }>> = {
@@ -606,6 +615,11 @@ const DOMAIN_ACTIONS: Record<Domain, Array<{ pattern: RegExp; action: string; we
   ],
   progress: [
     { pattern: /progress_card/i, action: "progress.card", weight: 12 },
+  ],
+  rooms: [
+    { pattern: /room_list|(?:список|какие|покажи|перечисли)[\s\S]{0,50}(?:комнат|чатов)|(?:комнат|чатов)[\s\S]{0,30}(?:список|какие)/i, action: "rooms.list", weight: 14 },
+    { pattern: /room_search|(?:найди|поиск|поищи|ищи|ищем|упомина)[\s\S]{0,60}(?:комнат|чатал?)|(?:комнат|чатал?)[\s\S]{0,60}(?:найди|поиск|поищи|ищи|упомина)/i, action: "rooms.search", weight: 13 },
+    { pattern: /./i, action: "rooms.history", weight: 1 },
   ],
 };
 

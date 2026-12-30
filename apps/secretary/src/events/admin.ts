@@ -496,6 +496,17 @@ export async function handleAdminAction(action: string, el: HTMLElement, ctx: Ad
       render();
       return true;
     }
+    case "save-secretary-cross-room-access": {
+      const enabled = (document.getElementById("secretary-cross-room-access") as HTMLInputElement | null)?.checked === true;
+      const res = await apiFetch<{ ok: boolean; enabled: boolean }>("/settings/secretary-access", {
+        method: "PATCH",
+        body: JSON.stringify({ enabled }),
+      });
+      state.secretaryCrossRoomAccess = res.enabled === true;
+      toast(res.enabled ? "Доступ Гриши к комнатам включён (read-only)" : "Доступ Гриши к комнатам выключен");
+      render();
+      return true;
+    }
     case "search-add-filter": {
       const token = (el.dataset.token ?? "").trim();
       if (!token) return true;

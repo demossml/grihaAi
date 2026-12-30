@@ -64,6 +64,8 @@ export const state: AppState = {
   pushStatus: null,
   notifications: [],
   notificationBadgeCount: 0,
+  secretaryCrossRoomAccess: false,
+  canManageSecretaryAccess: false,
   roomLastEventSeq: null,
   notificationSummaryRooms: [],
   members: [],

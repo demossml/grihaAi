@@ -126,3 +126,8 @@ npm run test:e2e
 - Автопроверка обновлений SW при `visibilitychange`/`online` (cooldown 60с) + ручная кнопка ⟳.
 - Push-телеметрия: SW и страница отправляют `notification_click`/`badge_error`/`subscription_change` в `POST /api/app/push/events`; сервер пишет audit `push.client.*`.
 - CSS для `display-mode: window-controls-overlay` (`env(titlebar-area-height/x)`).
+
+
+## Доступ Гриши к контексту комнат
+
+Владелец может включить read-only доступ секретаря к истории/вложениям всех комнат тенанта (флаг `secretary_cross_room_access`, инструменты `room_list`/`room_history`/`room_search`, API `/api/app/secretary/rooms`). Подробно: [SECRETARY-ROOM-CONTEXT.md](SECRETARY-ROOM-CONTEXT.md).

@@ -21,6 +21,7 @@ import { TurnWorker } from "./turns/worker.js";
 import { createChatRoutes } from "../routes/app/chat.js";
 import { createSpaceRoutes } from "../routes/app/spaces.js";
 import { createPersonaRoutes, createRoomInviteRoutes, createRoomRoutes, createSpaceRoomRoutes } from "../routes/app/rooms.js";
+import { createSecretaryRoomRoutes } from "../routes/app/secretary-rooms.js";
 import { createSyncRoutes } from "../routes/app/sync.js";
 import { createKnowledgeRoutes } from "../routes/app/knowledge.js";
 import { createDeviceRoutes } from "../routes/app/devices.js";
@@ -372,6 +373,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/spaces", createSpaceRoutes(store, repositories));
   routes.route("/spaces", createSpaceRoomRoutes(store, repositories));
   routes.route("/rooms", createRoomRoutes(store, repositories, { noteMedia, secretVault }));
+  routes.route("/secretary/rooms", createSecretaryRoomRoutes(store));
   routes.route("/personas", createPersonaRoutes(store));
   routes.route("/room-invites", createRoomInviteRoutes(store));
   routes.route("/sync", createSyncRoutes(store, repositories, { secretVault }));

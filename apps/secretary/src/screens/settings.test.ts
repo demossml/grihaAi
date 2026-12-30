@@ -123,4 +123,15 @@ describe("settings screen", () => {
     assert.match(html, /value="Asia\/Vladivostok" selected/);
     assert.match(html, /data-action="install-pwa"/);
   });
+
+  it("renders the owner-only secretary cross-room access toggle", () => {
+    const hidden = settingsScreenHtml(model());
+    assert.equal(hidden.includes('data-card="secretary-rooms"'), false);
+    const owner = settingsScreenHtml(model({ canManageSecretaryAccess: true, secretaryCrossRoomAccess: true }));
+    assert.match(owner, /data-card="secretary-rooms"/);
+    assert.match(owner, /id="secretary-cross-room-access" checked/);
+    assert.match(owner, /data-action="save-secretary-cross-room-access"/);
+    const off = settingsScreenHtml(model({ canManageSecretaryAccess: true, secretaryCrossRoomAccess: false }));
+    assert.doesNotMatch(off, /id="secretary-cross-room-access" checked/);
+  });
 });

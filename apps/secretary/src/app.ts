@@ -784,7 +784,7 @@ async function loadCurrent(): Promise<void> {
     else if (state.screen === "environments") await loadEnvironments();
     else if (state.screen === "skills") await loadSkills();
     else if (state.screen === "finance") await loadFinance();
-    else if (state.screen === "settings") await Promise.allSettled([loadUsage(), loadPushState(), loadVoiceSettings(), loadAssistantStyle()]);
+    else if (state.screen === "settings") await Promise.allSettled([loadUsage(), loadPushState(), loadVoiceSettings(), loadAssistantStyle(), loadSecretaryAccess()]);
     else if (state.screen === "members") await loadMembers();
     else if (state.screen === "assignments") await loadAssignments();
     else if (state.screen === "search") await loadSearch();
@@ -4794,6 +4794,17 @@ async function loadPushState(): Promise<void> {
   else refreshAppBadge();
 }
 
+async function loadSecretaryAccess(): Promise<void> {
+  try {
+    const res = await apiFetch<{ ok: boolean; enabled: boolean; available: boolean }>("/settings/secretary-access");
+    state.secretaryCrossRoomAccess = res.enabled === true;
+    state.canManageSecretaryAccess = res.available === true;
+  } catch {
+    state.secretaryCrossRoomAccess = false;
+    state.canManageSecretaryAccess = false;
+  }
+}
+
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
   const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
@@ -5120,6 +5131,8 @@ function screenBodyHtml(): string {
         pushClient: pushClientInfo(),
         notifications: state.notifications,
         unreadNotificationCount: state.notificationBadgeCount,
+        secretaryCrossRoomAccess: state.secretaryCrossRoomAccess,
+        canManageSecretaryAccess: state.canManageSecretaryAccess,
         origin: location.origin,
         builtinAi: detectBuiltinAi(),
         assistantStyle: state.assistantStyle,

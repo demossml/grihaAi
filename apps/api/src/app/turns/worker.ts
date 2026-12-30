@@ -19,6 +19,7 @@ import type { NotificationDispatcher } from "../notifications/dispatcher.js";
 import { buildApprovalNotification } from "../notifications/approval-push.js";
 import { cleanupOrphanVoiceFiles } from "../voice/cleanup.js";
 import { notifyRoomMessage } from "../rooms/notifications.js";
+import { getSecretaryRoomContextPayload, listSecretaryRoomsPayload, searchSecretaryRoomsPayload } from "../rooms/secretary-context.js";
 import { dispatchRoomTelegramOutbox } from "../rooms/telegram-bridge.js";
 import { TraceWriter, type TraceWriteStep, type TraceWriteStatus, type TraceWriteTrace } from "../observability/trace-writer.js";
 import type { ConnectorService } from "../connectors/service.js";
@@ -1826,6 +1827,26 @@ export class TurnWorker {
     if (hookEvaluation.decision === "prompt" && !options.approvalId) return { ok: false, error: "hook_requires_approval", reasons: hookEvaluation.reasons };
     const conversation = this.store.getConversation(turn.conversationId);
     const user = this.store.getUser(turn.userId);
+    if (name === "room_list" || name === "room_history" || name === "room_search") {
+      if (!user) return { ok: false, error: "permission_denied" };
+      if (name === "room_list") {
+        return listSecretaryRoomsPayload(this.store, user, { limit: args.limit, includeArchived: args.includeArchived });
+      }
+      if (name === "room_history") {
+        return getSecretaryRoomContextPayload(
+          this.store,
+          user,
+          { roomId: args.roomId, from: args.from, to: args.to, before: args.before, limit: args.limit },
+          { sanitize: true, defaultLimit: 30, maxLimit: 100 },
+        );
+      }
+      return searchSecretaryRoomsPayload(
+        this.store,
+        user,
+        { query: args.query, roomId: args.roomId, from: args.from, to: args.to, limit: args.limit },
+        { sanitize: true, defaultLimit: 10, maxLimit: 30 },
+      );
+    }
     if (name === "subagent_run") {
       const subagentConversation = this.store.getConversation(turn.conversationId);
       if (subagentConversation?.ephemeral) return { ok: false, error: "ephemeral_conversation_forbidden" };

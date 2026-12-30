@@ -2110,6 +2110,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.ensureColumn("user_settings", "notify_repeat_important", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("user_settings", "rerank_endpoint", "TEXT");
     this.ensureColumn("user_settings", "rerank_model", "TEXT");
+    this.ensureColumn("user_settings", "secretary_cross_room_access", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("provider_configs", "api_key_hint", "TEXT");
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_idempotency ON messages(conversation_id, idempotency_key) WHERE idempotency_key IS NOT NULL");
     this.ensureColumn("reminders", "conversation_id", "TEXT");
@@ -8279,6 +8280,185 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         this.nowIso,
       );
     return next;
+  }
+
+  // ---------- secretary cross-room context (owner opt-in, read-only) ----------
+  getSecretaryCrossRoomAccess(userId: string): boolean {
+    const row = this.db
+      .prepare(`SELECT secretary_cross_room_access FROM user_settings WHERE user_id = ?`)
+      .get(userId) as { secretary_cross_room_access?: number | null } | undefined;
+    return Number(row?.secretary_cross_room_access ?? 0) === 1;
+  }
+
+  setSecretaryCrossRoomAccess(userId: string, enabled: boolean): void {
+    this.db
+      .prepare(
+        `INSERT INTO user_settings (user_id, permission_mode, secretary_cross_room_access, updated_at)
+         VALUES (?, 'default', ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           secretary_cross_room_access = excluded.secretary_cross_room_access,
+           updated_at = excluded.updated_at`,
+      )
+      .run(userId, enabled ? 1 : 0, this.nowIso);
+  }
+
+  listSecretaryRooms(input: { tenantId: string; limit?: number; includeArchived?: boolean }): Array<{
+    room: Room;
+    spaceName?: string;
+    archived: boolean;
+    messageCount: number;
+  }> {
+    const limit = Math.min(Math.max(Math.floor(input.limit ?? 100), 1), 200);
+    const includeArchived = input.includeArchived !== false;
+    const rows = this.db
+      .prepare(
+        `SELECT c.*,
+           s.name AS joined_space_name,
+           s.archived_at AS joined_space_archived_at,
+           (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.deleted_at IS NULL) AS message_count
+         FROM conversations c
+         LEFT JOIN spaces s ON s.id = c.space_id AND s.tenant_id = c.tenant_id
+         WHERE c.tenant_id = ? AND c.kind = 'group' AND c.space_id IS NOT NULL AND c.deleted_at IS NULL
+           ${includeArchived ? "" : "AND COALESCE(c.archived, 0) = 0 AND COALESCE(c.archived_at, '') = '' AND COALESCE(s.archived_at, '') = ''"}
+         ORDER BY c.updated_at DESC LIMIT ?`,
+      )
+      .all(input.tenantId, limit) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      room: rowToRoom(row),
+      ...(row.joined_space_name ? { spaceName: String(row.joined_space_name) } : {}),
+      archived: Boolean(row.archived_at) || Boolean(row.joined_space_archived_at) || Number(row.archived ?? 0) !== 0,
+      messageCount: Number(row.message_count ?? 0),
+    }));
+  }
+
+  getSecretaryRoom(roomId: string, tenantId: string): { room: Room; spaceName?: string; archived: boolean; messageCount: number } | null {
+    const row = this.db
+      .prepare(
+        `SELECT c.*,
+           s.name AS joined_space_name,
+           s.archived_at AS joined_space_archived_at,
+           (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.deleted_at IS NULL) AS message_count
+         FROM conversations c
+         LEFT JOIN spaces s ON s.id = c.space_id AND s.tenant_id = c.tenant_id
+         WHERE c.id = ? AND c.tenant_id = ? AND c.kind = 'group' AND c.space_id IS NOT NULL AND c.deleted_at IS NULL`,
+      )
+      .get(roomId, tenantId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      room: rowToRoom(row),
+      ...(row.joined_space_name ? { spaceName: String(row.joined_space_name) } : {}),
+      archived: Boolean(row.archived_at) || Boolean(row.joined_space_archived_at) || Number(row.archived ?? 0) !== 0,
+      messageCount: Number(row.message_count ?? 0),
+    };
+  }
+
+  listMessageAttachments(messageId: string, tenantId: string): AttachmentRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM attachments WHERE message_id = ? AND tenant_id = ? AND status <> 'deleted' ORDER BY created_at ASC`)
+      .all(messageId, tenantId) as Array<Record<string, unknown>>;
+    return rows.map(rowToAttachment);
+  }
+
+  listSecretaryRoomMessages(input: {
+    roomId: string;
+    tenantId: string;
+    from?: string;
+    to?: string;
+    before?: string;
+    limit?: number;
+  }): { messages: Message[]; hasMore: boolean } {
+    const limit = Math.min(Math.max(Math.floor(input.limit ?? 50), 1), 200);
+    const where = ["m.conversation_id = ?", "m.deleted_at IS NULL"];
+    const params: unknown[] = [input.roomId];
+    if (input.from) {
+      where.push("m.created_at >= ?");
+      params.push(input.from);
+    }
+    if (input.to) {
+      where.push("m.created_at <= ?");
+      params.push(input.to);
+    }
+    if (input.before) {
+      where.push("m.created_at < ?");
+      params.push(input.before);
+    }
+    const rows = this.db
+      .prepare(`SELECT m.* FROM messages m WHERE ${where.join(" AND ")} ORDER BY m.created_at DESC, m.id DESC LIMIT ?`)
+      .all(...params, limit + 1) as Array<Record<string, unknown>>;
+    const hasMore = rows.length > limit;
+    const selected = (hasMore ? rows.slice(0, limit) : rows).reverse();
+    return { messages: selected.map(rowToMessage), hasMore };
+  }
+
+  searchSecretaryRoomMessages(input: {
+    tenantId: string;
+    query: string;
+    roomId?: string;
+    from?: string;
+    to?: string;
+    limit?: number;
+  }): Array<{ message: Message; attachments: AttachmentRecord[]; matchedIn: "text" | "attachment" | "both" }> {
+    const limit = Math.min(Math.max(Math.floor(input.limit ?? 20), 1), 50);
+    const lower = input.query.toLowerCase();
+    const scanLimit = 5000;
+    const where = ["c.tenant_id = ?", "c.kind = 'group'", "c.space_id IS NOT NULL", "c.deleted_at IS NULL", "m.deleted_at IS NULL"];
+    const params: unknown[] = [input.tenantId];
+    if (input.roomId) {
+      where.push("c.id = ?");
+      params.push(input.roomId);
+    }
+    if (input.from) {
+      where.push("m.created_at >= ?");
+      params.push(input.from);
+    }
+    if (input.to) {
+      where.push("m.created_at <= ?");
+      params.push(input.to);
+    }
+    const matched = new Map<string, { message: Message; text: boolean; attachment: boolean }>();
+    const messageRows = this.db
+      .prepare(
+        `SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE ${where.join(" AND ")} ORDER BY m.created_at DESC LIMIT ?`,
+      )
+      .all(...params, scanLimit) as Array<Record<string, unknown>>;
+    for (const row of messageRows) {
+      const message = rowToMessage(row);
+      if (!message.content.toLowerCase().includes(lower)) continue;
+      matched.set(message.id, { message, text: true, attachment: false });
+    }
+    const attachmentRows = this.db
+      .prepare(
+        `SELECT a.* FROM attachments a
+         JOIN messages m ON m.id = a.message_id
+         JOIN conversations c ON c.id = m.conversation_id
+         WHERE ${where.join(" AND ")} AND a.status <> 'deleted'
+           AND (a.text_content IS NOT NULL OR a.transcript IS NOT NULL)
+         ORDER BY m.created_at DESC LIMIT ?`,
+      )
+      .all(...params, scanLimit) as Array<Record<string, unknown>>;
+    for (const row of attachmentRows) {
+      const haystack = `${String(row.text_content ?? "")}\n${String(row.transcript ?? "")}`.toLowerCase();
+      if (!haystack.includes(lower)) continue;
+      const messageId = String(row.message_id ?? "");
+      if (!messageId) continue;
+      const existing = matched.get(messageId);
+      if (existing) {
+        existing.attachment = true;
+        continue;
+      }
+      const message = this.getMessage(messageId);
+      if (!message || message.deletedAt) continue;
+      matched.set(messageId, { message, text: false, attachment: true });
+    }
+    return [...matched.values()]
+      .sort((a, b) => b.message.createdAt.localeCompare(a.message.createdAt))
+      .slice(0, limit)
+      .map((entry) => ({
+        message: entry.message,
+        attachments: this.listMessageAttachments(entry.message.id, input.tenantId),
+        matchedIn: entry.text && entry.attachment ? "both" : entry.attachment ? "attachment" : "text",
+      }));
   }
 
 
