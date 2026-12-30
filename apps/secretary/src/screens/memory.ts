@@ -11,23 +11,32 @@ export interface MemoryItem {
   updatedAt: string;
   sourceConversationId?: string;
   sourceMessageId?: string;
+  trust?: string;
+  key?: string;
+  supersededBy?: string;
   citations?: Array<Record<string, unknown>>;
 }
 
 export function memoryScreenHtml(input: { items: MemoryItem[]; query: string }): string {
+  const trustLabel = (trust: string): string => trust === "verified" ? "проверено" : trust === "unverified" ? "не проверено" : "доверено";
   const items = input.items.length
     ? input.items
-        .map(
-          (m) => `<div class="provider-item">
-            <div class="row between"><b>${esc(m.text)}</b><span class="chip">${esc(m.kind)}</span></div>
-            <div class="tiny">${esc(m.status)} · важность ${(m.importance * 100).toFixed(0)}%${m.confidence !== undefined ? ` · уверенность ${(m.confidence * 100).toFixed(0)}%` : ""} · ${esc(fmtDate(m.updatedAt))}</div>
+        .map((m) => {
+          const trust = m.trust ?? "trusted";
+          const canPromote = trust === "unverified" || m.status === "candidate";
+          return `<div class="provider-item">
+            <div class="row between"><b>${esc(m.text)}</b><span class="row" style="gap:6px"><span class="chip" data-trust="${esc(trust)}">${esc(trustLabel(trust))}</span><span class="chip">${esc(m.kind)}</span></span></div>
+            <div class="tiny">${esc(m.status)} · важность ${(m.importance * 100).toFixed(0)}%${m.confidence !== undefined ? ` · уверенность ${(m.confidence * 100).toFixed(0)}%` : ""}${m.key ? ` · ключ: ${esc(m.key)}` : ""} · ${esc(fmtDate(m.updatedAt))}</div>
+            ${m.supersededBy ? `<div class="tiny">Заменено записью: ${esc(m.supersededBy)}</div>` : ""}
             <details class="detail"><summary>Почему это здесь?</summary><div class="tiny">Тип: ${esc(m.kind)}${m.sourceConversationId ? ` · чат: ${esc(m.sourceConversationId)}` : ""}${m.sourceMessageId ? ` · сообщение: ${esc(m.sourceMessageId)}` : ""}${m.citations?.length ? ` · источников: ${m.citations.length}` : ""}</div></details>
             <div class="row-actions">
+              ${canPromote ? `<button class="btn small" data-action="memory-promote" data-id="${esc(m.id)}">Доверять</button>` : ""}
+              <button class="btn small sec" data-action="memory-history" data-id="${esc(m.id)}">История</button>
               ${m.sourceMessageId || m.sourceConversationId ? `<button class="btn small sec" data-action="memory-source" data-id="${esc(m.id)}">Источник</button>` : ""}
               <button class="btn small sec" data-action="memory-delete" data-id="${esc(m.id)}">Удалить</button>
             </div>
-          </div>`,
-        )
+          </div>`;
+        })
         .join("")
     : `<div class="empty"><div class="tiny">Память пуста</div></div>`;
   return `

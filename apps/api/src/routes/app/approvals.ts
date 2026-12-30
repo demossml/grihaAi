@@ -71,11 +71,11 @@ export function createApprovalRoutes(store: SecretaryStore, repositories: Reposi
         if (!store.consumePushActionNonce(pushToken.nonce, pushToken.expiresAtMs)) throw new AppError(409, "approval_token_reused");
       }
       const current = approvals.get(c.req.param("id"));
-      if (!current || current.tenantId !== user.tenantId || current.userId !== user.id) {
+      if (!current || current.tenantId !== user.tenantId) {
         if (kernel) {
           const kernelApproval = await kernel.approvals.get(c.req.param("id"));
           if (kernelApproval && kernelApproval.tenantId === user.tenantId) {
-            if (kernelApproval.actorId !== user.id && user.role !== "owner" && user.role !== "admin") throw new AppError(403, "capability_denied");
+            if (kernelApproval.actorId !== user.id && user.role !== "owner" && user.role !== "admin" && !store.hasUserCapability(user, "approval.resolve.any")) throw new AppError(403, "capability_denied");
             const decided = await kernel.approvals.decide(kernelApproval.approvalId, {
               tenantId: user.tenantId,
               actorId: user.id,
@@ -90,8 +90,16 @@ export function createApprovalRoutes(store: SecretaryStore, repositories: Reposi
         }
         throw new AppError(404, "approval_not_found");
       }
+      const source = current.turnId ? "agent" : "manual";
+      const isAdmin = user.role === "owner" || user.role === "admin";
+      const canResolveAny = store.hasUserCapability(user, "approval.resolve.any");
+      if (current.userId === user.id) {
+        if (source === "agent" && !isAdmin) throw new AppError(403, "self_approval_denied");
+      } else if (!isAdmin && !canResolveAny) {
+        throw new AppError(403, "capability_denied");
+      }
       if (current.status !== "pending") throw new AppError(409, "approval_not_pending");
-      const approval = approvals.decide(current.id, user.tenantId, user.id, parsed.data.decision, parsed.data.reason, user.id);
+      const approval = store.decideApproval(current.id, user.tenantId, user.id, parsed.data.decision, parsed.data.reason, user.id, { allowAnyUser: true });
       if (!approval) throw new AppError(404, "approval_not_found");
       const scope = parsed.data.scope ?? "once";
       const scopeId = parsed.data.scopeId ?? current.conversationId;
@@ -118,7 +126,15 @@ export function createApprovalRoutes(store: SecretaryStore, repositories: Reposi
         action: "approval.decide",
         targetType: "approval",
         targetId: approval.id,
-        meta: { decision: parsed.data.decision, tool: approval.toolName, scope, ...(scopeId ? { scopeId } : {}) },
+        meta: { decision: parsed.data.decision, tool: approval.toolName, scope, ...(scopeId ? { scopeId } : {}), resolverRole: user.role },
+      });
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "approval.resolved",
+        targetType: "approval",
+        targetId: approval.id,
+        meta: { decision: parsed.data.decision, resolverRole: user.role },
       });
       if (pushToken) {
         store.appendAudit({

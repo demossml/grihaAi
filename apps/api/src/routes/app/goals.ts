@@ -148,3 +148,89 @@ export function createGoalRoutes(store: SecretaryStore): Hono {
 
   return app;
 }
+
+const StandingOrderSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  scope: z.string().trim().min(1).max(2000),
+  triggers: z.array(z.unknown()).max(50).optional(),
+  approvalGates: z.array(z.unknown()).max(50).optional(),
+  escalationRules: z.string().max(2000).optional(),
+  enabled: z.boolean().optional(),
+});
+
+const StandingOrderPatchSchema = StandingOrderSchema.partial();
+
+function standingOrderChars(order: Record<string, unknown>): number {
+  return JSON.stringify({
+    name: order.name,
+    scope: order.scope,
+    triggers: order.triggers ?? [],
+    approvalGates: order.approvalGates ?? [],
+    escalationRules: order.escalationRules ?? "",
+  }).length;
+}
+
+export function createStandingOrderRoutes(store: SecretaryStore): Hono {
+  const app = new Hono();
+  const requireManageStanding = (user: { role: string }): void => {
+    if (!hasCapability(user.role as Parameters<typeof hasCapability>[0], "automation.manage")) throw new AppError(403, "capability_denied");
+  };
+  app.get("/", (c) => {
+    try {
+      const user = appUser(c);
+      return c.json({ ok: true, orders: store.listStandingOrders(user.tenantId, user.id) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+  app.post("/", async (c) => {
+    try {
+      const user = appUser(c);
+      requireManageStanding(user);
+      const parsed = StandingOrderSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const existing = store.listStandingOrders(user.tenantId, user.id);
+      if (existing.length >= 5) throw new AppError(400, "validation_error");
+      const prospective = { name: parsed.data.name, scope: parsed.data.scope, triggers: parsed.data.triggers ?? [], approvalGates: parsed.data.approvalGates ?? [], escalationRules: parsed.data.escalationRules };
+      const totalChars = existing.reduce((sum, order) => sum + standingOrderChars(order), 0) + standingOrderChars(prospective);
+      if (totalChars > 8000) throw new AppError(400, "validation_error");
+      const order = store.createStandingOrder({ tenantId: user.tenantId, userId: user.id, ...parsed.data });
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "standing_order.created", targetType: "standing_order", targetId: String(order.id), meta: { name: parsed.data.name } });
+      return c.json({ ok: true, order }, 201);
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+  app.patch("/:id", async (c) => {
+    try {
+      const user = appUser(c);
+      requireManageStanding(user);
+      const parsed = StandingOrderPatchSchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const current = store.getStandingOrder(c.req.param("id"), user.tenantId, user.id);
+      if (!current) throw new AppError(404, "standing_order_not_found");
+      const others = store.listStandingOrders(user.tenantId, user.id).filter((order) => String(order.id) !== c.req.param("id"));
+      const prospective = { ...current, ...parsed.data };
+      const totalChars = others.reduce((sum, order) => sum + standingOrderChars(order), 0) + standingOrderChars(prospective);
+      if (totalChars > 8000) throw new AppError(400, "validation_error");
+      const order = store.updateStandingOrder(c.req.param("id"), user.tenantId, user.id, parsed.data);
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "standing_order.updated", targetType: "standing_order", targetId: c.req.param("id") });
+      return c.json({ ok: true, order });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+  app.delete("/:id", (c) => {
+    try {
+      const user = appUser(c);
+      requireManageStanding(user);
+      const deleted = store.deleteStandingOrder(c.req.param("id"), user.tenantId, user.id);
+      if (!deleted) throw new AppError(404, "standing_order_not_found");
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "standing_order.deleted", targetType: "standing_order", targetId: c.req.param("id") });
+      return c.json({ ok: true });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+  return app;
+}

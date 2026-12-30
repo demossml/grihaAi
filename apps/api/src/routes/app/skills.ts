@@ -120,6 +120,22 @@ export interface SkillRoutesOptions {
 
 export function createSkillRoutes(store: SecretaryStore, options: SkillRoutesOptions = {}): Hono {
   const app = new Hono();
+
+  app.get("/catalog", (c) => {
+    try {
+      const user = appUser(c);
+      const skills = store.listCliSkills(user.tenantId).map((row) => ({
+        name: String(row.skill_name ?? ""),
+        version: String(row.version ?? ""),
+        status: String(row.status ?? ""),
+        source: String(row.source_type ?? "explicit"),
+        ...(row.display_name ? { description: String(row.display_name) } : {}),
+      }));
+      return c.json({ ok: true, skills });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
   app.route(
     "/cli-skills",
     createCliSkillRoutes(store, {

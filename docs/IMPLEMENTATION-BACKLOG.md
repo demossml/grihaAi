@@ -356,3 +356,47 @@
 5. Все 69 исходных ID имеют финальный статус (`adopted/partial/deferred/rejected`) и ссылку на реализацию или причину.
 6. `npm run build`, `typecheck`, `lint`, unit/API/e2e/security/evals и `doc-check` зелёные после последних изменений.
 7. При риске/инциденте есть rollback по feature flag и безопасный путь восстановления.
+
+
+---
+
+## 12. V5 (PLAN-GRIHA-V5-AUDITED): U-G5-01…U-G5-34
+
+Все пункты ниже реализованы и приняты (см. `PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv`, `waves/W*-REPORT.md`, `PLAN-GRIHA-V5-AUDITED/QA-REPORT.md`).
+
+
+- **U-G5-01** — Директивы памяти и supersede-in-place. Статус: `adopted`.
+- **U-G5-02** — Trust/provenance память и auto-capture. Статус: `adopted`.
+- **U-G5-03** — Ревизии chat-памяти и restore. Статус: `adopted`.
+- **U-G5-04** — Memory UI: trust-бейджи и история. Статус: `adopted`.
+- **U-G5-05** — Dream-консолидация с dry-run/approval. Статус: `adopted`.
+- **U-G5-06** — Слои памяти и citations в recall. Статус: `adopted`.
+- **U-G5-07** — Автоматизации: deliver_to + notify. Статус: `adopted`.
+- **U-G5-08** — Изолированный контекст запуска. Статус: `adopted`.
+- **U-G5-09** — Deep-links автоматизаций. Статус: `adopted`.
+- **U-G5-10** — CLI local trigger со stdin. Статус: `adopted`.
+- **U-G5-11** — Управление автоматизациями из чата. Статус: `adopted`.
+- **U-G5-12** — Takeover отменяет доставку. Статус: `adopted`.
+- **U-G5-13** — Permission modes на сессию. Статус: `adopted`.
+- **U-G5-14** — Правила авторитета апрувов. Статус: `adopted`.
+- **U-G5-15** — Exec allowlist/strict policy/explain. Статус: `adopted`.
+- **U-G5-16** — Device pairing с TTL. Статус: `adopted`.
+- **U-G5-17** — Threat model и exposure runbook — [docs/security/THREAT-MODEL.md](security/THREAT-MODEL.md), [docs/security/EXPOSURE-RUNBOOK.md](security/EXPOSURE-RUNBOOK.md). Статус: `adopted`.
+- **U-G5-18** — griha doctor CLI. Статус: `adopted`.
+- **U-G5-19** — Fork чата + temporary chat. Статус: `adopted`.
+- **U-G5-20** — Bulk-архив stale 7d + undo. Статус: `adopted`.
+- **U-G5-21** — Очередь collect/followup + send-now. Статус: `adopted`.
+- **U-G5-22** — Progress card persist + ARIA. Статус: `adopted`.
+- **U-G5-23** — @-упоминания и контекстные режимы. Статус: `adopted`.
+- **U-G5-24** — Источники под ответом (citations UI). Статус: `adopted`.
+- **U-G5-25** — Shareable chat snapshot. Статус: `adopted`.
+- **U-G5-26** — Usage и file graph в run-detail. Статус: `adopted`.
+- **U-G5-27** — Cross-encoder reranker (optional). Статус: `adopted`.
+- **U-G5-28** — Каталог персон. Статус: `adopted`.
+- **U-G5-29** — Фильтры источников знаний. Статус: `adopted`.
+- **U-G5-30** — Каталог скиллов (read-only). Статус: `adopted`.
+- **U-G5-31** — E2E + полный прогон + QA-отчёт. Статус: `adopted`.
+- **U-G5-32** — Документация, ADR, реестр adoption. Статус: `adopted`.
+- **U-G5-33** — Event-intents (напоминание по событию). Статус: `adopted`.
+- **U-G5-34** — Standing orders / программы. Статус: `adopted`.
+- **U-G5-17 (security docs)** — [THREAT-MODEL.md](security/THREAT-MODEL.md) и [EXPOSURE-RUNBOOK.md](security/EXPOSURE-RUNBOOK.md).

@@ -1,10 +1,34 @@
 import { Hono } from "hono";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { appUser } from "../../app/auth/middleware.js";
-import { appErrorResponse } from "../../app/errors.js";
+import { AppError, appErrorResponse } from "../../app/errors.js";
 
 export function createProgressRoutes(store: SecretaryStore): Hono {
   const app = new Hono();
+
+  app.get("/cards", (c) => {
+    try {
+      const user = appUser(c);
+      const conversationId = (c.req.query("conversationId") ?? "").trim();
+      if (!conversationId) throw new AppError(400, "validation_error");
+      const conv = store.getConversation(conversationId);
+      if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) {
+        throw new AppError(404, "conversation_not_found");
+      }
+      const cards = store.listProgressCards(user.tenantId, conversationId, 20).map((row) => ({
+        id: String(row.id),
+        conversationId: String(row.conversation_id),
+        turnId: String(row.turn_id),
+        plan: (() => { try { const parsed: unknown = JSON.parse(String(row.plan_json ?? "[]")); return Array.isArray(parsed) ? parsed : []; } catch { return []; } })(),
+        ...(row.markdown ? { markdown: String(row.markdown) } : {}),
+        updatedAt: String(row.updated_at),
+        ...(row.updated_by ? { updatedBy: String(row.updated_by) } : {}),
+      }));
+      return c.json({ ok: true, cards });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
 
   app.get("/", (c) => {
     try {

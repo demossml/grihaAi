@@ -953,3 +953,10 @@ npx playwright test e2e/mobile.spec.ts e2e/invite.spec.ts e2e/secretary.spec.ts
 ## 15. Лицензия и сторонние материалы
 
 Проект развивается как приватный self-hosted продукт; сторонние зависимости сохраняют собственные лицензии (см. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). При переносе идей из открытых проектов (в том числе T3 Code) используется собственный брендинг, соблюдаются их лицензии и товарные знаки. Название «Гриша»/«griha-ai» и фирменный стиль относятся к этому проекту.
+
+
+---
+
+## V5: план аудита и безопасности (2026-12-30)
+
+Реализован и проверен план [PLAN-GRIHA-V5-AUDITED/01-MASTER-PLAN.md](PLAN-GRIHA-V5-AUDITED/01-MASTER-PLAN.md): 34 задачи G5-01…G5-34 (память, автоматизации, безопасность, UX диалога, retrieval/персоны, верификация). Матрица статусов — [PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv](PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv), отчёт QA — [PLAN-GRIHA-V5-AUDITED/QA-REPORT.md](PLAN-GRIHA-V5-AUDITED/QA-REPORT.md), отчёты волн — [waves/W0-REPORT.md](waves/W0-REPORT.md)…[waves/W6-REPORT.md](waves/W6-REPORT.md). Безопасность: [docs/security/THREAT-MODEL.md](docs/security/THREAT-MODEL.md) и [docs/security/EXPOSURE-RUNBOOK.md](docs/security/EXPOSURE-RUNBOOK.md).

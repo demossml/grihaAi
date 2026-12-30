@@ -8,17 +8,33 @@ import { appUser } from "../../app/auth/middleware.js";
 import { createAutomation, refreshAutomationRuns, triggerAutomation, verifyAutomationWebhook } from "../../app/automations/service.js";
 import { nextCronTime } from "@griha/workflows";
 
+const RecipeSchema = z.object({
+  prompt: z.string().min(1).max(20_000),
+  conversationId: z.string().max(120).optional(),
+  operationMode: z.enum(["act", "plan"]).optional(),
+  context: z.enum(["isolated", "conversation"]).optional(),
+  attach_history: z.boolean().optional(),
+  delivery: z.object({
+    to: z.array(z.object({ type: z.literal("conversation"), id: z.string().min(1).max(120) })).max(10).optional(),
+    notify: z.enum(["always", "on_condition"]).default("always"),
+    condition: z.string().max(1000).optional(),
+  }).optional(),
+}).superRefine((recipe, ctx) => {
+  if (recipe.delivery?.notify === "on_condition" && !recipe.delivery.condition?.trim()) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["delivery", "condition"], message: "condition_required" });
+  }
+  if (recipe.attach_history === true && (recipe.context ?? "isolated") === "isolated") {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["attach_history"], message: "attach_history_requires_conversation" });
+  }
+});
+
 const CreateSchema = z.object({
   name: z.string().min(1).max(200),
   description: z.string().max(2000).optional(),
   conversationId: z.string().max(120).optional(),
   triggerType: z.enum(["manual", "schedule", "one_off", "event"]),
   trigger: z.record(z.string(), z.unknown()).optional(),
-  recipe: z.object({
-    prompt: z.string().min(1).max(20_000),
-    conversationId: z.string().max(120).optional(),
-    operationMode: z.enum(["act", "plan"]).optional(),
-  }),
+  recipe: RecipeSchema,
   timezone: z.string().max(80).optional(),
   mode: z.enum(["exclusive", "concurrent"]).optional(),
   maxBudgetUsd: z.number().min(0).max(100).nullable().optional(),
@@ -57,7 +73,31 @@ export function createAutomationRoutes(store: SecretaryStore, options: { secretV
       requireManage(user);
       const parsed = CreateSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
-      const automation = createAutomation(store, { tenantId: user.tenantId, userId: user.id, data: parsed.data });
+      const conversationRefs = [parsed.data.conversationId, parsed.data.recipe.conversationId].filter((id): id is string => Boolean(id));
+      for (const conversationId of conversationRefs) {
+        const target = store.getConversation(conversationId);
+        if (target?.ephemeral) throw new AppError(400, "ephemeral_conversation_forbidden");
+      }
+      let automation: Record<string, unknown>;
+      try {
+        automation = createAutomation(store, {
+          tenantId: user.tenantId,
+          userId: user.id,
+          data: {
+            ...parsed.data,
+            recipe: {
+              ...parsed.data.recipe,
+              ...(parsed.data.recipe.delivery ? { delivery: parsed.data.recipe.delivery } : {}),
+              ...(parsed.data.recipe.attach_history !== undefined ? { attachHistory: parsed.data.recipe.attach_history } : {}),
+            },
+          },
+        });
+      } catch (error) {
+        if (error instanceof Error && (error.message === "automation_condition_required" || error.message === "automation_attach_history_requires_conversation")) {
+          throw new AppError(400, "validation_error");
+        }
+        throw error;
+      }
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "automation.created", targetType: "automation", targetId: String(automation.id), meta: { triggerType: parsed.data.triggerType } });
       return c.json({ ok: true, automation }, 201);
     } catch (error) {
@@ -155,7 +195,16 @@ export function createAutomationRoutes(store: SecretaryStore, options: { secretV
         },
       });
       if (!verification.ok) throw new AppError(401, verification.error);
-      const result = triggerAutomation(store, { automation, tenantId: String(automation.tenant_id), userId: String(automation.user_id), triggerSource: "webhook", triggerInput: { eventId: verification.eventId, body: rawBody.slice(0, 4000) } });
+      let prompt: string | undefined;
+      try {
+        const parsedBody: unknown = JSON.parse(rawBody);
+        if (parsedBody && typeof parsedBody === "object" && typeof (parsedBody as { prompt?: unknown }).prompt === "string") {
+          prompt = (parsedBody as { prompt: string }).prompt;
+        }
+      } catch {
+        // non-JSON webhook body keeps the automation recipe prompt
+      }
+      const result = triggerAutomation(store, { automation, tenantId: String(automation.tenant_id), userId: String(automation.user_id), triggerSource: "webhook", triggerInput: { eventId: verification.eventId, body: rawBody.slice(0, 4000), ...(prompt ? { prompt } : {}) } });
       if (result.skipped) throw new AppError(409, result.skipped);
       return c.json({ ok: true, run: result.run, turnId: result.turnId }, 202);
     } catch (error) {
@@ -190,6 +239,29 @@ export function createAutomationRoutes(store: SecretaryStore, options: { secretV
         cursor = next;
       }
       return c.json({ ok: true, runs: starts });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/runs/:runId/cancel", (c) => {
+    try {
+      const user = appUser(c);
+      requireManage(user);
+      const run = store.getAutomationRun(c.req.param("runId"), user.tenantId);
+      if (!run) throw new AppError(404, "automation_run_not_found");
+      const automation = store.getAutomation(String(run.automation_id), user.tenantId);
+      if (!automation || (user.role !== "owner" && user.role !== "admin" && String(automation.user_id) !== user.id)) {
+        throw new AppError(404, "automation_run_not_found");
+      }
+      const status = String(run.status);
+      if (status === "delivering" || status === "delivered") throw new AppError(409, "automation_run_conflict");
+      if (status === "cancelled") {
+        return c.json({ ok: true, run });
+      }
+      store.db.prepare(`UPDATE automation_runs SET status = 'cancelled', finished_at = ? WHERE id = ? AND tenant_id = ?`).run(new Date().toISOString(), String(run.id), user.tenantId);
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "automation.run.cancelled", targetType: "automation_run", targetId: String(run.id), meta: { automationId: String(run.automation_id) } });
+      return c.json({ ok: true, run: store.getAutomationRun(String(run.id), user.tenantId) });
     } catch (error) {
       return appErrorResponse(error);
     }

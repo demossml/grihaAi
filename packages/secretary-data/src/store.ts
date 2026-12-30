@@ -19,6 +19,7 @@ import type {
   Conversation,
   ConnectorRecord,
   ConversationChannel,
+  ConversationPermissionMode,
  ConversationMember,
  ConversationMemberRole,
   DialogueMode,
@@ -100,6 +101,71 @@ CREATE TABLE IF NOT EXISTS pair_codes (
   platform TEXT,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS device_pair_codes (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT,
+  user_id TEXT,
+  device_id TEXT,
+  code_hash TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  approved_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_device_pair_codes_user ON device_pair_codes(tenant_id, user_id, status, expires_at);
+CREATE TABLE IF NOT EXISTS progress_cards (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  turn_id TEXT NOT NULL,
+  plan_json TEXT NOT NULL DEFAULT '[]',
+  markdown TEXT,
+  updated_at TEXT NOT NULL,
+  updated_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_progress_cards_conv ON progress_cards(tenant_id, conversation_id, updated_at);
+CREATE INDEX IF NOT EXISTS idx_progress_cards_turn ON progress_cards(tenant_id, turn_id);
+CREATE TABLE IF NOT EXISTS chat_snapshots (
+  id TEXT PRIMARY KEY,
+  token TEXT NOT NULL UNIQUE,
+  tenant_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  upto_message_id TEXT,
+  message_ids_json TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  revoked_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_snapshots_conv ON chat_snapshots(tenant_id, conversation_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS event_intents (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  conversation_id TEXT,
+  trigger_keyword TEXT NOT NULL,
+  action_text TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  ttl_hours INTEGER,
+  expires_at TEXT,
+  fired_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_event_intents_user ON event_intents(tenant_id, user_id, status);
+CREATE TABLE IF NOT EXISTS standing_orders (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  triggers_json TEXT NOT NULL DEFAULT '[]',
+  approval_gates_json TEXT NOT NULL DEFAULT '[]',
+  escalation_rules TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_standing_orders_user ON standing_orders(tenant_id, user_id, enabled);
 CREATE TABLE IF NOT EXISTS invites (
  id TEXT PRIMARY KEY,
  tenant_id TEXT NOT NULL,
@@ -719,6 +785,37 @@ CREATE TABLE IF NOT EXISTS memory_items (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_memory_user ON memory_items(tenant_id, user_id, status, updated_at DESC);
+CREATE TABLE IF NOT EXISTS memory_item_revisions (
+  id TEXT PRIMARY KEY,
+  memory_id TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  text TEXT NOT NULL,
+  status TEXT NOT NULL,
+  confidence REAL NOT NULL,
+  importance REAL NOT NULL,
+  memory_key TEXT,
+  trust TEXT,
+  source_channel TEXT,
+  source_conversation_id TEXT,
+  source_message_id TEXT,
+  created_at TEXT NOT NULL,
+  created_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_memory_revisions_memory ON memory_item_revisions(memory_id, version);
+CREATE TABLE IF NOT EXISTS memory_dream_runs (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT,
+  user_id TEXT,
+  status TEXT,
+  plan_json TEXT,
+  applied_json TEXT,
+  error TEXT,
+  created_at TEXT,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_memory_dream_runs_user ON memory_dream_runs(tenant_id, user_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS knowledge_documents (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -1070,6 +1167,11 @@ export interface RoomAgentProfile {
   examples: RoomAgentExample[];
   updatedBy?: string;
   updatedAt: string;
+  personaName?: string;
+  personaAvatar?: string;
+  personaColor?: string;
+  personaIcon?: string;
+  personaPublic?: boolean;
 }
 
 function parseRoomAgentExamples(raw: unknown): RoomAgentExample[] {
@@ -1333,6 +1435,22 @@ function rowToConversation(row: Record<string, unknown>): Conversation {
   const aiMode = row.ai_mode === "always" || row.ai_mode === "mention_only" || row.ai_mode === "silent"
     ? row.ai_mode
     : kind === "group" ? "mention_only" : "always";
+  let permissionMode: ConversationPermissionMode | undefined;
+  try {
+    const settings = parseJson<Record<string, unknown>>(String(row.settings_json ?? "{}"), {});
+    const rawMode = settings.permissionMode;
+    if (rawMode === "read-only" || rawMode === "ask" || rawMode === "auto-review" || rawMode === "full") permissionMode = rawMode;
+  } catch {
+    permissionMode = undefined;
+  }
+  let queueMode: "normal" | "collect" | "followup" | undefined;
+  try {
+    const settings = parseJson<Record<string, unknown>>(String(row.settings_json ?? "{}"), {});
+    const raw = settings.queueMode;
+    if (raw === "normal" || raw === "collect" || raw === "followup") queueMode = raw;
+  } catch {
+    queueMode = undefined;
+  }
   return {
     id: String(row.id),
     tenantId: String(row.tenant_id),
@@ -1360,6 +1478,13 @@ function rowToConversation(row: Record<string, unknown>): Conversation {
     ...(row.archived_at ? { archivedAt: String(row.archived_at) } : {}),
     ...(row.direct_key ? { directKey: String(row.direct_key) } : {}),
     ...(row.updated_by ? { updatedBy: String(row.updated_by) } : {}),
+    ...(permissionMode ? { permissionMode } : {}),
+    ...(queueMode ? { queueMode } : {}),
+    ...(row.forked_from ? { forkedFrom: String(row.forked_from) } : {}),
+    ...(row.forked_from_message ? { forkedFromMessage: String(row.forked_from_message) } : {}),
+    ...(Number(row.ephemeral ?? 0) !== 0 ? { ephemeral: true } : {}),
+    ...(row.expires_at ? { expiresAt: String(row.expires_at) } : {}),
+    ...(row.deleted_at ? { deletedAt: String(row.deleted_at) } : {}),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -1386,6 +1511,7 @@ function rowToMessage(row: Record<string, unknown>): Message {
     ...(deletedAt ? { deletedAt } : {}),
     ...(!deletedAt && row.attachments_json ? { attachments: parseJson(row.attachments_json as string, []) } : {}),
     ...(row.ui_json ? { ui: parseJson(row.ui_json as string, undefined) } : {}),
+    ...(row.metadata_json ? { metadata: parseJson(row.metadata_json as string, {}) } : {}),
     createdAt: String(row.created_at),
   };
 }
@@ -1411,6 +1537,7 @@ function rowToTurn(row: Record<string, unknown>): Turn {
     channel: row.channel as Channel,
     ...(row.session_id ? { sessionId: String(row.session_id) } : {}),
     ...(row.mode === "chat" || row.mode === "agent" || row.mode === "auto" ? { mode: row.mode } : {}),
+    ...(row.context_mode === "notes" || row.context_mode === "general" || row.context_mode === "online" || row.context_mode === "code" ? { contextMode: row.context_mode } : {}),
     ...(row.operation_mode === "plan" || row.operation_mode === "act" ? { operationMode: row.operation_mode } : {}),
     ...(row.plan_id ? { planId: String(row.plan_id) } : {}),
     ...(row.agent_profile_id ? { agentProfileId: String(row.agent_profile_id) } : {}),
@@ -1718,6 +1845,7 @@ function rowToKnowledge(row: Record<string, unknown>): KnowledgeDocument {
 }
 
 function rowToMemory(row: Record<string, unknown>): MemoryItem {
+  const trustRaw = row.trust === "verified" || row.trust === "unverified" ? row.trust : "trusted";
   return {
     id: String(row.id),
     tenantId: String(row.tenant_id),
@@ -1730,6 +1858,10 @@ function rowToMemory(row: Record<string, unknown>): MemoryItem {
     ...(row.source_channel ? { sourceChannel: row.source_channel as Channel } : {}),
     ...(row.source_conversation_id ? { sourceConversationId: String(row.source_conversation_id) } : {}),
     ...(row.source_message_id ? { sourceMessageId: String(row.source_message_id) } : {}),
+    ...(row.memory_key ? { key: String(row.memory_key) } : {}),
+    ...(row.superseded_by ? { supersededBy: String(row.superseded_by) } : {}),
+    trust: trustRaw,
+    ...(row.trust_reason ? { trustReason: String(row.trust_reason) } : {}),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -1847,6 +1979,7 @@ export class SecretaryStore {
     }
     this.ensureColumn("turns", "mode", "TEXT");
     this.ensureColumn("turns", "session_id", "TEXT");
+    this.ensureColumn("turns", "context_mode", "TEXT NOT NULL DEFAULT 'default'");
     this.ensureColumn("workflow_runs", "wait_until", "TEXT");
     this.ensureColumn("sessions", "device_id", "TEXT");
     this.ensureColumn("sessions", "scopes_json", "TEXT");
@@ -1858,7 +1991,13 @@ export class SecretaryStore {
     this.ensureColumn("app_secrets", "used_at", "TEXT");
     this.ensureColumn("app_secrets", "revoked_at", "TEXT");
     this.ensureColumn("memory_items", "source_message_id", "TEXT");
+    this.ensureColumn("memory_items", "memory_key", "TEXT");
+    this.ensureColumn("memory_items", "superseded_by", "TEXT");
+    this.ensureColumn("memory_items", "trust", "TEXT NOT NULL DEFAULT 'trusted'");
+    this.ensureColumn("memory_items", "trust_reason", "TEXT");
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_memory_directive ON memory_items(tenant_id, user_id, memory_key)");
 this.ensureColumn("messages", "ui_json", "TEXT");
+    this.ensureColumn("messages", "metadata_json", "TEXT");
     this.ensureColumn("provider_usage", "mode", "TEXT");
     this.ensureColumn("provider_usage", "cache_hit_tokens", "INTEGER");
     this.ensureColumn("provider_usage", "context_tokens", "INTEGER");
@@ -1910,6 +2049,12 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.ensureColumn("conversations", "archived_at", "TEXT");
     this.ensureColumn("conversations", "direct_key", "TEXT");
     this.ensureColumn("conversations", "updated_by", "TEXT");
+    this.ensureColumn("conversations", "settings_json", "TEXT NOT NULL DEFAULT '{}'");
+    this.ensureColumn("conversations", "forked_from", "TEXT");
+    this.ensureColumn("conversations", "forked_from_message", "TEXT");
+    this.ensureColumn("conversations", "ephemeral", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("conversations", "expires_at", "TEXT");
+    this.ensureColumn("conversations", "deleted_at", "TEXT");
     this.ensureColumn("conversation_members", "added_by", "TEXT");
     this.db.exec("DROP INDEX IF EXISTS idx_conversations_room_key");
     this.ensureColumn("messages", "author_id", "TEXT");
@@ -1963,6 +2108,8 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.ensureColumn("notifications", "next_reminder_at", "TEXT");
     this.ensureColumn("notifications", "reminder_count", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("user_settings", "notify_repeat_important", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("user_settings", "rerank_endpoint", "TEXT");
+    this.ensureColumn("user_settings", "rerank_model", "TEXT");
     this.ensureColumn("provider_configs", "api_key_hint", "TEXT");
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_idempotency ON messages(conversation_id, idempotency_key) WHERE idempotency_key IS NOT NULL");
     this.ensureColumn("reminders", "conversation_id", "TEXT");
@@ -2014,6 +2161,9 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.migrateW2WorkspaceV1();
     this.migrateW3ContextV1();
     this.migrateW4AutomationV1();
+    this.ensureColumn("automation_runs", "quiet", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("automation_runs", "notified", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("automation_runs", "delivered_to", "TEXT");
     this.migrateW5GovernanceV1();
     this.migrateW6IntegrationV1();
     this.migrateW7ConnectorsMemoryV1();
@@ -3288,6 +3438,11 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.ensureColumn("turns", "agent_profile_id", "TEXT");
     this.ensureColumn("messages", "restored_from_checkpoint_id", "TEXT");
     this.ensureColumn("room_agent_profiles", "agent_profile_id", "TEXT");
+    this.ensureColumn("room_agent_profiles", "persona_name", "TEXT");
+    this.ensureColumn("room_agent_profiles", "persona_avatar", "TEXT");
+    this.ensureColumn("room_agent_profiles", "persona_color", "TEXT");
+    this.ensureColumn("room_agent_profiles", "persona_icon", "TEXT");
+    this.ensureColumn("room_agent_profiles", "persona_public", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("skill_registry", "triggers_json", "TEXT");
     this.ensureColumn("skill_registry", "resources_json", "TEXT");
     this.ensureColumn("skill_registry", "body_sha256", "TEXT");
@@ -4224,6 +4379,42 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     }));
   }
 
+  countActiveDevicePairCodes(tenantId: string, userId: string, nowIso: string): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS count FROM device_pair_codes WHERE tenant_id = ? AND user_id = ? AND status = 'pending' AND expires_at > ?`)
+      .get(tenantId, userId, nowIso) as { count?: number } | undefined;
+    return Number(row?.count ?? 0);
+  }
+
+  createDevicePairCode(input: { tenantId: string; userId: string; codeHash: string; expiresAt: string; deviceId?: string }): Record<string, unknown> {
+    const id = shortId("dpc");
+    this.db
+      .prepare(`INSERT INTO device_pair_codes (id, tenant_id, user_id, device_id, code_hash, expires_at, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`)
+      .run(id, input.tenantId, input.userId, input.deviceId ?? null, input.codeHash, input.expiresAt, this.nowIso);
+    return this.getDevicePairCodeById(id, input.tenantId)!;
+  }
+
+  getDevicePairCodeById(id: string, tenantId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM device_pair_codes WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  findDevicePairCodeByHash(codeHash: string, tenantId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM device_pair_codes WHERE code_hash = ? AND tenant_id = ? ORDER BY created_at DESC LIMIT 1`).get(codeHash, tenantId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  markDevicePairCode(id: string, tenantId: string, patch: { status: string; deviceId?: string }): boolean {
+    const ts = this.nowIso;
+    return this.db
+      .prepare(`UPDATE device_pair_codes SET status = ?, approved_at = CASE WHEN ? = 'used' THEN ? ELSE approved_at END, device_id = COALESCE(?, device_id) WHERE id = ? AND tenant_id = ?`)
+      .run(patch.status, patch.status, ts, patch.deviceId ?? null, id, tenantId).changes > 0;
+  }
+
+  listPendingDevicePairCodes(tenantId: string, userId: string, nowIso: string): Array<Record<string, unknown>> {
+    return this.db
+      .prepare(`SELECT id, tenant_id, user_id, device_id, expires_at, status, approved_at, created_at FROM device_pair_codes WHERE tenant_id = ? AND user_id = ? AND status = 'pending' AND expires_at > ? ORDER BY created_at DESC LIMIT 20`)
+      .all(tenantId, userId, nowIso) as Array<Record<string, unknown>>;
+  }
+
   createHostOperation(input: {
     tenantId: string;
     userId: string;
@@ -4929,6 +5120,13 @@ this.ensureColumn("messages", "ui_json", "TEXT");
 
   getConversation(id: string): Conversation | null {
     const row = this.db.prepare(`SELECT * FROM conversations WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    if (!row || row.deleted_at) return null;
+    if (Number(row.ephemeral ?? 0) !== 0 && row.expires_at && String(row.expires_at) <= this.nowIso) return null;
+    return rowToConversation(row);
+  }
+
+  getConversationIncludingDeleted(id: string): Conversation | null {
+    const row = this.db.prepare(`SELECT * FROM conversations WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
     return row ? rowToConversation(row) : null;
   }
 
@@ -4995,11 +5193,12 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const rows = this.db
       .prepare(
         `SELECT c.* FROM conversations c
-         WHERE c.tenant_id = ? AND COALESCE(c.archived, 0) = 0 AND COALESCE(c.archived_at, '') = ''
+         WHERE c.tenant_id = ? AND c.deleted_at IS NULL AND COALESCE(c.archived, 0) = 0 AND COALESCE(c.archived_at, '') = ''
+           AND NOT (COALESCE(c.ephemeral, 0) = 1 AND c.expires_at IS NOT NULL AND c.expires_at <= ?)
            AND ${access.sql}
          ORDER BY COALESCE(c.pinned, 0) DESC, c.updated_at DESC LIMIT ?`,
       )
-      .all(tenantId, ...access.params, limit) as Array<Record<string, unknown>>;
+      .all(tenantId, this.nowIso, ...access.params, limit) as Array<Record<string, unknown>>;
     return rows.map(rowToConversation);
   }
 
@@ -5154,6 +5353,215 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         conversationId,
       );
     return this.getConversation(conversationId);
+  }
+
+  getConversationPermissionMode(conversationId: string): ConversationPermissionMode {
+    const row = this.db.prepare(`SELECT settings_json FROM conversations WHERE id = ?`).get(conversationId) as { settings_json?: string } | undefined;
+    if (!row?.settings_json) return "ask";
+    try {
+      const settings = parseJson<Record<string, unknown>>(row.settings_json, {});
+      const mode = settings.permissionMode;
+      return mode === "read-only" || mode === "ask" || mode === "auto-review" || mode === "full" ? mode : "ask";
+    } catch {
+      return "ask";
+    }
+  }
+
+  setConversationPermissionMode(conversationId: string, tenantId: string, mode: ConversationPermissionMode): Conversation | null {
+    const cur = this.getConversation(conversationId);
+    if (!cur || cur.tenantId !== tenantId) return null;
+    const row = this.db.prepare(`SELECT settings_json FROM conversations WHERE id = ? AND tenant_id = ?`).get(conversationId, tenantId) as { settings_json?: string } | undefined;
+    let settings: Record<string, unknown> = {};
+    try {
+      settings = parseJson<Record<string, unknown>>(row?.settings_json ?? "{}", {});
+    } catch {
+      settings = {};
+    }
+    settings.permissionMode = mode;
+    this.db
+      .prepare(`UPDATE conversations SET settings_json = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`)
+      .run(JSON.stringify(settings), this.nowIso, conversationId, tenantId);
+    return this.getConversation(conversationId);
+  }
+
+  getConversationQueueMode(conversationId: string): "normal" | "collect" | "followup" {
+    const row = this.db.prepare(`SELECT settings_json FROM conversations WHERE id = ?`).get(conversationId) as { settings_json?: string } | undefined;
+    if (!row?.settings_json) return "normal";
+    try {
+      const settings = parseJson<Record<string, unknown>>(row.settings_json, {});
+      const mode = settings.queueMode;
+      return mode === "collect" || mode === "followup" ? mode : "normal";
+    } catch {
+      return "normal";
+    }
+  }
+
+  setConversationQueueMode(conversationId: string, tenantId: string, mode: "normal" | "collect" | "followup"): Conversation | null {
+    const cur = this.getConversation(conversationId);
+    if (!cur || cur.tenantId !== tenantId) return null;
+    const row = this.db.prepare(`SELECT settings_json FROM conversations WHERE id = ? AND tenant_id = ?`).get(conversationId, tenantId) as { settings_json?: string } | undefined;
+    let settings: Record<string, unknown> = {};
+    try {
+      settings = parseJson<Record<string, unknown>>(row?.settings_json ?? "{}", {});
+    } catch {
+      settings = {};
+    }
+    settings.queueMode = mode;
+    this.db
+      .prepare(`UPDATE conversations SET settings_json = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`)
+      .run(JSON.stringify(settings), this.nowIso, conversationId, tenantId);
+    return this.getConversation(conversationId);
+  }
+
+  forkConversation(input: { sourceId: string; tenantId: string; userId: string; messageId?: string }): Conversation | null {
+    const source = this.getConversation(input.sourceId);
+    if (!source || source.tenantId !== input.tenantId) return null;
+    const messages = this.listMessages(input.sourceId, { limit: 500 });
+    let selected = messages;
+    if (input.messageId) {
+      const index = messages.findIndex((message) => message.id === input.messageId);
+      if (index < 0) return null;
+      selected = messages.slice(0, index + 1);
+    } else if (selected.length > 200) {
+      selected = selected.slice(-200);
+    }
+    const created = this.runInTransaction(() => {
+      const conv = this.createConversation({
+        tenantId: input.tenantId,
+        userId: input.userId,
+        channel: source.channel,
+        title: `${source.title ?? "Чат"} (ветка)`,
+        kind: "personal",
+        visibility: "private",
+        createdBy: input.userId,
+      });
+      const sourceSettings = this.db.prepare(`SELECT settings_json FROM conversations WHERE id = ? AND tenant_id = ?`).get(input.sourceId, input.tenantId) as { settings_json?: string } | undefined;
+      this.db
+        .prepare(`UPDATE conversations SET forked_from = ?, forked_from_message = ?, settings_json = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`)
+        .run(input.sourceId, input.messageId ?? null, sourceSettings?.settings_json ?? "{}", this.nowIso, conv.id, input.tenantId);
+      const stmt = this.db.prepare(
+        `INSERT INTO messages (id, conversation_id, turn_id, role, kind, author_id, author_name, author_type, content, addressed_to_ai, reply_to_message_id, thread_root_id, attachments_json, ui_json, metadata_json, created_at)
+         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, ?, ?)`,
+      );
+      for (const message of selected) {
+        stmt.run(
+          shortId("m"),
+          conv.id,
+          message.role,
+          message.kind ?? "text",
+          message.authorId ?? null,
+          message.authorName ?? null,
+          message.authorType ?? (message.role === "assistant" ? "assistant" : "user"),
+          message.content,
+          message.attachments ? JSON.stringify(message.attachments) : null,
+          message.ui === undefined ? null : JSON.stringify(message.ui),
+          message.metadata ? JSON.stringify(message.metadata) : null,
+          message.createdAt,
+        );
+      }
+      return this.getConversation(conv.id)!;
+    });
+    return created;
+  }
+
+  createTemporaryConversation(input: { tenantId: string; userId: string; channel?: ConversationChannel }): Conversation {
+    return this.runInTransaction(() => {
+      const conv = this.createConversation({ tenantId: input.tenantId, userId: input.userId, channel: input.channel ?? "pwa", title: "Временный чат" });
+      const expiresAt = new Date(this.now().getTime() + 24 * 60 * 60 * 1000).toISOString();
+      this.db.prepare(`UPDATE conversations SET ephemeral = 1, expires_at = ? WHERE id = ? AND tenant_id = ?`).run(expiresAt, conv.id, input.tenantId);
+      return this.getConversation(conv.id)!;
+    });
+  }
+
+  purgeExpiredEphemeralConversations(nowIso: string = this.nowIso): number {
+    const rows = this.db
+      .prepare(`SELECT id, tenant_id FROM conversations WHERE COALESCE(ephemeral, 0) = 1 AND expires_at IS NOT NULL AND expires_at <= ?`)
+      .all(nowIso) as Array<{ id?: string; tenant_id?: string }>;
+    let removed = 0;
+    for (const row of rows) {
+      const id = String(row.id ?? "");
+      if (!id) continue;
+      this.db.prepare(`DELETE FROM messages WHERE conversation_id = ?`).run(id);
+      this.db.prepare(`DELETE FROM conversation_members WHERE conversation_id = ?`).run(id);
+      this.db.prepare(`DELETE FROM conversations WHERE id = ?`).run(id);
+      removed += 1;
+    }
+    return removed;
+  }
+
+  bulkUpdateConversations(input: { tenantId: string; ids: string[]; action: "archive" | "unarchive" | "delete" | "restore" }): number {
+    if (input.ids.length === 0) return 0;
+    const placeholders = input.ids.map(() => "?").join(",");
+    const ts = this.nowIso;
+    if (input.action === "delete") {
+      return this.db.prepare(`UPDATE conversations SET deleted_at = ?, updated_at = ? WHERE tenant_id = ? AND id IN (${placeholders})`).run(ts, ts, input.tenantId, ...input.ids).changes;
+    }
+    if (input.action === "restore") {
+      return this.db.prepare(`UPDATE conversations SET deleted_at = NULL, updated_at = ? WHERE tenant_id = ? AND id IN (${placeholders})`).run(ts, input.tenantId, ...input.ids).changes;
+    }
+    if (input.action === "archive") {
+      return this.db.prepare(`UPDATE conversations SET archived = 1, updated_at = ? WHERE tenant_id = ? AND id IN (${placeholders})`).run(ts, input.tenantId, ...input.ids).changes;
+    }
+    return this.db.prepare(`UPDATE conversations SET archived = 0, updated_at = ? WHERE tenant_id = ? AND id IN (${placeholders})`).run(ts, input.tenantId, ...input.ids).changes;
+  }
+
+  listStaleConversations(tenantId: string, userId: string, beforeIso: string, limit = 50): Conversation[] {
+    const access = this.conversationAccessSql("c", userId);
+    const rows = this.db
+      .prepare(
+        `SELECT c.* FROM conversations c
+         WHERE c.tenant_id = ? AND c.deleted_at IS NULL AND c.updated_at < ?
+           AND NOT (COALESCE(c.ephemeral, 0) = 1 AND c.expires_at IS NOT NULL AND c.expires_at <= ?)
+           AND ${access.sql}
+         ORDER BY c.updated_at ASC LIMIT ?`,
+      )
+      .all(tenantId, beforeIso, this.nowIso, ...access.params, Math.min(50, Math.max(1, limit))) as Array<Record<string, unknown>>;
+    return rows.map(rowToConversation);
+  }
+
+  createChatSnapshot(input: { tenantId: string; conversationId: string; createdBy: string; messageIds: string[]; uptoMessageId?: string; expiresAt: string; token: string }): Record<string, unknown> {
+    const id = shortId("snap");
+    this.db
+      .prepare(`INSERT INTO chat_snapshots (id, token, tenant_id, conversation_id, created_by, upto_message_id, message_ids_json, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, input.token, input.tenantId, input.conversationId, input.createdBy, input.uptoMessageId ?? null, JSON.stringify(input.messageIds), input.expiresAt, this.nowIso);
+    return this.getChatSnapshot(id, input.tenantId)!;
+  }
+
+  getChatSnapshot(id: string, tenantId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM chat_snapshots WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  getChatSnapshotByToken(token: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM chat_snapshots WHERE token = ?`).get(token) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  listChatSnapshots(tenantId: string, conversationId: string): Array<Record<string, unknown>> {
+    return this.db
+      .prepare(`SELECT * FROM chat_snapshots WHERE tenant_id = ? AND conversation_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 50`)
+      .all(tenantId, conversationId) as Array<Record<string, unknown>>;
+  }
+
+  revokeChatSnapshot(id: string, tenantId: string): boolean {
+    return this.db.prepare(`UPDATE chat_snapshots SET revoked_at = ? WHERE id = ? AND tenant_id = ? AND revoked_at IS NULL`).run(this.nowIso, id, tenantId).changes > 0;
+  }
+
+  replaceProgressCard(input: { tenantId: string; conversationId: string; turnId: string; plan: unknown[]; markdown?: string; updatedBy?: string }): Record<string, unknown> {
+    this.db.prepare(`DELETE FROM progress_cards WHERE tenant_id = ? AND turn_id = ?`).run(input.tenantId, input.turnId);
+    const id = shortId("pc");
+    this.db
+      .prepare(`INSERT INTO progress_cards (id, tenant_id, conversation_id, turn_id, plan_json, markdown, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, input.tenantId, input.conversationId, input.turnId, JSON.stringify(input.plan ?? []), input.markdown ?? null, this.nowIso, input.updatedBy ?? null);
+    return this.getProgressCardByTurn(input.tenantId, input.turnId)!;
+  }
+
+  getProgressCardByTurn(tenantId: string, turnId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM progress_cards WHERE tenant_id = ? AND turn_id = ? ORDER BY updated_at DESC LIMIT 1`).get(tenantId, turnId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  listProgressCards(tenantId: string, conversationId: string, limit = 20): Array<Record<string, unknown>> {
+    return this.db
+      .prepare(`SELECT * FROM progress_cards WHERE tenant_id = ? AND conversation_id = ? ORDER BY updated_at DESC LIMIT ?`)
+      .all(tenantId, conversationId, Math.min(50, Math.max(1, limit))) as Array<Record<string, unknown>>;
   }
 
   removeConversationMember(conversationId: string, tenantId: string, userId: string): boolean {
@@ -6485,6 +6893,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     threadRootId?: string | null;
     attachments?: Message["attachments"];
     ui?: Message["ui"];
+    metadata?: Record<string, unknown>;
     mentionedUserIds?: string[];
     /** R-28: idempotent append (e.g. reminder messages) — a duplicate key returns the existing row. */
     idempotencyKey?: string;
@@ -6525,7 +6934,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const ts = this.nowIso;
     this.db
       .prepare(
-        `INSERT INTO messages (id, conversation_id, turn_id, role, kind, author_id, author_name, author_type, content, addressed_to_ai, reply_to_message_id, thread_root_id, attachments_json, ui_json, idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO messages (id, conversation_id, turn_id, role, kind, author_id, author_name, author_type, content, addressed_to_ai, reply_to_message_id, thread_root_id, attachments_json, ui_json, metadata_json, idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -6542,6 +6951,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         threadRootId,
         input.attachments ? JSON.stringify(input.attachments) : null,
         input.ui === undefined ? null : JSON.stringify(input.ui),
+        input.metadata === undefined ? null : JSON.stringify(input.metadata),
         input.idempotencyKey ?? null,
         ts,
       );
@@ -6684,6 +7094,11 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       tenantId: String(row.tenant_id),
       instructions: String(row.instructions ?? ""),
       examples: parseRoomAgentExamples(row.examples_json),
+      ...(row.persona_name ? { personaName: String(row.persona_name) } : {}),
+      ...(row.persona_avatar ? { personaAvatar: String(row.persona_avatar) } : {}),
+      ...(row.persona_color ? { personaColor: String(row.persona_color) } : {}),
+      ...(row.persona_icon ? { personaIcon: String(row.persona_icon) } : {}),
+      ...(Number(row.persona_public ?? 0) === 1 ? { personaPublic: true } : { personaPublic: false }),
       ...(row.updated_by ? { updatedBy: String(row.updated_by) } : {}),
       updatedAt: String(row.updated_at ?? ""),
     };
@@ -6695,20 +7110,52 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     instructions: string;
     examples: RoomAgentExample[];
     updatedBy: string;
+    personaName?: string;
+    personaAvatar?: string;
+    personaColor?: string;
+    personaIcon?: string;
+    personaPublic?: boolean;
   }): RoomAgentProfile {
     const ts = this.nowIso;
+    const current = this.getRoomAgentProfile(input.roomId, input.tenantId);
     this.db
       .prepare(
-        `INSERT INTO room_agent_profiles (room_id, tenant_id, instructions, examples_json, updated_by, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO room_agent_profiles (room_id, tenant_id, instructions, examples_json, updated_by, updated_at, persona_name, persona_avatar, persona_color, persona_icon, persona_public)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(room_id) DO UPDATE SET
            instructions = excluded.instructions,
            examples_json = excluded.examples_json,
            updated_by = excluded.updated_by,
-           updated_at = excluded.updated_at`,
+           updated_at = excluded.updated_at,
+           persona_name = excluded.persona_name,
+           persona_avatar = excluded.persona_avatar,
+           persona_color = excluded.persona_color,
+           persona_icon = excluded.persona_icon,
+           persona_public = excluded.persona_public`,
       )
-      .run(input.roomId, input.tenantId, input.instructions, JSON.stringify(input.examples), input.updatedBy, ts);
+      .run(
+        input.roomId,
+        input.tenantId,
+        input.instructions,
+        JSON.stringify(input.examples),
+        input.updatedBy,
+        ts,
+        input.personaName ?? current?.personaName ?? null,
+        input.personaAvatar ?? current?.personaAvatar ?? null,
+        input.personaColor ?? current?.personaColor ?? null,
+        input.personaIcon ?? current?.personaIcon ?? null,
+        input.personaPublic === undefined ? (current?.personaPublic ? 1 : 0) : input.personaPublic ? 1 : 0,
+      );
     return this.getRoomAgentProfile(input.roomId, input.tenantId)!;
+  }
+
+  listTenantPersonaProfiles(tenantId: string): RoomAgentProfile[] {
+    const rows = this.db
+      .prepare(`SELECT room_id FROM room_agent_profiles WHERE tenant_id = ? AND persona_name IS NOT NULL AND persona_name <> '' ORDER BY updated_at DESC`)
+      .all(tenantId) as Array<{ room_id?: string }>;
+    return rows
+      .map((row) => this.getRoomAgentProfile(String(row.room_id ?? ""), tenantId))
+      .filter((profile): profile is RoomAgentProfile => Boolean(profile && profile.personaName));
   }
 
   /** Keep only the part of an assistant message that was actually spoken before a barge-in. */
@@ -6747,7 +7194,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }
 
   // ---------- turns/events ----------
-  createTurn(input: { conversationId: string; userId: string; tenantId: string; channel: Channel; idempotencyKey: string; sessionId?: string; modelConfigId?: string; mode?: DialogueMode; operationMode?: "plan" | "act"; planId?: string; agentProfileId?: string; threadRootId?: string }): { turn: Turn; created: boolean } {
+  createTurn(input: { conversationId: string; userId: string; tenantId: string; channel: Channel; idempotencyKey: string; sessionId?: string; modelConfigId?: string; mode?: DialogueMode; operationMode?: "plan" | "act"; planId?: string; agentProfileId?: string; threadRootId?: string; contextMode?: Turn["contextMode"] }): { turn: Turn; created: boolean } {
     // STR-2: SELECT по idempotency_key → INSERT. Оборачиваем в runInTransaction()
     // (BEGIN IMMEDIATE), иначе два процесса создают два turn с одним ключом.
     return this.runInTransaction(() => {
@@ -6758,10 +7205,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       const id = shortId("t");
       this.db
         .prepare(
-          `INSERT INTO turns (id, conversation_id, user_id, tenant_id, channel, session_id, status, idempotency_key, model_config_id, mode, operation_mode, plan_id, agent_profile_id, thread_root_id, attempts, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+          `INSERT INTO turns (id, conversation_id, user_id, tenant_id, channel, session_id, status, idempotency_key, model_config_id, mode, operation_mode, context_mode, plan_id, agent_profile_id, thread_root_id, attempts, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
         )
-        .run(id, input.conversationId, input.userId, input.tenantId, input.channel, input.sessionId ?? null, input.idempotencyKey, input.modelConfigId ?? null, input.mode ?? "auto", input.operationMode ?? "act", input.planId ?? null, input.agentProfileId ?? null, input.threadRootId ?? null, this.nowIso);
+        .run(id, input.conversationId, input.userId, input.tenantId, input.channel, input.sessionId ?? null, input.idempotencyKey, input.modelConfigId ?? null, input.mode ?? "auto", input.operationMode ?? "act", input.contextMode ?? "default", input.planId ?? null, input.agentProfileId ?? null, input.threadRootId ?? null, this.nowIso);
       return { turn: this.getTurn(id)!, created: true };
     });
   }
@@ -8009,9 +8456,14 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     sourceChannel?: Channel;
     sourceConversationId?: string;
     sourceMessageId?: string;
+    key?: string;
+    supersededBy?: string;
+    trust?: MemoryItem["trust"];
+    trustReason?: string;
   }): MemoryItem {
     const normalized = input.text.trim();
     if (!normalized) throw new Error("memory_text_required");
+    const normalizedKey = input.key?.trim().toLowerCase().replace(/\s+/g, " ") || undefined;
     const existing = this.db
       .prepare(
         `SELECT * FROM memory_items
@@ -8043,10 +8495,12 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     }
     const id = shortId("mem");
     const ts = this.nowIso;
+    const trust = input.trust ?? "trusted";
+    const trustReason = input.trustReason ?? "direct";
     this.db
       .prepare(
-        `INSERT INTO memory_items (id, tenant_id, user_id, kind, text, status, confidence, importance, source_channel, source_conversation_id, source_message_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO memory_items (id, tenant_id, user_id, kind, text, status, confidence, importance, source_channel, source_conversation_id, source_message_id, memory_key, superseded_by, trust, trust_reason, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -8060,6 +8514,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         input.sourceChannel ?? null,
         input.sourceConversationId ?? null,
         input.sourceMessageId ?? null,
+        normalizedKey ?? null,
+        input.supersededBy ?? null,
+        trust,
+        trustReason,
         ts,
         ts,
       );
@@ -8070,7 +8528,291 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         // FTS is an optimization; lexical fallback remains available.
       }
     }
+    const created = this.getMemory(id)!;
+    this.saveMemoryItemRevision(created);
+    if (input.kind === "directive" && normalizedKey) {
+      const previous = this.db
+        .prepare(
+          `SELECT * FROM memory_items
+           WHERE tenant_id = ? AND user_id = ? AND memory_key = ? AND status = 'active' AND id != ?`,
+        )
+        .all(input.tenantId, input.userId, normalizedKey, id) as Array<Record<string, unknown>>;
+      for (const row of previous) {
+        this.db
+          .prepare(`UPDATE memory_items SET status = 'superseded', superseded_by = ?, updated_at = ? WHERE id = ?`)
+          .run(id, this.nowIso, String(row.id));
+        const superseded = this.getMemory(String(row.id));
+        if (superseded) this.saveMemoryItemRevision(superseded);
+      }
+      if (previous.length > 0) this.invalidatePromptContextsForUser(input.userId, input.tenantId);
+    }
     return this.getMemory(id)!;
+  }
+
+  saveMemoryItemRevision(item: MemoryItem, createdBy?: string): void {
+    const maxRow = this.db
+      .prepare(`SELECT COALESCE(MAX(version), 0) AS v FROM memory_item_revisions WHERE memory_id = ?`)
+      .get(item.id) as { v?: number } | undefined;
+    const version = Number(maxRow?.v ?? 0) + 1;
+    this.db
+      .prepare(
+        `INSERT INTO memory_item_revisions (id, memory_id, tenant_id, version, kind, text, status, confidence, importance, memory_key, trust, source_channel, source_conversation_id, source_message_id, created_at, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        shortId("mrev"),
+        item.id,
+        item.tenantId,
+        version,
+        item.kind,
+        item.text,
+        item.status,
+        item.confidence,
+        item.importance,
+        item.key ?? null,
+        item.trust ?? "trusted",
+        item.sourceChannel ?? null,
+        item.sourceConversationId ?? null,
+        item.sourceMessageId ?? null,
+        this.nowIso,
+        createdBy ?? null,
+      );
+  }
+
+  listMemoryItemRevisions(memoryId: string, tenantId: string): Array<{
+    id: string;
+    memoryId: string;
+    version: number;
+    kind: MemoryKind;
+    text: string;
+    status: string;
+    confidence: number;
+    importance: number;
+    key?: string;
+    trust?: string;
+    sourceChannel?: string;
+    sourceConversationId?: string;
+    sourceMessageId?: string;
+    createdAt: string;
+    createdBy?: string;
+  }> {
+    const rows = this.db
+      .prepare(`SELECT * FROM memory_item_revisions WHERE memory_id = ? AND tenant_id = ? ORDER BY version ASC`)
+      .all(memoryId, tenantId) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      memoryId: String(row.memory_id),
+      version: Number(row.version),
+      kind: row.kind as MemoryKind,
+      text: String(row.text),
+      status: String(row.status),
+      confidence: Number(row.confidence ?? 1),
+      importance: Number(row.importance ?? 0.5),
+      ...(row.memory_key ? { key: String(row.memory_key) } : {}),
+      ...(row.trust ? { trust: String(row.trust) } : {}),
+      ...(row.source_channel ? { sourceChannel: String(row.source_channel) } : {}),
+      ...(row.source_conversation_id ? { sourceConversationId: String(row.source_conversation_id) } : {}),
+      ...(row.source_message_id ? { sourceMessageId: String(row.source_message_id) } : {}),
+      createdAt: String(row.created_at),
+      ...(row.created_by ? { createdBy: String(row.created_by) } : {}),
+    }));
+  }
+
+  restoreMemoryItemRevision(id: string, version: number, tenantId: string, userId: string, createdBy?: string): MemoryItem | null {
+    const cur = this.getMemory(id);
+    if (!cur || cur.tenantId !== tenantId || cur.userId !== userId) return null;
+    const rev = this.db
+      .prepare(`SELECT * FROM memory_item_revisions WHERE memory_id = ? AND tenant_id = ? AND version = ?`)
+      .get(id, tenantId, version) as Record<string, unknown> | undefined;
+    if (!rev) return null;
+    this.db
+      .prepare(
+        `UPDATE memory_items SET kind = ?, text = ?, status = ?, confidence = ?, importance = ?, memory_key = ?, trust = ?, source_channel = ?, source_conversation_id = ?, source_message_id = ?, superseded_by = NULL, updated_at = ? WHERE id = ? AND tenant_id = ? AND user_id = ?`,
+      )
+      .run(
+        String(rev.kind),
+        String(rev.text),
+        String(rev.status),
+        Number(rev.confidence ?? 1),
+        Number(rev.importance ?? 0.5),
+        rev.memory_key === null || rev.memory_key === undefined ? null : String(rev.memory_key),
+        rev.trust === null || rev.trust === undefined ? "trusted" : String(rev.trust),
+        rev.source_channel === null || rev.source_channel === undefined ? null : String(rev.source_channel),
+        rev.source_conversation_id === null || rev.source_conversation_id === undefined ? null : String(rev.source_conversation_id),
+        rev.source_message_id === null || rev.source_message_id === undefined ? null : String(rev.source_message_id),
+        this.nowIso,
+        id,
+        tenantId,
+        userId,
+      );
+    if (this.ftsEnabled) {
+      try {
+        this.db.prepare(`DELETE FROM memory_fts WHERE memory_id = ?`).run(id);
+        this.db.prepare(`INSERT INTO memory_fts(memory_id, text) VALUES (?, ?)`).run(id, String(rev.text));
+      } catch {
+        // ignore FTS sync failures
+      }
+    }
+    const restored = this.getMemory(id)!;
+    this.saveMemoryItemRevision(restored, createdBy);
+    this.invalidatePromptContextsForUser(userId, tenantId);
+    return restored;
+  }
+
+  listAllMemory(tenantId: string, userId: string): MemoryItem[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM memory_items WHERE tenant_id = ? AND user_id = ? ORDER BY updated_at DESC`)
+      .all(tenantId, userId) as Array<Record<string, unknown>>;
+    return rows.map(rowToMemory);
+  }
+
+  createMemoryDreamRun(input: { tenantId: string; userId: string; status: string; plan: unknown }): Record<string, unknown> {
+    const id = shortId("mdream");
+    const ts = this.nowIso;
+    this.db
+      .prepare(`INSERT INTO memory_dream_runs (id, tenant_id, user_id, status, plan_json, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(id, input.tenantId, input.userId, input.status, JSON.stringify(input.plan ?? []), ts);
+    return this.getMemoryDreamRun(id, input.tenantId, input.userId)!;
+  }
+
+  getMemoryDreamRun(id: string, tenantId: string, userId: string): Record<string, unknown> | null {
+    const row = this.db
+      .prepare(`SELECT * FROM memory_dream_runs WHERE id = ? AND tenant_id = ? AND user_id = ?`)
+      .get(id, tenantId, userId) as Record<string, unknown> | undefined;
+    return row ?? null;
+  }
+
+  completeMemoryDreamRun(id: string, tenantId: string, patch: { status: string; applied?: unknown; error?: string }): void {
+    this.db
+      .prepare(`UPDATE memory_dream_runs SET status = ?, applied_json = ?, error = ?, finished_at = ? WHERE id = ? AND tenant_id = ?`)
+      .run(
+        patch.status,
+        patch.applied === undefined ? null : JSON.stringify(patch.applied),
+        patch.error ?? null,
+        this.nowIso,
+        id,
+        tenantId,
+      );
+  }
+
+  listMemoryDreamRuns(tenantId: string, userId: string, limit = 20): Array<Record<string, unknown>> {
+    return this.db
+      .prepare(`SELECT * FROM memory_dream_runs WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ?`)
+      .all(tenantId, userId, Math.min(100, Math.max(1, limit))) as Array<Record<string, unknown>>;
+  }
+
+  createEventIntent(input: { tenantId: string; userId: string; conversationId?: string; triggerKeyword: string; actionText: string; ttlHours?: number }): Record<string, unknown> {
+    const id = shortId("eint");
+    const ttlHours = input.ttlHours ?? 168;
+    const ts = this.nowIso;
+    const expiresAt = new Date(this.now().getTime() + ttlHours * 60 * 60 * 1000).toISOString();
+    this.db
+      .prepare(`INSERT INTO event_intents (id, tenant_id, user_id, conversation_id, trigger_keyword, action_text, status, ttl_hours, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`)
+      .run(id, input.tenantId, input.userId, input.conversationId ?? null, input.triggerKeyword, input.actionText, ttlHours, expiresAt, ts);
+    return this.getEventIntent(id, input.tenantId, input.userId)!;
+  }
+
+  private rowToEventIntent(row: Record<string, unknown>): Record<string, unknown> {
+    return {
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      ...(row.conversation_id ? { conversationId: String(row.conversation_id) } : {}),
+      triggerKeyword: String(row.trigger_keyword),
+      actionText: String(row.action_text),
+      status: String(row.status),
+      ttlHours: row.ttl_hours === null || row.ttl_hours === undefined ? null : Number(row.ttl_hours),
+      ...(row.expires_at ? { expiresAt: String(row.expires_at) } : {}),
+      ...(row.fired_at ? { firedAt: String(row.fired_at) } : {}),
+      createdAt: String(row.created_at),
+    };
+  }
+
+  getEventIntent(id: string, tenantId: string, userId: string): Record<string, unknown> | null {
+    const row = this.db.prepare(`SELECT * FROM event_intents WHERE id = ? AND tenant_id = ? AND user_id = ?`).get(id, tenantId, userId) as Record<string, unknown> | undefined;
+    return row ? this.rowToEventIntent(row) : null;
+  }
+
+  listEventIntents(tenantId: string, userId: string, conversationId?: string): Array<Record<string, unknown>> {
+    const rows = (conversationId
+      ? this.db.prepare(`SELECT * FROM event_intents WHERE tenant_id = ? AND user_id = ? AND (conversation_id = ? OR conversation_id IS NULL) ORDER BY created_at DESC LIMIT 100`).all(tenantId, userId, conversationId)
+      : this.db.prepare(`SELECT * FROM event_intents WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 100`).all(tenantId, userId)) as Array<Record<string, unknown>>;
+    return rows.map((row) => this.rowToEventIntent(row));
+  }
+
+  listActiveEventIntents(tenantId: string, userId: string, nowIso: string): Array<Record<string, unknown>> {
+    const rows = this.db
+      .prepare(`SELECT * FROM event_intents WHERE tenant_id = ? AND user_id = ? AND status = 'active' AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at ASC LIMIT 100`)
+      .all(tenantId, userId, nowIso) as Array<Record<string, unknown>>;
+    return rows.map((row) => this.rowToEventIntent(row));
+  }
+
+  markEventIntentFired(id: string, tenantId: string, userId: string): boolean {
+    return this.db
+      .prepare(`UPDATE event_intents SET status = 'fired', fired_at = ? WHERE id = ? AND tenant_id = ? AND user_id = ? AND status = 'active'`)
+      .run(this.nowIso, id, tenantId, userId).changes > 0;
+  }
+
+  cancelEventIntent(id: string, tenantId: string, userId: string): boolean {
+    return this.db
+      .prepare(`UPDATE event_intents SET status = 'cancelled' WHERE id = ? AND tenant_id = ? AND user_id = ? AND status = 'active'`)
+      .run(id, tenantId, userId).changes > 0;
+  }
+
+  listStandingOrders(tenantId: string, userId: string, onlyEnabled = false): Array<Record<string, unknown>> {
+    const rows = (onlyEnabled
+      ? this.db.prepare(`SELECT * FROM standing_orders WHERE tenant_id = ? AND user_id = ? AND enabled = 1 ORDER BY created_at ASC`).all(tenantId, userId)
+      : this.db.prepare(`SELECT * FROM standing_orders WHERE tenant_id = ? AND user_id = ? ORDER BY created_at ASC`).all(tenantId, userId)) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      name: String(row.name),
+      scope: String(row.scope),
+      triggers: parseJson<unknown[]>(String(row.triggers_json ?? "[]"), []),
+      approvalGates: parseJson<unknown[]>(String(row.approval_gates_json ?? "[]"), []),
+      escalationRules: row.escalation_rules ? String(row.escalation_rules) : undefined,
+      enabled: Number(row.enabled ?? 1) === 1,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    }));
+  }
+
+  getStandingOrder(id: string, tenantId: string, userId: string): Record<string, unknown> | null {
+    return this.listStandingOrders(tenantId, userId).find((item) => item.id === id) ?? null;
+  }
+
+  createStandingOrder(input: { tenantId: string; userId: string; name: string; scope: string; triggers?: unknown[]; approvalGates?: unknown[]; escalationRules?: string; enabled?: boolean }): Record<string, unknown> {
+    const id = shortId("sorder");
+    const ts = this.nowIso;
+    this.db
+      .prepare(`INSERT INTO standing_orders (id, tenant_id, user_id, name, scope, triggers_json, approval_gates_json, escalation_rules, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, input.tenantId, input.userId, input.name, input.scope, JSON.stringify(input.triggers ?? []), JSON.stringify(input.approvalGates ?? []), input.escalationRules ?? null, input.enabled === false ? 0 : 1, ts, ts);
+    return this.getStandingOrder(id, input.tenantId, input.userId)!;
+  }
+
+  updateStandingOrder(id: string, tenantId: string, userId: string, patch: { name?: string; scope?: string; triggers?: unknown[]; approvalGates?: unknown[]; escalationRules?: string; enabled?: boolean }): Record<string, unknown> | null {
+    const cur = this.getStandingOrder(id, tenantId, userId);
+    if (!cur) return null;
+    this.db
+      .prepare(`UPDATE standing_orders SET name = ?, scope = ?, triggers_json = ?, approval_gates_json = ?, escalation_rules = ?, enabled = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND user_id = ?`)
+      .run(
+        patch.name ?? String(cur.name),
+        patch.scope ?? String(cur.scope),
+        JSON.stringify(patch.triggers ?? cur.triggers ?? []),
+        JSON.stringify(patch.approvalGates ?? cur.approvalGates ?? []),
+        patch.escalationRules ?? (cur.escalationRules === undefined ? null : String(cur.escalationRules)),
+        patch.enabled === undefined ? (cur.enabled ? 1 : 0) : patch.enabled ? 1 : 0,
+        this.nowIso,
+        id,
+        tenantId,
+        userId,
+      );
+    return this.getStandingOrder(id, tenantId, userId);
+  }
+
+  deleteStandingOrder(id: string, tenantId: string, userId: string): boolean {
+    return this.db.prepare(`DELETE FROM standing_orders WHERE id = ? AND tenant_id = ? AND user_id = ?`).run(id, tenantId, userId).changes > 0;
   }
 
   getMemory(id: string): MemoryItem | null {
@@ -8176,29 +8918,44 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return Number(row?.c ?? 0);
   }
 
-  updateMemory(id: string, tenantId: string, userId: string, patch: Partial<Pick<MemoryItem, "text" | "status" | "kind" | "importance" | "confidence">>): MemoryItem | null {
+  updateMemory(id: string, tenantId: string, userId: string, patch: Partial<Pick<MemoryItem, "text" | "status" | "kind" | "importance" | "confidence" | "trust" | "trustReason" | "key" | "supersededBy">>): MemoryItem | null {
     const cur = this.getMemory(id);
     if (!cur || cur.tenantId !== tenantId || cur.userId !== userId) return null;
+    if (patch.status === "active" && cur.status === "superseded") throw new Error("memory_superseded_conflict");
+    const nextText = patch.text ?? cur.text;
+    const nextStatus = patch.status ?? cur.status;
+    const nextKind = patch.kind ?? cur.kind;
+    const nextTrust = patch.trust ?? cur.trust;
+    const nextTrustReason = patch.trustReason ?? cur.trustReason;
+    const nextKey = patch.key === undefined ? cur.key : patch.key?.trim().toLowerCase().replace(/\s+/g, " ") || undefined;
+    const nextSupersededBy = patch.supersededBy === undefined ? cur.supersededBy : patch.supersededBy;
     this.db
-      .prepare(`UPDATE memory_items SET text = ?, status = ?, kind = ?, importance = ?, confidence = ?, updated_at = ? WHERE id = ?`)
+      .prepare(`UPDATE memory_items SET text = ?, status = ?, kind = ?, importance = ?, confidence = ?, trust = ?, trust_reason = ?, memory_key = ?, superseded_by = ?, updated_at = ? WHERE id = ?`)
       .run(
-        patch.text ?? cur.text,
-        patch.status ?? cur.status,
-        patch.kind ?? cur.kind,
+        nextText,
+        nextStatus,
+        nextKind,
         patch.importance ?? cur.importance,
         patch.confidence ?? cur.confidence,
+        nextTrust,
+        nextTrustReason ?? null,
+        nextKey ?? null,
+        nextSupersededBy ?? null,
         this.nowIso,
         id,
       );
     if (this.ftsEnabled) {
       try {
         this.db.prepare(`DELETE FROM memory_fts WHERE memory_id = ?`).run(id);
-        this.db.prepare(`INSERT INTO memory_fts(memory_id, text) VALUES (?, ?)`).run(id, patch.text ?? cur.text);
+        this.db.prepare(`INSERT INTO memory_fts(memory_id, text) VALUES (?, ?)`).run(id, nextText);
       } catch {
         // ignore FTS sync failures
       }
     }
-    return this.getMemory(id);
+    const updated = this.getMemory(id)!;
+    this.saveMemoryItemRevision(updated);
+    this.invalidatePromptContextsForUser(userId, tenantId);
+    return updated;
   }
 
   /** Drop replayable volatile prompt contexts after user-scoped data changes. */
@@ -8940,6 +9697,24 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       .run(userId, enabled ? 1 : 0, this.nowIso);
   }
 
+  getUserRerankSettings(userId: string): { endpoint?: string; model?: string } {
+    const row = this.db.prepare(`SELECT rerank_endpoint, rerank_model FROM user_settings WHERE user_id = ?`).get(userId) as { rerank_endpoint?: string | null; rerank_model?: string | null } | undefined;
+    return {
+      ...(row?.rerank_endpoint ? { endpoint: String(row.rerank_endpoint) } : {}),
+      ...(row?.rerank_model ? { model: String(row.rerank_model) } : {}),
+    };
+  }
+
+  setUserRerankSettings(userId: string, input: { endpoint?: string | null; model?: string | null }): { endpoint?: string; model?: string } {
+    const cur = this.getUserRerankSettings(userId);
+    const endpoint = input.endpoint === null ? undefined : input.endpoint ?? cur.endpoint;
+    const model = input.model === null ? undefined : input.model ?? cur.model;
+    this.db
+      .prepare(`INSERT INTO user_settings (user_id, rerank_endpoint, rerank_model, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET rerank_endpoint = excluded.rerank_endpoint, rerank_model = excluded.rerank_model, updated_at = excluded.updated_at`)
+      .run(userId, endpoint ?? null, model ?? null, this.nowIso);
+    return { ...(endpoint ? { endpoint } : {}), ...(model ? { model } : {}) };
+  }
+
   listSpaceSkillSettings(spaceId: string): Record<string, boolean> {
     const rows = this.db
       .prepare(`SELECT skill_name, enabled FROM space_skill_settings WHERE space_id = ?`)
@@ -9235,10 +10010,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.db.prepare(`INSERT OR REPLACE INTO approval_grants (id, tenant_id, user_id, scope_type, scope_id, tool_name, action_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(shortId("apg"), input.tenantId, input.userId, input.scopeType, input.scopeId, input.toolName, input.actionHash, this.nowIso, input.expiresAt ?? null);
   }
 
-  decideApproval(id: string, tenantId: string, userId: string, decision: "approve" | "reject", reason?: string, decidedBy?: string): AppApproval | null {
+  decideApproval(id: string, tenantId: string, userId: string, decision: "approve" | "reject", reason?: string, decidedBy?: string, options: { allowAnyUser?: boolean } = {}): AppApproval | null {
     this.expireApprovals();
     const current = this.getApproval(id);
-    if (!current || current.tenantId !== tenantId || current.userId !== userId) return null;
+    if (!current || current.tenantId !== tenantId || (current.userId !== userId && options.allowAnyUser !== true)) return null;
     if (current.status !== "pending") return current;
     const status = decision === "approve" ? "approved" : "rejected";
     this.db
@@ -11301,6 +12076,21 @@ this.ensureColumn("messages", "ui_json", "TEXT");
 
   listAutomationRuns(automationId: string, tenantId: string, limit = 50): Array<Record<string, unknown>> {
     return this.db.prepare(`SELECT * FROM automation_runs WHERE automation_id = ? AND tenant_id = ? ORDER BY created_at DESC LIMIT ?`).all(automationId, tenantId, Math.min(200, Math.max(1, limit))) as Array<Record<string, unknown>>;
+  }
+
+  getAutomationRun(id: string, tenantId: string): Record<string, unknown> | null {
+    return (this.db.prepare(`SELECT * FROM automation_runs WHERE id = ? AND tenant_id = ?`).get(id, tenantId) as Record<string, unknown> | undefined) ?? null;
+  }
+
+  setAutomationRunDelivery(id: string, tenantId: string, patch: { quiet?: boolean; notified?: boolean; deliveredTo?: string[] }): boolean {
+    const cur = this.getAutomationRun(id, tenantId);
+    if (!cur) return false;
+    const quiet = patch.quiet === undefined ? Number(cur.quiet ?? 0) : patch.quiet ? 1 : 0;
+    const notified = patch.notified === undefined ? Number(cur.notified ?? 0) : patch.notified ? 1 : 0;
+    const deliveredTo = patch.deliveredTo === undefined ? (cur.delivered_to ? String(cur.delivered_to) : null) : JSON.stringify(patch.deliveredTo);
+    return this.db
+      .prepare(`UPDATE automation_runs SET quiet = ?, notified = ?, delivered_to = ? WHERE id = ? AND tenant_id = ?`)
+      .run(quiet, notified, deliveredTo, id, tenantId).changes > 0;
   }
 
   addAutomationWebhookKey(input: { automationId: string; tenantId: string; secretRef: string }): Record<string, unknown> {

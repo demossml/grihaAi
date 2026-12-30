@@ -57,6 +57,7 @@ export interface SkillsScreenModel {
   importPreview: SkillImportPreview | null;
   importApprovalId: string | null;
   cliSkills?: CliSkillsPanelModel;
+  catalog?: Array<{ name: string; version: string; status: string; source: string; description?: string }>;
 }
 
 function effectiveEnabled(skill: SkillSummary): boolean {
@@ -149,7 +150,8 @@ export function skillsScreenHtml(model: SkillsScreenModel): string {
       ${importApprovalId ? `<div class="tiny">Approval создан. Подтвердите его в «Подтверждения», затем нажмите «Применить».</div>` : ""}
     </div>` : ""}
   </div>` : "";
-  return `${spacePolicy}${packsCard}${importForm}${model.cliSkills ? cliSkillsPanelHtml(model.cliSkills) : ""}<div class="card">
+  const catalogHtml = `<div class="card" data-tab="catalog"><div class="card-title">Каталог</div><div class="tiny">Установленные скиллы (read-only)</div><div style="margin-top:10px">${(model.catalog ?? []).length ? (model.catalog ?? []).map((item) => `<div class="provider-item"><div class="row between"><b>${esc(item.name)}</b><span class="chip">${esc(item.version)}</span></div><div class="tiny">${esc(item.status)} · ${esc(item.source)}${item.description ? ` · ${esc(item.description)}` : ""}</div></div>`).join("") : `<div class="tiny">Каталог пуст</div>`}</div></div>`;
+  return `${spacePolicy}${packsCard}${importForm}${model.cliSkills ? cliSkillsPanelHtml(model.cliSkills) : ""}${catalogHtml}<div class="card">
     <div class="card-title">Доступные скиллы</div>
     <div class="tiny">Bundled-скиллы включены; unreviewed включаются только явно и требуют нужных capabilities.</div>
     <div style="margin-top:10px">${cards || `<div class="tiny">Скиллы не найдены</div>`}</div>

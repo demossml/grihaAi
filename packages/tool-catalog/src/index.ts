@@ -1077,6 +1077,71 @@ tool(
     { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
     { domain: "reminder", toolset: "reminder", risk: "medium", write: true, channels: [...PWA], availability: ["always"] },
   ),
+  tool(
+    "automation_list",
+    "Показать автоматизации пользователя.",
+    { type: "object", properties: {} },
+    { domain: "automation", toolset: "automation", risk: "low", write: false, channels: [...PWA], availability: ["always"] },
+  ),
+  tool(
+    "automation_update",
+    "Обновить автоматизацию: cron, timezone, название или prompt.",
+    {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        cron: { type: "string" },
+        timezone: { type: "string" },
+        name: { type: "string" },
+        prompt: { type: "string" },
+      },
+      required: ["id"],
+    },
+    { domain: "automation", toolset: "automation", risk: "medium", write: true, channels: [...PWA], availability: ["always"] },
+  ),
+  tool(
+    "automation_set_enabled",
+    "Включить или поставить на паузу автоматизацию.",
+    {
+      type: "object",
+      properties: { id: { type: "string" }, enabled: { type: "boolean" } },
+      required: ["id", "enabled"],
+    },
+    { domain: "automation", toolset: "automation", risk: "medium", write: true, channels: [...PWA], availability: ["always"] },
+  ),
+  tool(
+    "automation_runs",
+    "Показать последние запуски автоматизации.",
+    {
+      type: "object",
+      properties: { id: { type: "string" }, limit: { type: "number" } },
+      required: ["id"],
+    },
+    { domain: "automation", toolset: "automation", risk: "low", write: false, channels: [...PWA], availability: ["always"] },
+  ),
+  tool(
+    "progress_card",
+    "Показать/обновить карточку прогресса выполнения задачи в этом ходе.",
+    {
+      type: "object",
+      properties: {
+        plan: {
+          type: "array",
+          maxItems: 20,
+          items: {
+            type: "object",
+            properties: {
+              step: { type: "string", maxLength: 200 },
+              status: { type: "string", enum: ["pending", "in_progress", "completed"] },
+            },
+            required: ["step", "status"],
+          },
+        },
+        markdown: { type: "string", maxLength: 4000 },
+      },
+    },
+    { domain: "progress", toolset: "progress", risk: "low", write: true, channels: [...PWA], availability: ["always"] },
+  ),
 ];
 
 const byName = new Map(TOOL_CATALOG.map((entry) => [entry.name, entry]));

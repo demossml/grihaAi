@@ -20,7 +20,7 @@ import { createProviderRoutes } from "./providers/routes.js";
 import { TurnWorker } from "./turns/worker.js";
 import { createChatRoutes } from "../routes/app/chat.js";
 import { createSpaceRoutes } from "../routes/app/spaces.js";
-import { createRoomInviteRoutes, createRoomRoutes, createSpaceRoomRoutes } from "../routes/app/rooms.js";
+import { createPersonaRoutes, createRoomInviteRoutes, createRoomRoutes, createSpaceRoomRoutes } from "../routes/app/rooms.js";
 import { createSyncRoutes } from "../routes/app/sync.js";
 import { createKnowledgeRoutes } from "../routes/app/knowledge.js";
 import { createDeviceRoutes } from "../routes/app/devices.js";
@@ -35,7 +35,7 @@ import { createPlanRoutes, createAgentProfileRoutes } from "../routes/app/plans.
 import { createEvalRoutes } from "../routes/app/evals.js";
 import { createHookRoutes } from "../routes/app/hooks.js";
 import { createAutomationRoutes } from "../routes/app/automations.js";
-import { createGoalRoutes } from "../routes/app/goals.js";
+import { createGoalRoutes, createStandingOrderRoutes } from "../routes/app/goals.js";
 import { createPermissionRoutes } from "../routes/app/permissions.js";
 import { createPluginRoutes } from "../routes/app/plugins.js";
 import { createProgressRoutes } from "../routes/app/progress.js";
@@ -51,6 +51,7 @@ import { createQaRoutes } from "../routes/app/qa.js";
 import { createWorkflowRoutes } from "../routes/app/workflows.js";
 import { createVoiceRoutes } from "../routes/app/voice.js";
 import { createMemoryRoutes } from "../routes/app/memory.js";
+import { createAppSettingsRoutes } from "../routes/app/settings.js";
 import { createSearchRoutes } from "../routes/app/search.js";
 import { createDigestRoutes } from "../routes/app/digest.js";
 import { createTaskRoutes } from "../routes/app/tasks.js";
@@ -371,6 +372,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/spaces", createSpaceRoutes(store, repositories));
   routes.route("/spaces", createSpaceRoomRoutes(store, repositories));
   routes.route("/rooms", createRoomRoutes(store, repositories, { noteMedia, secretVault }));
+  routes.route("/personas", createPersonaRoutes(store));
   routes.route("/room-invites", createRoomInviteRoutes(store));
   routes.route("/sync", createSyncRoutes(store, repositories, { secretVault }));
   routes.route("/knowledge", createKnowledgeRoutes(store));
@@ -387,6 +389,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   routes.route("/hooks", createHookRoutes(store));
   routes.route("/automations", createAutomationRoutes(store, { secretVault }));
   routes.route("/goals", createGoalRoutes(store));
+  routes.route("/standing-orders", createStandingOrderRoutes(store));
   routes.route("/permissions", createPermissionRoutes(store, { providers }));
   routes.route("/plugins", createPluginRoutes(store));
   routes.route("/progress", createProgressRoutes(store));
@@ -407,6 +410,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     ...(tts ? { tts } : {}),
   }));
   routes.route("/memory", createMemoryRoutes(store, { providers }));
+  routes.route("/settings", createAppSettingsRoutes(store));
   routes.route("/finance", createFinanceRoutes(store));
   routes.route("/search", createSearchRoutes(store, widgetRepo));
   routes.route("/digest", createDigestRoutes(store, now));

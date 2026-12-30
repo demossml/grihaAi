@@ -99,7 +99,9 @@ export function createRunRoutes(kernel: ApiKernel, store: SecretaryStore): Hono 
       if (!run || run.tenantId !== user.tenantId || (!isAdmin(user.role) && run.userId !== user.id)) throw new AppError(404, "run_not_found");
       const nodes = await kernel.runPersistence.listNodes(run.runId);
       const effects = (await kernel.effects.listByRun(run.runId)).map((effect) => ({ ...effect }));
-      return c.json({ ok: true, run: { ...run, graph: undefined, nodeCount: run.graph.nodes.length }, nodes, effects });
+      const usage = aggregateRunUsage(store, user.tenantId, run.runId, run.userId, nodes);
+      const filesTouched = collectFilesTouched(nodes);
+      return c.json({ ok: true, run: { ...run, graph: undefined, nodeCount: run.graph.nodes.length, usage, filesTouched }, nodes, effects, usage, filesTouched });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -157,6 +159,80 @@ export function createRunRoutes(kernel: ApiKernel, store: SecretaryStore): Hono 
   });
 
   return app;
+}
+
+function aggregateRunUsage(
+  store: SecretaryStore,
+  tenantId: string,
+  runId: string,
+  userId: string,
+  nodes: Array<{ output?: unknown; input?: unknown }>,
+): { calls: number; inputTokens: number; outputTokens: number; cacheHitTokens: number; cacheHitRate: number; totalCostUsd: number; avgLatencyMs: number } {
+  let calls = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheHitTokens = 0;
+  let totalCostUsd = 0;
+  let latencyTotal = 0;
+  let latencyCount = 0;
+  const rows = store.db
+    .prepare(`SELECT input_tokens, output_tokens, cache_hit_tokens, cost_usd, latency_ms FROM provider_usage WHERE tenant_id = ? AND (job_id = ? OR turn_id = ?) AND (user_id = ? OR billing_user_id = ?)`)
+    .all(tenantId, runId, runId, userId, userId) as Array<Record<string, unknown>>;
+  for (const row of rows) {
+    calls += 1;
+    inputTokens += Number(row.input_tokens ?? 0);
+    outputTokens += Number(row.output_tokens ?? 0);
+    cacheHitTokens += Number(row.cache_hit_tokens ?? 0);
+    totalCostUsd += Number(row.cost_usd ?? 0);
+    if (row.latency_ms !== null && row.latency_ms !== undefined) {
+      latencyTotal += Number(row.latency_ms);
+      latencyCount += 1;
+    }
+  }
+  if (calls === 0) {
+    for (const node of nodes) {
+      const raw = node.output && typeof node.output === "object" ? (node.output as Record<string, unknown>) : null;
+      if (!raw) continue;
+      const usage = raw.usage && typeof raw.usage === "object" ? raw.usage as Record<string, unknown> : raw;
+      const inT = Number(usage.inputTokens ?? usage.input_tokens ?? 0);
+      const outT = Number(usage.outputTokens ?? usage.output_tokens ?? 0);
+      if (!inT && !outT && usage.costUsd === undefined && usage.cost_usd === undefined) continue;
+      calls += 1;
+      inputTokens += inT;
+      outputTokens += outT;
+      cacheHitTokens += Number(usage.cacheHitTokens ?? usage.cache_hit_tokens ?? 0);
+      totalCostUsd += Number(usage.costUsd ?? usage.cost_usd ?? 0);
+      if (usage.latencyMs !== undefined || usage.latency_ms !== undefined) {
+        latencyTotal += Number(usage.latencyMs ?? usage.latency_ms ?? 0);
+        latencyCount += 1;
+      }
+    }
+  }
+  return {
+    calls,
+    inputTokens,
+    outputTokens,
+    cacheHitTokens,
+    cacheHitRate: inputTokens > 0 ? cacheHitTokens / inputTokens : 0,
+    totalCostUsd,
+    avgLatencyMs: latencyCount > 0 ? latencyTotal / latencyCount : 0,
+  };
+}
+
+function collectFilesTouched(nodes: Array<{ input?: unknown; toolName?: string }>): Array<{ path: string; ops: Array<"read" | "write"> }> {
+  const map = new Map<string, Set<"read" | "write">>();
+  for (const node of nodes) {
+    const input = node.input && typeof node.input === "object" ? node.input as Record<string, unknown> : null;
+    if (!input) continue;
+    const pathValue = typeof input.path === "string" ? input.path : typeof input.filePath === "string" ? input.filePath : typeof input.file_path === "string" ? input.file_path : "";
+    if (!pathValue) continue;
+    const tool = String(node.toolName ?? "");
+    const op: "read" | "write" = /write|edit|create|delete|apply|patch/i.test(tool) ? "write" : "read";
+    const set = map.get(pathValue) ?? new Set<"read" | "write">();
+    set.add(op);
+    map.set(pathValue, set);
+  }
+  return [...map.entries()].map(([path, ops]) => ({ path, ops: [...ops] })).sort((a, b) => a.path.localeCompare(b.path));
 }
 
 async function loadOwnedRun(kernel: ApiKernel, user: { id: string; tenantId: string; role: string }, runId: string) {

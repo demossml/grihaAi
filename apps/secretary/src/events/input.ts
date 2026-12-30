@@ -2,9 +2,10 @@
 import { state } from "../state.js";
 import { draftKey, readDraft, writeDraft } from "../pwa/drafts.js";
 import { filterPeopleCandidates, filterPeopleRows } from "../screens/people.js";
-import type { Screen } from "../types.js";
+import type { Conversation, Screen } from "../types.js";
 
 export interface InputEventContext {
+  apiFetch: <T>(path: string, options?: RequestInit) => Promise<T>;
   render: () => void;
   handleError: (error: unknown) => void;
   selectSpace: (id: string) => Promise<void>;
@@ -96,6 +97,52 @@ export function handleChangeElement(
     } else {
       ctx.newChat();
     }
+    return;
+  }
+  if (kind === "permission-mode" && el instanceof HTMLSelectElement) {
+    const id = state.conversationId;
+    if (!id) return;
+    const value = el.value;
+    void ctx.apiFetch<{ ok: boolean; conversation: Conversation; permissionMode?: string }>(
+      `/chat/${encodeURIComponent(id)}/settings`,
+      { method: "PATCH", body: JSON.stringify({ permissionMode: value }) },
+    )
+      .then((res) => {
+        const index = state.conversations.findIndex((item) => item.id === id);
+        if (index >= 0 && res.conversation) state.conversations[index] = res.conversation;
+        ctx.render();
+      })
+      .catch(ctx.handleError);
+  }
+  if (kind === "queue-mode" && el instanceof HTMLSelectElement) {
+    const id = state.conversationId;
+    if (!id) return;
+    const value = el.value;
+    void ctx.apiFetch<{ ok: boolean; conversation: Conversation; queueMode?: string }>(
+      `/chat/${encodeURIComponent(id)}/settings`,
+      { method: "PATCH", body: JSON.stringify({ queueMode: value }) },
+    )
+      .then((res) => {
+        const index = state.conversations.findIndex((item) => item.id === id);
+        if (index >= 0 && res.conversation) state.conversations[index] = res.conversation;
+        ctx.render();
+      })
+      .catch(ctx.handleError);
+    return;
+  }
+  if (kind === "bulk-chat-toggle" && el instanceof HTMLInputElement) {
+    const id = el.dataset.id ?? "";
+    if (!id) return;
+    const selected = new Set(state.chatBulkSelection);
+    if (el.checked) selected.add(id);
+    else selected.delete(id);
+    state.chatBulkSelection = [...selected];
+    ctx.render();
+    return;
+  }
+  if (kind === "room-agent-persona-public" && el instanceof HTMLInputElement) {
+    state.roomAgentPersonaPublic = el.checked;
+    return;
   }
 }
 
@@ -120,6 +167,14 @@ export function handleInputElement(
     filterPeopleCandidates();
   } else if (kind === "room-agent-instructions") {
     state.roomAgentInstructions = el.value;
+  } else if (kind === "room-agent-persona-name") {
+    state.roomAgentPersonaName = el.value;
+  } else if (kind === "room-agent-persona-avatar") {
+    state.roomAgentPersonaAvatar = el.value;
+  } else if (kind === "room-agent-persona-color") {
+    state.roomAgentPersonaColor = el.value;
+  } else if (kind === "room-agent-persona-icon") {
+    state.roomAgentPersonaIcon = el.value;
   } else if (kind === "room-agent-example-when" || kind === "room-agent-example-answer") {
     const index = Number(el.dataset.index ?? "-1");
     const example = Number.isInteger(index) ? state.roomAgentExamples[index] : undefined;

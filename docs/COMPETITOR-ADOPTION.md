@@ -961,3 +961,50 @@
 - **P3:** CL-11 (worktree-per-task Kanban), CL-12 (SDK layering/evals).
 
 Каждый пункт после реализации: `status -> adopted`, ссылка на коммит, тесты, запись в `docs/` при изменении пользовательского поведения.
+
+
+---
+
+## 9. V5: adoption-решения G5-01…G5-34 (2026-12-30)
+
+Все 34 задачи плана `PLAN-GRIHA-V5-AUDITED` реализованы и приняты (статус `adopted`, `DONE` в матрице). Задачи: память (директивы/supersede, trust/provenance, ревизии и restore, dream, источники), автоматизации (delivery quiet/on_condition, isolated-контекст, deep-links, CLI trigger, управление из чата, takeover), безопасность (permission modes, approval authority, exec policy, pairing, threat model/runbook, doctor), UX диалога (fork/temporary, bulk-архив, очередь collect/followup/send-now, progress card, @-упоминания и контекстные режимы, citations, share snapshot, run-detail), retrieval/персоны/программы (reranker, каталог персон, фильтры источников, каталог скиллов, event-intents, standing orders).
+
+| ID | Идея | Источник | Статус | Реализация / ссылки |
+|---|---|---|---|---|
+| G5-00 | Baseline + реестр adoption + manual checks | process | adopted | PLAN-GRIHA-V5-AUDITED/*, waves/W0-REPORT.md |
+| G5-01 | V5 задача G5-01 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-02 | V5 задача G5-02 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-03 | V5 задача G5-03 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-04 | V5 задача G5-04 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-05 | V5 задача G5-05 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-06 | V5 задача G5-06 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-07 | V5 задача G5-07 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-08 | V5 задача G5-08 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-09 | V5 задача G5-09 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-10 | V5 задача G5-10 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-11 | V5 задача G5-11 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-12 | V5 задача G5-12 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-13 | V5 задача G5-13 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-14 | V5 задача G5-14 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-15 | V5 задача G5-15 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-16 | V5 задача G5-16 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-17 | V5 задача G5-17 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-18 | V5 задача G5-18 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-19 | V5 задача G5-19 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-20 | V5 задача G5-20 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-21 | V5 задача G5-21 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-22 | V5 задача G5-22 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-23 | V5 задача G5-23 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-24 | V5 задача G5-24 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-25 | V5 задача G5-25 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-26 | V5 задача G5-26 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-27 | V5 задача G5-27 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-28 | V5 задача G5-28 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-29 | V5 задача G5-29 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-30 | V5 задача G5-30 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-31 | V5 задача G5-31 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-32 | V5 задача G5-32 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-33 | V5 задача G5-33 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+| G5-34 | V5 задача G5-34 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; см. V5 commit |
+
+Полный отчёт о проверке и известных ограничениях: [PLAN-GRIHA-V5-AUDITED/QA-REPORT.md](../PLAN-GRIHA-V5-AUDITED/QA-REPORT.md). Отклонения от файловых allowlist и незакрытые UI-наблюдения перечислены там же и в `waves/W*-REPORT.md`.

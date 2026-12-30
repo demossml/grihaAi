@@ -93,11 +93,35 @@ export async function handleAdminAction(action: string, el: HTMLElement, ctx: Ad
       render();
       return true;
     }
-    case "device-pair-create": {
-      const res = await apiFetch<{ code: string }>("/auth/pair/create", { method: "POST", body: "{}" });
+    case "device-pair-create":
+    case "device-pair-start": {
+      const res = await apiFetch<{ code: string; expiresAt: string }>("/devices/pair/start", { method: "POST", body: "{}" });
       state.devicesPairCode = res.code;
+      state.devicesPairCodeExpiresAt = res.expiresAt;
       await loadDevices();
       render();
+      toast("Код подключения создан");
+      return true;
+    }
+    case "device-pair-confirm": {
+      const decision = el.dataset.decision === "deny" ? "deny" : "approve";
+      let code = state.devicesPairCode;
+      if (!code) {
+        const entered = window.prompt("Введите 6-значный код подтверждения");
+        code = entered ? entered.trim() : null;
+      }
+      if (!code) return true;
+      await apiFetch("/devices/pair/confirm", {
+        method: "POST",
+        body: JSON.stringify({ code, decision }),
+      });
+      if (state.devicesPairCode === code) {
+        state.devicesPairCode = null;
+        state.devicesPairCodeExpiresAt = null;
+      }
+      await loadDevices();
+      render();
+      toast(decision === "deny" ? "Подключение отклонено" : "Устройство подтверждено");
       return true;
     }
     case "device-revoke": {
@@ -468,6 +492,33 @@ export async function handleAdminAction(action: string, el: HTMLElement, ctx: Ad
     }
     case "search-run": {
       state.searchQuery = readValue("search-input");
+      await loadSearch();
+      render();
+      return true;
+    }
+    case "search-add-filter": {
+      const token = (el.dataset.token ?? "").trim();
+      if (!token) return true;
+      const tokens = state.searchQuery.split(/\s+/).filter(Boolean);
+      if (!tokens.includes(token)) tokens.push(token);
+      state.searchQuery = tokens.join(" ");
+      await loadSearch();
+      render();
+      return true;
+    }
+    case "search-filter-remove": {
+      const token = (el.dataset.token ?? "").trim();
+      if (!token) return true;
+      state.searchQuery = state.searchQuery.split(/\s+/).filter((part) => part && part !== token).join(" ");
+      await loadSearch();
+      render();
+      return true;
+    }
+    case "search-filter-reset": {
+      state.searchQuery = state.searchQuery
+        .split(/\s+/)
+        .filter((part) => part && !/^(?:tag|folder|source|-source):/i.test(part))
+        .join(" ");
       await loadSearch();
       render();
       return true;

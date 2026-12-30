@@ -16,7 +16,11 @@ export interface MemoryRecallRequest {
   limit?: number;
   maxChars?: number;
   kind?: MemoryKind;
+  includeUnverified?: boolean;
+  reranker?: Reranker;
 }
+
+export type Reranker = (input: { query: string; docs: Array<{ id: string; text: string }>; limit: number }) => Promise<Array<{ id: string; score: number }>>;
 
 export interface MemoryRecord {
   id: string;
@@ -28,6 +32,8 @@ export interface MemoryRecord {
   sourceChannel?: MemoryItem["sourceChannel"];
   sourceConversationId?: string;
   sourceMessageId?: string;
+  trust: MemoryItem["trust"];
+  trustReason?: string;
 }
 
 export interface MemoryRecallResult {
@@ -45,6 +51,8 @@ export interface MemoryRememberInput {
   sourceChannel?: MemoryItem["sourceChannel"];
   sourceConversationId?: string;
   sourceMessageId?: string;
+  trust?: MemoryItem["trust"];
+  trustReason?: string;
 }
 
 export interface MemoryPort {
@@ -69,6 +77,8 @@ function toRecord(item: MemoryItem): MemoryRecord {
     ...(item.sourceChannel ? { sourceChannel: item.sourceChannel } : {}),
     ...(item.sourceConversationId ? { sourceConversationId: item.sourceConversationId } : {}),
     ...(item.sourceMessageId ? { sourceMessageId: item.sourceMessageId } : {}),
+    trust: item.trust ?? "trusted",
+    ...(item.trustReason ? { trustReason: item.trustReason } : {}),
   };
 }
 
@@ -87,7 +97,59 @@ export class SqliteSecretaryMemoryPort implements MemoryPort {
   constructor(private readonly store: SecretaryStore) {}
 
   async recall(input: MemoryRecallRequest): Promise<MemoryRecallResult> {
-    return this.recallSync(input);
+    const result = this.recallSync(input);
+    const enabled = Boolean(input.reranker) || process.env.GRIHA_RERANK_PROVIDER === "1";
+    if (!enabled || result.records.length === 0) return result;
+    const settings = this.store.getUserRerankSettings(input.scope.userId);
+    const endpoint = settings.endpoint ?? process.env.GRIHA_RERANK_ENDPOINT;
+    const model = settings.model ?? process.env.GRIHA_RERANK_MODEL;
+    const reranker = input.reranker ?? (endpoint ? this.providerReranker(endpoint, model) : null);
+    if (!reranker) return result;
+    const limit = Math.min(5, result.records.length);
+    const docs = result.records.slice(0, 20).map((record) => ({ id: record.id, text: record.text }));
+    try {
+      const ranked = await reranker({ query: input.query, docs, limit });
+      if (!Array.isArray(ranked) || ranked.length === 0) return result;
+      const byId = new Map(result.records.map((record) => [record.id, record]));
+      const ordered: MemoryRecord[] = [];
+      for (const item of ranked) {
+        const record = byId.get(item.id);
+        if (record && !ordered.some((existing) => existing.id === record.id)) ordered.push(record);
+      }
+      if (ordered.length === 0) return result;
+      const records = ordered.slice(0, limit);
+      return { ...result, records, totalChars: records.reduce((sum, record) => sum + record.text.length, 0) };
+    } catch (error) {
+      console.warn("[rerank.fallback]", error instanceof Error ? error.message : String(error));
+      return result;
+    }
+  }
+
+  private providerReranker(endpoint: string, model?: string): Reranker {
+    return async ({ query, docs, limit }) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3000);
+      try {
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query, documents: docs.map((doc) => doc.text), top_n: limit, ...(model ? { model } : {}) }),
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error(`rerank_http_${res.status}`);
+        const body = (await res.json()) as { results?: Array<{ index?: number; relevance_score?: number; score?: number }>; data?: Array<{ index?: number; relevance_score?: number; score?: number }> };
+        const rows = Array.isArray(body.results) ? body.results : Array.isArray(body.data) ? body.data : [];
+        const ranked: Array<{ id: string; score: number }> = [];
+        for (const row of rows) {
+          if (typeof row.index !== "number" || !Number.isInteger(row.index) || row.index < 0 || row.index >= docs.length) continue;
+          ranked.push({ id: docs[row.index]!.id, score: Number(row.relevance_score ?? row.score ?? 0) });
+        }
+        ranked.sort((a, b) => b.score - a.score);
+        return ranked.slice(0, limit);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
   }
 
   recallSync(input: MemoryRecallRequest): MemoryRecallResult {
@@ -107,7 +169,7 @@ export class SqliteSecretaryMemoryPort implements MemoryPort {
       candidates = this.store.listMemory(input.scope.tenantId, input.scope.userId, undefined, input.kind);
     }
     const scored = candidates
-      .filter((item) => this.matchesScope(item, input.scope))
+      .filter((item) => (input.includeUnverified === true || item.trust !== "unverified") && this.matchesScope(item, input.scope))
       .map((item) => ({ item, score: item.importance }));
     return this.finalize(scored, input);
   }
@@ -130,6 +192,8 @@ export class SqliteSecretaryMemoryPort implements MemoryPort {
         ? { sourceConversationId: input.sourceConversationId ?? input.scope.conversationId }
         : {}),
       ...(input.sourceMessageId ? { sourceMessageId: input.sourceMessageId } : {}),
+      ...(input.trust ? { trust: input.trust } : {}),
+      ...(input.trustReason ? { trustReason: input.trustReason } : {}),
     });
   }
 

@@ -1364,3 +1364,13 @@ body.dark .person-avatar { color: hsl(var(--avatar-hue, 220) 75% 88%); backgroun
 @media (prefers-reduced-motion: reduce) {
   .wave-bar, .video-note-ring-progress { transition: none; }
 }
+
+/* V5: keep room title visible in the crowded appbar */
+.permission-mode-label { display: inline-flex; align-items: center; gap: 2px; font-size: 10px; color: var(--muted-foreground); white-space: nowrap; }
+.permission-mode-label select { width: auto; max-width: 88px; height: 28px; padding: 0 4px; margin: 0; font-size: 11px; }
+.thread-title-wrap { min-width: 64px; }
+@media (max-width: 560px) {
+  .permission-mode-label { font-size: 0; gap: 0; }
+  .permission-mode-label select { max-width: 74px; }
+  .thread-appbar-actions .icon-btn { width: 27px; height: 27px; }
+}

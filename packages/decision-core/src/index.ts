@@ -18,7 +18,9 @@ export type Domain =
   | "knowledge"
   | "host"
   | "cli"
-  | "workflow";
+  | "workflow"
+  | "automation"
+  | "progress";
 
 export type MemoryScope =
   | "session"
@@ -253,6 +255,11 @@ export const DEFAULT_TOOL_MANIFEST: ToolManifestEntry[] = [
   { channels: ["telegram", "pwa"], name: "reminder_create", domain: "reminder", toolset: "reminder", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal", aliases: ["group_reminder_add", "commitment_add"] },
   { channels: ["telegram", "pwa"], name: "reminder_list", domain: "reminder", toolset: "reminder", risk: "low", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal", aliases: ["group_reminder_list", "commitment_list"] },
   { channels: ["telegram", "pwa"], name: "reminder_cancel", domain: "reminder", toolset: "reminder", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal", aliases: ["commitment_cancel", "commitment_update"] },
+  { channels: ["telegram", "pwa"], name: "automation_list", domain: "automation", toolset: "automation", risk: "low", scopes: ["tools:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "automation_update", domain: "automation", toolset: "automation", risk: "medium", scopes: ["tools:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "automation_set_enabled", domain: "automation", toolset: "automation", risk: "medium", scopes: ["tools:write"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "automation_runs", domain: "automation", toolset: "automation", risk: "low", scopes: ["tools:read"], requiresApproval: false, ownerScope: "personal" },
+  { channels: ["telegram", "pwa"], name: "progress_card", domain: "progress", toolset: "progress", risk: "low", scopes: ["tools:write"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "cron_create", domain: "reminder", toolset: "reminder", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "cron_list", domain: "reminder", toolset: "reminder", risk: "low", scopes: ["tasks:read"], requiresApproval: false, ownerScope: "personal" },
   { channels: ["telegram", "pwa"], name: "task_create", domain: "task", toolset: "tasks", risk: "medium", scopes: ["tasks:write"], requiresApproval: false, ownerScope: "personal" },
@@ -590,6 +597,16 @@ const DOMAIN_ACTIONS: Record<Domain, Array<{ pattern: RegExp; action: string; we
     { pattern: /(настро|измен|установ|выдай)/i, action: "policy.set", weight: 8 },
   ],
   group: [{ pattern: /./i, action: "group.summary", weight: 1 }],
+  automation: [
+    { pattern: /(список|покажи|какие).*(автоматизац|сценари)|automation_list/i, action: "automation.list", weight: 12 },
+    { pattern: /(включ|выключ|пауза|enable|disable).*(автоматизац)|automation_set_enabled/i, action: "automation.set_enabled", weight: 12 },
+    { pattern: /(истори|запуск|runs|выполн).*(автоматизац)|automation_runs/i, action: "automation.runs", weight: 11 },
+    { pattern: /(измен|обнов|update|переимен|расписан).*(автоматизац)|automation_update/i, action: "automation.update", weight: 11 },
+    { pattern: /automation_|./i, action: "automation.list", weight: 1 },
+  ],
+  progress: [
+    { pattern: /progress_card/i, action: "progress.card", weight: 12 },
+  ],
 };
 
 function normalizeText(text: string): string {

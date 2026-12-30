@@ -3,9 +3,10 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { hasCapability } from "@griha/secretary-core";
-import { evaluateExecPolicy, parsePolicyWithChecksum, policyChecksum, ExecPolicyValidationError, type ExecPolicyDocument } from "@griha/policy";
+import { policyChecksum, ExecPolicyValidationError, type ExecPolicyDocument } from "@griha/policy";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
+import { evaluateStrictPolicy, parseStrictPolicyDocument, type StrictExecPolicyDocument } from "../../app/exec-policy/strict.js";
 
 const PolicySetSchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -37,10 +38,10 @@ function requirePolicyManage(user: { role: string; tenantId: string; id: string;
   if (!hasCapability(user.role as Parameters<typeof hasCapability>[0], "policy.manage")) throw new AppError(403, "capability_denied", { capability: "policy.manage" });
 }
 
-function parseStoredDocument(rulesJson: string): ExecPolicyDocument {
+function parseStoredDocument(rulesJson: string): StrictExecPolicyDocument {
   try {
     const parsed = JSON.parse(rulesJson) as unknown;
-    return parsePolicyWithChecksum(parsed).document;
+    return parseStrictPolicyDocument(parsed).document;
   } catch (error) {
     if (error instanceof SyntaxError || error instanceof ExecPolicyValidationError) {
       throw new AppError(400, "exec_policy_invalid", { message: error.message });
@@ -70,9 +71,11 @@ export function createPolicyRoutes(store: SecretaryStore): Hono {
       if (!parsed.success) throw new AppError(400, "validation_error");
       let normalized;
       try {
-        normalized = parsePolicyWithChecksum(parsed.data.document);
+        normalized = parseStrictPolicyDocument(parsed.data.document);
       } catch (error) {
-        if (error instanceof ExecPolicyValidationError) throw new AppError(400, "exec_policy_invalid", { message: error.message });
+        if (error instanceof ExecPolicyValidationError || (error instanceof Error && (error.message.startsWith("exec_policy_") || error.message === "policy document must be an object"))) {
+          throw new AppError(400, "exec_policy_invalid", { message: error.message });
+        }
         throw error;
       }
       const set = store.upsertExecPolicySet({
@@ -124,15 +127,44 @@ export function createPolicyRoutes(store: SecretaryStore): Hono {
       if (!parsed.success) throw new AppError(400, "validation_error");
       const sets = store.listExecPolicySets(user.tenantId).map((set) => ({
         id: set.id,
+        name: String(set.name ?? ""),
+        ...(set.scopeType ? { scopeType: String(set.scopeType) } : {}),
+        ...(set.scopeId ? { scopeId: String(set.scopeId) } : {}),
         document: parseStoredDocument(set.rulesJson),
       }));
-      const evaluation = evaluateExecPolicy({
+      const strict = evaluateStrictPolicy({
         ...(parsed.data.command !== undefined ? { command: parsed.data.command } : {}),
         ...(parsed.data.argv !== undefined ? { argv: parsed.data.argv } : {}),
         policySets: sets,
         ...(parsed.data.includeAnalyzer !== undefined ? { includeAnalyzer: parsed.data.includeAnalyzer } : {}),
       });
+      const evaluation = {
+        ...strict.base,
+        decision: strict.decision,
+        reasons: [...new Set([...strict.base.reasons, ...strict.reasons.map((item) => `${item.rule}: ${item.effect}`)])],
+      };
       return c.json({ ok: true, evaluation });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/explain", (c) => {
+    try {
+      const user = appUser(c);
+      const sessionId = (c.req.query("sessionId") ?? "").trim();
+      if (!sessionId) throw new AppError(400, "validation_error");
+      const command = c.req.query("command");
+      if (!command || !command.trim()) throw new AppError(400, "validation_error");
+      const sets = store.listExecPolicySets(user.tenantId).map((set) => ({
+        id: set.id,
+        name: String(set.name ?? ""),
+        ...(set.scopeType ? { scopeType: String(set.scopeType) } : {}),
+        ...(set.scopeId ? { scopeId: String(set.scopeId) } : {}),
+        document: parseStoredDocument(set.rulesJson),
+      }));
+      const strict = evaluateStrictPolicy({ command, policySets: sets });
+      return c.json({ ok: true, decision: strict.httpDecision, reasons: strict.reasons, hints: [] });
     } catch (error) {
       return appErrorResponse(error);
     }

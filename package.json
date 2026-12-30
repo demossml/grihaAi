@@ -17,6 +17,8 @@
     "lint": "eslint apps packages",
     "test:e2e": "playwright test",
     "rotate-master-key": "tsx scripts/rotate-master-key.ts",
+    "trigger": "node scripts/trigger.mjs",
+    "doctor": "tsx scripts/doctor.ts",
     "smoke:deepseek": "node scripts/deepseek-smoke.mjs",
     "migrate:memory": "node scripts/migrate-memory.mjs",
     "migrate:approvals": "node scripts/migrate-approvals.mjs",

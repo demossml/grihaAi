@@ -283,10 +283,15 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       state.roomAgentInstructions = "";
       state.roomAgentExamples = [];
       state.roomAgentUpdatedAt = null;
+      state.roomAgentPersonaName = "";
+      state.roomAgentPersonaAvatar = "";
+      state.roomAgentPersonaColor = "";
+      state.roomAgentPersonaIcon = "";
+      state.roomAgentPersonaPublic = false;
       render();
       try {
         const res = await apiFetch<{
-          profile: { instructions: string; examples: Array<{ when: string; answer: string }>; updatedAt?: string };
+          profile: { instructions: string; examples: Array<{ when: string; answer: string }>; updatedAt?: string; personaName?: string; personaAvatar?: string; personaColor?: string; personaIcon?: string; personaPublic?: boolean };
           canEdit: boolean;
         }>(`/rooms/${encodeURIComponent(roomId)}/agent-profile`);
         if (state.activeRoomId !== roomId) return true;
@@ -295,6 +300,11 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
         state.roomAgentInstructions = res.profile.instructions ?? "";
         state.roomAgentExamples = (res.profile.examples ?? []).map((example) => ({ when: example.when, answer: example.answer }));
         state.roomAgentUpdatedAt = res.profile.updatedAt || null;
+        state.roomAgentPersonaName = res.profile.personaName ?? "";
+        state.roomAgentPersonaAvatar = res.profile.personaAvatar ?? "";
+        state.roomAgentPersonaColor = res.profile.personaColor ?? "";
+        state.roomAgentPersonaIcon = res.profile.personaIcon ?? "";
+        state.roomAgentPersonaPublic = res.profile.personaPublic === true;
         render();
       } catch (error) {
         state.roomAgentLoading = false;
@@ -343,18 +353,35 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       }
       try {
         const res = await apiFetch<{
-          profile: { instructions: string; examples: Array<{ when: string; answer: string }>; updatedAt?: string };
+          profile: { instructions: string; examples: Array<{ when: string; answer: string }>; updatedAt?: string; personaName?: string; personaAvatar?: string; personaColor?: string; personaIcon?: string; personaPublic?: boolean };
           canEdit: boolean;
         }>(`/rooms/${encodeURIComponent(roomId)}/agent-profile`, {
           method: "PUT",
-          body: JSON.stringify({ instructions, examples }),
+          body: JSON.stringify({
+            instructions,
+            examples,
+            ...(state.roomAgentPersonaName.trim() ? { personaName: state.roomAgentPersonaName.trim() } : {}),
+            ...(state.roomAgentPersonaAvatar.trim() ? { personaAvatar: state.roomAgentPersonaAvatar.trim() } : {}),
+            ...(state.roomAgentPersonaColor.trim() ? { personaColor: state.roomAgentPersonaColor.trim() } : {}),
+            ...(state.roomAgentPersonaIcon.trim() ? { personaIcon: state.roomAgentPersonaIcon.trim() } : {}),
+            personaPublic: state.roomAgentPersonaPublic,
+          }),
         });
         if (state.activeRoomId !== roomId) return true;
         state.roomAgentCanEdit = res.canEdit === true;
         state.roomAgentInstructions = res.profile.instructions ?? "";
         state.roomAgentExamples = (res.profile.examples ?? []).map((example) => ({ when: example.when, answer: example.answer }));
         state.roomAgentUpdatedAt = res.profile.updatedAt || null;
+        state.roomAgentPersonaName = res.profile.personaName ?? "";
+        state.roomAgentPersonaAvatar = res.profile.personaAvatar ?? "";
+        state.roomAgentPersonaColor = res.profile.personaColor ?? "";
+        state.roomAgentPersonaIcon = res.profile.personaIcon ?? "";
+        state.roomAgentPersonaPublic = res.profile.personaPublic === true;
+        if (state.activeRoom) {
+          state.activeRoom = { ...state.activeRoom, persona: (res.profile.personaName || res.profile.personaAvatar || res.profile.personaColor || res.profile.personaIcon) ? { ...(res.profile.personaName ? { name: res.profile.personaName } : {}), ...(res.profile.personaAvatar ? { avatar: res.profile.personaAvatar } : {}), ...(res.profile.personaColor ? { color: res.profile.personaColor } : {}), ...(res.profile.personaIcon ? { icon: res.profile.personaIcon } : {}) } : undefined };
+        }
         state.roomAgentOpen = false;
+        await loadRooms().catch(() => undefined);
         toast("Правила Гриши сохранены");
         render();
       } catch (error) {
@@ -584,6 +611,50 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       state.slashHelp = false;
       state.composerText = readDraft(draftKey(state.conversationId, null));
       await openScreen("chat");
+      return true;
+    }
+    case "new-temporary-chat": {
+      const res = await apiFetch<{ conversation: Conversation }>("/chat/temporary", { method: "POST", body: "{}" });
+      state.conversations.unshift(res.conversation);
+      state.conversationId = res.conversation.id;
+      state.activeRoomId = null;
+      state.activeRoom = null;
+      state.roomThread = null;
+      state.replyTo = null;
+      state.pendingAttachments = [];
+      state.slashHelp = false;
+      state.composerText = "";
+      await openScreen("chat");
+      toast("Чат не сохранит историю и не запишет память. Инструменты всё равно могут изменять файлы.");
+      render();
+      return true;
+    }
+    case "fork-message": {
+      if (!state.conversationId) return true;
+      const messageId = el.dataset.id ?? "";
+      const res = await apiFetch<{ conversation: Conversation }>(`/chat/${encodeURIComponent(state.conversationId)}/fork`, {
+        method: "POST",
+        body: JSON.stringify(messageId ? { messageId } : {}),
+      });
+      state.conversations.unshift(res.conversation);
+      state.conversationId = res.conversation.id;
+      state.activeRoomId = null;
+      state.activeRoom = null;
+      state.roomThread = null;
+      state.replyTo = null;
+      state.pendingAttachments = [];
+      state.slashHelp = false;
+      await loadMessages();
+      render();
+      scrollThreadToBottom(false);
+      toast("Создана ветка чата");
+      return true;
+    }
+    case "share-snapshot": {
+      if (!state.conversationId) return true;
+      const res = await apiFetch<{ share: { url: string } }>(`/chat/${encodeURIComponent(state.conversationId)}/shares`, { method: "POST", body: "{}" });
+      const url = `${location.origin}${res.share.url}`;
+      try { await navigator.clipboard.writeText(url); toast("Ссылка-снимок скопирована"); } catch { toast("Ссылка-снимок готова"); }
       return true;
     }
     case "cycle-chat-ai-mode": {

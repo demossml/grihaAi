@@ -1,3 +1,5 @@
+import { buildAutomationTemplateUrl } from "../lib/automation-deeplink.js";
+
 export interface ControlActionContext {
   apiFetch: <T>(path: string, options?: RequestInit) => Promise<T>;
   render: () => void;
@@ -22,13 +24,34 @@ export async function handleControlAction(action: string, el: HTMLElement, ctx: 
       const cron = readValue("ctrl-auto-cron");
       const timezone = readValue("ctrl-auto-tz") || "Europe/Moscow";
       const prompt = readValue("ctrl-auto-prompt");
+      const notify = readValue("ctrl-auto-delivery-notify") === "on_condition" ? "on_condition" : "always";
+      const condition = readValue("ctrl-auto-delivery-condition");
+      const target = readValue("ctrl-auto-delivery-to");
       if (!name || !cron || !prompt) {
         toast("Укажите название, cron и prompt", "error");
         return true;
       }
+      if (notify === "on_condition" && !condition) {
+        toast("Укажите условие уведомления", "error");
+        return true;
+      }
       await apiFetch("/automations", {
         method: "POST",
-        body: JSON.stringify({ name, triggerType: "schedule", trigger: { cron }, timezone, recipe: { prompt, operationMode: "act" } }),
+        body: JSON.stringify({
+          name,
+          triggerType: "schedule",
+          trigger: { cron },
+          timezone,
+          recipe: {
+            prompt,
+            operationMode: "act",
+            delivery: {
+              ...(target ? { to: [{ type: "conversation", id: target }] } : {}),
+              notify,
+              ...(notify === "on_condition" ? { condition } : {}),
+            },
+          },
+        }),
       });
       toast("Автоматизация создана");
       await reload();
@@ -49,6 +72,37 @@ export async function handleControlAction(action: string, el: HTMLElement, ctx: 
       await apiFetch(`/automations/${encodeURIComponent(id)}`, { method: "DELETE" });
       toast("Удалено");
       await reload();
+      return true;
+    }
+    case "control-automation-share": {
+      const id = el.dataset.id ?? "";
+      if (!id) return true;
+      try {
+        const res = await apiFetch<{ automation: { name: string; trigger_json?: string; recipe_json?: string; timezone?: string } }>(
+          `/automations/${encodeURIComponent(id)}`,
+        );
+        const trigger = res.automation.trigger_json ? JSON.parse(res.automation.trigger_json) as Record<string, unknown> : {};
+        const recipe = res.automation.recipe_json ? JSON.parse(res.automation.recipe_json) as Record<string, unknown> : {};
+        const delivery = recipe.delivery && typeof recipe.delivery === "object" ? recipe.delivery as Record<string, unknown> : {};
+        const url = buildAutomationTemplateUrl(
+          { origin: location.origin, pathname: location.pathname },
+          {
+            name: res.automation.name ?? "",
+            ...(typeof trigger.cron === "string" ? { cron: trigger.cron } : {}),
+            prompt: typeof recipe.prompt === "string" ? recipe.prompt : "",
+            ...(typeof res.automation.timezone === "string" ? { tz: res.automation.timezone } : {}),
+            ...(delivery.notify === "on_condition" ? { notify: "on_condition" as const } : { notify: "always" as const }),
+          },
+        );
+        try {
+          await navigator.clipboard?.writeText(url);
+        } catch {
+          // clipboard may be unavailable on non-secure origins
+        }
+        toast("Ссылка-шаблон скопирована");
+      } catch {
+        toast("Не удалось создать ссылку-шаблон", "error");
+      }
       return true;
     }
     case "control-goal-create": {
@@ -310,4 +364,3 @@ export async function handleControlAction(action: string, el: HTMLElement, ctx: 
       return false;
   }
 }
-

@@ -84,12 +84,20 @@ export interface Conversation {
   tokenBudgetDaily?: number;
   pinned?: boolean;
   archived?: boolean;
+  permissionMode?: "read-only" | "ask" | "auto-review" | "full";
+  queueMode?: "normal" | "collect" | "followup";
+  ephemeral?: boolean;
+  forkedFrom?: string;
+  forkedFromMessage?: string;
+  expiresAt?: string;
+  deletedAt?: string;
   updatedAt: string;
 }
 
 export interface SpaceItem { id: string; name: string; kind: string; icon?: string; createdBy: string; createdAt: string; updatedAt: string; role?: string; roomCount?: number; unreadCount?: number; settings?: { adminSeesAll?: boolean } }
 export interface SpaceMemberItem { spaceId: string; userId: string; role: string; displayName?: string; telegramId?: string; createdAt: string }
-export interface RoomItem { id: string; spaceId: string; type: "group" | "direct"; visibility: "members" | "space"; title: string; icon?: string; description?: string; postingMode: "all_members" | "owners_only"; aiMode: "off" | "mention_only" | "always"; createdBy: string; createdAt: string; updatedAt: string; archivedAt?: string; role?: string | null; unreadCount?: number; lastReadSeq?: number; lastMessage?: { id: string; authorId?: string; authorType: string; preview: string; createdAt: string } }
+export interface PersonaInfo { name?: string; avatar?: string; color?: string; icon?: string }
+export interface RoomItem { id: string; spaceId: string; type: "group" | "direct"; visibility: "members" | "space"; title: string; icon?: string; description?: string; postingMode: "all_members" | "owners_only"; aiMode: "off" | "mention_only" | "always"; createdBy: string; createdAt: string; updatedAt: string; archivedAt?: string; role?: string | null; unreadCount?: number; lastReadSeq?: number; lastMessage?: { id: string; authorId?: string; authorType: string; preview: string; createdAt: string }; persona?: PersonaInfo }
 export interface RoomMemberItem { roomId: string; userId: string; role: string; displayName?: string; telegramId?: string; createdAt: string }
 export interface RoomInviteItem { id: string; role: string; expiresAt: string; maxUses: number; usedCount: number; revokedAt?: string; createdAt: string; url?: string; token?: string }
 export interface RoomTelegramBindingItem { chatId: string; mode: "inbound" | "outbound" | "both"; updatedAt?: string }
@@ -194,6 +202,9 @@ export interface ChatMessage {
   attachments?: AttachmentMeta[];
   deletedAt?: string;
   ui?: unknown;
+  citations?: unknown;
+  parts?: unknown;
+  progressCard?: { plan?: unknown; markdown?: string };
 }
 
 export interface Toast { text: string; kind: "ok" | "error"; }
@@ -212,8 +223,12 @@ export type PermissionMode = "readonly" | "strict" | "default" | "auto_safe";
 export type DialogueMode = "auto" | "chat" | "agent";
 
 export interface SearchMessage { id: string; conversationId: string; conversationTitle?: string; role: string; content: string; createdAt: string; }
-export interface SearchGroups { conversations: Conversation[]; messages: SearchMessage[]; tasks: TaskItem[]; memory: MemoryItem[]; widgets: WidgetSummary[]; }
-export interface SearchResults { query: string; total: number; groups: SearchGroups; }
+export interface SearchGroups { conversations: Conversation[]; messages: SearchMessage[]; tasks: TaskItem[]; memory: MemoryItem[]; widgets: WidgetSummary[]; knowledge?: Array<Record<string, unknown>>; }
+export interface SearchResults { query: string; total: number; groups: SearchGroups; filters?: Record<string, unknown>; items?: Array<Record<string, unknown>>; }
+
+export interface EventIntentItem { id: string; triggerKeyword: string; actionText: string; status: string; ttlHours?: number | null; expiresAt?: string | null; firedAt?: string | null; createdAt: string; }
+export interface StandingOrderItem { id: string; name: string; scope: string; triggers: unknown[]; approvalGates: unknown[]; escalationRules?: string; enabled: boolean; createdAt: string; updatedAt: string; }
+export interface DevicePairPendingItem { id: string; deviceId?: string; deviceName?: string; expiresAt: string; createdAt: string; }
 export interface DigestData {
   generatedAt: string;
   tasks: { overdue: TaskItem[]; dueSoon: TaskItem[]; openCount: number };
@@ -314,6 +329,8 @@ export interface AppState {
   mcpTools: McpToolSummary[];
   devices: Array<{ id: string; name: string; platform?: string; scopes: string[]; createdAt: string; revokedAt?: string }>;
   devicesPairCode: string | null;
+  devicesPairCodeExpiresAt: string | null;
+  devicesPairPending: DevicePairPendingItem[];
   skills: SkillSummary[];
   cliSkills: import("./screens/cli-skills.js").CliSkillItem[];
   cliSkillExecutions: import("./screens/cli-skills.js").CliSkillExecutionItem[];
@@ -368,6 +385,20 @@ export interface AppState {
   roomAgentInstructions: string;
   roomAgentExamples: RoomAgentExample[];
   roomAgentUpdatedAt: string | null;
+  roomAgentPersonaName: string;
+  roomAgentPersonaAvatar: string;
+  roomAgentPersonaColor: string;
+  roomAgentPersonaIcon: string;
+  roomAgentPersonaPublic: boolean;
+  intentsOpen: boolean;
+  intentsLoading: boolean;
+  intents: EventIntentItem[];
+  programsOrders: StandingOrderItem[];
+  programsLoading: boolean;
+  queueCount: number;
+  chatBulkOpen: boolean;
+  chatBulkSelection: string[];
+  chatBulkUndo: { ids: string[]; action: "archive" | "unarchive" | "delete" | "restore"; expiresAt: number } | null;
   chatMenuOpen: boolean;
   createRoomOpen: boolean;
   createRoomMode: "group" | "direct" | "space";

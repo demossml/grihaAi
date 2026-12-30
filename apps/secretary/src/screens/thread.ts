@@ -1,6 +1,6 @@
 /** Thread mode: app bar, composer, timeline, room panels and thread panel (pure renderers). */
 import { esc, fmtDate, icon, safeUrl } from "../lib/html.js";
-import { normalizeTranscriptParts, transcriptPartsHtml } from "../ui/transcript-parts.js";
+import { citationsHtml, normalizeTranscriptParts, progressCardHtml, transcriptPartsHtml } from "../ui/transcript-parts.js";
 import type { LiveVoiceStatus, RoomAgentExample } from "../types.js";
 
 export interface ThreadConversation {
@@ -12,8 +12,12 @@ export interface ThreadConversation {
   roomKey?: string;
   roomIcon?: string;
   roomDescription?: string;
+  persona?: { name?: string; avatar?: string; color?: string; icon?: string };
   announcementsOnly?: boolean;
   aiMode?: "always" | "mention_only" | "silent";
+  permissionMode?: string;
+  queueMode?: "normal" | "collect" | "followup";
+  ephemeral?: boolean;
   updatedAt: string;
   pinned?: boolean;
 }
@@ -55,6 +59,8 @@ export interface ThreadChatMessage {
   deletedAt?: string;
   ui?: unknown;
   parts?: unknown;
+  citations?: unknown;
+  progressCard?: { plan?: unknown; markdown?: string };
 }
 
 export interface ThreadApprovalRow {
@@ -78,6 +84,8 @@ export interface ThreadAppBarModel {
   theme: "light" | "dark";
   installAvailable: boolean;
   modelLabel: string;
+  permissionMode?: string;
+  canFullPermission?: boolean;
 }
 
 export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
@@ -91,7 +99,7 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
     .join("");
   const titleBlock = isRoom && conv
     ? `<div class="thread-title-wrap">
-        <div class="room-title-line"><span class="room-title-icon">${esc(conv.roomIcon || "💬")}</span><b>${esc(conv.title || "Комната")}</b>${conv.announcementsOnly ? `<span class="chip">объявления</span>` : ""}</div>
+        <div class="room-title-line">${conv.persona?.avatar ? `<img class="room-persona-avatar" src="${esc(safeUrl(conv.persona.avatar))}" alt="" width="22" height="22" style="border-radius:50%;object-fit:cover" />` : `<span class="room-title-icon">${esc(conv.persona?.icon || conv.roomIcon || "💬")}</span>`}${conv.persona?.color ? `<span class="room-persona-dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${esc(conv.persona.color)}" aria-hidden="true"></span>` : ""}<b>${esc(conv.persona?.name || conv.title || "Комната")}</b>${conv.announcementsOnly ? `<span class="chip">объявления</span>` : ""}</div>
         <div class="thread-subtitle">${esc(conv.roomDescription || input.modelLabel)}${group ? ` · ${esc(modeLabel)}` : ""}</div>
       </div>`
     : `<div class="thread-title-wrap">
@@ -99,6 +107,7 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
           ${input.conversations.length ? convOptions : `<option value="">Новый чат</option>`}
         </select>
         <div class="thread-subtitle">${esc(input.modelLabel)}${group ? ` · ${esc(modeLabel)}` : ""}</div>
+        ${conv?.ephemeral ? `<span class="chip warn">Временный</span>` : ""}
       </div>`;
   const panelButton = (panel: "members" | "invite" | "telegram", action: string, label: string, iconName: string): string =>
     `<button class="icon-btn appbar-panel-btn${input.roomPanel === panel ? " active" : ""}" type="button" data-action="${action}" aria-label="${label}" title="${label}" aria-expanded="${input.roomPanel === panel}">${icon(iconName)}</button>`;
@@ -107,19 +116,39 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
   const roomPanels = input.activeRoomId
     ? `${panelButton("members", "room-members", "Участники", "users")}${input.canInvite ? panelButton("invite", "room-invite", "Приглашения", "userPlus") : ""}${panelButton("telegram", "room-telegram", "Telegram", "send")}<button class="icon-btn appbar-panel-btn${input.roomAgentOpen ? " active" : ""}" type="button" data-action="room-agent" aria-label="Правила Гриши" title="Правила и обучение Гриши" aria-expanded="${input.roomAgentOpen}">${icon("book")}</button>`
     : "";
+  const permissionMode = input.permissionMode ?? conv?.permissionMode ?? "ask";
+  const permissionSelect = input.conversationId
+    ? `<label class="tiny permission-mode-label">Доступ
+        <select id="permission-mode-select" data-change="permission-mode" aria-label="Режим разрешений">
+          <option value="read-only"${permissionMode === "read-only" ? " selected" : ""}>Только чтение</option>
+          <option value="ask"${permissionMode === "ask" ? " selected" : ""}>Спрашивать</option>
+          <option value="auto-review"${permissionMode === "auto-review" ? " selected" : ""}>Авто-проверка</option>
+          ${input.canFullPermission && !group ? `<option value="full"${permissionMode === "full" ? " selected" : ""}>Полный доступ</option>` : ""}
+        </select>
+      </label>`
+    : "";
   return `<header class="thread-appbar${isRoom ? " room-appbar" : ""}">
     <button class="icon-btn" type="button" data-action="chat-back" aria-label="Назад" title="Назад">${icon("back")}</button>
     ${titleBlock}
     <div class="thread-appbar-actions">
       ${roomPanels}
+      ${permissionSelect}
       ${group ? `<button class="icon-btn appbar-mode-btn" type="button" data-action="cycle-chat-ai-mode" aria-label="Режим Гриши" title="${esc(modeLabel)}">${icon("sparkles")}</button>` : ""}
       <button class="icon-btn appbar-search-btn" type="button" data-action="open-search" aria-label="Поиск" title="Поиск">${icon("search")}</button>
       <button class="icon-btn" type="button" data-action="chat-menu" aria-label="Меню чата" title="Меню" aria-haspopup="menu" aria-expanded="${input.chatMenuOpen}">${icon("more")}</button>
     </div>
     ${input.chatMenuOpen ? `<div class="chat-menu" data-popover="chat-menu" role="menu">
-        ${input.conversationId ? `${menuItem("rename-chat", "Переименовать", "edit")}${menuItem("toggle-pin-chat", conv?.pinned ? "Открепить" : "Закрепить", "pin")}${menuItem("archive-chat", "Архивировать", "archive")}${menuItem("share-chat", "Поделиться", "link")}` : ""}
+        ${input.conversationId ? `${menuItem("rename-chat", "Переименовать", "edit")}${menuItem("toggle-pin-chat", conv?.pinned ? "Открепить" : "Закрепить", "pin")}${menuItem("archive-chat", "Архивировать", "archive")}${menuItem("share-chat", "Поделиться", "link")}${menuItem("share-snapshot", "Публичная ссылка-снимок", "link")}${menuItem("open-intents", "Напоминание по событию", "message")}${menuItem("open-chat-bulk", "Массовое управление", "archive")}
+        <label class="chat-menu-item tiny" style="cursor:default">Очередь сообщений
+          <select data-change="queue-mode" aria-label="Режим очереди" style="margin-left:6px">
+            <option value="normal"${(conv?.queueMode ?? "normal") === "normal" ? " selected" : ""}>Обычная</option>
+            <option value="collect"${conv?.queueMode === "collect" ? " selected" : ""}>Собирать</option>
+            <option value="followup"${conv?.queueMode === "followup" ? " selected" : ""}>По одному</option>
+          </select>
+        </label>` : ""}
         ${input.activeRoomId ? menuItem("room-agent", "Правила Гриши", "book") : ""}
         ${menuItem("new-chat", "Новый чат", "plus")}
+        ${menuItem("new-temporary-chat", "Временный чат", "plus")}
       ${input.installAvailable ? menuItem("install-pwa", "Установить приложение", "download") : ""}
       ${menuItem("toggle-theme", input.theme === "dark" ? "Светлая тема" : "Тёмная тема", input.theme === "dark" ? "sun" : "moon")}
     </div>` : ""}
@@ -320,6 +349,8 @@ export interface ThreadComposerModel {
   noteCameraFacing?: "user" | "environment";
   noteUploading?: boolean;
   noteHoldHint?: string | null;
+  queuedCount?: number;
+  queueMode?: string;
 }
 
 export function threadComposerScreenHtml(input: ThreadComposerModel): string {
@@ -405,6 +436,8 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
   const isRoom = input.isRoom;
   return `<div class="composer-dock" id="composer-dock">
     ${input.outboxCount ? `<div class="outbox-strip"><span>Без сети в очереди: ${input.outboxCount}</span><button class="btn small" type="button" data-action="flush-outbox" ${input.online ? "" : "disabled"}>Отправить</button></div>` : ""}
+    ${streaming && (input.queuedCount ?? 0) > 0 ? `<div class="outbox-strip queue-strip"><span>В очереди: ${input.queuedCount}</span><button class="btn small" type="button" data-action="queue-send-now">Отправить сейчас</button></div>` : ""}
+    ${input.queueMode && input.queueMode !== "normal" ? `<div class="tiny">Режим очереди: ${input.queueMode === "collect" ? "собирать" : "по одному"}</div>` : ""}
     ${input.shareInviteUrl ? `<div class="share-banner"><span>Приглашение:</span><code>${esc(input.shareInviteUrl)}</code>${input.shareTelegramUrl ? `<a class="btn small sec" href="${esc(safeUrl(input.shareTelegramUrl))}" target="_blank" rel="noopener">Telegram</a>` : ""}<button type="button" class="btn small" data-action="copy-share">Копировать</button><button type="button" class="icon-btn" data-action="dismiss-share" aria-label="Закрыть">${icon("close")}</button></div>` : ""}
     <form id="composer-form" class="composer-card" autocomplete="off" data-form="composer">
       ${input.replyToPreview !== null ? `<div class="reply-banner"><span>${input.roomThread ? "Ответ в ветке" : "Ответ"}: «${esc(input.replyToPreview)}»</span><button type="button" class="icon-btn" data-action="cancel-reply" aria-label="Отменить ответ">${icon("close")}</button></div>` : ""}
@@ -417,6 +450,10 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
       ${input.slashHelp ? `<div class="slash-panel" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/task ">/task &lt;задача&gt;</button>
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/remind ">/remind &lt;текст&gt; [через 10 минут | завтра в 10:00]</button>
+        <button class="btn small sec" type="button" data-action="slash-insert" data-text="/notes ">/notes — заметки</button>
+        <button class="btn small sec" type="button" data-action="slash-insert" data-text="/general ">/general — общий</button>
+        <button class="btn small sec" type="button" data-action="slash-insert" data-text="/online ">/online — онлайн</button>
+        <button class="btn small sec" type="button" data-action="slash-insert" data-text="/code ">/code — код</button>
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/brief">/brief</button>
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/why">/why</button>
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/search ">/search &lt;запрос&gt;</button>
@@ -504,11 +541,14 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
       const actionBar = isSelected
         ? `<div class="msg-action-bar" role="toolbar" aria-label="Действия с сообщением">${canDelete ? `<button type="button" class="btn small danger" data-action="delete-message" data-id="${esc(m.id)}">${icon("trash")}<span>Удалить</span></button>` : ""}<button type="button" class="btn small sec" data-action="clear-selection" aria-label="Снять выделение">${icon("close")}</button></div>`
         : "";
-      const metaHtml = `<div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${selectButton}${replyButton}${threadButton}${feedbackButtons}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === input.messages.length - 1 && !input.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">${icon("retry")}</button>` : ""}` : ""}</span></div>`;
+      const forkButton = !isDeleted && role === "user" && !isRoom
+        ? `<button type="button" data-action="fork-message" data-id="${esc(m.id)}" aria-label="Ответвить отсюда" title="Ответвить отсюда">${icon("branch")}</button>`
+        : "";
+      const metaHtml = `<div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${selectButton}${replyButton}${threadButton}${forkButton}${feedbackButtons}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === input.messages.length - 1 && !input.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">${icon("retry")}</button>` : ""}` : ""}</span></div>`;
       if (isDeleted) {
         return `<div class="msg ${role} deleted" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content"><span class="deleted-label">Сообщение удалено</span></div><div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span></div></div>`;
       }
-      const contentHtml = `${authorLabel}${quote}${partsHtml}${!partsHtml && m.content ? `<span class="msg-text">${esc(m.content)}</span>` : ""}${widget}`;
+      const contentHtml = `${authorLabel}${quote}${partsHtml}${!partsHtml && m.content ? `<span class="msg-text">${esc(m.content)}</span>` : ""}${widget}${m.progressCard ? progressCardHtml(m.progressCard) : ""}${citationsHtml(m.citations)}`;
       const photoCaptionHtml = partsHtml
         ? `${authorLabel}${quote}<div class="photo-caption-parts">${partsHtml}</div>${widget}`
         : contentHtml;
@@ -605,6 +645,11 @@ export interface RoomAgentModalModel {
   instructions: string;
   examples: RoomAgentExample[];
   updatedAt?: string | null;
+  personaName?: string;
+  personaAvatar?: string;
+  personaColor?: string;
+  personaIcon?: string;
+  personaPublic?: boolean;
 }
 
 export function roomAgentModalHtml(input: RoomAgentModalModel): string {
@@ -625,6 +670,16 @@ export function roomAgentModalHtml(input: RoomAgentModalModel): string {
         ${input.canEdit ? "" : `<div class="card flat" style="margin-top:8px"><div class="tiny">Правила может менять владелец комнаты или администратор пространства. Сейчас режим просмотра.</div></div>`}
         <label class="field-label" for="room-agent-instructions">Главное правило</label>
         <textarea id="room-agent-instructions" rows="5" maxlength="3000" data-input="room-agent-instructions" placeholder="Например: проверяй все фото чеков: дату, сумму, магазин. В ответе давай краткий отчёт." ${input.canEdit ? "" : "readonly"}>${esc(input.instructions)}</textarea>
+        <div class="row between" style="margin-top:12px"><b>Персона комнаты</b><span class="tiny">Отображается в шапке и списке комнат</span></div>
+        <label class="field-label" for="room-persona-name">Имя персоны</label>
+        <input id="room-persona-name" type="text" maxlength="80" data-input="room-agent-persona-name" value="${esc(input.personaName ?? "")}" placeholder="Например: Финансовый контролёр" ${input.canEdit ? "" : "readonly"} />
+        <label class="field-label" for="room-persona-avatar">Аватар (URL или эмодзи)</label>
+        <input id="room-persona-avatar" type="text" maxlength="500" data-input="room-agent-persona-avatar" value="${esc(input.personaAvatar ?? "")}" placeholder="https://... или 🧾" ${input.canEdit ? "" : "readonly"} />
+        <label class="field-label" for="room-persona-color">Цвет (#RRGGBB)</label>
+        <input id="room-persona-color" type="text" maxlength="7" data-input="room-agent-persona-color" value="${esc(input.personaColor ?? "")}" placeholder="#3366ff" ${input.canEdit ? "" : "readonly"} />
+        <label class="field-label" for="room-persona-icon">Иконка (эмодзи)</label>
+        <input id="room-persona-icon" type="text" maxlength="16" data-input="room-agent-persona-icon" value="${esc(input.personaIcon ?? "")}" placeholder="💼" ${input.canEdit ? "" : "readonly"} />
+        <label class="row" style="gap:6px;margin-top:8px"><input id="room-persona-public" type="checkbox" data-change="room-agent-persona-public" ${input.personaPublic ? "checked" : ""} ${input.canEdit ? "" : "disabled"} /><span class="tiny">Публичная персона (в каталоге персон)</span></label>
         <div class="row between" style="margin-top:12px;align-items:flex-start;gap:8px">
           <div><b>Примеры</b><div class="tiny">Покажи на примере: когда так бывает и что Гриша должен сделать.</div></div>
           ${input.canEdit && input.examples.length < 5 ? `<button class="btn small sec" type="button" data-action="room-agent-add-example">${icon("plus")} Добавить пример</button>` : ""}
@@ -716,7 +771,7 @@ export function roomThreadScreenHtml(input: RoomThreadModel): string {
     const parts = normalizeTranscriptParts(m.parts);
     const partsHtml = parts.length > 0 ? transcriptPartsHtml(parts) : "";
     const widget = m.ui ? `<div class="griha-ui-mount" data-griha-ui="${esc(JSON.stringify(m.ui))}"></div>` : "";
-    const contentHtml = `${partsHtml}${!partsHtml && m.content ? esc(m.content) : ""}${widget}`;
+    const contentHtml = `${partsHtml}${!partsHtml && m.content ? esc(m.content) : ""}${widget}${m.progressCard ? progressCardHtml(m.progressCard) : ""}${citationsHtml(m.citations)}`;
     const photoCaptionHtml = partsHtml ? `<div class="photo-caption-parts">${partsHtml}</div>${widget}` : contentHtml;
     if (isDeleted) {
       return `<div class="thread-msg ${root ? "root" : ""} deleted">${authorLine}<div class="deleted-label">Сообщение удалено</div></div>`;

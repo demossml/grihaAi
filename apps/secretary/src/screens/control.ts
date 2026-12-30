@@ -191,8 +191,19 @@ function workspaceOptions(workspaces: ControlWorkspace[], selectedId: string | n
   return workspaces.map((workspace) => `<option value="${esc(workspace.id)}"${selectedId === workspace.id ? " selected" : ""}>${esc(workspace.name)} · ${esc(workspace.path)}</option>`).join("");
 }
 
-export function automationsScreenHtml(input: { automations: ControlAutomation[]; goals: ControlGoal[]; progress: ControlProgress | null }): string {
+export function automationsScreenHtml(input: {
+  automations: ControlAutomation[];
+  goals: ControlGoal[];
+  progress: ControlProgress | null;
+  draft?: { name?: string; cron?: string; prompt?: string; tz?: string; notify?: "always" | "on_condition" };
+  conversations?: Array<{ id: string; title?: string }>;
+}): string {
   const progress = input.progress;
+  const draft = input.draft;
+  const targetOptions = [
+    `<option value="">Здесь (чат автоматизации)</option>`,
+    ...(input.conversations ?? []).map((conv) => `<option value="${esc(conv.id)}">${esc(conv.title ?? conv.id)}</option>`),
+  ].join("");
   const progressCard = progress
     ? `<div class="card">
         <div class="card-title">Прогресс и расход</div>
@@ -207,6 +218,7 @@ export function automationsScreenHtml(input: { automations: ControlAutomation[];
         <div class="row-actions">
           <button class="btn small" type="button" data-action="control-automation-action" data-id="${esc(automation.id)}" data-op="trigger">Запустить</button>
           <button class="btn small sec" type="button" data-action="control-automation-action" data-id="${esc(automation.id)}" data-op="${Number(automation.enabled ?? 1) === 1 ? "pause" : "resume"}">${Number(automation.enabled ?? 1) === 1 ? "Пауза" : "Включить"}</button>
+          <button class="btn small sec" type="button" data-action="control-automation-share" data-id="${esc(automation.id)}">Поделиться шаблоном</button>
           <button class="btn small sec" type="button" data-action="control-automation-delete" data-id="${esc(automation.id)}">Удалить</button>
         </div>
       </div>`).join("")
@@ -226,10 +238,18 @@ export function automationsScreenHtml(input: { automations: ControlAutomation[];
   return `${progressCard}
     <div class="card">
       <div class="card-title">Новая автоматизация</div>
-      <label class="field-label">Название</label><input id="ctrl-auto-name" type="text" placeholder="Утренняя сводка" />
-      <label class="field-label">Cron (5 полей)</label><input id="ctrl-auto-cron" type="text" placeholder="0 9 * * 1-5" />
-      <label class="field-label">Timezone</label><input id="ctrl-auto-tz" type="text" placeholder="Europe/Moscow" />
-      <label class="field-label">Prompt</label><textarea id="ctrl-auto-prompt" rows="2" placeholder="Собери сводку задач и напоминаний"></textarea>
+      <label class="field-label">Название</label><input id="ctrl-auto-name" type="text" placeholder="Утренняя сводка" value="${esc(draft?.name ?? "")}" />
+      <label class="field-label">Cron (5 полей)</label><input id="ctrl-auto-cron" type="text" placeholder="0 9 * * 1-5" value="${esc(draft?.cron ?? "")}" />
+      <label class="field-label">Timezone</label><input id="ctrl-auto-tz" type="text" placeholder="Europe/Moscow" value="${esc(draft?.tz ?? "")}" />
+      <label class="field-label">Prompt</label><textarea id="ctrl-auto-prompt" rows="2" placeholder="Собери сводку задач и напоминаний">${esc(draft?.prompt ?? "")}</textarea>
+      <label class="field-label">Доставка</label>
+      <select id="ctrl-auto-delivery-to">${targetOptions}</select>
+      <label class="field-label">Уведомлять</label>
+      <select id="ctrl-auto-delivery-notify">
+        <option value="always"${draft?.notify === "on_condition" ? "" : " selected"}>Уведомлять всегда</option>
+        <option value="on_condition"${draft?.notify === "on_condition" ? " selected" : ""}>Только если есть что сообщить</option>
+      </select>
+      <label class="field-label">Условие уведомления</label><textarea id="ctrl-auto-delivery-condition" rows="2" placeholder="Обязательно при «Только если есть что сообщить»"></textarea>
       <div class="btn-row"><button class="btn small" type="button" data-action="control-automation-create">Создать</button><button class="btn small sec" type="button" data-action="control-refresh">Обновить</button></div>
     </div>
     <div class="section-title">Автоматизации (${input.automations.length})</div><div class="card">${automationRows}</div>

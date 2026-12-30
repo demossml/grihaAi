@@ -11,6 +11,8 @@ export interface SearchResultsView {
     memory: Array<{ id: string; text: string; kind: string }>;
     widgets: Array<{ id: string; title: string; description?: string; kind: string }>;
   };
+  filters?: { tags?: string[]; folders?: string[]; source?: string; excludeSource?: string[] };
+  items?: Array<Record<string, unknown>>;
 }
 
 export function searchScreenHtml(input: { query: string; results: SearchResultsView | null }): string {
@@ -18,6 +20,34 @@ export function searchScreenHtml(input: { query: string; results: SearchResultsV
   const res = input.results;
   const item = (label: string, sub: string, action: string, attrs: string): string =>
     `<button class="btn sec" style="width:100%;text-align:left;margin-bottom:6px" data-action="${action}" ${attrs}><b>${esc(label)}</b>${sub ? `<div class="tiny">${esc(sub)}</div>` : ""}</button>`;
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const filterTokens = tokens.filter((token) => /^(?:tag|folder|source|-source):/i.test(token) && !/^https?:\/\//i.test(token));
+  const knowledgeItems = res?.items ?? [];
+  const knownTags = new Set<string>();
+  const knownFolders = new Set<string>();
+  const knownSources = new Set<string>();
+  for (const doc of knowledgeItems) {
+    const tags = Array.isArray(doc.tags) ? doc.tags : Array.isArray((doc as { tags?: unknown }).tags) ? (doc as { tags?: unknown[] }).tags ?? [] : [];
+    for (const tag of tags) if (typeof tag === "string" && tag.trim()) knownTags.add(tag.trim());
+    if (typeof doc.folder === "string" && doc.folder.trim()) knownFolders.add(doc.folder.trim());
+    if (typeof doc.source === "string" && doc.source.trim()) knownSources.add(doc.source.trim());
+  }
+  const chip = (prefix: string, value: string, active: boolean): string => {
+    const token = `${prefix}${value}`;
+    return `<button class="chip ${active ? "ok" : ""}" type="button" data-action="${active ? "search-filter-remove" : "search-add-filter"}" data-token="${esc(token)}" style="cursor:pointer">${esc(token)}${active ? " ✕" : ""}</button>`;
+  };
+  const activeChips = filterTokens.map((token) => `<button class="chip ok" type="button" data-action="search-filter-remove" data-token="${esc(token)}">${esc(token)} ✕</button>`).join("");
+  const availableChips = [
+    ...[...knownTags].slice(0, 8).map((tag) => chip("tag:", tag, filterTokens.some((token) => token.toLowerCase() === `tag:${tag}`.toLowerCase()))),
+    ...[...knownFolders].slice(0, 8).map((folder) => chip("folder:", folder, filterTokens.some((token) => token.toLowerCase() === `folder:${folder}`.toLowerCase()))),
+    ...[...knownSources].slice(0, 8).map((source) => chip("source:", source, filterTokens.some((token) => token.toLowerCase() === `source:${source}`.toLowerCase()))),
+  ].join("");
+  const sourcesPanel = `<div class="card" data-panel="sources" style="margin-bottom:8px">
+    <div class="row between"><b>Источники</b>${activeChips ? `<button class="btn small sec" type="button" data-action="search-filter-reset">Сбросить</button>` : ""}</div>
+    <div class="tiny">Чипы фильтров: tag:, folder:, source:, -source:. Нажмите, чтобы добавить или убрать фильтр.</div>
+    <div class="row-actions" style="flex-wrap:wrap;margin-top:6px">${activeChips || `<span class="tiny">Фильтры не выбраны</span>`}</div>
+    ${availableChips ? `<div class="row-actions" style="flex-wrap:wrap;margin-top:6px">${availableChips}</div>` : ""}
+  </div>`;
   let results = "";
   if (res) {
     const g = res.groups;
@@ -36,13 +66,20 @@ export function searchScreenHtml(input: { query: string; results: SearchResultsV
     const widgets = g.widgets.length
       ? `<div class="section-title">Виджеты</div>${g.widgets.map((w) => item(w.title, w.description || w.kind, "search-open", `data-kind="widget" data-id="${esc(w.id)}"`)).join("")}`
       : "";
+    const knowledge = knowledgeItems.length
+      ? `<div class="section-title">Знания</div>${knowledgeItems.map((k) => {
+          const title = String((k as { title?: unknown }).title ?? (k as { name?: unknown }).name ?? (k as { id?: unknown }).id ?? "Документ");
+          const sub = [typeof k.source === "string" ? k.source : "", typeof k.folder === "string" ? k.folder : "", Array.isArray(k.tags) ? k.tags.join(", ") : ""].filter(Boolean).join(" · ");
+          return item(title, sub, "search-open", `data-kind="knowledge" data-id="${esc(String(k.id ?? ""))}"`);
+        }).join("")}`
+      : "";
     results = res.total === 0
       ? `<div class="card flat"><div class="muted">Ничего не найдено по запросу «${esc(res.query)}».</div></div>`
-      : `<div class="card">${convs}${msgs}${tasks}${memory}${widgets}</div>`;
+      : `<div class="card">${convs}${msgs}${tasks}${memory}${widgets}${knowledge}</div>`;
   } else if (q) {
     results = `<div class="card flat"><div class="muted">Поиск…</div></div>`;
   }
-  return `<div class="card">
+  return `${sourcesPanel}<div class="card">
     <div class="card-title">Поиск по всему</div>
     <div class="row" style="gap:6px">
       <input id="search-input" type="text" placeholder="Чаты, задачи, память, виджеты" value="${esc(q)}" data-input="search-query" />

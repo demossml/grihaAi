@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { roomAgentModalHtml, roomPanelScreenHtml, roomThreadScreenHtml, threadComposerScreenHtml, threadTimelineScreenHtml, type RoomPanelModel, type ThreadAttachment } from "./thread.js";
+import { roomAgentModalHtml, roomPanelScreenHtml, roomThreadScreenHtml, threadAppBarScreenHtml, threadComposerScreenHtml, threadTimelineScreenHtml, type RoomPanelModel, type ThreadAttachment } from "./thread.js";
 
 function renderAttachments(attachments: ThreadAttachment[]): string {
   return roomThreadScreenHtml({
@@ -370,5 +370,51 @@ describe("room panel invites defense-in-depth", () => {
     const html = roomPanelScreenHtml(roomPanelModelFixture({ canManageInvites: true }));
     assert.match(html, /invite\/secret-token/);
     assert.match(html, /data-action="room-invite-create"/);
+  });
+});
+
+
+describe("G5-19/G5-33 chat menu UI", () => {
+  it("renders fork, temporary and intent menu entries", () => {
+    const html = threadAppBarScreenHtml({
+      conv: { id: "c1", title: "Чат", channel: "pwa", kind: "personal", permissionMode: "ask", queueMode: "collect", ephemeral: true, updatedAt: "2026-01-01T00:00:00.000Z" },
+      conversations: [],
+      conversationId: "c1",
+      activeRoomId: null,
+      chatMenuOpen: true,
+      roomPanel: null,
+      roomAgentOpen: false,
+      canInvite: false,
+      theme: "light",
+      installAvailable: false,
+      modelLabel: "test",
+      permissionMode: "ask",
+    });
+    assert.match(html, /Временный/);
+    assert.match(html, /data-action="open-intents"/);
+    assert.match(html, /data-action="open-chat-bulk"/);
+    assert.match(html, /data-change="queue-mode"/);
+    assert.match(html, /data-action="new-temporary-chat"/);
+  });
+
+  it("renders fork action on user messages", () => {
+    const html = threadTimelineScreenHtml({
+      active: { id: "c1", channel: "pwa", kind: "personal", updatedAt: "2026-01-01T00:00:00.000Z" },
+      isRoom: false,
+      messages: [{ id: "m1", role: "user", content: "Привет", createdAt: "2026-01-01T00:00:00.000Z" }],
+      sending: false,
+      streamingText: "",
+      activity: null,
+      approvals: [],
+      turnFeedback: {},
+      currentUserId: "u1",
+      currentUserDisplayName: "Я",
+      roomHasMore: false,
+      roomBefore: null,
+      error: null,
+      onboardingDismissed: true,
+      canDeleteAnyMessage: false,
+    });
+    assert.match(html, /data-action="fork-message" data-id="m1"/);
   });
 });

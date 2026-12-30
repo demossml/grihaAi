@@ -28,6 +28,11 @@ const RoomAgentExampleSchema = z.object({
 const RoomAgentProfileSchema = z.object({
   instructions: z.string().trim().max(3000).default(""),
   examples: z.array(RoomAgentExampleSchema).max(5).default([]),
+  personaName: z.string().trim().max(80).optional(),
+  personaAvatar: z.string().trim().max(500).refine((value) => /^https?:\/\/\S+$/.test(value) || value.length <= 16, "invalid_avatar").optional(),
+  personaColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  personaIcon: z.string().trim().max(16).optional(),
+  personaPublic: z.boolean().optional(),
 });
 const UpdateRoomSchema = z.object({
   title: z.string().trim().min(1).max(80).optional(),
@@ -133,7 +138,20 @@ export function createSpaceRoomRoutes(
         userId: user.id,
         includeArchived,
       });
-      return c.json({ ok: true, rooms });
+      const decorated = rooms.map((room) => {
+        const profile = store.getRoomAgentProfile(String((room as unknown as Record<string, unknown>).id ?? ""), user.tenantId);
+        if (!profile?.personaName && !profile?.personaAvatar && !profile?.personaColor && !profile?.personaIcon) return room;
+        return {
+          ...room,
+          persona: {
+            ...(profile.personaName ? { name: profile.personaName } : {}),
+            ...(profile.personaAvatar ? { avatar: profile.personaAvatar } : {}),
+            ...(profile.personaColor ? { color: profile.personaColor } : {}),
+            ...(profile.personaIcon ? { icon: profile.personaIcon } : {}),
+          },
+        };
+      });
+      return c.json({ ok: true, rooms: decorated });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -325,9 +343,18 @@ export function createRoomRoutes(
     try {
       const user = appUser(c);
       const access = assertRoomAccess(store, user, c.req.param("id"), "read");
+      const profile = store.getRoomAgentProfile(access.room.id, user.tenantId);
+      const persona = profile && (profile.personaName || profile.personaAvatar || profile.personaColor || profile.personaIcon)
+        ? {
+            ...(profile.personaName ? { name: profile.personaName } : {}),
+            ...(profile.personaAvatar ? { avatar: profile.personaAvatar } : {}),
+            ...(profile.personaColor ? { color: profile.personaColor } : {}),
+            ...(profile.personaIcon ? { icon: profile.personaIcon } : {}),
+          }
+        : undefined;
       return c.json({
         ok: true,
-        room: access.room,
+        room: persona ? { ...access.room, persona } : access.room,
         access: {
           role: access.roomRole,
           spaceRole: access.spaceRole,
@@ -352,6 +379,7 @@ export function createRoomRoutes(
         tenantId: user.tenantId,
         instructions: "",
         examples: [],
+        personaPublic: false,
         updatedAt: "",
       };
       return c.json({ ok: true, profile, canEdit: canManageRoomAgent(access) });
@@ -367,6 +395,7 @@ export function createRoomRoutes(
       if (!canManageRoomAgent(access)) throw new AppError(403, "room_manage_forbidden");
       const parsed = RoomAgentProfileSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
+      if (parsed.data.personaPublic === true && !store.hasUserCapability(user, "persona.manage")) throw new AppError(403, "capability_denied");
       const instructions = redactSecretTokens(parsed.data.instructions).text;
       const examples = parsed.data.examples.map((example) => ({
         when: redactSecretTokens(example.when).text,
@@ -378,6 +407,11 @@ export function createRoomRoutes(
         instructions,
         examples,
         updatedBy: user.id,
+        ...(parsed.data.personaName !== undefined ? { personaName: parsed.data.personaName } : {}),
+        ...(parsed.data.personaAvatar !== undefined ? { personaAvatar: parsed.data.personaAvatar } : {}),
+        ...(parsed.data.personaColor !== undefined ? { personaColor: parsed.data.personaColor } : {}),
+        ...(parsed.data.personaIcon !== undefined ? { personaIcon: parsed.data.personaIcon } : {}),
+        ...(parsed.data.personaPublic !== undefined ? { personaPublic: parsed.data.personaPublic } : {}),
       });
       store.appendConversationEvent(access.room.id, "room.agent.updated", {
         roomId: access.room.id,
@@ -965,6 +999,28 @@ export function createRoomInviteRoutes(store: SecretaryStore): Hono {
       return c.json({ ok: true, room: result.room, alreadyMember: result.alreadyMember, spaceMembershipCreated: result.spaceMembershipCreated });
     } catch (error) {
       if (error instanceof Error && error.message === "room_invite_invalid") return appErrorResponse(new AppError(410, "room_invite_invalid"));
+      return appErrorResponse(error);
+    }
+  });
+  return app;
+}
+
+export function createPersonaRoutes(store: SecretaryStore): Hono {
+  const app = new Hono();
+  app.get("/", (c) => {
+    try {
+      const user = appUser(c);
+      const personas = store.listTenantPersonaProfiles(user.tenantId).map((profile) => ({
+        roomId: profile.roomId,
+        name: profile.personaName,
+        ...(profile.personaAvatar ? { avatar: profile.personaAvatar } : {}),
+        ...(profile.personaColor ? { color: profile.personaColor } : {}),
+        ...(profile.personaIcon ? { icon: profile.personaIcon } : {}),
+        public: profile.personaPublic === true,
+        updatedAt: profile.updatedAt,
+      }));
+      return c.json({ ok: true, personas });
+    } catch (error) {
       return appErrorResponse(error);
     }
   });

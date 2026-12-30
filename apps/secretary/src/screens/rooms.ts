@@ -20,6 +20,7 @@ export interface RoomsRoomRow {
   description?: string;
   updatedAt: string;
   lastMessage?: { preview: string };
+  persona?: { name?: string; avatar?: string; color?: string; icon?: string };
 }
 
 export interface RoomsMemberRow {
@@ -54,9 +55,9 @@ export function roomsScreenHtml(input: RoomsScreenModel): string {
   const cards = rooms.length
     ? rooms
         .map((room) => `<button class="room-card" type="button" data-action="open-room" data-id="${esc(room.id)}">
-          <span class="room-card-icon">${esc(room.icon || "💬")}</span>
+          <span class="room-card-icon">${room.persona?.avatar ? `<img src="${esc(room.persona.avatar)}" alt="" width="24" height="24" style="border-radius:50%;object-fit:cover" />` : esc(room.persona?.icon || room.icon || "💬")}${room.persona?.color ? `<span class="room-persona-dot" data-color="${esc(room.persona.color)}" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${esc(room.persona.color)};margin-left:3px" aria-hidden="true"></span>` : ""}</span>
           <span class="room-card-body">
-            <span class="room-card-title">${esc(room.title)}${room.type === "direct" ? ` <span class="chip">личная</span>` : ""}${room.postingMode === "owners_only" ? ` <span class="chip">объявления</span>` : ""}${room.unreadCount ? ` <span class="chip warn">${room.unreadCount}</span>` : ""}${room.role ? ` <span class="chip">${esc(room.role)}</span>` : ""}</span>
+            <span class="room-card-title">${room.persona?.name ? `${esc(room.persona.name)} · ` : ""}${esc(room.title)}${room.type === "direct" ? ` <span class="chip">личная</span>` : ""}${room.postingMode === "owners_only" ? ` <span class="chip">объявления</span>` : ""}${room.unreadCount ? ` <span class="chip warn">${room.unreadCount}</span>` : ""}${room.role ? ` <span class="chip">${esc(room.role)}</span>` : ""}</span>
             <span class="room-card-desc">${esc(room.lastMessage?.preview || room.description || "Рабочая комната")}</span>
             <span class="room-card-meta">${esc(fmtDate(room.updatedAt))}</span>
           </span>

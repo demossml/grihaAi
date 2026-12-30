@@ -64,3 +64,44 @@ export function transcriptPartsHtml(parts: readonly TranscriptPart[]): string {
     }
   }).join("");
 }
+
+export function citationsHtml(citations: unknown): string {
+  if (!Array.isArray(citations) || citations.length === 0) return "";
+  const items = citations
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+    .map((item) => {
+      const id = typeof item.id === "string" ? item.id : "";
+      if (!id) return "";
+      const text = typeof item.text === "string" ? item.text : "";
+      const preview = text.length > 80 ? `${text.slice(0, 79)}…` : text;
+      return `<li><button class="chip link-chip" type="button" data-action="open-source" data-id="${esc(id)}" title="${esc(text)}">${esc(preview || id)}</button></li>`;
+    })
+    .filter(Boolean);
+  if (items.length === 0) return "";
+  return `<details class="sources"><summary>Источники (${items.length})</summary><ul>${items.join("")}</ul></details>`;
+}
+
+export function progressCardHtml(card: { plan?: unknown; markdown?: string }): string {
+  const plan = Array.isArray(card.plan)
+    ? card.plan
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+        .map((item) => ({
+          step: typeof item.step === "string" ? item.step : "",
+          status: item.status === "completed" || item.status === "in_progress" ? item.status : "pending",
+        }))
+        .filter((item) => item.step)
+    : [];
+  const total = plan.length;
+  const completed = plan.filter((item) => item.status === "completed").length;
+  const percent = total > 0 ? Math.round((completed / total) * 100) : 0;
+  const stepsHtml = plan
+    .map((item) => {
+      const icon = item.status === "completed" ? "✓" : item.status === "in_progress" ? "◐" : "○";
+      return `<li class="progress-step ${esc(item.status)}"><span aria-hidden="true">${icon}</span> ${esc(item.step)}</li>`;
+    })
+    .join("");
+  const bar = total > 0
+    ? `<div class="progressbar" role="progressbar" aria-valuenow="${completed}" aria-valuemin="0" aria-valuemax="${total}" data-percent="${percent}" aria-label="Прогресс выполнения"><div class="progressbar-fill" style="width:${percent}%"></div></div>`
+    : "";
+  return `<div class="card flat progress-card" data-part="progress-card"><div class="row between"><b>Прогресс</b><span class="chip">${completed}/${total}</span></div>${bar}<ul class="progress-steps">${stepsHtml}</ul>${card.markdown ? `<div class="tiny">${esc(card.markdown)}</div>` : ""}</div>`;
+}

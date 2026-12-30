@@ -1,5 +1,7 @@
 /** Tasks and reminders screen (pure renderer). */
 import { esc, fmtDate } from "../lib/html.js";
+import { programsSectionHtml } from "./panels.js";
+import type { StandingOrderItem } from "../types.js";
 
 export interface TaskItem {
   id: string;
@@ -21,7 +23,7 @@ export interface ReminderItem {
   schedule: { kind: string; at?: string; dtstart?: string; rrule?: string };
 }
 
-export function tasksScreenHtml(input: { tasks: TaskItem[]; reminders: ReminderItem[] }): string {
+export function tasksScreenHtml(input: { tasks: TaskItem[]; reminders: ReminderItem[]; programs?: { orders: StandingOrderItem[]; loading: boolean } }): string {
   const tasks = input.tasks.length
     ? input.tasks
         .map(
@@ -70,5 +72,6 @@ export function tasksScreenHtml(input: { tasks: TaskItem[]; reminders: ReminderI
     <div class="card">${tasks}</div>
     <div class="section-title">Напоминания (${input.reminders.length})</div>
     <div class="card">${reminders}</div>
+    ${input.programs ? programsSectionHtml(input.programs) : ""}
   `;
 }

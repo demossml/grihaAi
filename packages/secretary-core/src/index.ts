@@ -302,9 +302,19 @@ export interface Conversation {
   archivedAt?: string;
   directKey?: string;
   updatedBy?: string;
+  permissionMode?: ConversationPermissionMode;
+  queueMode?: ConversationQueueMode;
+  forkedFrom?: string;
+  forkedFromMessage?: string;
+  ephemeral?: boolean;
+  expiresAt?: string;
+  deletedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
+
+export type ConversationPermissionMode = "read-only" | "ask" | "auto-review" | "full";
+export type ConversationQueueMode = "normal" | "collect" | "followup";
 
 export interface ConversationMember {
   conversationId: string;
@@ -351,6 +361,8 @@ export interface Message {
   }>;
   /** Serializable in-chat generative UI spec (validated server-side). */
   ui?: unknown;
+  /** Additive server-side metadata (e.g. memory citations). */
+  metadata?: Record<string, unknown>;
   createdAt: string;
 }
 
@@ -397,6 +409,7 @@ export interface Turn {
   sessionId?: string;
   mode?: DialogueMode;
   operationMode?: "plan" | "act";
+  contextMode?: "default" | "notes" | "general" | "online" | "code";
   planId?: string;
   agentProfileId?: string;
   threadRootId?: string;
@@ -590,7 +603,7 @@ export interface PushSubscriptionRecord {
   createdAt: string;
 }
 
-export type MemoryKind = "preference" | "fact" | "decision" | "task_context" | "contact" | "summary" | "lesson";
+export type MemoryKind = "preference" | "fact" | "decision" | "task_context" | "contact" | "summary" | "lesson" | "directive";
 export interface FinanceExpenseRecord {
   id: string;
   tenantId: string;
@@ -640,6 +653,10 @@ export interface MemoryItem {
   sourceChannel?: Channel;
   sourceConversationId?: string;
   sourceMessageId?: string;
+  key?: string;
+  supersededBy?: string;
+  trust: "trusted" | "verified" | "unverified";
+  trustReason?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -786,6 +803,9 @@ export const ROLE_CAPABILITIES: Record<Role, string[]> = {
     "goal.manage",
     "connectors.manage",
     "memory.consolidate",
+    "memory.promote",
+    "approval.resolve.any",
+    "persona.manage",
     "kanban.manage",
     "watch.manage",
     "qa.run",

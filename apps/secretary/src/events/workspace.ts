@@ -347,6 +347,86 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
       render();
       return true;
     }
+    case "memory-promote": {
+      const id = el.dataset.id ?? "";
+      try {
+        await apiFetch(`/memory/${encodeURIComponent(id)}/promote`, { method: "POST" });
+        toast("Запись проверена");
+        await loadMemory();
+        render();
+      } catch (error) {
+        toast(error instanceof Error ? error.message : "Не удалось подтвердить запись", "error");
+      }
+      return true;
+    }
+    case "memory-history": {
+      const id = el.dataset.id ?? "";
+      try {
+        const res = await apiFetch<{ ok: boolean; revisions: Array<{ version: number; text: string; kind: string; status: string; trust?: string; createdAt: string }> }>(
+          `/memory/${encodeURIComponent(id)}/revisions`,
+        );
+        document.getElementById("memory-history-panel")?.remove();
+        const panel = document.createElement("div");
+        panel.id = "memory-history-panel";
+        panel.className = "card";
+        panel.style.marginTop = "12px";
+        const title = document.createElement("div");
+        title.className = "row between";
+        const heading = document.createElement("b");
+        heading.textContent = "История версий";
+        const close = document.createElement("button");
+        close.className = "btn small sec";
+        close.dataset.action = "memory-history-close";
+        close.textContent = "Закрыть";
+        title.append(heading, close);
+        panel.append(title);
+        if (res.revisions.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "tiny";
+          empty.textContent = "Версий пока нет";
+          panel.append(empty);
+        }
+        for (const rev of res.revisions) {
+          const row = document.createElement("div");
+          row.className = "provider-item";
+          const meta = document.createElement("div");
+          meta.className = "tiny";
+          meta.textContent = `Версия ${rev.version} · ${rev.kind} · ${rev.status}${rev.trust ? ` · ${rev.trust}` : ""} · ${rev.createdAt}`;
+          const text = document.createElement("div");
+          text.textContent = rev.text;
+          const restore = document.createElement("button");
+          restore.className = "btn small sec";
+          restore.dataset.action = "memory-restore";
+          restore.dataset.id = id;
+          restore.dataset.version = String(rev.version);
+          restore.textContent = "Откатить к этой версии";
+          row.append(meta, text, restore);
+          panel.append(row);
+        }
+        el.closest(".card")?.append(panel);
+      } catch (error) {
+        toast(error instanceof Error ? error.message : "Не удалось загрузить историю", "error");
+      }
+      return true;
+    }
+    case "memory-restore": {
+      const id = el.dataset.id ?? "";
+      const version = el.dataset.version ?? "";
+      try {
+        await apiFetch(`/memory/${encodeURIComponent(id)}/revisions/${encodeURIComponent(version)}/restore`, { method: "POST" });
+        toast("Версия восстановлена");
+        document.getElementById("memory-history-panel")?.remove();
+        await loadMemory();
+        render();
+      } catch (error) {
+        toast(error instanceof Error ? error.message : "Не удалось восстановить версию", "error");
+      }
+      return true;
+    }
+    case "memory-history-close": {
+      document.getElementById("memory-history-panel")?.remove();
+      return true;
+    }
     case "provider-create": {
       await createProvider();
       return true;
@@ -393,6 +473,169 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
     case "logout": {
       await apiFetch("/auth/logout", { method: "POST", body: "{}" });
       state.me = null;
+      render();
+      return true;
+    }
+    case "open-intents": {
+      if (!state.conversationId) return true;
+      state.intentsOpen = true;
+      state.chatMenuOpen = false;
+      state.intentsLoading = true;
+      render();
+      try {
+        const res = await apiFetch<{ intents: typeof state.intents }>(`/chat/${encodeURIComponent(state.conversationId)}/intents`);
+        state.intents = res.intents;
+      } finally {
+        state.intentsLoading = false;
+        render();
+      }
+      return true;
+    }
+    case "close-intents": {
+      state.intentsOpen = false;
+      render();
+      return true;
+    }
+    case "intent-create": {
+      if (!state.conversationId) return true;
+      const triggerKeyword = readValue("intent-trigger").trim();
+      const actionText = readValue("intent-action").trim();
+      const ttlRaw = Number(readValue("intent-ttl"));
+      if (!triggerKeyword || !actionText) {
+        toast("Заполните ключевое слово и напоминание", "error");
+        return true;
+      }
+      const ttlHours = Number.isFinite(ttlRaw) && ttlRaw >= 1 && ttlRaw <= 720 ? Math.floor(ttlRaw) : undefined;
+      await apiFetch(`/chat/${encodeURIComponent(state.conversationId)}/intents`, {
+        method: "POST",
+        body: JSON.stringify({ triggerKeyword, actionText, ...(ttlHours ? { ttlHours } : {}) }),
+      });
+      const res = await apiFetch<{ intents: typeof state.intents }>(`/chat/${encodeURIComponent(state.conversationId)}/intents`);
+      state.intents = res.intents;
+      toast("Напоминание по событию создано");
+      render();
+      return true;
+    }
+    case "intent-cancel": {
+      if (!state.conversationId) return true;
+      const intentId = el.dataset.id ?? "";
+      if (!intentId) return true;
+      await apiFetch(`/chat/${encodeURIComponent(state.conversationId)}/intents/${encodeURIComponent(intentId)}`, { method: "DELETE" });
+      const res = await apiFetch<{ intents: typeof state.intents }>(`/chat/${encodeURIComponent(state.conversationId)}/intents`);
+      state.intents = res.intents;
+      toast("Напоминание отменено");
+      render();
+      return true;
+    }
+    case "open-chat-bulk": {
+      state.chatBulkOpen = true;
+      state.chatBulkSelection = [];
+      state.chatMenuOpen = false;
+      render();
+      return true;
+    }
+    case "close-chat-bulk": {
+      state.chatBulkOpen = false;
+      render();
+      return true;
+    }
+    case "bulk-select-stale": {
+      const res = await apiFetch<{ stale: Array<{ id: string }> }>("/chat/bulk/stale?days=7");
+      state.chatBulkSelection = res.stale.map((item) => item.id);
+      if (!state.chatBulkSelection.length) toast("Неактивных чатов старше 7 дней нет");
+      render();
+      return true;
+    }
+    case "bulk-clear": {
+      state.chatBulkSelection = [];
+      render();
+      return true;
+    }
+    case "bulk-apply": {
+      const mode = el.dataset.mode === "delete" ? "delete" : "archive";
+      const ids = [...state.chatBulkSelection];
+      if (!ids.length) return true;
+      const res = await apiFetch<{ ok: boolean; updated: number }>("/chat/bulk", {
+        method: "POST",
+        body: JSON.stringify({ ids, action: mode }),
+      });
+      state.chatBulkUndo = { ids, action: mode === "delete" ? "restore" : "unarchive", expiresAt: Date.now() + 8000 };
+      state.chatBulkSelection = [];
+      state.chatBulkOpen = false;
+      await loadCurrent();
+      render();
+      toast(`Обновлено чатов: ${res.updated}. Отмена доступна 8 сек`);
+      const undoExpiresAt = state.chatBulkUndo?.expiresAt ?? 0;
+      window.setTimeout(() => {
+        if (state.chatBulkUndo && state.chatBulkUndo.expiresAt === undoExpiresAt && state.chatBulkUndo.expiresAt <= Date.now()) {
+          state.chatBulkUndo = null;
+          render();
+        }
+      }, 8300);
+      return true;
+    }
+    case "bulk-undo": {
+      const undo = state.chatBulkUndo;
+      if (!undo || undo.expiresAt <= Date.now()) {
+        state.chatBulkUndo = null;
+        render();
+        toast("Время отмены истекло", "error");
+        return true;
+      }
+      await apiFetch("/chat/bulk", { method: "POST", body: JSON.stringify({ ids: undo.ids, action: undo.action }) });
+      state.chatBulkUndo = null;
+      await loadCurrent();
+      render();
+      toast("Действие отменено");
+      return true;
+    }
+    case "queue-send-now": {
+      if (!state.turnId) return true;
+      const res = await apiFetch<{ ok: boolean; applied?: boolean; appliedCount?: number }>(`/chat/turns/${encodeURIComponent(state.turnId)}/send-now`, { method: "POST", body: "{}" });
+      toast(res.applied ? "Сообщение применено сейчас" : "Ожидающих сообщений нет");
+      render();
+      return true;
+    }
+    case "program-create": {
+      const name = readValue("program-name").trim();
+      const scope = readValue("program-scope").trim();
+      if (!name || !scope) {
+        toast("Заполните название и область полномочий", "error");
+        return true;
+      }
+      const splitList = (value: string): string[] => value.split(",").map((item) => item.trim()).filter(Boolean);
+      const triggers = splitList(readValue("program-triggers"));
+      const approvalGates = splitList(readValue("program-gates"));
+      const escalationRules = readValue("program-escalation").trim();
+      await apiFetch("/standing-orders", {
+        method: "POST",
+        body: JSON.stringify({ name, scope, triggers, approvalGates, ...(escalationRules ? { escalationRules } : {}) }),
+      });
+      const res = await apiFetch<{ orders: typeof state.programsOrders }>("/standing-orders");
+      state.programsOrders = res.orders;
+      toast("Программа добавлена");
+      render();
+      return true;
+    }
+    case "program-toggle": {
+      const id = el.dataset.id ?? "";
+      if (!id) return true;
+      await apiFetch(`/standing-orders/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ enabled: el.dataset.enabled === "1" }),
+      });
+      const res = await apiFetch<{ orders: typeof state.programsOrders }>("/standing-orders");
+      state.programsOrders = res.orders;
+      render();
+      return true;
+    }
+    case "program-delete": {
+      const id = el.dataset.id ?? "";
+      if (!id) return true;
+      await apiFetch(`/standing-orders/${encodeURIComponent(id)}`, { method: "DELETE" });
+      const res = await apiFetch<{ orders: typeof state.programsOrders }>("/standing-orders");
+      state.programsOrders = res.orders;
+      toast("Программа удалена");
       render();
       return true;
     }

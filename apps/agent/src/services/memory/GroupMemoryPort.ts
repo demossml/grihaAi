@@ -33,6 +33,7 @@ function toRecord(item: TelegramMemoryItem): MemoryRecord {
     sourceChannel: "telegram",
     sourceConversationId: item.chatId,
     ...(item.sourceMessageIds[0] ? { sourceMessageId: item.sourceMessageIds[0] } : {}),
+    trust: "trusted",
   };
 }
 
@@ -93,6 +94,7 @@ export class GroupMemoryPort implements MemoryPort {
       sourceChannel: "telegram",
       sourceConversationId: item.chatId,
       ...(item.sourceMessageIds[0] ? { sourceMessageId: item.sourceMessageIds[0] } : {}),
+      trust: "trusted",
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
     };

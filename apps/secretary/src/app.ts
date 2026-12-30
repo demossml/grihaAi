@@ -34,6 +34,7 @@ import type {
   RoomMemberItem,
   Screen,
   SearchGroups,
+  SearchResults,
   SkillPack,
   SkillSummary,
   SpaceItem,
@@ -87,6 +88,7 @@ import { connectorsScreenHtml, environmentsScreenHtml } from "./screens/connecto
 import { assignmentsScreenHtml, membersScreenHtml } from "./screens/members.js";
 import { settingsScreenHtml, type SettingsModel } from "./screens/settings.js";
 import { roomsScreenHtml } from "./screens/rooms.js";
+import { chatBulkModalHtml, intentsModalHtml, type ChatBulkModalModel, type IntentsModalModel } from "./screens/panels.js";
 import type { PeopleScreenModel } from "./screens/people.js";
 import type { CliSkillExecutionItem, CliSkillItem } from "./screens/cli-skills.js";
 import { automationsScreenHtml, governanceScreenHtml, plansScreenHtml, workspaceOpsScreenHtml } from "./screens/control.js";
@@ -122,6 +124,7 @@ import { clearLoginTokenHref, readLoginToken } from "./lib/login-link.js";
 import { roomEventsUrl } from "./lib/room-stream.js";
 import { parseDeepLink } from "./pwa/deep-link.js";
 import { followDeepRoomLink } from "./lib/deep-link.js";
+import { parseAutomationDeepLink, type AutomationDeepLink } from "./lib/automation-deeplink.js";
 import { captureThreadScroll, restoreThreadScrollTop } from "./lib/thread-scroll.js";
 import { observeWebVitals, type PerfSample } from "./pwa/perf.js";
 import { requestOutboxSync } from "./pwa/sync.js";
@@ -154,6 +157,7 @@ let paletteCommands: PaletteCommand[] = [];
 let paletteQuery = "";
 let pendingInviteShortcut = false;
 let notificationEvents: EventSource | null = null;
+let automationDeepLinkDraft: AutomationDeepLink | null = null;
 let readBroadcast: BroadcastChannel | null = null;
 let roomReadObserver: IntersectionObserver | null = null;
 let pendingReadRoomId: string | null = null;
@@ -535,6 +539,15 @@ async function boot(): Promise<void> {
         /* not a room invite; keep for legacy invite claim */
       }
     }
+    const automationHash = parseAutomationDeepLink(location.hash);
+    if (automationHash) {
+      automationDeepLinkDraft = automationHash;
+      state.screen = "automations";
+      await loadAutomationsScreen();
+      render();
+      history.replaceState(null, "", `${location.pathname}${location.search}`);
+      return;
+    }
     const deep = parseDeepLink(location.search);
     const deepSpace = deep.space;
     const deepRoom = deep.room;
@@ -650,6 +663,11 @@ function resetRoomAgentState(): void {
   state.roomAgentInstructions = "";
   state.roomAgentExamples = [];
   state.roomAgentUpdatedAt = null;
+  state.roomAgentPersonaName = "";
+  state.roomAgentPersonaAvatar = "";
+  state.roomAgentPersonaColor = "";
+  state.roomAgentPersonaIcon = "";
+  state.roomAgentPersonaPublic = false;
 }
 
 let actionCenterUnsub: (() => void) | null = null;
@@ -677,6 +695,8 @@ async function openScreen(screen: Screen): Promise<void> {
     return;
   }
   state.chatMenuOpen = false;
+  state.chatBulkOpen = false;
+  state.intentsOpen = false;
   state.roomPanel = null;
   state.createRoomOpen = false;
   state.peopleModal = null;
@@ -732,7 +752,7 @@ async function loadCurrent(): Promise<void> {
   try {
     if (state.screen === "chat") await loadChat();
     else if (state.screen === "rooms") await loadRooms();
-    else if (state.screen === "tasks") await loadTasks();
+    else if (state.screen === "tasks") await Promise.all([loadTasks(), loadPrograms()]);
     else if (state.screen === "memory") await loadMemory();
     else if (state.screen === "providers") await loadProviders();
     else if (state.screen === "widgets") await loadWidgets();
@@ -1052,8 +1072,10 @@ async function loadMessages(): Promise<void> {
   const conversationId = state.conversationId;
   if (!conversationId) {
     state.messages = [];
+    state.queueCount = 0;
     return;
   }
+  void refreshQueueCount(conversationId);
   if (state.activeRoomId) {
     const res = await apiFetch<{ messages: ChatMessage[]; hasMore?: boolean; lastEventSeq?: number }>(`/rooms/${encodeURIComponent(state.activeRoomId)}/messages?rootOnly=1&limit=100`);
     if (state.activeRoomId !== conversationId) return;
@@ -1110,6 +1132,16 @@ async function loadMessages(): Promise<void> {
   void loadTurnFeedbackForMessages(state.messages).then(() => {
     if (state.conversationId === conversationId) render();
   }).catch(() => {});
+}
+
+async function refreshQueueCount(conversationId: string): Promise<void> {
+  try {
+    const res = await apiFetch<{ queue: Array<{ id: string; status: string }> }>(`/chat/${encodeURIComponent(conversationId)}/queue`);
+    if (state.conversationId !== conversationId) return;
+    state.queueCount = res.queue.filter((turn) => turn.status === "queued").length;
+  } catch {
+    /* queue info is best-effort */
+  }
 }
 
 async function loadOlderRoomMessages(): Promise<void> {
@@ -1326,12 +1358,16 @@ async function deliverMessage(input: {
   room: boolean;
   fromOutbox: boolean;
   wantsVoice: boolean;
+  mode?: "normal" | "queue" | "steer" | "interrupt" | "collect" | "followup";
 }): Promise<boolean> {
-  const { text, attachments, replyTarget, room, fromOutbox, wantsVoice } = input;
+  const { text, attachments, replyTarget, room, fromOutbox, wantsVoice, mode } = input;
+  const wasSending = state.sending;
   state.sending = true;
   state.error = null;
-  state.streamingText = "";
-  state.activity = null;
+  if (!wasSending) {
+    state.streamingText = "";
+    state.activity = null;
+  }
   state.chatPinnedToBottom = true;
   try {
     if (!state.conversationId) {
@@ -1343,7 +1379,7 @@ async function deliverMessage(input: {
     const endpoint = state.activeRoomId
       ? `/rooms/${encodeURIComponent(state.activeRoomId)}/messages`
       : `/chat/${encodeURIComponent(state.conversationId)}/messages`;
-    const res = await apiFetch<{ turnId?: string; aiTriggered?: boolean; stored?: boolean; storedText?: string; message?: ChatMessage }>(endpoint, {
+    const res = await apiFetch<{ turnId?: string; aiTriggered?: boolean; stored?: boolean; storedText?: string; message?: ChatMessage; queued?: boolean; collected?: boolean; status?: string }>(endpoint, {
       method: "POST",
       headers: { "Idempotency-Key": makeIdempotencyKey() },
       body: JSON.stringify({
@@ -1351,8 +1387,21 @@ async function deliverMessage(input: {
         ...(state.activeRoomId ? {} : { dialogueMode: state.dialogueMode }),
         ...(replyTarget ? { replyToMessageId: replyTarget.id } : {}),
         ...(attachments.length ? { attachments: attachments.map((a) => ({ id: a.id })) } : {}),
+        ...(mode ? { mode } : {}),
       }),
     });
+    if (res.queued || res.collected) {
+      state.queueCount += 1;
+      if (!wasSending) {
+        state.sending = false;
+        state.turnId = null;
+      }
+      if (!room) state.messages.push({ id: `local-${Date.now()}`, role: "user", content: res.storedText ?? text, createdAt: new Date().toISOString(), ...(attachments.length ? { attachments } : {}) });
+      if (!fromOutbox) state.replyTo = null;
+      toast(res.collected ? "Сообщение добавлено в очередь (сборка)" : "Сообщение добавлено в очередь");
+      render();
+      return true;
+    }
     if (!fromOutbox) state.replyTo = null;
     if (room || getSyncClient()) {
       await loadMessages();
@@ -1390,6 +1439,24 @@ async function sendMessage(): Promise<boolean> {
   const pendingAttachments = [...state.pendingAttachments];
   // R-33: while a turn is streaming, a new message becomes a steering note for that turn.
   if (state.sending && state.turnId) {
+    const queueMode = activeConversation()?.queueMode ?? "normal";
+    if (queueMode === "collect" || queueMode === "followup") {
+      if ((!text && pendingAttachments.length === 0) || state.recording || state.voiceTranscribing) return false;
+      const queueReplyTarget = state.replyTo ?? (state.roomThread
+        ? { id: state.roomThread.rootId, preview: state.roomThread.root?.content.slice(0, 80) ?? "" }
+        : null);
+      const room = Boolean(state.activeRoomId || activeConversation()?.roomKey);
+      state.composerText = "";
+      writeDraft(draftKey(state.conversationId, state.activeRoomId), "");
+      state.pendingAttachments = [];
+      const queuedOk = await deliverMessage({ text, attachments: pendingAttachments, replyTarget: queueReplyTarget, room, fromOutbox: false, wantsVoice: false, mode: queueMode });
+      if (!queuedOk) {
+        state.composerText = text;
+        state.pendingAttachments = pendingAttachments;
+        return false;
+      }
+      return true;
+    }
     if (!text || state.recording || state.voiceTranscribing) return false;
     try {
       await apiFetch(`/chat/turns/${encodeURIComponent(state.turnId)}/steer`, { method: "POST", body: JSON.stringify({ text }) });
@@ -3137,8 +3204,8 @@ async function loadSearch(): Promise<void> {
     state.searchResults = null;
     return;
   }
-  const res = await apiFetch<{ query: string; total: number; groups: SearchGroups }>(`/search?q=${encodeURIComponent(query)}`);
-  state.searchResults = { query: res.query, total: res.total, groups: res.groups };
+  const res = await apiFetch<{ query: string; total: number; groups: SearchGroups; filters?: Record<string, unknown>; items?: Array<Record<string, unknown>> }>(`/search?q=${encodeURIComponent(query)}`);
+  state.searchResults = { query: res.query, total: res.total, groups: res.groups, ...(res.filters ? { filters: res.filters as NonNullable<SearchResults["filters"]> } : {}), ...(res.items ? { items: res.items } : {}) };
 }
 
 async function loadDigest(): Promise<void> {
@@ -3728,6 +3795,7 @@ function activeConversation(): Conversation | undefined {
       roomKey: room.id,
       roomIcon: room.icon ?? "💬",
       roomDescription: room.description ?? "",
+      ...(room.persona ? { persona: room.persona } : {}),
       announcementsOnly: room.postingMode === "owners_only",
       aiMode: room.aiMode === "off" ? "silent" : room.aiMode,
       updatedAt: room.updatedAt,
@@ -3807,6 +3875,8 @@ function threadComposerModel(): ThreadComposerModel {
     noteCameraFacing: state.noteCameraFacing,
     noteUploading: state.noteUploading,
     noteHoldHint,
+    queuedCount: state.queueCount,
+    queueMode: (active as Conversation | undefined)?.queueMode ?? "normal",
   };
 }
 
@@ -3850,6 +3920,24 @@ function roomAgentModalModel(): RoomAgentModalModel {
     instructions: state.roomAgentInstructions,
     examples: state.roomAgentExamples,
     updatedAt: state.roomAgentUpdatedAt,
+    personaName: state.roomAgentPersonaName,
+    personaAvatar: state.roomAgentPersonaAvatar,
+    personaColor: state.roomAgentPersonaColor,
+    personaIcon: state.roomAgentPersonaIcon,
+    personaPublic: state.roomAgentPersonaPublic,
+  };
+}
+
+function intentsModalModel(): IntentsModalModel {
+  return { open: state.intentsOpen, loading: state.intentsLoading, intents: state.intents };
+}
+
+function chatBulkModalModel(): ChatBulkModalModel {
+  return {
+    open: state.chatBulkOpen,
+    conversations: state.conversations.filter((conv) => !conv.roomKey),
+    selection: state.chatBulkSelection,
+    hasUndo: Boolean(state.chatBulkUndo && state.chatBulkUndo.expiresAt > Date.now()),
   };
 }
 
@@ -4042,6 +4130,11 @@ function renderThread(app: HTMLElement): void {
       </div>`
     : "";
   const roomAgentModal = roomAgentModalHtml(roomAgentModalModel());
+  const intentsModal = intentsModalHtml(intentsModalModel());
+  const chatBulkModal = chatBulkModalHtml(chatBulkModalModel());
+  const bulkUndoBanner = state.chatBulkUndo && state.chatBulkUndo.expiresAt > Date.now()
+    ? `<div class="outbox-strip bulk-undo-banner" role="status"><span>Чаты обновлены (${state.chatBulkUndo.ids.length})</span><button class="btn small" type="button" data-action="bulk-undo">Отменить</button></div>`
+    : "";
   const previousScroll = document.getElementById("thread-scroll");
   pendingThreadScrollTop = captureThreadScroll(
     previousScroll
@@ -4068,8 +4161,11 @@ function renderThread(app: HTMLElement): void {
         theme: state.theme,
         installAvailable: installPrompt?.isAvailable() ?? false,
         modelLabel: activeModelLabel(),
+        permissionMode: (activeConversation() as { permissionMode?: string } | undefined)?.permissionMode ?? "ask",
+        canFullPermission: state.me?.user.role === "owner" || state.me?.user.role === "admin",
       })}
       ${offlineBannerHtml()}
+      ${bulkUndoBanner}
       <div data-popover="room-panel">${roomPanelScreenHtml(roomPanelModel())}</div>
       <main id="thread-scroll" class="thread-scroll">${body}</main>
       ${roomThreadScreenHtml(roomThreadModel())}
@@ -4081,7 +4177,9 @@ function renderThread(app: HTMLElement): void {
   </div>
   ${lightbox}
   ${pdfModal}
-  ${roomAgentModal}`;
+  ${roomAgentModal}
+  ${intentsModal}
+  ${chatBulkModal}`;
   afterThreadRender();
   syncNativeDialogs();
 }
@@ -4094,6 +4192,24 @@ async function loadJobs(): Promise<void> {
 async function loadDevices(): Promise<void> {
   const res = await apiFetch<{ devices: typeof state.devices }>("/devices");
   state.devices = res.devices;
+  try {
+    const pending = await apiFetch<{ codes: typeof state.devicesPairPending }>("/devices/pair/pending");
+    state.devicesPairPending = pending.codes;
+  } catch {
+    state.devicesPairPending = [];
+  }
+}
+
+async function loadPrograms(): Promise<void> {
+  state.programsLoading = true;
+  try {
+    const res = await apiFetch<{ orders: typeof state.programsOrders }>("/standing-orders");
+    state.programsOrders = res.orders;
+  } catch {
+    state.programsOrders = [];
+  } finally {
+    state.programsLoading = false;
+  }
 }
 
 async function loadWorkingChats(): Promise<void> {
@@ -4811,7 +4927,11 @@ function screenBodyHtml(): string {
         people: peopleModel(),
       });
     case "tasks":
-      return tasksScreenHtml({ tasks: state.tasks, reminders: state.reminders });
+      return tasksScreenHtml({
+        tasks: state.tasks,
+        reminders: state.reminders,
+        programs: { orders: state.programsOrders, loading: state.programsLoading },
+      });
     case "memory":
       return memoryScreenHtml({ items: state.memory, query: state.memoryQuery });
     case "providers":
@@ -4881,17 +5001,28 @@ function screenBodyHtml(): string {
         assignmentEventsTitle: state.assignmentEventsTitle,
       });
     case "search":
-      return searchScreenHtml({ query: state.searchQuery, results: state.searchResults });
+      return searchScreenHtml({ query: state.searchQuery, results: state.searchResults as never });
   case "digest":
     return digestScreenHtml({ digest: state.digest });
   case "host":
     return hostScreenHtml({ proposals: hostProposals, operations: hostOperations, workflowRuns });
   case "devices":
-    return devicesScreenHtml({ devices: state.devices, pairCode: state.devicesPairCode });
+    return devicesScreenHtml({
+      devices: state.devices,
+      pairCode: state.devicesPairCode,
+      pairExpiresAt: state.devicesPairCodeExpiresAt,
+      pending: state.devicesPairPending,
+    });
     case "workflows":
       return workflowsScreenHtml({ workflowRuns });
     case "traces": return tracesScreenHtml({ chats: state.workingChats, trace: state.selectedTrace });
-    case "automations": return automationsScreenHtml({ automations: state.control.automations, goals: state.control.goals, progress: state.control.progress });
+    case "automations": return automationsScreenHtml({
+      automations: state.control.automations,
+      goals: state.control.goals,
+      progress: state.control.progress,
+      ...(automationDeepLinkDraft ? { draft: automationDeepLinkDraft } : {}),
+      conversations: state.conversations.map((item) => ({ id: item.id, ...(item.title ? { title: item.title } : {}) })),
+    });
     case "plans": return plansScreenHtml({ plans: state.control.plans, profiles: state.control.agentProfiles, workspaces: state.control.workspaces });
     case "governance":
       return governanceScreenHtml({
@@ -4947,6 +5078,8 @@ function screenBodyHtml(): string {
 
 function backdropCloseAction(backdrop: string | undefined): string {
   if (backdrop === "room-agent") return "close-room-agent";
+  if (backdrop === "intents") return "close-intents";
+  if (backdrop === "chat-bulk") return "close-chat-bulk";
   if (backdrop === "person" || backdrop === "people-add" || backdrop === "people-invite" || backdrop === "people-invite-result" || backdrop === "people-reentry-result") return "people-close-modal";
   return "close-create-room";
 }
@@ -4968,6 +5101,27 @@ function syncNativeDialogs(): void {
       void handleAction(backdropCloseAction(dialog.dataset.backdrop), dialog);
     }, { once: true });
   });
+}
+
+let devicesExpiryTimer: number | null = null;
+
+function scheduleDevicePairRefresh(): void {
+  if (devicesExpiryTimer !== null) {
+    clearTimeout(devicesExpiryTimer);
+    devicesExpiryTimer = null;
+  }
+  if (state.screen !== "devices") return;
+  const now = Date.now();
+  const upcoming = [state.devicesPairCodeExpiresAt, ...state.devicesPairPending.map((item) => item.expiresAt)]
+    .filter(Boolean)
+    .map((value) => Date.parse(String(value)))
+    .filter((value) => Number.isFinite(value) && value > now);
+  if (upcoming.length === 0) return;
+  const delay = Math.max(50, Math.min(Math.min(...upcoming) - now + 150, 10 * 60_000));
+  devicesExpiryTimer = window.setTimeout(() => {
+    devicesExpiryTimer = null;
+    render();
+  }, delay);
 }
 
 function render(): void {
@@ -5002,6 +5156,7 @@ function render(): void {
     </div>
   </div>`;
   syncNativeDialogs();
+  scheduleDevicePairRefresh();
   const input = document.getElementById("composer-input") as HTMLTextAreaElement | null;
   if (input && document.activeElement?.id !== "composer-input") input.value = state.composerText;
 }
@@ -5350,6 +5505,7 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
 
 function inputEventContext() {
   return {
+    apiFetch,
     updatePersonRooms: async (userId: string, roomIds: string[]) => {
       const spaceId = state.peopleData?.space.id ?? state.activeSpaceId;
       if (!spaceId) return;

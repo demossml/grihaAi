@@ -51,10 +51,24 @@ export function createSyncRoutes(
       const limit = Number.isFinite(limitRaw) ? Math.min(500, Math.max(1, Math.floor(limitRaw))) : 100;
       const rows = messages.list(conv.id, { limit }).map((message) => {
         const stored = typeof message.authorName === "string" ? message.authorName.trim() : "";
-        if (stored) return { ...message, authorName: stored };
-        if (!message.authorId) return message;
-        const author = store.getUser(message.authorId);
-        return author?.displayName ? { ...message, authorName: author.displayName } : message;
+        let enriched: Record<string, unknown>;
+        if (stored) enriched = { ...message, authorName: stored };
+        else if (!message.authorId) enriched = { ...message };
+        else {
+          const author = store.getUser(message.authorId);
+          enriched = author?.displayName ? { ...message, authorName: author.displayName } : { ...message };
+        }
+        if (message.metadata && Array.isArray(message.metadata.citations)) enriched.citations = message.metadata.citations;
+        if (message.role === "assistant" && message.turnId) {
+          const card = store.getProgressCardByTurn(user.tenantId, message.turnId);
+          if (card) {
+            enriched.progressCard = {
+              plan: (() => { try { const parsed: unknown = JSON.parse(String(card.plan_json ?? "[]")); return Array.isArray(parsed) ? parsed : []; } catch { return []; } })(),
+              ...(card.markdown ? { markdown: String(card.markdown) } : {}),
+            };
+          }
+        }
+        return enriched;
       });
       const active = activeTurn(store, conv.id);
       return c.json({

@@ -7,13 +7,16 @@ import { appUser } from "../../app/auth/middleware.js";
 import { hasCapability } from "@griha/secretary-core";
 import { consolidateEpisodicMemories, extractEpisodicMemories } from "../../app/memory/episodic.js";
 import { consolidateEpisodicMemoriesLlm, extractEpisodicMemoriesLlm } from "../../app/memory/llm.js";
+import { applyDream, previewDream, type DreamChange } from "../../app/memory/dream.js";
 import type { ProviderService } from "../../app/providers/service.js";
 
-const KINDS = ["preference", "fact", "decision", "task_context", "contact", "summary", "lesson"] as const;
+const KINDS = ["preference", "fact", "decision", "task_context", "contact", "summary", "lesson", "directive"] as const;
 const CreateSchema = z.object({
   text: z.string().trim().min(2).max(2000),
   kind: z.enum(KINDS).optional(),
   importance: z.number().min(0).max(1).optional(),
+  key: z.string().trim().min(1).max(120).optional(),
+  conversationId: z.string().min(1).max(120).optional(),
 });
 const PatchSchema = z.object({
   text: z.string().trim().min(2).max(2000).optional(),
@@ -35,6 +38,8 @@ export function createMemoryRoutes(store: SecretaryStore, options: MemoryRouteOp
       const query = (c.req.query("query") ?? "").trim();
       const rawKind = c.req.query("kind");
       const kind = rawKind && KINDS.includes(rawKind as (typeof KINDS)[number]) ? (rawKind as MemoryKind) : undefined;
+      const rawTrust = c.req.query("trust");
+      const trust = rawTrust === "trusted" || rawTrust === "verified" || rawTrust === "unverified" ? rawTrust : undefined;
       const lexical = store.listMemory(user.tenantId, user.id, query, kind);
       // R-38: include memories shared via a `memory` grant (resourceId = owner user id).
       if (c.req.query("include") === "shared") {
@@ -45,7 +50,27 @@ export function createMemoryRoutes(store: SecretaryStore, options: MemoryRouteOp
           }
         }
       }
-      return c.json({ ok: true, items: lexical, retrieval: "lexical" });
+      const filtered = trust ? lexical.filter((item) => item.trust === trust) : lexical;
+      return c.json({ ok: true, items: filtered, retrieval: "lexical" });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/revisions/export", (c) => {
+    try {
+      const user = appUser(c);
+      const rawLimit = c.req.query("limit");
+      let limit = 5000;
+      if (rawLimit !== undefined) {
+        const parsed = Number(rawLimit);
+        if (!Number.isFinite(parsed) || parsed < 1 || parsed > 5000) throw new AppError(400, "validation_error");
+        limit = Math.floor(parsed);
+      }
+      const items = store.listAllMemory(user.tenantId, user.id);
+      const revisions = items.flatMap((item) => store.listMemoryItemRevisions(item.id, user.tenantId));
+      if (items.length > 5000 || revisions.length > 5000) throw new AppError(400, "validation_error");
+      return c.json({ ok: true, items: items.slice(0, limit), revisions: revisions.slice(0, limit) });
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -181,19 +206,164 @@ export function createMemoryRoutes(store: SecretaryStore, options: MemoryRouteOp
     }
   });
 
+  app.get("/:id/revisions", (c) => {
+    try {
+      const user = appUser(c);
+      const existing = store.getMemory(c.req.param("id"));
+      const shared = existing ? store.grantPermission({ tenantId: user.tenantId, resourceType: "memory", resourceId: existing.userId, subjectId: user.id }) : null;
+      const allowed = existing && existing.tenantId === user.tenantId && (existing.userId === user.id || shared !== null || hasCapability(user.role, "memory.promote"));
+      if (!allowed) throw new AppError(404, "memory_not_found");
+      const revisions = store.listMemoryItemRevisions(existing.id, user.tenantId).map((rev) => ({
+        version: rev.version,
+        text: rev.text,
+        kind: rev.kind,
+        status: rev.status,
+        trust: rev.trust ?? "trusted",
+        ...(rev.key ? { key: rev.key } : {}),
+        createdAt: rev.createdAt,
+        ...(rev.createdBy ? { createdBy: rev.createdBy } : {}),
+      }));
+      return c.json({ ok: true, revisions });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/:id/revisions/:version/restore", (c) => {
+    try {
+      const user = appUser(c);
+      const existing = store.getMemory(c.req.param("id"));
+      const shared = existing ? store.grantPermission({ tenantId: user.tenantId, resourceType: "memory", resourceId: existing.userId, subjectId: user.id }) : null;
+      const allowed = existing && existing.tenantId === user.tenantId && (existing.userId === user.id || shared === "read_write" || hasCapability(user.role, "memory.promote"));
+      if (!allowed) throw new AppError(404, "memory_not_found");
+      const version = Number(c.req.param("version"));
+      if (!Number.isInteger(version) || version < 1) throw new AppError(404, "memory_revision_not_found");
+      const item = store.restoreMemoryItemRevision(existing.id, version, user.tenantId, existing.userId, user.id);
+      if (!item) throw new AppError(404, "memory_revision_not_found");
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "memory.restored", targetType: "memory", targetId: existing.id, meta: { version } });
+      return c.json({ ok: true, item });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/:id/promote", (c) => {
+    try {
+      const user = appUser(c);
+      const existing = store.getMemory(c.req.param("id"));
+      if (!existing || existing.tenantId !== user.tenantId) throw new AppError(404, "memory_not_found");
+      if (existing.userId !== user.id && !hasCapability(user.role, "memory.promote")) throw new AppError(403, "capability_denied");
+      if (existing.userId !== user.id && user.role !== "owner" && user.role !== "admin") throw new AppError(403, "capability_denied");
+      const item = store.updateMemory(existing.id, user.tenantId, existing.userId, {
+        trust: "verified",
+        status: "active",
+        trustReason: "promoted_by_user",
+      });
+      if (!item) throw new AppError(404, "memory_not_found");
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "memory.promoted", targetType: "memory", targetId: item.id, meta: { targetId: item.id } });
+      return c.json({ ok: true, item });
+    } catch (error) {
+      if (error instanceof Error && error.message === "memory_superseded_conflict") return appErrorResponse(new AppError(409, "memory_superseded_conflict"));
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/dream/preview", async (c) => {
+    try {
+      const user = appUser(c);
+      const body = (await c.req.json().catch(() => null)) as { windowHours?: unknown } | null;
+      const windowHours = typeof body?.windowHours === "number" && Number.isFinite(body.windowHours) ? body.windowHours : undefined;
+      const { plan } = await previewDream(store, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        ...(windowHours !== undefined ? { windowHours } : {}),
+      });
+      const run = store.createMemoryDreamRun({ tenantId: user.tenantId, userId: user.id, status: "preview", plan });
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "memory.dream.previewed", targetType: "memory_dream", targetId: String(run.id), meta: { planned: plan.length } });
+      return c.json({ ok: true, plan, runId: String(run.id) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/dream/apply", async (c) => {
+    try {
+      const user = appUser(c);
+      const body = (await c.req.json().catch(() => null)) as { runId?: unknown; approvalId?: unknown } | null;
+      const requestedRunId = typeof body?.runId === "string" && body.runId ? body.runId : undefined;
+      const run = requestedRunId
+        ? store.getMemoryDreamRun(requestedRunId, user.tenantId, user.id)
+        : store.listMemoryDreamRuns(user.tenantId, user.id, 20).find((row) => String(row.status) === "preview") ?? null;
+      if (!run) throw new AppError(404, "memory_dream_not_found");
+      if (String(run.status) === "applied") throw new AppError(409, "memory_dream_conflict");
+      const runId = String(run.id);
+      if (process.env.GRIHA_DREAM_REQUIRE_APPROVAL === "1") {
+        const approvalId = typeof body?.approvalId === "string" && body.approvalId ? body.approvalId : undefined;
+        const candidate = approvalId ? store.getApproval(approvalId) : null;
+        const matches = (approval: { tenantId: string; userId: string; status: string; toolName: string; scopeId?: string; argsRedacted?: Record<string, unknown> }) =>
+          approval.tenantId === user.tenantId &&
+          approval.userId === user.id &&
+          approval.status === "approved" &&
+          approval.toolName === "memory_dream" &&
+          (approval.scopeId === runId || approval.argsRedacted?.runId === runId);
+        const approved = candidate ? matches({ ...candidate, scopeId: candidate.scopeId }) : store.listApprovals(user.tenantId, user.id, "approved").some(matches);
+        if (!approved) throw new AppError(403, "approval_required");
+      }
+      let plan: DreamChange[] = [];
+      try {
+        const parsedPlan: unknown = JSON.parse(String(run.plan_json ?? "[]"));
+        if (Array.isArray(parsedPlan)) plan = parsedPlan as DreamChange[];
+      } catch {
+        plan = [];
+      }
+      const { applied } = await applyDream(store, { tenantId: user.tenantId, userId: user.id, plan, runId });
+      store.completeMemoryDreamRun(runId, user.tenantId, { status: "applied", applied });
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "memory.dream.applied", targetType: "memory_dream", targetId: runId, meta: { applied: applied.length } });
+      return c.json({ ok: true, applied, runId });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/dream/runs", (c) => {
+    try {
+      const user = appUser(c);
+      const runs = store.listMemoryDreamRuns(user.tenantId, user.id, 20).map((row) => ({
+        id: row.id,
+        status: row.status,
+        plan: (() => { try { return JSON.parse(String(row.plan_json ?? "[]")); } catch { return []; } })(),
+        applied: row.applied_json ? (() => { try { return JSON.parse(String(row.applied_json)); } catch { return []; } })() : [],
+        ...(row.error ? { error: row.error } : {}),
+        createdAt: row.created_at,
+        ...(row.finished_at ? { finishedAt: row.finished_at } : {}),
+      }));
+      return c.json({ ok: true, runs });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
   app.post("/", async (c) => {
     try {
       const user = appUser(c);
       const parsed = CreateSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
       if (looksLikeSecretText(parsed.data.text)) throw new AppError(400, "secret_not_allowed");
+      if (parsed.data.conversationId) {
+        const sourceConversation = store.getConversation(parsed.data.conversationId);
+        if (sourceConversation?.ephemeral) throw new AppError(400, "ephemeral_conversation_forbidden");
+      }
       const item = store.addMemory({
         tenantId: user.tenantId,
         userId: user.id,
         kind: parsed.data.kind ?? "fact",
         text: parsed.data.text,
         ...(parsed.data.importance !== undefined ? { importance: parsed.data.importance } : {}),
+        ...(parsed.data.key ? { key: parsed.data.key } : {}),
+        ...(parsed.data.conversationId ? { sourceConversationId: parsed.data.conversationId } : {}),
         sourceChannel: "pwa",
+        trust: "trusted",
+        trustReason: "direct",
       });
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "memory.add", targetType: "memory", targetId: item.id });
       return c.json({ ok: true, item });
@@ -219,6 +389,7 @@ export function createMemoryRoutes(store: SecretaryStore, options: MemoryRouteOp
       if (!item) throw new AppError(404, "memory_not_found");
       return c.json({ ok: true, item });
     } catch (error) {
+      if (error instanceof Error && error.message === "memory_superseded_conflict") return appErrorResponse(new AppError(409, "memory_superseded_conflict"));
       return appErrorResponse(error);
     }
   });

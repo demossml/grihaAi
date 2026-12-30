@@ -24,6 +24,7 @@ import { createWidgetRoutes } from "./routes/widgets.js";
 import { createWidgetRepository } from "@griha/widgets";
 import { createSecretaryRuntime, type SecretaryRuntime } from "./app/index.js";
 import { appStaticRoutes } from "./routes/app-static.js";
+import { createShareRoutes } from "./routes/share.js";
 import { AUTH_RATE_RULES, createRateLimiter } from "./app/rate-limit.js";
 import { attachLiveVoiceWebSocket } from "./app/voice/live/ws.js";
 
@@ -80,6 +81,7 @@ export function createAppWithRuntime(options: CreateAppOptions = {}): { app: Hon
     secretaryRuntime = createSecretaryRuntime({ ...(options.secretary ?? {}), widgetRepo, peerStore, miniProvider });
     app.route("/api/app", secretaryRuntime.routes);
     app.route("/pult/api/app", secretaryRuntime.routes);
+    app.route("/s", createShareRoutes(secretaryRuntime.store));
     app.route("/", appStaticRoutes());
   }
   app.route("/", miniStaticRoutes());

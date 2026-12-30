@@ -32,6 +32,13 @@ import { validateUiSpec } from "@griha/generative-ui";
 import { getWorkflowDefinition, isSafeWorkflowTool, resolveWorkflowSteps, WORKFLOW_DEFINITIONS } from "@griha/workflows";
 
 import { buildDialogueContext, type DialogueContext } from "./context-builder.js";
+import { reviewApprovalWithGuardian, type GuardianReviewer } from "../guardian/service.js";
+
+let autoReviewReviewerOverride: GuardianReviewer | undefined;
+
+export function setAutoReviewReviewerForTests(reviewer?: GuardianReviewer): void {
+  autoReviewReviewerOverride = reviewer;
+}
 import { resolveCoffeeToken } from "./coffee-token.js";
 import { TOOL_PACKS } from "./tool-packs.js";
 import { compactConversation } from "./compaction.js";
@@ -47,7 +54,7 @@ import { runEditVerification } from "../workspace/verify.js";
 import { buildRepoMap, createShadowCheckpoint } from "@griha/workspace";
 import { isPlanSafe, isToolAllowedByPolicy, type EffectiveToolPolicy } from "./tool-policy.js";
 import { evaluateHooksWithPlugins } from "../hooks/service.js";
-import { processDueAutomations } from "../automations/service.js";
+import { finalizeAutomationRuns, processDueAutomations, refreshAutomationRuns, updateAutomation } from "../automations/service.js";
 import type { CliToolDescriptor, CliPrepareCommand } from "@griha/cli-tools";
 import { createCliToolService, dynamicManifestEntries, loadCliToolDescriptors, mergedPwaToolCatalog } from "../tools/cli-tools.js";
 import { getToolCatalogEntry, sideEffectForEntry } from "@griha/tool-catalog";
@@ -507,6 +514,7 @@ export class TurnWorker {
         this.lastCleanupAt = nowMs;
         this.store.cleanupRetention({ now: this.now() });
         this.store.cleanupPendingAttachments(this.now().toISOString(), 24 * 60 * 60_000);
+        this.store.purgeExpiredEphemeralConversations(this.now().toISOString());
         if (this.voiceDir) cleanupOrphanVoiceFiles({ voiceDir: this.voiceDir, store: this.store });
       const retentionRaw = Number(process.env.GRIHA_LIVE_SESSION_RETENTION_MS ?? "");
       const retentionMs = Number.isFinite(retentionRaw) && retentionRaw > 0 ? retentionRaw : 24 * 60 * 60_000;
@@ -524,6 +532,7 @@ export class TurnWorker {
       });
       if (work.length > 0) {
         await Promise.allSettled(work);
+        finalizeAutomationRuns(this.store);
         this.lastTickError = null;
         this.tickCount += 1;
         return true;
@@ -1219,6 +1228,10 @@ export class TurnWorker {
               currentMessages.push({ role: "tool", tool_call_id: toolCall.id, name: toolCall.name, content: JSON.stringify({ ok: false, error: "invalid_tool_arguments", message: parsed.error }) });
               continue;
             }
+            if (toolCall.name === "progress_card") {
+              currentMessages.push({ role: "tool", tool_call_id: toolCall.id, name: toolCall.name, content: JSON.stringify({ ok: false, error: "progress_card_forbidden" }) });
+              continue;
+            }
             if (!allowedSet.has(toolCall.name)) {
               currentMessages.push({ role: "tool", tool_call_id: toolCall.id, name: toolCall.name, content: JSON.stringify({ ok: false, error: "subagent_tool_not_allowed" }) });
               continue;
@@ -1814,6 +1827,8 @@ export class TurnWorker {
     const conversation = this.store.getConversation(turn.conversationId);
     const user = this.store.getUser(turn.userId);
     if (name === "subagent_run") {
+      const subagentConversation = this.store.getConversation(turn.conversationId);
+      if (subagentConversation?.ephemeral) return { ok: false, error: "ephemeral_conversation_forbidden" };
       return this.executeSubagentRun(turn, user, args, options.signal);
     }
     if (name === "skill_list") {
@@ -2087,6 +2102,100 @@ export class TurnWorker {
       const status = typeof args.status === "string" ? args.status : undefined;
       return { ok: true, tasks: this.store.listTasks(turn.tenantId, turn.userId, status) };
     }
+    if (name === "automation_list") {
+      if (!user || !hasCapability(user.role, "automation.manage")) return { ok: false, error: "capability_denied" };
+      const automations = this.store
+        .listAutomations(turn.tenantId)
+        .filter((item) => user.role === "owner" || user.role === "admin" || String(item.user_id) === user.id)
+        .map((item) => ({
+          id: item.id,
+          name: item.name,
+          triggerType: item.trigger_type,
+          nextRunAt: item.next_run_at ?? null,
+          enabled: Number(item.enabled ?? 0) === 1,
+        }));
+      return { ok: true, automations };
+    }
+    if (name === "automation_update") {
+      if (!user || !hasCapability(user.role, "automation.manage")) return { ok: false, error: "capability_denied" };
+      const id = typeof args.id === "string" ? args.id.trim() : "";
+      if (!id) return { ok: false, error: "validation_error" };
+      const existing = this.store.getAutomation(id, turn.tenantId);
+      if (!existing) return { ok: false, error: "automation_not_found" };
+      try {
+        const automation = updateAutomation(this.store, {
+          automationId: id,
+          tenantId: turn.tenantId,
+          userId: turn.userId,
+          data: {
+            ...(typeof args.name === "string" && args.name.trim() ? { name: args.name.trim() } : {}),
+            ...(typeof args.cron === "string" && args.cron.trim() ? { cron: args.cron.trim() } : {}),
+            ...(typeof args.timezone === "string" && args.timezone.trim() ? { timezone: args.timezone.trim() } : {}),
+            ...(typeof args.prompt === "string" && args.prompt.trim() ? { prompt: args.prompt.trim() } : {}),
+          },
+        });
+        return { ok: true, automation };
+      } catch {
+        return { ok: false, error: "validation_error" };
+      }
+    }
+    if (name === "automation_set_enabled") {
+      if (!user || !hasCapability(user.role, "automation.manage")) return { ok: false, error: "capability_denied" };
+      const id = typeof args.id === "string" ? args.id.trim() : "";
+      if (!id || typeof args.enabled !== "boolean") return { ok: false, error: "validation_error" };
+      const existing = this.store.getAutomation(id, turn.tenantId);
+      if (!existing) return { ok: false, error: "automation_not_found" };
+      this.store.setAutomationEnabled(id, turn.tenantId, args.enabled);
+      this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "automation.updated", targetType: "automation", targetId: id, meta: { enabled: args.enabled } });
+      return { ok: true, enabled: args.enabled, automation: this.store.getAutomation(id, turn.tenantId) };
+    }
+    if (name === "automation_runs") {
+      if (!user || !hasCapability(user.role, "automation.manage")) return { ok: false, error: "capability_denied" };
+      const id = typeof args.id === "string" ? args.id.trim() : "";
+      if (!id) return { ok: false, error: "validation_error" };
+      const existing = this.store.getAutomation(id, turn.tenantId);
+      if (!existing) return { ok: false, error: "automation_not_found" };
+      const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.floor(args.limit) : 10;
+      const limit = Math.min(20, Math.max(1, rawLimit));
+      return { ok: true, runs: refreshAutomationRuns(this.store, id, turn.tenantId, limit) };
+    }
+    if (name === "progress_card") {
+      const hasPlan = args.plan !== undefined;
+      const hasMarkdown = args.markdown !== undefined;
+      if (!hasPlan && !hasMarkdown) return { ok: false, error: "validation_error" };
+      let plan: Array<{ step: string; status: "pending" | "in_progress" | "completed" }> = [];
+      if (hasPlan) {
+        if (!Array.isArray(args.plan) || args.plan.length > 20) return { ok: false, error: "validation_error" };
+        for (const item of args.plan) {
+          if (!item || typeof item !== "object") return { ok: false, error: "validation_error" };
+          const raw = item as Record<string, unknown>;
+          const step = typeof raw.step === "string" ? raw.step.trim() : "";
+          const status = raw.status === "pending" || raw.status === "in_progress" || raw.status === "completed" ? raw.status : null;
+          if (!step || step.length > 200 || !status) return { ok: false, error: "validation_error" };
+          plan.push({ step, status });
+        }
+      }
+      if (args.markdown !== undefined && (typeof args.markdown !== "string" || args.markdown.length > 4000)) return { ok: false, error: "validation_error" };
+      const card = this.store.replaceProgressCard({
+        tenantId: turn.tenantId,
+        conversationId: turn.conversationId,
+        turnId: turn.id,
+        plan,
+        ...(typeof args.markdown === "string" ? { markdown: args.markdown } : {}),
+        updatedBy: turn.userId,
+      });
+      return {
+        ok: true,
+        card: {
+          id: String(card.id),
+          conversationId: String(card.conversation_id),
+          turnId: String(card.turn_id),
+          plan,
+          ...(typeof args.markdown === "string" ? { markdown: args.markdown } : {}),
+          updatedAt: String(card.updated_at),
+        },
+      };
+    }
     if (name === "reminder_create") {
       const text = typeof args.text === "string" ? args.text.trim() : "";
       const at = typeof args.at === "string" ? args.at.trim() : "";
@@ -2123,11 +2232,17 @@ export class TurnWorker {
       if (looksLikeSecretText(text)) return { ok: false, error: "secret_not_allowed" };
       const kind = args.kind === "preference" || args.kind === "decision" || args.kind === "task_context" || args.kind === "contact" || args.kind === "lesson" || args.kind === "fact" ? args.kind : "fact";
       const sourceMessageId = this.currentUserMessage(turn)?.id;
+      const memoryConversation = this.store.getConversation(turn.conversationId);
+      if (memoryConversation?.ephemeral) return { ok: false, error: "ephemeral_conversation_forbidden" };
+      const autoCapturedGroup = memoryConversation?.kind === "group";
       const item = this.store.addMemory({
         tenantId: turn.tenantId,
         userId: turn.userId,
         kind,
         text,
+        ...(autoCapturedGroup ? { status: "candidate" as const } : {}),
+        trust: autoCapturedGroup ? "unverified" : "trusted",
+        trustReason: autoCapturedGroup ? "auto_capture_group" : "direct",
         sourceChannel: turn.channel,
         sourceConversationId: turn.conversationId,
         ...(sourceMessageId ? { sourceMessageId } : {}),
@@ -3686,6 +3801,18 @@ export class TurnWorker {
       const ruleAction = typeof ruleRaw === "string" ? ruleRaw : ruleRaw && typeof ruleRaw === "object" && !Array.isArray(ruleRaw) && typeof (ruleRaw as Record<string, unknown>).action === "string" ? String((ruleRaw as Record<string, unknown>).action) : "";
       if (ruleAction === "deny") decision = "deny";
       else if (ruleAction === "ask" || ruleAction === "require_approval") decision = "require_approval";
+      const conversationPermissionMode = this.store.getConversationPermissionMode(turn.conversationId);
+      let guardianAutoReview = false;
+      if (decision !== "deny") {
+        if (conversationPermissionMode === "read-only") {
+          decision = meta.write ? "deny" : "allow";
+        } else if (conversationPermissionMode === "full") {
+          if (user?.role === "owner" || user?.role === "admin") decision = "allow";
+        } else if (conversationPermissionMode === "auto-review" && meta.write) {
+          decision = "require_approval";
+          guardianAutoReview = true;
+        }
+      }
       if (decision === "deny") {
         result = { ok: false, error: "permission_denied" };
         this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "permission_denied" });
@@ -3714,6 +3841,33 @@ export class TurnWorker {
           risk: meta.risk,
           expiresAt: new Date(this.now().getTime() + 10 * 60_000).toISOString(),
         });
+        if (guardianAutoReview) {
+          const guardian = await reviewApprovalWithGuardian({
+            store: this.store,
+            tenantId: turn.tenantId,
+            approval: {
+              id: approval.id,
+              actionHash: digest,
+              risk: meta.risk,
+              toolName: tc.name,
+              argsRedacted: JSON.stringify(redactToolArgs(args)),
+            },
+            mode: "enforce",
+            ...(autoReviewReviewerOverride ? { reviewer: autoReviewReviewerOverride } : {}),
+          });
+          if (guardian.decision === "auto_approve") {
+            this.store.consumeApproval(approval.id, digest);
+            const run = await this.runToolOnce(turn, tc, args, digest, approval.id, signal);
+            pushToolResult(tc.id, tc.name, run.result);
+            continue;
+          }
+          if (guardian.decision === "escalate" && /deny|reject/i.test(guardian.reason)) {
+            this.store.decideApproval(approval.id, turn.tenantId, turn.userId, "reject", guardian.reason, "guardian");
+            this.store.appendEvent(turn.id, "tool.finished", { id: tc.id, name: tc.name, ok: false, argsDigest: digest, error: "permission_denied" });
+            pushToolResult(tc.id, tc.name, { ok: false, error: "permission_denied" });
+            continue;
+          }
+        }
         this.store.appendEvent(turn.id, "approval.required", {
           approvalId: approval.id,
           toolCallId: tc.id,
@@ -4440,6 +4594,7 @@ export class TurnWorker {
         ...(turnUserMessage ? { replyToMessageId: turnUserMessage.id } : {}),
         threadRootId: turn.threadRootId ?? null,
         ...(pendingUi !== undefined ? { ui: pendingUi } : {}),
+        ...(context.memoryCitations?.length ? { metadata: { citations: context.memoryCitations } } : {}),
       });
       this.evolution?.emit({
         event_type: "message_sent",
