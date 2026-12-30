@@ -52,7 +52,7 @@ evolution:
     poll_interval_minutes: 30
     outbox_path: "data/github_outbox.jsonl"
     self_update:
-      enabled: true
+      enabled: false
       check_interval_minutes: 30
       rollback_on_fail: true
       install: true
