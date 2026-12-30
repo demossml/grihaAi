@@ -8354,7 +8354,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
 
   listMessageAttachments(messageId: string, tenantId: string): AttachmentRecord[] {
     const rows = this.db
-      .prepare(`SELECT * FROM attachments WHERE message_id = ? AND tenant_id = ? AND status <> 'deleted' ORDER BY created_at ASC`)
+      .prepare(`SELECT * FROM attachments WHERE message_id = ? AND tenant_id = ? AND status <> 'deleted' ORDER BY created_at ASC, id ASC`)
       .all(messageId, tenantId) as Array<Record<string, unknown>>;
     return rows.map(rowToAttachment);
   }
@@ -8365,11 +8365,22 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     from?: string;
     to?: string;
     before?: string;
+    /** Tie-breaker for `before` when multiple messages share the same created_at. */
+    beforeId?: string;
     limit?: number;
   }): { messages: Message[]; hasMore: boolean } {
     const limit = Math.min(Math.max(Math.floor(input.limit ?? 50), 1), 200);
-    const where = ["m.conversation_id = ?", "m.deleted_at IS NULL"];
-    const params: unknown[] = [input.roomId];
+    // Tenant/room predicates live in the query itself so callers cannot read
+    // messages from another tenant or a non-room conversation by mistake.
+    const where = [
+      "m.conversation_id = ?",
+      "c.tenant_id = ?",
+      "c.kind = 'group'",
+      "c.space_id IS NOT NULL",
+      "c.deleted_at IS NULL",
+      "m.deleted_at IS NULL",
+    ];
+    const params: unknown[] = [input.roomId, input.tenantId];
     if (input.from) {
       where.push("m.created_at >= ?");
       params.push(input.from);
@@ -8379,11 +8390,19 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       params.push(input.to);
     }
     if (input.before) {
-      where.push("m.created_at < ?");
-      params.push(input.before);
+      if (input.beforeId) {
+        where.push("(m.created_at < ? OR (m.created_at = ? AND m.id < ?))");
+        params.push(input.before, input.before, input.beforeId);
+      } else {
+        where.push("m.created_at < ?");
+        params.push(input.before);
+      }
     }
     const rows = this.db
-      .prepare(`SELECT m.* FROM messages m WHERE ${where.join(" AND ")} ORDER BY m.created_at DESC, m.id DESC LIMIT ?`)
+      .prepare(
+        `SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE ${where.join(" AND ")} ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
+      )
       .all(...params, limit + 1) as Array<Record<string, unknown>>;
     const hasMore = rows.length > limit;
     const selected = (hasMore ? rows.slice(0, limit) : rows).reverse();
@@ -8419,7 +8438,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const messageRows = this.db
       .prepare(
         `SELECT m.* FROM messages m JOIN conversations c ON c.id = m.conversation_id
-         WHERE ${where.join(" AND ")} ORDER BY m.created_at DESC LIMIT ?`,
+         WHERE ${where.join(" AND ")} ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
       )
       .all(...params, scanLimit) as Array<Record<string, unknown>>;
     for (const row of messageRows) {
@@ -8434,7 +8453,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
          JOIN conversations c ON c.id = m.conversation_id
          WHERE ${where.join(" AND ")} AND a.status <> 'deleted'
            AND (a.text_content IS NOT NULL OR a.transcript IS NOT NULL)
-         ORDER BY m.created_at DESC LIMIT ?`,
+         ORDER BY m.created_at DESC, a.id DESC LIMIT ?`,
       )
       .all(...params, scanLimit) as Array<Record<string, unknown>>;
     for (const row of attachmentRows) {
@@ -8452,7 +8471,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       matched.set(messageId, { message, text: false, attachment: true });
     }
     return [...matched.values()]
-      .sort((a, b) => b.message.createdAt.localeCompare(a.message.createdAt))
+      .sort((a, b) => b.message.createdAt.localeCompare(a.message.createdAt) || b.message.id.localeCompare(a.message.id))
       .slice(0, limit)
       .map((entry) => ({
         message: entry.message,

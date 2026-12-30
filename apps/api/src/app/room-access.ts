@@ -1,6 +1,7 @@
 import { resolveEffectiveRoomRole, type AttachmentRecord, type RoomAccess, type SpaceMember, type User } from "@griha/secretary-core";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError } from "./errors.js";
+import { secretaryRoomAccessError } from "./rooms/secretary-context.js";
 
 export function isTenantAdmin(user: Pick<User, "role">): boolean {
   return user.role === "owner" || user.role === "admin";
@@ -101,7 +102,12 @@ export function assertRoomAction(access: RoomAccess, action: RoomAction): RoomAc
   return access;
 }
 
-export function assertRoomAttachmentRead(store: SecretaryStore, user: User, attachmentId: string): AttachmentRecord {
+export function assertRoomAttachmentRead(
+  store: SecretaryStore,
+  user: User,
+  attachmentId: string,
+  options: { allowCrossRoom?: boolean } = {},
+): AttachmentRecord {
   const attachment = store.getAttachment(attachmentId);
   if (!attachment || attachment.tenantId !== user.tenantId || attachment.status === "deleted") throw new AppError(404, "attachment_not_found");
   if (attachment.conversationId) {
@@ -109,7 +115,27 @@ export function assertRoomAttachmentRead(store: SecretaryStore, user: User, atta
     if (conversation && conversation.tenantId === user.tenantId && conversation.kind !== "group") {
       if (!store.canAccessAttachment(attachment.id, user.tenantId, user.id)) throw new AppError(404, "attachment_not_found");
     } else {
-      assertRoomAccess(store, user, attachment.conversationId, "read_attachment");
+      const roomAccess = conversation && conversation.tenantId === user.tenantId && conversation.kind === "group"
+        ? getRoomAccess(store, user, attachment.conversationId)
+        : null;
+      if (!roomAccess) {
+        // Owner with the explicit cross-room flag may read attachments of tenant
+        // rooms without space membership (same read-only grant as /secretary/rooms).
+        const crossRoomAllowed =
+          options.allowCrossRoom !== false &&
+          Boolean(attachment.messageId) &&
+          secretaryRoomAccessError(store, user) === null &&
+          store.getSecretaryRoom(attachment.conversationId, user.tenantId) !== null;
+        if (!crossRoomAllowed) throw new AppError(404, "room_not_found");
+        store.appendAudit({
+          tenantId: user.tenantId,
+          userId: user.id,
+          action: "secretary.room_context.media",
+          targetType: "attachment",
+          targetId: attachment.id,
+          meta: { roomId: attachment.conversationId, via: "attachment_download" },
+        });
+      }
     }
     if (attachment.messageId) {
       const message = store.getMessage(attachment.messageId);

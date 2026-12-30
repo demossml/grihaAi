@@ -23,14 +23,18 @@ export interface SecretaryRoomView {
   messageCount: number;
 }
 
-function toRoomView(entry: { room: Room; spaceName?: string; archived: boolean; messageCount: number }): SecretaryRoomView {
+function maybeSanitize(value: string, sanitize: boolean): string {
+  return sanitize ? sanitizeForAgent(value, "group-history").text : value;
+}
+
+function toRoomView(entry: { room: Room; spaceName?: string; archived: boolean; messageCount: number }, sanitize = false): SecretaryRoomView {
   return {
     id: entry.room.id,
-    title: entry.room.title,
+    title: maybeSanitize(entry.room.title, sanitize),
     type: entry.room.type,
-    ...(entry.room.icon ? { icon: entry.room.icon } : {}),
+    ...(entry.room.icon ? { icon: maybeSanitize(entry.room.icon, sanitize) } : {}),
     spaceId: entry.room.spaceId,
-    ...(entry.spaceName ? { spaceName: entry.spaceName } : {}),
+    ...(entry.spaceName ? { spaceName: maybeSanitize(entry.spaceName, sanitize) } : {}),
     visibility: entry.room.visibility,
     archived: entry.archived,
     updatedAt: entry.room.updatedAt,
@@ -75,8 +79,12 @@ function messageView(
   message: Message,
   input: { sanitize: boolean; maxContentChars: number; maxAttachmentChars: number; includeAttachmentText: boolean },
 ): Record<string, unknown> {
-  const author = message.authorId ? store.getUser(message.authorId) : undefined;
-  const authorName = message.authorName?.trim() || author?.displayName || (message.authorType === "assistant" ? "Гриша" : message.authorType === "system" ? "Система" : undefined);
+  const authorRecord = message.authorId ? store.getUser(message.authorId) : undefined;
+  const author = authorRecord && authorRecord.tenantId === user.tenantId ? authorRecord : undefined;
+  const rawAuthorName = message.authorName?.trim() || author?.displayName;
+  const authorName = rawAuthorName
+    ? maybeSanitize(rawAuthorName, input.sanitize)
+    : (message.authorType === "assistant" ? "Гриша" : message.authorType === "system" ? "Система" : undefined);
   const content = input.sanitize
     ? sanitizeForAgent(clampText(message.content, input.maxContentChars), "group-history").text
     : clampText(message.content, input.maxContentChars);
@@ -107,8 +115,8 @@ function attachmentView(
     : undefined;
   return {
     id: record.id,
-    name: record.name,
-    mime: record.mime,
+    name: maybeSanitize(record.name, input.sanitize),
+    mime: maybeSanitize(record.mime, input.sanitize),
     kind: record.kind,
     sizeBytes: record.sizeBytes,
     hasText: Boolean(rawText),
@@ -124,13 +132,14 @@ export function listSecretaryRoomsPayload(
   store: SecretaryStore,
   user: User,
   input: { limit?: unknown; includeArchived?: unknown } = {},
-  options: { audit?: boolean } = {},
+  options: { audit?: boolean; sanitize?: boolean } = {},
 ): Record<string, unknown> {
   const denied = secretaryRoomAccessError(store, user);
   if (denied) return { ok: false, error: denied };
   const limit = parseLimit(input.limit, 100, 200);
   if (limit === null) return { ok: false, error: "validation_error" };
   const includeArchived = parseBool(input.includeArchived, true);
+  const sanitize = options.sanitize === true;
   const entries = store.listSecretaryRooms({ tenantId: user.tenantId, limit, includeArchived });
   if (options.audit !== false) {
     store.appendAudit({
@@ -142,13 +151,13 @@ export function listSecretaryRoomsPayload(
       meta: { limit, includeArchived, count: entries.length },
     });
   }
-  return { ok: true, rooms: entries.map(toRoomView), count: entries.length };
+  return { ok: true, rooms: entries.map((entry) => toRoomView(entry, sanitize)), count: entries.length };
 }
 
 export function getSecretaryRoomContextPayload(
   store: SecretaryStore,
   user: User,
-  input: { roomId?: unknown; from?: unknown; to?: unknown; before?: unknown; limit?: unknown },
+  input: { roomId?: unknown; from?: unknown; to?: unknown; before?: unknown; beforeId?: unknown; limit?: unknown },
   options: { sanitize?: boolean; defaultLimit?: number; maxLimit?: number; audit?: boolean } = {},
 ): Record<string, unknown> {
   const denied = secretaryRoomAccessError(store, user);
@@ -161,6 +170,11 @@ export function getSecretaryRoomContextPayload(
   const to = parseTime(input.to);
   const before = parseTime(input.before);
   if (!from.ok || !to.ok || !before.ok) return { ok: false, error: "validation_error" };
+  if (input.beforeId !== undefined && input.beforeId !== null && typeof input.beforeId !== "string") {
+    return { ok: false, error: "validation_error" };
+  }
+  const beforeId = typeof input.beforeId === "string" ? input.beforeId.trim() : "";
+  if (beforeId && !before.value) return { ok: false, error: "validation_error" };
   const limit = parseLimit(input.limit, options.defaultLimit ?? 50, options.maxLimit ?? 200);
   if (limit === null) return { ok: false, error: "validation_error" };
   if (from.value && to.value && from.value > to.value) return { ok: false, error: "validation_error" };
@@ -170,6 +184,7 @@ export function getSecretaryRoomContextPayload(
     ...(from.value ? { from: from.value } : {}),
     ...(to.value ? { to: to.value } : {}),
     ...(before.value ? { before: before.value } : {}),
+    ...(beforeId ? { beforeId } : {}),
     limit,
   });
   const sanitize = options.sanitize === true;
@@ -193,12 +208,12 @@ export function getSecretaryRoomContextPayload(
   }
   return {
     ok: true,
-    room: toRoomView(room),
+    room: toRoomView(room, sanitize),
     ...(from.value ? { from: from.value } : {}),
     ...(to.value ? { to: to.value } : {}),
     messages: views,
     hasMore,
-    ...(hasMore && messages[0] ? { nextBefore: messages[0].createdAt } : {}),
+    ...(hasMore && messages[0] ? { nextBefore: messages[0].createdAt, nextBeforeId: messages[0].id } : {}),
   };
 }
 
@@ -212,11 +227,15 @@ export function searchSecretaryRoomsPayload(
   if (denied) return { ok: false, error: denied };
   const query = typeof input.query === "string" ? input.query.trim() : "";
   if (query.length < 1 || query.length > 500) return { ok: false, error: "validation_error" };
+  if (input.roomId !== undefined && input.roomId !== null && input.roomId !== "" && typeof input.roomId !== "string") {
+    return { ok: false, error: "validation_error" };
+  }
   const roomId = typeof input.roomId === "string" && input.roomId.trim() ? input.roomId.trim() : undefined;
   if (roomId && !store.getSecretaryRoom(roomId, user.tenantId)) return { ok: false, error: "room_not_found" };
   const from = parseTime(input.from);
   const to = parseTime(input.to);
   if (!from.ok || !to.ok) return { ok: false, error: "validation_error" };
+  if (from.value && to.value && from.value > to.value) return { ok: false, error: "validation_error" };
   const limit = parseLimit(input.limit, options.defaultLimit ?? 20, options.maxLimit ?? 50);
   if (limit === null) return { ok: false, error: "validation_error" };
   const sanitize = options.sanitize === true;
@@ -224,7 +243,7 @@ export function searchSecretaryRoomsPayload(
   const roomView = (id: string): SecretaryRoomView | null => {
     if (!roomCache.has(id)) {
       const entry = store.getSecretaryRoom(id, user.tenantId);
-      roomCache.set(id, entry ? toRoomView(entry) : null);
+      roomCache.set(id, entry ? toRoomView(entry, sanitize) : null);
     }
     return roomCache.get(id) ?? null;
   };

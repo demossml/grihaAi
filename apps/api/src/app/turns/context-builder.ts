@@ -369,7 +369,12 @@ export function buildDialogueContext(input: {
   const cliToolDescriptors = user.role === "owner" ? loadCliToolDescriptors(store, turn.tenantId, turn.userId) : [];
   const cliDynamicManifest = dynamicManifestEntries(cliToolDescriptors);
   const cliToolNames = cliToolDescriptors.map((descriptor) => descriptor.toolName);
-  const secretaryRoomToolsAllowed = user.role === "owner" && store.getSecretaryCrossRoomAccess(user.id);
+  const secretaryRoomToolsAllowed =
+    user.role === "owner" &&
+    store.getSecretaryCrossRoomAccess(user.id) &&
+    Boolean(conversation) &&
+    !isGroupChat &&
+    conversation?.visibility !== "shared";
   const rawDecisionPlan = buildDecisionPlan({
     tenantId: turn.tenantId,
     userId: turn.userId,

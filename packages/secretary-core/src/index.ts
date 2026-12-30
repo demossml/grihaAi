@@ -804,7 +804,6 @@ export const ROLE_CAPABILITIES: Record<Role, string[]> = {
     "connectors.manage",
     "memory.consolidate",
     "memory.promote",
-    "secretary.cross_room_access",
     "approval.resolve.any",
     "persona.manage",
     "kanban.manage",

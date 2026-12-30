@@ -336,7 +336,7 @@ function secretaryRoomsCard(input: SettingsModel): string {
   if (!input.canManageSecretaryAccess) return "";
   return `<div class="card" data-card="secretary-rooms">
     <div class="card-title">Доступ Гриши к комнатам</div>
-    <div class="tiny">Разрешить Грише по запросу читать историю и вложения всех комнат пространства (только чтение). Запись в комнаты и публикация сообщений не разрешаются.</div>
+    <div class="tiny">Разрешить Грише по запросу читать историю и вложения всех комнат тенанта во всех пространствах (только чтение, в личном чате с Гришей). Запись в комнаты и публикация сообщений не разрешаются.</div>
     <label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input type="checkbox" id="secretary-cross-room-access"${input.secretaryCrossRoomAccess ? " checked" : ""}> <span>Разрешить чтение контекста комнат (read-only)</span></label>
     <div class="btn-row" style="margin-top:8px"><button class="btn small" type="button" data-action="save-secretary-cross-room-access">Сохранить доступ</button></div>
   </div>`;

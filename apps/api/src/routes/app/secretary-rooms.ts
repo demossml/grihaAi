@@ -59,6 +59,7 @@ export function createSecretaryRoomRoutes(store: SecretaryStore): Hono {
         from: c.req.query("from"),
         to: c.req.query("to"),
         before: c.req.query("before"),
+        beforeId: c.req.query("beforeId"),
         limit: c.req.query("limit"),
       }));
     } catch (error) {

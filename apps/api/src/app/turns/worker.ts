@@ -1829,14 +1829,21 @@ export class TurnWorker {
     const user = this.store.getUser(turn.userId);
     if (name === "room_list" || name === "room_history" || name === "room_search") {
       if (!user) return { ok: false, error: "permission_denied" };
+      if (!conversation || conversation.tenantId !== turn.tenantId) return { ok: false, error: "conversation_not_found" };
+      // Cross-room context is only surfaced in the owner's private chat with Griha.
+      // In group/shared rooms the assistant's reply is visible to other participants,
+      // so reading another room's history there would leak it to them.
+      if (conversation.kind === "group" || conversation.visibility === "shared") {
+        return { ok: false, error: "cross_room_tools_private_only" };
+      }
       if (name === "room_list") {
-        return listSecretaryRoomsPayload(this.store, user, { limit: args.limit, includeArchived: args.includeArchived });
+        return listSecretaryRoomsPayload(this.store, user, { limit: args.limit, includeArchived: args.includeArchived }, { sanitize: true });
       }
       if (name === "room_history") {
         return getSecretaryRoomContextPayload(
           this.store,
           user,
-          { roomId: args.roomId, from: args.from, to: args.to, before: args.before, limit: args.limit },
+          { roomId: args.roomId, from: args.from, to: args.to, before: args.before, beforeId: args.beforeId, limit: args.limit },
           { sanitize: true, defaultLimit: 30, maxLimit: 100 },
         );
       }

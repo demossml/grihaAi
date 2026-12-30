@@ -1164,6 +1164,7 @@ tool(
         from: { type: "string", description: "ISO 8601 начало периода" },
         to: { type: "string", description: "ISO 8601 конец периода" },
         before: { type: "string", description: "ISO 8601: сообщения раньше указанного времени" },
+        beforeId: { type: "string", description: "ID сообщения из nextBeforeId для точной пагинации при одинаковом времени" },
         limit: { type: "number", description: "Максимум сообщений (1..100)" },
       },
       required: ["roomId"],

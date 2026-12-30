@@ -446,7 +446,8 @@ export function createAttachmentRoutes(
     try {
       const user = appUser(c);
       if (!noteMedia) throw new AppError(503, "media_notes_unavailable");
-      const record = assertRoomAttachmentRead(store, user, c.req.param("id"));
+      // Transcription mutates attachment state, so it stays restricted to room members.
+      const record = assertRoomAttachmentRead(store, user, c.req.param("id"), { allowCrossRoom: false });
       if (!record.noteType) throw new AppError(400, "not_a_note");
       const result = await noteMedia.transcribeAttachment(record.id);
       if (result.status === "disabled") throw new AppError(503, "stt_not_configured");
