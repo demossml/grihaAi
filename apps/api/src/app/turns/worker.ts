@@ -4615,8 +4615,9 @@ export class TurnWorker {
           payload: {
             title: "Гриша",
             body: content.slice(0, 160),
-            url: "/app/",
+            url: `/app/?conversation=${encodeURIComponent(turn.conversationId)}`,
             tag: `assistant:${saved.id}`,
+            data: { conversationId: turn.conversationId, messageId: saved.id },
           },
           idempotencyKey: `assistant:${saved.id}:${turn.userId}`,
         });

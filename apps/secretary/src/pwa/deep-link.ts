@@ -5,6 +5,7 @@ export interface DeepLink {
   thread: string | null;
   tab: string | null;
   message: string | null;
+  conversation: string | null;
 }
 
 export function parseDeepLink(search: string): DeepLink {
@@ -15,5 +16,6 @@ export function parseDeepLink(search: string): DeepLink {
     thread: p.get("thread"),
     tab: p.get("tab"),
     message: p.get("message"),
+    conversation: p.get("conversation"),
   };
 }

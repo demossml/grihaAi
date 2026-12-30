@@ -8021,6 +8021,56 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       .run(ts, tenantId, userId).changes;
   }
 
+  /**
+   * Marks unread chat notifications that belong to one conversation as read.
+   * Covers room notifications (room_id) and personal assistant messages
+   * (data.conversationId / data.messageId or the legacy `assistant:<messageId>` tag).
+   */
+  markChatNotificationsRead(tenantId: string, userId: string, conversationId: string): number {
+    const rows = this.db
+      .prepare(
+        `SELECT id, payload_json, room_id, message_id FROM notifications
+         WHERE tenant_id = ? AND user_id = ? AND read_at IS NULL AND kind = 'chat'`,
+      )
+      .all(tenantId, userId) as Array<{ id: string; payload_json: string; room_id?: string | null; message_id?: string | null }>;
+    const ids: string[] = [];
+    for (const row of rows) {
+      if (row.room_id && row.room_id === conversationId) {
+        ids.push(row.id);
+        continue;
+      }
+      const payload = parseJson<{ data?: Record<string, unknown>; tag?: string }>(row.payload_json, {});
+      const data = payload.data ?? {};
+      let targetConversation = typeof data.conversationId === "string" ? data.conversationId : "";
+      if (!targetConversation) {
+        let messageId = typeof row.message_id === "string" && row.message_id
+          ? row.message_id
+          : typeof data.messageId === "string"
+            ? data.messageId
+            : "";
+        if (!messageId && typeof payload.tag === "string") {
+          const match = /^(?:assistant|chat|room-message):(.+)$/.exec(payload.tag);
+          if (match) messageId = match[1] ?? "";
+        }
+        if (messageId) targetConversation = this.getMessage(messageId)?.conversationId ?? "";
+      }
+      if (targetConversation === conversationId) ids.push(row.id);
+    }
+    if (ids.length === 0) return 0;
+    const ts = this.nowIso;
+    const update = this.db.prepare(
+      `UPDATE notifications
+       SET read_at = ?, next_reminder_at = NULL,
+           status = CASE WHEN status IN ('pending', 'sending') THEN 'cancelled' ELSE status END
+       WHERE id = ? AND tenant_id = ? AND user_id = ? AND read_at IS NULL`,
+    );
+    return this.runInTransaction(() => {
+      let changed = 0;
+      for (const id of ids) changed += update.run(ts, id, tenantId, userId).changes;
+      return changed;
+    });
+  }
+
   markNotificationsReadForRoom(tenantId: string, userId: string, roomId: string, upToSeq?: number): number {
     const rows = this.db
       .prepare(`SELECT id, payload_json, room_id, message_id FROM notifications WHERE tenant_id = ? AND user_id = ? AND read_at IS NULL`)

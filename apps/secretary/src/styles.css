@@ -1374,3 +1374,26 @@ body.dark .person-avatar { color: hsl(var(--avatar-hue, 220) 75% 88%); backgroun
   .permission-mode-label select { max-width: 74px; }
   .thread-appbar-actions .icon-btn { width: 27px; height: 27px; }
 }
+
+/* PWA: no page zoom, native-like fit to the whole screen in standalone/touch mode. */
+html, body, #app { touch-action: manipulation; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+@media (display-mode: standalone), (display-mode: window-controls-overlay), (display-mode: minimal-ui) {
+  body { padding: 0 !important; display: block !important; }
+  #app { width: 100% !important; }
+  .mini-shell,
+  .mini-shell.thread-mode {
+    width: 100% !important; max-width: none !important; height: var(--app-height, 100dvh) !important;
+    margin: 0 !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important;
+  }
+  @media (min-width: 700px) {
+    .mini-shell.app-shell { max-width: none; width: 100%; height: 100dvh; margin: 0; }
+  }
+}
+@media (min-width: 700px) and (pointer: coarse) {
+  body { padding: 0; display: block; }
+  #app { width: 100%; }
+  .mini-shell,
+  .mini-shell.thread-mode {
+    width: 100%; max-width: none; height: var(--app-height, 100dvh); margin: 0; border: 0; border-radius: 0; box-shadow: none;
+  }
+}

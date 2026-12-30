@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { applyIconVersionToDist, computeIconVersion } from "./icon-version.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = path.join(root, "dist");
@@ -16,3 +17,6 @@ fs.mkdirSync(iconsDst, { recursive: true });
 for (const file of fs.readdirSync(iconsSrc)) {
   fs.copyFileSync(path.join(iconsSrc, file), path.join(iconsDst, file));
 }
+const version = computeIconVersion(iconsSrc);
+applyIconVersionToDist({ distDir: dist, version });
+console.log(`PWA icon version: ${version}`);

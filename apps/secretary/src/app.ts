@@ -117,6 +117,7 @@ import { applyTheme as applyDocumentTheme, readThemePreference, THEME_STORAGE_KE
 import { openOverlay, closeOverlay } from "./ui/overlay.js";
 import { filterPaletteCommands, navigationPaletteCommands, paletteContentHtml, paletteRowsHtml, type PaletteCommand } from "./ui/command-palette.js";
 import { setupServiceWorkerUpdates, type ServiceWorkerUpdateHandle } from "./pwa/update.js";
+import { installViewportLock } from "./pwa/viewport-lock.js";
 import { parseShareTarget, sharePayloadToText, shortcutFromSearch } from "./pwa/share-target.js";
 import { registerLaunchQueue } from "./pwa/launch.js";
 import { setAppBadge } from "./pwa/push.js";
@@ -553,6 +554,7 @@ async function boot(): Promise<void> {
     const deepRoom = deep.room;
     const deepThread = deep.thread;
     const deepTab = deep.tab;
+    const deepConversation = deep.conversation;
     if (deepSpace) state.activeSpaceId = deepSpace;
     if (deepRoom) {
       state.screen = "rooms";
@@ -631,6 +633,14 @@ async function boot(): Promise<void> {
         state.roomsTab = "people";
         pendingInviteShortcut = true;
       }
+    }
+    if (deepConversation) {
+      state.screen = "chat";
+      state.activeRoomId = null;
+      state.activeRoom = null;
+      state.roomAccess = null;
+      state.conversationId = deepConversation;
+      state.chatPinnedToBottom = true;
     }
     ensureAllowedScreen();
     await loadCurrent();
@@ -1112,6 +1122,7 @@ async function loadMessages(): Promise<void> {
       const snapshot = await sync.openConversation(conversationId);
       if (state.conversationId !== conversationId) return;
       state.messages = snapshot.messages as ChatMessage[];
+      void markConversationReadIfNeeded();
       void loadTurnFeedbackForMessages(state.messages).then(() => {
         if (state.conversationId === conversationId) render();
       }).catch(() => {});
@@ -1122,6 +1133,7 @@ async function loadMessages(): Promise<void> {
       if (cached) {
         state.messages = cached.messages as ChatMessage[];
         if (cached.activeTurn) state.turnId = cached.activeTurn.id;
+        void markConversationReadIfNeeded();
         return;
       }
       throw error;
@@ -1129,6 +1141,7 @@ async function loadMessages(): Promise<void> {
   }
   const res = await apiFetch<{ messages: ChatMessage[] }>(`/chat/${encodeURIComponent(conversationId)}/messages?limit=100`);
   state.messages = res.messages;
+  void markConversationReadIfNeeded();
   void loadTurnFeedbackForMessages(state.messages).then(() => {
     if (state.conversationId === conversationId) render();
   }).catch(() => {});
@@ -3320,7 +3333,32 @@ function setupNotificationSync(): void {
 }
 
 function isReadingVisible(): boolean {
-  return document.visibilityState === "visible" && document.hasFocus() && state.online;
+  return document.visibilityState === "visible" && state.online;
+}
+
+let lastConversationReadSignature = "";
+let conversationReadSeq = 0;
+
+async function markConversationReadIfNeeded(force = false): Promise<void> {
+  if (state.screen !== "chat" || state.activeRoomId) return;
+  const conversationId = state.conversationId;
+  if (!conversationId || !isReadingVisible()) return;
+  const newest = state.messages[state.messages.length - 1];
+  const signature = `${conversationId}:${state.messages.length}:${newest?.id ?? ""}:${newest?.turnId ?? ""}`;
+  if (!force && signature === lastConversationReadSignature) return;
+  lastConversationReadSignature = signature;
+  const seq = ++conversationReadSeq;
+  try {
+    const res = await apiFetch<{ ok: boolean; badgeCount?: number; summary?: PushSummaryResponse }>(`/chat/${encodeURIComponent(conversationId)}/read`, {
+      method: "POST",
+      body: JSON.stringify({ source: "chat_open" }),
+    });
+    if (state.conversationId !== conversationId || seq !== conversationReadSeq) return;
+    if (res.summary) applyNotificationSummary(res.summary);
+    else await refreshNotificationBadge();
+  } catch {
+    // best effort; next visibility/focus refresh will retry
+  }
 }
 
 async function postRoomRead(roomId: string, payload: { upToSeq?: number; messageIds?: string[]; source?: string }): Promise<void> {
@@ -4080,6 +4118,7 @@ function afterThreadRender(): void {
   updateComposerControlsDOM();
   updateThreadScrollButton();
   setupRoomReadObserver();
+  void markConversationReadIfNeeded();
   markVisibleThreadRead();
   bindNoteMedia();
   attachNotePreview();
@@ -5701,7 +5740,7 @@ document.addEventListener("visibilitychange", () => {
     if (state.activeRoomId) {
       markVisibleRoomReadIfNeeded();
       markVisibleThreadRead();
-    }
+    } else void markConversationReadIfNeeded(true);
   }
 });
 window.addEventListener("focus", () => {
@@ -5710,7 +5749,7 @@ window.addEventListener("focus", () => {
   if (state.activeRoomId) {
     markVisibleRoomReadIfNeeded();
     markVisibleThreadRead();
-  }
+  } else void markConversationReadIfNeeded(true);
 });
 window.addEventListener("pageshow", () => {
   if (state.me) void refreshNotificationBadge();
@@ -5747,6 +5786,7 @@ registerConnectivity((online) => {
     void refreshNotificationBadge();
     setupNotificationSync();
     if (state.activeRoomId) markVisibleRoomReadIfNeeded();
+    else void markConversationReadIfNeeded();
   } else void requestOutboxSync();
 });
 observeWebVitals((sample) => {
@@ -5834,5 +5874,6 @@ function initViewport(): void {
   sync();
 }
 
+installViewportLock();
 initViewport();
 void boot();

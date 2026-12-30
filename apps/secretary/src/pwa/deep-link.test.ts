@@ -10,6 +10,7 @@ describe("PWA deep link parsing (PWA-03)", () => {
       thread: "t1",
       tab: null,
       message: "m1",
+      conversation: null,
     });
     assert.deepEqual(parseDeepLink(""), {
       space: null,
@@ -17,6 +18,8 @@ describe("PWA deep link parsing (PWA-03)", () => {
       thread: null,
       tab: null,
       message: null,
+      conversation: null,
     });
+    assert.equal(parseDeepLink("?conversation=c1&notificationId=n1").conversation, "c1");
   });
 });

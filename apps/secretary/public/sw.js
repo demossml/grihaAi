@@ -23,6 +23,7 @@ const SHELL = [
   "./pwa/lifecycle.js",
   "./pwa/install.js",
   "./pwa/update.js",
+  "./pwa/viewport-lock.js",
   "./pwa/share-target.js",
   "./pwa/launch.js",
   "./pwa/push.js",
@@ -81,6 +82,17 @@ const SHELL = [
   "./icons/apple-touch-icon.png",
 ];
 
+function applyBadgeCount(count) {
+  const value = Math.max(0, Math.floor(Number(count) || 0));
+  try {
+    if (value > 0) self.navigator?.setAppBadge?.(value);
+    else if (self.navigator?.clearAppBadge) self.navigator.clearAppBadge();
+    else self.navigator?.setAppBadge?.(0);
+  } catch {
+    /* Badging API is optional */
+  }
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));
 });
@@ -98,13 +110,7 @@ self.addEventListener("message", (event) => {
     event.waitUntil(self.registration.getNotifications({ tag }).then((items) => items.forEach((item) => item.close())).catch(() => undefined));
   }
   if (event.data?.type === "griha-badge-update" && typeof event.data.badgeCount === "number") {
-    const count = Math.max(0, Math.floor(event.data.badgeCount));
-    try {
-      if (count > 0) self.navigator?.setAppBadge?.(count);
-      else self.navigator?.clearAppBadge?.();
-    } catch {
-      /* Badging API is optional */
-    }
+    applyBadgeCount(event.data.badgeCount);
   }
 });
 
@@ -160,14 +166,7 @@ self.addEventListener("push", (event) => {
       : undefined;
   const tagValue = typeof data.tag === "string" && data.tag ? data.tag : notificationId || "griha";
   const renotify = (data.renotify === true || data.reminder === true || data.data?.reminder === true) && Boolean(tagValue);
-  try {
-    if (typeof badgeCount === "number") {
-      if (badgeCount > 0) self.navigator?.setAppBadge?.(badgeCount);
-      else self.navigator?.clearAppBadge?.();
-    }
-  } catch {
-    /* Badging API is optional in ServiceWorker contexts */
-  }
+  if (typeof badgeCount === "number") applyBadgeCount(badgeCount);
   event.waitUntil(Promise.all([
     self.registration.showNotification(data.title, {
       body: data.body,
@@ -207,18 +206,23 @@ self.addEventListener("notificationclick", (event) => {
   const actionToken = typeof event.notification.data?.actionToken === "string" ? event.notification.data.actionToken : "";
   const target = notificationId ? `${base}${base.includes("?") ? "&" : "?"}notificationId=${encodeURIComponent(notificationId)}` : base;
   const clickedBadge = typeof event.notification.data?.badgeCount === "number" ? Math.max(0, event.notification.data.badgeCount - 1) : undefined;
-  if (typeof clickedBadge === "number") {
-    try {
-      if (clickedBadge > 0) self.navigator?.setAppBadge?.(clickedBadge);
-      else self.navigator?.clearAppBadge?.();
-    } catch {
-      /* optional */
-    }
-  }
   const scopePath = new URL(self.registration.scope).pathname.replace(/\/app\/?$/, "");
   const markRead = notificationId
-    ? fetch(`${scopePath}/api/app/push/notifications/${encodeURIComponent(notificationId)}/read`, { method: "POST", credentials: "include" }).catch(() => undefined)
-    : Promise.resolve();
+    ? fetch(`${scopePath}/api/app/push/notifications/${encodeURIComponent(notificationId)}/read`, { method: "POST", credentials: "include" })
+        .then(async (res) => {
+          try {
+            if (typeof res?.json === "function") {
+              const data = await res.json();
+              if (typeof data?.badgeCount === "number") return data.badgeCount;
+              if (data?.summary && typeof data.summary.badgeCount === "number") return data.summary.badgeCount;
+            }
+          } catch {
+            /* ignore malformed/empty response */
+          }
+          return undefined;
+        })
+        .catch(() => undefined)
+    : Promise.resolve(undefined);
   const decide = approvalId && actionToken && (action === "approve" || action === "reject")
     ? fetch(`${scopePath}/api/app/approvals/${encodeURIComponent(approvalId)}/decide`, {
         method: "POST",
@@ -238,7 +242,9 @@ self.addEventListener("notificationclick", (event) => {
     } catch {
       /* already closed */
     }
-    await markRead;
+    const summaryBadge = await markRead;
+    if (typeof summaryBadge === "number") applyBadgeCount(summaryBadge);
+    else if (typeof clickedBadge === "number") applyBadgeCount(clickedBadge);
     if (!result.ok && typeof self.registration?.showNotification === "function") {
       await self.registration.showNotification("Не удалось отправить решение", {
         body: "Откройте приложение, чтобы одобрить или отклонить запрос.",

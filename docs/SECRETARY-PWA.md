@@ -108,3 +108,10 @@ npm run lint
 npm test
 npm run test:e2e
 ```
+
+
+## PWA-поведение и обновление (2026-12-30)
+
+- На мобильных отключён page zoom (`viewport` `maximum-scale=1, user-scalable=no`, `touch-action: manipulation`, блокировка `gesturestart`/pinch/двойного тапа), приложение занимает весь экран в `standalone`/`minimal-ui`/`window-controls-overlay` и на touch-устройствах (см. `docs/PWA-TECH-REVIEW.md`).
+- Прочитанные сообщения снимают badge: комнаты — `POST /rooms/:id/read`, личные чаты — новый `POST /chat/:id/read` (помечает `kind=chat` уведомления прочитанными); push-клик применяет канонический `badgeCount` из ответа `POST /push/notifications/:id/read`, а не локальное вычитание. Личные push-уведомления ведут на `/app/?conversation=<id>`.
+- Иконки PWA версионируются content-hash при сборке (`scripts/icon-version.mjs`, `copy-assets.mjs`): `dist/manifest.webmanifest`, `dist/index.html`, `dist/sw.js` и cache-name получают версию `v<hash>`; замена файлов в `public/icons/` + пересборка автоматически обновляет URL у клиентов. На iOS старый ярлык может требовать пересоздания — см. `docs/PWA-TECH-REVIEW.md`.

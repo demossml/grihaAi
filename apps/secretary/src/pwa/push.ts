@@ -31,7 +31,8 @@ export async function setAppBadge(count: number): Promise<void> {
   const navigatorWithBadge = navigator as Navigator & { setAppBadge?: (value?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
   try {
     if (count > 0) await navigatorWithBadge.setAppBadge?.(count);
-    else await navigatorWithBadge.clearAppBadge?.();
+    else if (navigatorWithBadge.clearAppBadge) await navigatorWithBadge.clearAppBadge();
+    else await navigatorWithBadge.setAppBadge?.(0);
   } catch {
     // Badging is optional and browser-gated.
   }

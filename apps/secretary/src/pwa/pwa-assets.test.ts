@@ -20,6 +20,34 @@ describe("PWA installable contract", () => {
     assert.ok(fs.existsSync(path.join(root, "public/icons/apple-touch-icon.png")));
   });
 
+  it("locks page zoom and fits the whole screen in installed mode", () => {
+    const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
+    assert.match(html, /name="viewport"[^>]*width=device-width/);
+    assert.match(html, /maximum-scale=1/);
+    assert.match(html, /user-scalable=no/);
+    const css = fs.readFileSync(path.join(root, "src/styles.css"), "utf8");
+    assert.match(css, /touch-action:\s*manipulation/);
+    assert.match(css, /display-mode:\s*standalone/);
+    assert.match(css, /max-width:\s*none\s*!important/);
+  });
+
+  it("versions icon URLs in the built shell so installed clients fetch new icons", () => {
+    const script = fs.readFileSync(path.join(root, "scripts/icon-version.mjs"), "utf8");
+    assert.match(script, /computeIconVersion/);
+    assert.match(script, /applyIconVersionToDist/);
+    const copyScript = fs.readFileSync(path.join(root, "scripts/copy-assets.mjs"), "utf8");
+    assert.match(copyScript, /applyIconVersionToDist/);
+    const distDir = path.join(root, "dist");
+    if (fs.existsSync(path.join(distDir, "manifest.webmanifest"))) {
+      const builtManifest = JSON.parse(fs.readFileSync(path.join(distDir, "manifest.webmanifest"), "utf8")) as { icons: Array<{ src: string }> };
+      assert.ok(builtManifest.icons.every((icon) => /\.v[0-9a-f]{10}\.png$/.test(icon.src)), "built manifest icons must be versioned");
+      for (const icon of builtManifest.icons) assert.ok(fs.existsSync(path.join(distDir, icon.src)), `${icon.src} must exist in dist`);
+      const builtHtml = fs.readFileSync(path.join(distDir, "index.html"), "utf8");
+      assert.match(builtHtml, /apple-touch-icon\.v[0-9a-f]{10}\.png/);
+      assert.match(builtHtml, /manifest\.webmanifest\?v=[0-9a-f]{10}/);
+    }
+  });
+
   it("precache covers every client module", () => {
     const srcDir = path.join(root, "src");
     const modules: string[] = [];
@@ -74,6 +102,8 @@ describe("PWA installable contract", () => {
     assert.match(sw, /self\.addEventListener\("message"/);
     assert.match(sw, /actions/);
     assert.match(sw, /notificationclick/);
+    assert.match(sw, /applyBadgeCount/);
+    assert.match(sw, /data\.summary\.badgeCount/);
   });
 });
 

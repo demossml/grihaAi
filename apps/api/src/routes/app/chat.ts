@@ -362,6 +362,27 @@ export function createChatRoutes(
     }
   });
 
+  app.post("/:id/read", (c) => {
+    try {
+      const user = appUser(c);
+      const conv = conversations.get(c.req.param("id"));
+      if (!conv || conv.tenantId !== user.tenantId || !conversations.canAccess(conv.id, user.tenantId, user.id)) {
+        throw new AppError(404, "conversation_not_found");
+      }
+      let updated = 0;
+      if (conv.kind === "group" || conv.roomKey) {
+        store.markRoomRead({ roomId: conv.id, tenantId: user.tenantId, userId: user.id, source: "chat_read" });
+        updated = 1;
+      } else {
+        updated = store.markChatNotificationsRead(user.tenantId, user.id, conv.id);
+      }
+      const summary = store.getNotificationSummary(user.tenantId, user.id);
+      return c.json({ ok: true, updated, badgeCount: summary.badgeCount, summary });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
   function activeTurn(conversationId: string): Turn | undefined {
     return store
       .listTurns(conversationId, 50)
