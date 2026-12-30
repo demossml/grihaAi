@@ -31,6 +31,7 @@ export interface EvolutionV2Options {
   artifactsRoot?: string;
   worktreeRoot?: string;
   autonomyLevel?: AutonomyLevel;
+  allowMainActions?: boolean;
   gateRunner?: (gate: string, cwd: string) => Promise<{ gate: string; status: "passed" | "failed" | "skipped" | "inconclusive"; exit_code: number | null; output: string; duration_ms: number; timed_out?: boolean }> | { gate: string; status: "passed" | "failed" | "skipped" | "inconclusive"; exit_code: number | null; output: string; duration_ms: number; timed_out?: boolean };
   modelProfile?: string;
 }
@@ -85,7 +86,10 @@ export class EvolutionV2Service {
     this.knowledge = new KnowledgeRepository(opts.db);
     this.proposals = new ProposalRepository(opts.db);
     this.planner = new SolutionPlanner(this.findings.findings, this.proposals);
-    this.policy = new PolicyEngine(opts.db, opts.audit, opts.autonomyLevel ? { maxLevel: opts.autonomyLevel } : {});
+    this.policy = new PolicyEngine(opts.db, opts.audit, {
+      ...(opts.autonomyLevel ? { maxLevel: opts.autonomyLevel } : {}),
+      allowMainActions: opts.allowMainActions ?? false,
+    });
     this.worktrees = new GitWorktreeManager({ repoRoot: this.repoRoot, ...(opts.worktreeRoot ? { worktreeRoot: opts.worktreeRoot } : {}) });
     this.sandbox = new SandboxRunner(this.worktrees.worktreeRoot);
     const gateRunner = opts.gateRunner ?? (async (gate: string, cwd: string) => {

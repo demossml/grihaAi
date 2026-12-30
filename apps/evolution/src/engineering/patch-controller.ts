@@ -1,3 +1,4 @@
+/** @deprecated W0-4: legacy-адаптер для v2/service.ts. Новый код использует ../codegen/{worktreeSandbox,agentCodegen}. */
 import { createHash } from "node:crypto";
 import { newId, nowIso } from "../collector/eventModels.js";
 import type { Database } from "../storage/database.js";

@@ -5,6 +5,9 @@ export interface EvolutionHttpConfig {
   ingestToken: string;
   maxBodyBytes: number;
   rateLimitPerMinute?: number;
+  /** W1-0: optional owner / autopilot tokens (actor is derived from the bearer token) */
+  ownerToken?: string;
+  autopilotToken?: string;
 }
 
 export function getHttpConfig(env: NodeJS.ProcessEnv = process.env): EvolutionHttpConfig {
@@ -16,6 +19,8 @@ export function getHttpConfig(env: NodeJS.ProcessEnv = process.env): EvolutionHt
     port: Number.isFinite(port) && port > 0 ? port : 4100,
     agentToken: env.EVOLUTION_AGENT_TOKEN ?? "",
     ingestToken: env.EVOLUTION_INGEST_TOKEN ?? "",
+    ownerToken: env.EVOLUTION_OWNER_TOKEN ?? "",
+    autopilotToken: env.EVOLUTION_AUTOPILOT_TOKEN ?? "",
     maxBodyBytes: Number.isFinite(maxBodyBytes) && maxBodyBytes > 0 ? maxBodyBytes : 5 * 1024 * 1024,
     rateLimitPerMinute:
       Number.isFinite(rateLimitPerMinute) && rateLimitPerMinute > 0

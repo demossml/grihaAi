@@ -139,12 +139,17 @@ export class GitHubClient {
   }
 
   /** Create blobs → tree → commit → move the branch ref. */
-  async commitFiles(branch: string, message: string, files: Record<string, string>): Promise<{ commitSha: string }> {
+  async commitFiles(branch: string, message: string, files: Record<string, string | null>): Promise<{ commitSha: string }> {
     this.assertBranch(branch);
     const headSha = await this.getHeadSha(branch);
     const headCommit = await this.request<{ tree: { sha: string } }>("GET", `/repos/${this.opts.repo}/git/commits/${headSha}`);
-    const tree: Array<{ path: string; mode: string; type: string; sha: string }> = [];
+    const tree: Array<{ path: string; mode: string; type: string; sha: string | null }> = [];
     for (const [path, content] of Object.entries(files)) {
+      if (content === null) {
+        // W3-3: null deletes the path from the tree
+        tree.push({ path, mode: "100644", type: "blob", sha: null });
+        continue;
+      }
       const blob = await this.request<{ sha: string }>("POST", `/repos/${this.opts.repo}/git/blobs`, {
         content,
         encoding: "utf-8",
@@ -162,6 +167,55 @@ export class GitHubClient {
     });
     await this.request("PATCH", `/repos/${this.opts.repo}/git/refs/heads/${branch}`, { sha: commit.sha });
     return { commitSha: commit.sha };
+  }
+
+  async getPullRequest(number: number): Promise<{
+    number: number;
+    state: string;
+    merged: boolean;
+    mergeable_state?: string;
+    head: { ref: string; sha: string };
+    base: { ref: string };
+    title: string;
+  }> {
+    const pr = await this.request<{
+      number: number;
+      state: string;
+      merged?: boolean;
+      mergeable_state?: string;
+      head: { ref: string; sha: string };
+      base: { ref: string };
+      title: string;
+    }>("GET", `/repos/${this.opts.repo}/pulls/${number}`);
+    return {
+      number: pr.number,
+      state: pr.state,
+      merged: Boolean(pr.merged),
+      mergeable_state: pr.mergeable_state,
+      head: pr.head,
+      base: pr.base,
+      title: pr.title,
+    };
+  }
+
+  async mergePullRequest(
+    number: number,
+    opts: { method?: "merge" | "squash" | "rebase"; sha?: string } = {},
+  ): Promise<{ merged: boolean; sha: string; message: string }> {
+    const res = await this.request<{ merged?: boolean; sha?: string; message?: string }>(
+      "PUT",
+      `/repos/${this.opts.repo}/pulls/${number}/merge`,
+      { merge_method: opts.method ?? "squash", ...(opts.sha ? { sha: opts.sha } : {}) },
+    );
+    return { merged: Boolean(res.merged), sha: res.sha ?? "", message: res.message ?? "" };
+  }
+
+  async createIssueComment(issueNumber: number, body: string): Promise<{ id: number }> {
+    return this.request<{ id: number }>("POST", `/repos/${this.opts.repo}/issues/${issueNumber}/comments`, { body });
+  }
+
+  async closeIssue(issueNumber: number): Promise<void> {
+    await this.request("PATCH", `/repos/${this.opts.repo}/issues/${issueNumber}`, { state: "closed" });
   }
 
   async createPullRequest(input: { title: string; head: string; base: string; body: string }): Promise<{ url: string; number: number }> {

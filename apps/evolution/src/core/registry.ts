@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { logger } from "../app/logger.js";
 import type { Event } from "../collector/eventModels.js";
-import { CORE_API_VERSION, type CoreContext, type Permission, type Plugin } from "./api.js";
+import { CORE_API_VERSION, type CoreContext, type CorePorts, type Permission, type Plugin } from "./api.js";
 
 export interface PluginConfigEntry {
   name: string;
@@ -47,6 +47,8 @@ export class PluginRegistry {
       root?: string;
       emit?: EmitFn;
       audit?: AuditFn;
+      /** W5: optional core ports surfaced to plugins through CoreContext. */
+      ports?: CorePorts;
     } = {},
   ) {}
 
@@ -127,6 +129,7 @@ export class PluginRegistry {
         emit: (event) => registry.opts.emit?.(event),
         audit: (action, details) => registry.opts.audit?.(action, details),
         hasPermission: () => false, // replaced by per-plugin view
+        ...(registry.opts.ports ?? {}),
       };
     }
     return this.ctx;
@@ -137,6 +140,8 @@ export class PluginRegistry {
     return {
       ...base,
       hasPermission: (p) => entry.permissions.has(p),
+      // W5: PR port requires an explicit pr:write permission
+      ...(entry.permissions.has("pr:write") ? {} : { pr: undefined }),
     };
   }
 

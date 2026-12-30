@@ -19,7 +19,7 @@ function makeWorker(llmText: string, testFails = false) {
         return { text: llmText, tokens: 10 };
       },
     },
-    planner: new PatchPlanner({ maxFiles: 5, maxLines: 300, maxAttempts: 3, allowedPaths: ["src/plugins/", "tests/", "skills/", "prompts/"], forbiddenPaths: ["src/core/", "config/"] }),
+    planner: new PatchPlanner({ maxFiles: 5, maxLines: 300, maxAttempts: 3, allowedPaths: ["apps/evolution/tests/"], forbiddenPaths: ["apps/evolution/src/core/"] }),
     sandbox: new SandboxRunner({
       workdir,
       exec: async () => ({ code: testFails ? 1 : 0, output: testFails ? "fail" : "pass" }),
@@ -37,13 +37,13 @@ describe("Phase 4 — codegen worker (PROPOSE→BUILD→TEST→PR)", () => {
   });
 
   it("builds, tests and publishes a PR candidate in evolution/*", async () => {
-    const { worker } = makeWorker(JSON.stringify({ files: { "tests/t.test.ts": "it('x',()=>{})" } }));
+    const { worker } = makeWorker(JSON.stringify({ files: { "apps/evolution/tests/t.test.ts": "it('x',()=>{})" } }));
     const out = await worker.propose({
       findingId: "REL-015",
       title: "Retry backoff",
       spec: "spec",
-      targetPaths: ["tests/t.test.ts"],
-      acceptanceTest: "tests/t.test.ts",
+      targetPaths: ["apps/evolution/tests/t.test.ts"],
+      acceptanceTest: "apps/evolution/tests/t.test.ts",
     });
     expect(out.request.status).toBe("ready_for_review");
     expect(out.pr!.branch).toMatch(/^evolution\//);
@@ -51,9 +51,9 @@ describe("Phase 4 — codegen worker (PROPOSE→BUILD→TEST→PR)", () => {
   });
 
   it("fails after max attempts when tests never pass and never publishes", async () => {
-    const { worker, getCalls } = makeWorker(JSON.stringify({ files: { "tests/t.test.ts": "x" } }), true);
+    const { worker, getCalls } = makeWorker(JSON.stringify({ files: { "apps/evolution/tests/t.test.ts": "x" } }), true);
     const out = await worker.propose({
-      findingId: "F1", title: "t", spec: "s", targetPaths: ["tests/t.test.ts"], acceptanceTest: "tests/t.test.ts",
+      findingId: "F1", title: "t", spec: "s", targetPaths: ["apps/evolution/tests/t.test.ts"], acceptanceTest: "apps/evolution/tests/t.test.ts",
     });
     expect(out.request.status).toBe("failed");
     expect(out.pr).toBeNull();
@@ -69,7 +69,7 @@ describe("Phase 4 — codegen worker (PROPOSE→BUILD→TEST→PR)", () => {
       publisher: new GitHubPublisher({} as never, { record: () => {} } as never, {}),
       llmConfigured: () => false,
     });
-    const out = await w.propose({ findingId: "f", title: "t", spec: "s", targetPaths: ["tests/a.test.ts"], acceptanceTest: "t" });
+    const out = await w.propose({ findingId: "f", title: "t", spec: "s", targetPaths: ["apps/evolution/tests/a.test.ts"], acceptanceTest: "t" });
     expect(out.reason).toBe("llm_not_configured");
     expect(getCalls()).toBe(0);
   });

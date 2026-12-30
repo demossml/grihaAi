@@ -16,6 +16,14 @@ export type Permission =
   | "fs:sandbox"
   | "state:rw";
 
+export interface CorePorts {
+  findings?: { list(filter: { status?: string; category?: string; limit?: number }): Array<Record<string, unknown>> };
+  sessions?: { create(title: string): { session_id: string }; append(sessionId: string, entry: Record<string, unknown>): void };
+  skills?: { catalog(): string; loadSkill(name: string): unknown };
+  llm?: { complete(prompt: string, opts?: { maxTokens?: number }): Promise<{ text: string; tokensUsed: number }> };
+  pr?: { propose(input: Record<string, unknown>): Promise<{ patchId: string }> };
+}
+
 export interface CoreContext {
   apiVersion: number;
   /** Publish a follow-up event into the core bus (still validated + redacted by core). */
@@ -24,6 +32,12 @@ export interface CoreContext {
   audit(action: string, details?: Record<string, unknown>): void;
   /** Permission check: plugins must ask before using privileged capability. */
   hasPermission(permission: Permission): boolean;
+  /** W5: core ports (optional — plugins check availability). */
+  findings?: CorePorts["findings"];
+  sessions?: CorePorts["sessions"];
+  skills?: CorePorts["skills"];
+  llm?: CorePorts["llm"];
+  pr?: CorePorts["pr"];
 }
 
 export interface Plugin {

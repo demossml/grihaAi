@@ -3179,6 +3179,34 @@ export class TurnWorker {
         if (name === "evolution_logs_sql" && typeof args.query === "string") {
           return await this.evolutionClient.logsSql(args.query);
         }
+        if (name === "evolution_propose_patch" && typeof args.title === "string" && typeof args.spec === "string") {
+          const targetPaths = Array.isArray(args.target_paths) ? args.target_paths.filter((x): x is string => typeof x === "string") : [];
+          const acceptanceTest = typeof args.acceptance_test === "string" ? args.acceptance_test : "apps/evolution/tests/";
+          return await this.evolutionClient.proposePatch({
+            findingId: typeof args.finding_id === "string" ? args.finding_id : "chat",
+            title: args.title,
+            spec: args.spec,
+            targetPaths,
+            acceptanceTest,
+            context: typeof args.context === "string" ? args.context : undefined,
+            agent: true,
+          });
+        }
+        if (name === "evolution_patch_status" && typeof args.patch_id === "string") {
+          return await this.evolutionClient.getPatch(args.patch_id);
+        }
+        if (name === "evolution_list_patches") {
+          return await this.evolutionClient.listPatches();
+        }
+        if (name === "evolution_github_poll") {
+          return await this.evolutionClient.pollGithubIssues();
+        }
+        if (name === "evolution_github_state") {
+          return await this.evolutionClient.archiveState(typeof args.label === "string" ? args.label : undefined);
+        }
+        if (name === "evolution_self_update") {
+          return await this.evolutionClient.selfUpdate();
+        }
         return { ok: false, error: "validation_error" };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : "evolution_request_failed" };

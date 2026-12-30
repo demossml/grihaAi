@@ -31,9 +31,9 @@ evolution:
   storage:
     path: "${dbPath.replace(/\\/g, "/")}"
     wal: true
-    max_db_bytes: 2000000
+    max_db_bytes: 2500000
     soft_db_bytes: 1200000
-    hard_db_bytes: 1800000
+    hard_db_bytes: 2200000
     reserve_bytes: 100000
     check_interval_seconds: 60
     maintenance_interval_seconds: 60

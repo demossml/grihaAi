@@ -33,8 +33,31 @@ export const DEFAULT_PATCH_LIMITS: PatchLimits = {
   maxFiles: 5,
   maxLines: 300,
   maxAttempts: 3,
-  allowedPaths: ["src/plugins/", "skills/", "tests/", "prompts/"],
-  forbiddenPaths: ["src/core/", "src/security/", "src/storage/", "src/app/", "config/"],
+  allowedPaths: [
+    "apps/evolution/src/codegen/",
+    "apps/evolution/src/plugins/",
+    "apps/evolution/skills/",
+    "apps/evolution/prompts/",
+    "apps/evolution/tests/",
+    "apps/agent/.pi/extensions/evolution/",
+    "packages/skills/",
+    "packages/tool-catalog/",
+    "docs/",
+  ],
+  forbiddenPaths: [
+    "apps/evolution/src/core/",
+    "apps/evolution/src/security/",
+    "apps/evolution/src/storage/",
+    "apps/evolution/src/app/",
+    "apps/evolution/src/github/",
+    "apps/evolution/src/policy/",
+    "apps/evolution/src/api/",
+    "apps/evolution/config/",
+    "apps/api/",
+    "apps/agent/src/",
+    "deploy/",
+    ".github/",
+  ],
 };
 
 export function pathAllowed(path: string, limits: PatchLimits): boolean {

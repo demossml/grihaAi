@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { resolve, isAbsolute } from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { getSettings, ensureDirs, CONFIG_DIR, ROOT, type Settings, DATA_DIR } from "./config.js";
 import { EvolutionLifecycle, SystemState } from "./lifecycle.js";
 import { logger } from "./logger.js";
@@ -36,6 +36,7 @@ import { assertHttpConfig, getHttpConfig } from "../api/config.js";
 import { EvolutionV2Service } from "../v2/service.js";
 import { PluginRegistry } from "../core/registry.js";
 import { SkillRegistry } from "../core/skills.js";
+import { loadTrustedDirs } from "../core/trust.js";
 import { SessionStore } from "../core/sessions.js";
 import { PatchPlanner } from "../codegen/patchPlanner.js";
 import { SandboxRunner } from "../codegen/sandbox.js";
@@ -48,6 +49,17 @@ import { GitHubClient } from "../github/client.js";
 import { GitHubReader } from "../github/reader.js";
 import { StateArchive } from "../github/stateArchive.js";
 import { EvolutionOrchestrator } from "../github/orchestrator.js";
+import { AutoMerger } from "../github/autoMerger.js";
+import { AutoDeployer } from "../github/autoDeployer.js";
+import { JobStore } from "../core/jobs.js";
+import { ScheduleStore } from "../core/schedules.js";
+import { backupDatabase, pruneBackups } from "../storage/backup.js";
+import { SelfPatchTrigger } from "../codegen/selfPatchTrigger.js";
+import type { AutonomyConfig } from "../security/autonomyPolicy.js";
+
+function execFileSyncSafe(cmd: string, args: string[], cwd: string): string {
+  return execFileSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -92,6 +104,13 @@ export class EvolutionApp {
   outbox: Outbox | null = null;
   githubClient: GitHubClient | null = null;
   orchestrator: EvolutionOrchestrator | null = null;
+  jobs!: JobStore;
+  schedules!: ScheduleStore;
+  autoMerger: AutoMerger | null = null;
+  autoDeployer: AutoDeployer | null = null;
+  selfPatchTrigger: SelfPatchTrigger | null = null;
+  private autonomyPaused = false;
+  private autonomyCfg: AutonomyConfig | null = null;
   sessionsStore!: SessionStore;
   private githubTimers: Array<ReturnType<typeof setInterval>> = [];
   private githubPollMinutes = 0;
@@ -119,8 +138,14 @@ export class EvolutionApp {
     this.taskRepo = new TaskRepository(this.db);
     this.cooldownRepo = new CooldownRepository(this.db);
     this.audit = new AuditLog(this.db);
+    this.jobs = new JobStore(this.db);
+    this.schedules = new ScheduleStore(this.db);
     this.rules = new RuleEngine(resolve(CONFIG_DIR, "rules.yaml"));
     const evo = this.settings.evolution;
+    this.autonomyCfg = evo.autonomy;
+    this.autonomyPaused = evo.autonomy.paused;
+    const interruptedJobs = this.jobs.markInterrupted();
+    if (interruptedJobs) logger.warn({ msg: "evolution.jobs_interrupted", count: interruptedJobs });
     const storageCfg = evo.storage;
     const maxBytes = Number(process.env.EVOLUTION_MAX_DB_BYTES ?? storageCfg.max_db_bytes);
     const usable = Math.max(1024, maxBytes - storageCfg.reserve_bytes);
@@ -198,7 +223,7 @@ export class EvolutionApp {
       promptGen,
       this.audit,
       this.llmClient.configured ? this.llmClient : new StubLLMProvider(),
-      this.skills.scan([resolve(ROOT, "skills")]),
+      this.scanSkills(),
     );
     this.manual = new ManualAnalyzer(this.db, this.analysisRepo, this.audit);
     this.investigationRepo = new InvestigationRepository(this.db);
@@ -255,6 +280,7 @@ export class EvolutionApp {
           ? raw
           : evo.autonomy.max_level;
       })(),
+      allowMainActions: evo.autonomy.allow_main_merge || evo.autonomy.allow_deploy,
       modelProfile: evo.llm.model,
     });
     this.v2.modules.seedDefaults(this.v2.codeTools.snapshot().data?.base_commit ?? "unknown");
@@ -265,7 +291,8 @@ export class EvolutionApp {
         worktree: new WorktreeSandbox({
           repoRoot: resolve(ROOT, "../.."),
           worktreesDir: resolve(DATA_DIR, "worktrees"),
-          testCmd: ["npm", ["test"]],
+          testCmd: ["npm", ["test", "-w", "@griha/evolution"]],
+          linkNodeModules: resolve(ROOT, "../../node_modules"),
         }),
         publisher: this.publisher,
         sessions: this.sessionsStore,
@@ -290,7 +317,7 @@ export class EvolutionApp {
           baseBranch: evo.github.base_branch,
           worktreesDir: resolve(DATA_DIR, "self-update"),
           install: su.install ? ["npm", ["ci", "--no-audit", "--no-fund"]] : undefined,
-          test: ["npm", ["test"]],
+          test: ["npm", ["test", "-w", "@griha/evolution"]],
           restart: async () => {
             await new Promise<void>((resolveRestart) => {
               execFile("systemctl", ["--user", "restart", "grisha-evolution"], (err) => {
@@ -303,6 +330,43 @@ export class EvolutionApp {
         })
       : null;
 
+    this.autoMerger = this.githubClient
+      ? new AutoMerger({
+          client: this.githubClient,
+          policy: this.v2.policy,
+          autonomy: evo.autonomy,
+          audit: this.audit,
+          jobs: this.jobs,
+          isPaused: () => this.autonomyPaused,
+        })
+      : null;
+    this.autoDeployer = this.githubClient && this.selfUpdater && this.autoMerger
+      ? new AutoDeployer({
+          updater: this.selfUpdater,
+          merger: this.autoMerger,
+          client: this.githubClient,
+          autonomy: evo.autonomy,
+          audit: this.audit,
+          archiveState: async (sinceSha) => {
+            const res = this.orchestrator ? await this.orchestrator.archiveState({ sinceSha, label: "auto-deploy" }) : { branch: "", pushed: false };
+            return { prUrl: res.prUrl };
+          },
+          isPaused: () => this.autonomyPaused,
+        })
+      : null;
+    this.selfPatchTrigger = this.agentCodegen
+      ? new SelfPatchTrigger({
+          findings: this.v2.findings.findings,
+          propose: async (input) => {
+            const rec = await this.proposePatchAgent({ ...input, context: "self_patch" });
+            return { request: { id: String(rec.id), status: String(rec.status) } };
+          },
+          jobs: this.jobs,
+          audit: this.audit,
+          autonomy: evo.autonomy,
+          isPaused: () => this.autonomyPaused,
+        })
+      : null;
     this.orchestrator = new EvolutionOrchestrator({
       reader: this.githubClient
         ? new GitHubReader(this.githubClient, {
@@ -337,6 +401,7 @@ export class EvolutionApp {
       client: this.githubClient ?? undefined,
       baseBranch: evo.github.base_branch,
       audit: this.audit,
+      ...(this.autoMerger && this.autoDeployer ? { autonomy: { merger: this.autoMerger, deployer: this.autoDeployer } } : {}),
     });
     this.githubPollMinutes = evo.github.poll_interval_minutes;
     this.selfUpdateMinutes = su.enabled ? su.check_interval_minutes : 0;
@@ -351,6 +416,27 @@ export class EvolutionApp {
       root: ROOT,
       emit: (event) => void this.ingest(event),
       audit: (action, details) => this.audit.record(action, { details: details ?? {} }),
+      // W5: core ports for plugins
+      ports: {
+        findings: { list: (filter) => this.v2.findings.findings.list(filter) as unknown as Array<Record<string, unknown>> },
+        sessions: {
+          create: (title) => ({ session_id: this.sessionsStore.create({ label: title }).id }),
+          append: (sessionId, entry) => this.sessionsStore.append(sessionId, entry as never),
+        },
+        skills: { catalog: () => this.skills.catalog(), loadSkill: (name) => this.skills.loadSkill(name) },
+        llm: {
+          complete: async (prompt) => {
+            const res = await this.llmClient.chat({ messages: [{ role: "user", content: prompt }] } as never);
+            return { text: res.text, tokensUsed: res.tokensIn + res.tokensOut };
+          },
+        },
+        pr: {
+          propose: async (input) => {
+            const rec = await this.proposePatchAgent(input as unknown as CodegenInput);
+            return { patchId: String(rec.id) };
+          },
+        },
+      },
     });
     await this.plugins.loadFromConfig(resolve(CONFIG_DIR, "plugins.yaml"));
     this.bus.subscribe((e) => this.plugins.dispatch(e));
@@ -369,6 +455,7 @@ export class EvolutionApp {
       else logger.warn({ msg: "investigation.worker_disabled", reason: "llm_not_configured" });
     }
     this.startGithubTimers();
+    this.startScheduleTimer();
     try {
       this.storageManager.maintain();
     } catch (err) {
@@ -505,7 +592,15 @@ export class EvolutionApp {
   /** Phase C — agent loop codegen in a git worktree (used by /api/v1/patches/agent). */
   async proposePatchAgent(input: CodegenInput): Promise<Record<string, unknown>> {
     if (!this.agentCodegen) throw new Error("codegen_disabled: set development.code_generation=true");
-    const out = await this.agentCodegen.propose(input);
+    const job = this.jobs ? this.jobs.enqueue("patch", { findingId: input.findingId, title: input.title }) : null;
+    let out;
+    try {
+      out = await this.agentCodegen.propose(input);
+    } catch (err) {
+      if (job) this.jobs.fail(job.job_id, err instanceof Error ? err.message : String(err), true);
+      throw err;
+    }
+    if (job) this.jobs.complete(job.job_id);
     const rec = {
       ...out.request,
       ok: out.ok,
@@ -514,9 +609,66 @@ export class EvolutionApp {
       steps: out.steps.length,
       tokens: out.tokens,
       session_id: out.sessionId ?? null,
+      pr_number: out.pr?.number ?? null,
     };
     this.patchStore.set(out.request.id, rec);
+    // W3-6: autonomy gate runs in the background — never blocks the API response
+    if (out.ok && out.request.status === "ready_for_review" && out.pr?.number) {
+      void this.finalizePatchAgent(rec, input).catch((err) => logger.warn({ msg: "autopilot.finalize_failed", error: String(err).slice(0, 200) }));
+    }
     return rec;
+  }
+
+  /** W3-6: merge + deploy after a patch reached ready_for_review. */
+  private async finalizePatchAgent(rec: Record<string, unknown>, input: CodegenInput): Promise<void> {
+    if (!this.orchestrator || !this.autoMerger || !this.autoDeployer) return;
+    const prNumber = typeof rec.pr_number === "number" ? rec.pr_number : null;
+    const branch = typeof rec.branch === "string" ? rec.branch : "";
+    if (!prNumber || !branch) return;
+    const files = Array.isArray(rec.files) ? (rec.files as string[]) : [];
+    const revertBase: Record<string, string | null> = {};
+    for (const f of files) {
+      try {
+        revertBase[f] = execFileSyncSafe("git", ["show", `${this.settings.evolution.github.base_branch}:${f}`], resolve(ROOT, "../.."));
+      } catch {
+        revertBase[f] = null;
+      }
+    }
+    const result = await this.orchestrator.finalizePatch({
+      patchId: String(rec.id),
+      prNumber,
+      branch,
+      title: String(rec.title ?? input.title),
+      files,
+      linesChanged: typeof rec.linesChanged === "number" ? rec.linesChanged : 0,
+      testsPassed: Boolean(rec.ok),
+      tokensUsed: typeof rec.tokens === "number" ? rec.tokens : 0,
+      findingId: input.findingId ?? null,
+      revertBase,
+    });
+    if (result.merge.merged) {
+      this.patchStore.set(String(rec.id), { ...rec, status: "merged", merge_sha: result.merge.mergeSha ?? null, deploy: result.deploy ?? null });
+    }
+  }
+
+  /** W3-7: kill-switch + live autonomy status. */
+  autonomyStatus(): Record<string, unknown> {
+    const cfg = this.autonomyCfg;
+    return {
+      ok: true,
+      paused: this.autonomyPaused,
+      max_level: cfg?.max_level ?? "A1",
+      allow_main_merge: cfg?.allow_main_merge ?? false,
+      allow_deploy: cfg?.allow_deploy ?? false,
+      merges_today: this.jobs ? this.jobs.todayCount("auto_merge") : 0,
+      max_merges_per_day: cfg?.max_merges_per_day ?? 0,
+      max_tokens_per_day: cfg?.max_tokens_per_day ?? 0,
+    };
+  }
+
+  setAutonomyPaused(paused: boolean): void {
+    this.autonomyPaused = paused;
+    this.audit.record("autonomy.paused", { actor: "owner", success: true, details: { paused } });
   }
 
   listPatches(): Record<string, unknown>[] {
@@ -562,12 +714,60 @@ export class EvolutionApp {
     return this.orchestrator.archiveState(opts);
   }
 
+  /** W9-2/W9-3: runs due schedules (daily backup + job kinds) every 30s. */
+  private startScheduleTimer(): void {
+    for (const [name, minutes] of [
+      ["backup", 24 * 60],
+      ["poll", this.githubPollMinutes || 30],
+      ["self_update", this.selfUpdateMinutes || 30],
+      ["self_patch", this.autonomyCfg?.self_patch_interval_minutes || 60],
+    ] as Array<[string, number]>) {
+      this.schedules.upsert(name, minutes);
+    }
+    this.githubTimers.push(
+      setInterval(() => {
+        void this.runDueSchedules().catch((err) => logger.warn({ msg: "schedules.failed", error: String(err).slice(0, 200) }));
+      }, 30_000),
+    );
+  }
+
+  private async runDueSchedules(): Promise<void> {
+    for (const due of this.schedules.due()) {
+      const job = this.jobs.enqueue("state_archive", { schedule: due.name });
+      try {
+        if (due.name === "backup") {
+          const out = resolve(DATA_DIR, "backups");
+          backupDatabase(this.db, out);
+          pruneBackups(out, 7);
+        } else if (due.name === "poll") {
+          await this.pollGithubIssues();
+        } else if (due.name === "self_update") {
+          await this.selfUpdateNow();
+        } else if (due.name === "self_patch") {
+          await this.selfPatchTrigger?.runOnce();
+        }
+        this.jobs.complete(job.job_id);
+      } catch (err) {
+        this.jobs.fail(job.job_id, err instanceof Error ? err.message : String(err), false);
+      }
+      this.schedules.markRun(due.name);
+    }
+  }
+
   private startGithubTimers(): void {
     if (this.githubPollMinutes > 0 && this.githubClient && this.agentCodegen) {
       const ms = Math.max(1, this.githubPollMinutes) * 60_000;
       this.githubTimers.push(
         setInterval(() => {
           void this.pollGithubIssues().catch((err) => logger.warn({ msg: "github.poll_failed", error: String(err).slice(0, 200) }));
+        }, ms),
+      );
+    }
+    if (this.selfPatchTrigger && this.autonomyCfg && this.autonomyCfg.self_patch_interval_minutes > 0) {
+      const ms = Math.max(1, this.autonomyCfg.self_patch_interval_minutes) * 60_000;
+      this.githubTimers.push(
+        setInterval(() => {
+          void this.selfPatchTrigger?.runOnce().catch((err) => logger.warn({ msg: "autopilot.self_patch_failed", error: String(err).slice(0, 200) }));
         }, ms),
       );
     }
@@ -579,6 +779,14 @@ export class EvolutionApp {
         }, ms),
       );
     }
+  }
+
+  /** W6-1/W8-3: scan skills from the repo + apply config/trust.yaml. */
+  private scanSkills(): ReturnType<SkillRegistry["scan"]> {
+    const result = this.skills.scan([resolve(ROOT, "skills"), resolve(ROOT, "../../packages/skills/skills")]);
+    const trusted = loadTrustedDirs(resolve(CONFIG_DIR, "trust.yaml"), resolve(ROOT, "../.."));
+    if (trusted.length) this.skills.applyTrust(trusted);
+    return result;
   }
 
   canAcceptIngest(): boolean {

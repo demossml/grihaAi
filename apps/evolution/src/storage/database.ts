@@ -352,6 +352,26 @@ export class Database {
     for (const [name, def] of EVENT_EXTRA_COLUMNS) {
       this.ensureColumn("events", name, def);
     }
+    // W4-1: durable job queue for evolution background work
+    this.raw().exec(`
+      CREATE TABLE IF NOT EXISTS evolution_jobs (
+        job_id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_evolution_jobs_status ON evolution_jobs(status, kind);
+      CREATE TABLE IF NOT EXISTS evolution_schedules (
+        name TEXT PRIMARY KEY,
+        interval_minutes INTEGER NOT NULL,
+        last_run_at TEXT,
+        next_run_at TEXT
+      );
+    `);
   }
 
 

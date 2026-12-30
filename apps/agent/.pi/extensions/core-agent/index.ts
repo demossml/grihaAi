@@ -363,7 +363,7 @@ export default function coreAgent(pi: ExtensionAPI): void {
       );
     }
     if (decisionPlan?.intent.domain === "evolution") {
-      sections.push("## Grisha Evolution\nДля команд владельца «подними контур исследования», «исследуй последние N сообщений», «проверь ошибки за час» и фидбека «Гриша, ты ошибся» используй инструменты evolution_*: evolution_start_investigation, evolution_get_investigation, evolution_get_report, evolution_list_errors, evolution_logs_query, evolution_logs_sql. Передавай фактические данные инструментов и не выдумывай результаты.");
+      sections.push("## Grisha Evolution\nДля команд владельца «подними контур исследования», «исследуй последние N сообщений», «проверь ошибки за час» и фидбека «Гриша, ты ошибся» используй инструменты evolution_*: evolution_start_investigation, evolution_get_investigation, evolution_get_report, evolution_list_errors, evolution_logs_query, evolution_logs_sql. Передавай фактические данные инструментов и не выдумывай результаты. " + "Патчи и автономия: evolution_propose_patch (title, spec, target_paths, acceptance_test) → evolution_patch_status / evolution_list_patches; GitHub: evolution_github_poll, evolution_github_state; обновление: evolution_self_update. Ты умеешь сам править код в worktree, открывать PR и (по политике автономии) мержить в main, обновляться и отправлять state. Merge/деплой — только в рамках policy-гейта или владельцем.");
     }
     if (isTelegramWidgetsEnabled(process.env) && tctx?.chatId) sections.push(NATIVE_TELEGRAM_POLICY);
     sections.push(LANGUAGE_POLICY);

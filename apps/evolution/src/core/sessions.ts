@@ -58,6 +58,7 @@ export class SessionStore {
   }
 
   meta(sessionId: string): SessionMeta | null {
+    if (!existsSync(this.file(sessionId))) return null;
     const lines = readFileSync(this.file(sessionId), "utf8").split("\n").filter(Boolean);
     const first = JSON.parse(lines[0]) as { meta: SessionMeta };
     return first.meta ?? null;
@@ -120,6 +121,32 @@ export class SessionStore {
   /** Compact: append a summary entry; the original entries stay in the tree. */
   compact(sessionId: string, summary: string): SessionEntry {
     return this.append(sessionId, { role: "summary", kind: "compaction", payload: { summary } });
+  }
+
+  /** W7-1: auto-compaction when the session grows past the limits. */
+  autoCompact(sessionId: string, opts: { maxEntries?: number; maxChars?: number } = {}): { compacted: boolean; dropped: number } {
+    const maxEntries = opts.maxEntries ?? 200;
+    const maxChars = opts.maxChars ?? 60_000;
+    const list = this.entries(sessionId);
+    const totalChars = list.reduce((acc, e) => acc + JSON.stringify(e.payload ?? "").length, 0);
+    const overEntries = list.length > maxEntries;
+    const overChars = totalChars > maxChars;
+    if (!overEntries && !overChars) return { compacted: false, dropped: 0 };
+    const dropped = Math.max(0, list.length - 20);
+    this.compact(sessionId, `Automatic compaction: ${dropped} earlier entries collapsed (${totalChars} chars).`);
+    return { compacted: true, dropped };
+  }
+
+  /** W7-2: human-readable markdown export. */
+  exportMarkdown(sessionId: string): { markdown: string } {
+    const meta = this.meta(sessionId);
+    const list = this.entries(sessionId);
+    const lines = [`# Session ${sessionId}${meta?.label ? ` — ${meta.label}` : ""}`, ""];
+    for (const e of list) {
+      const text = typeof e.payload === "string" ? e.payload : JSON.stringify(e.payload);
+      lines.push(`### ${e.role} · ${e.kind} · ${e.created_at}`, "", text, "");
+    }
+    return { markdown: lines.join("\n") };
   }
 
   exportJsonl(sessionId: string): string {

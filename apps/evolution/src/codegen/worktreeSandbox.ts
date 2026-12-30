@@ -5,7 +5,7 @@
  * branch; the agent edits files there, tests run there, `diff()` returns the
  * git diff. Cleanup removes the worktree (and optionally the branch).
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -38,6 +38,8 @@ export interface WorktreeSandboxOptions {
   install?: [string, string[]];
   /** e.g. ["npm", ["test"]] */
   testCmd?: [string, string[]];
+  /** W0-2: existing node_modules dir to symlink into the worktree */
+  linkNodeModules?: string;
 }
 
 export class WorktreeSandbox {
@@ -67,6 +69,9 @@ export class WorktreeSandbox {
     if (!existsSync(dir)) {
       const r = await this.exec("git", ["worktree", "add", "-b", branch, dir, this.base], this.opts.repoRoot);
       if (r.code !== 0) throw new Error(`worktree_add_failed: ${r.output.slice(0, 500)}`);
+    }
+    if (this.opts.linkNodeModules && existsSync(this.opts.linkNodeModules) && !existsSync(join(dir, "node_modules"))) {
+      try { symlinkSync(this.opts.linkNodeModules, join(dir, "node_modules")); } catch { /* already linked / race */ }
     }
     if (this.opts.install) {
       const [cmd, args] = this.opts.install;

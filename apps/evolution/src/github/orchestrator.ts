@@ -7,6 +7,8 @@
 import type { PatchInputFromIssue } from "./reader.js";
 import type { Outbox, OutboxEntry } from "./outbox.js";
 import type { StateArchiveResult } from "./stateArchive.js";
+import type { AutoMerger, AutoMergeInput, AutoMergeResult } from "./autoMerger.js";
+import type { AutoDeployer, AutoDeployResult, AfterMergeInput } from "./autoDeployer.js";
 
 export interface GitHubLike {
   getHeadSha(branch: string): Promise<string>;
@@ -22,10 +24,27 @@ export interface OrchestratorDeps {
   client?: GitHubLike;
   baseBranch?: string;
   audit?: { record(event: string, data?: { details?: Record<string, unknown> }): void };
+  /** W3-6: autonomy gate (merge + deploy after a PR is ready). */
+  autonomy?: { merger: AutoMerger; deployer: AutoDeployer };
+}
+
+export interface FinalizePatchInput extends AutoMergeInput {
+  title: string;
+  revertBase: Record<string, string | null>;
 }
 
 export class EvolutionOrchestrator {
   constructor(private readonly deps: OrchestratorDeps) {}
+
+  /** W3-6: patch ready → policy merge → self-update deploy (with auto-revert on failure). */
+  async finalizePatch(input: FinalizePatchInput): Promise<{ merge: AutoMergeResult; deploy?: AutoDeployResult }> {
+    if (!this.deps.autonomy) return { merge: { merged: false, outcome: "denied", reason: "autonomy_not_configured" } };
+    const merge = await this.deps.autonomy.merger.evaluateAndMerge(input);
+    if (!merge.merged || !merge.mergeSha) return { merge };
+    const after: AfterMergeInput = { ...input, mergeSha: merge.mergeSha };
+    const deploy = await this.deps.autonomy.deployer.afterMerge(after);
+    return { merge, deploy };
+  }
 
   /** Polls issues and starts a patch for each unseen one. Never throws on a single patch failure. */
   async pollIssues(): Promise<{ started: Array<{ issue: number; patchId: string; status: string }>; failed: Array<{ issue: number; error: string }> }> {

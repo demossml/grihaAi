@@ -118,3 +118,54 @@ describe("Phase E — GitHub REST client", () => {
     expect(ob.list()).toHaveLength(0);
   });
 });
+
+describe("W3-3 — GitHub client: PR merge / comments / issue close / delete files", () => {
+  it("reads a pull request", async () => {
+    const { impl, calls } = fakeFetch([
+      {
+        match: (u) => u.endsWith("/pulls/5"),
+        body: { number: 5, state: "open", merged: false, mergeable_state: "clean", head: { ref: "evolution/x", sha: "h1" }, base: { ref: "main" }, title: "T" },
+      },
+    ]);
+    const c = new GitHubClient({ repo: "o/r", token: "t", fetchImpl: impl });
+    const pr = await c.getPullRequest(5);
+    expect(pr).toMatchObject({ number: 5, merged: false, head: { ref: "evolution/x", sha: "h1" }, base: { ref: "main" } });
+    expect(calls[0].method).toBe("GET");
+  });
+
+  it("merges a pull request with squash and returns the merge sha", async () => {
+    const { impl, calls } = fakeFetch([
+      { match: (u, m) => u.endsWith("/pulls/5/merge") && m === "PUT", body: { merged: true, sha: "m1", message: "ok" } },
+    ]);
+    const c = new GitHubClient({ repo: "o/r", token: "t", fetchImpl: impl });
+    const res = await c.mergePullRequest(5, { method: "squash", sha: "h1" });
+    expect(res).toEqual({ merged: true, sha: "m1", message: "ok" });
+    expect(calls[0].body).toEqual({ merge_method: "squash", sha: "h1" });
+  });
+
+  it("creates an issue comment and closes the issue", async () => {
+    const { impl, calls } = fakeFetch([
+      { match: (u, m) => u.endsWith("/issues/12/comments") && m === "POST", body: { id: 99 } },
+      { match: (u, m) => u.endsWith("/issues/12") && m === "PATCH", body: { number: 12, state: "closed" } },
+    ]);
+    const c = new GitHubClient({ repo: "o/r", token: "t", fetchImpl: impl });
+    expect(await c.createIssueComment(12, "merged")).toEqual({ id: 99 });
+    await c.closeIssue(12);
+    expect(calls[1].method).toBe("PATCH");
+    expect(calls[1].body).toEqual({ state: "closed" });
+  });
+
+  it("commitFiles with null deletes the path via a null-sha tree entry", async () => {
+    const { impl, calls } = fakeFetch([
+      { match: (u) => u.includes("/git/ref/heads/evolution/x"), body: { object: { sha: "head1" } } },
+      { match: (u) => u.includes("/git/commits/head1"), body: { tree: { sha: "tree1" } } },
+      { match: (u) => u.endsWith("/git/trees") && u.includes("/git/") === true, body: { sha: "tree2" } },
+      { match: (u) => u.endsWith("/git/commits"), body: { sha: "commit2" } },
+      { match: (u, m) => u.endsWith("/git/refs/heads/evolution/x") && m === "PATCH", body: { object: { sha: "commit2" } } },
+    ]);
+    const c = new GitHubClient({ repo: "o/r", token: "t", fetchImpl: impl });
+    await c.commitFiles("evolution/x", "revert", { "a.ts": null });
+    const treeCall = calls.find((x) => x.url.endsWith("/git/trees"));
+    expect(treeCall?.body).toMatchObject({ tree: [{ path: "a.ts", mode: "100644", type: "blob", sha: null }] });
+  });
+});

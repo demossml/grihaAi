@@ -111,6 +111,58 @@ export class EvolutionClient {
   async cancelInvestigation(investigationId: string): Promise<Record<string, unknown>> {
     return this.request("POST", `/api/v1/investigations/${encodeURIComponent(investigationId)}/cancel`, {});
   }
+
+  async proposePatch(input: {
+    findingId: string;
+    title: string;
+    spec: string;
+    targetPaths: string[];
+    acceptanceTest: string;
+    context?: string;
+    agent?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return this.request("POST", "/api/v1/patches", {
+      findingId: input.findingId,
+      title: input.title,
+      spec: input.spec,
+      targetPaths: input.targetPaths,
+      acceptanceTest: input.acceptanceTest,
+      ...(input.context ? { context: input.context } : {}),
+      ...(input.agent ? { agent: true } : {}),
+    });
+  }
+
+  async listPatches(): Promise<Record<string, unknown>> {
+    return this.request("GET", "/api/v1/patches");
+  }
+
+  async getPatch(patchId: string): Promise<Record<string, unknown>> {
+    return this.request("GET", `/api/v1/patches/${encodeURIComponent(patchId)}`);
+  }
+
+  async pollGithubIssues(): Promise<Record<string, unknown>> {
+    return this.request("POST", "/api/v1/github/poll", {});
+  }
+
+  async archiveState(label?: string): Promise<Record<string, unknown>> {
+    return this.request("POST", "/api/v1/github/state", label ? { label } : {});
+  }
+
+  async selfUpdate(): Promise<Record<string, unknown>> {
+    return this.request("POST", "/api/v1/self-update", {});
+  }
+
+  async githubSync(): Promise<Record<string, unknown>> {
+    return this.request("POST", "/api/v1/github/sync", {});
+  }
+
+  async autonomyStatus(): Promise<Record<string, unknown>> {
+    return this.request("GET", "/api/v1/autonomy/status");
+  }
+
+  async pauseAutonomy(paused: boolean): Promise<Record<string, unknown>> {
+    return this.request("POST", "/api/v1/autonomy/pause", { paused });
+  }
 }
 
 export function createEvolutionClientFromEnv(

@@ -12,8 +12,8 @@ describe("Phase 4 — patch planner", () => {
       findingId: "REL-015",
       title: "Add retry backoff",
       spec: "Retry llm calls 3 times",
-      targetPaths: ["src/plugins/analyst/retry.ts"],
-      acceptanceTest: "tests/retry.test.ts",
+      targetPaths: ["apps/evolution/src/plugins/analyst/retry.ts"],
+      acceptanceTest: "apps/evolution/tests/retry.test.ts",
     });
     expect(r.status).toBe("proposed");
     expect(r.attempts).toBe(0);
@@ -27,7 +27,7 @@ describe("Phase 4 — patch planner", () => {
     expect(() =>
       p.plan({
         findingId: "f", title: "t", spec: "s",
-        targetPaths: ["src/plugins/a.ts", "src/plugins/b.ts", "src/plugins/c.ts", "src/plugins/d.ts", "src/plugins/e.ts", "src/plugins/f.ts"],
+        targetPaths: ["apps/evolution/src/plugins/a.ts", "apps/evolution/src/plugins/b.ts", "apps/evolution/src/plugins/c.ts", "apps/evolution/src/plugins/d.ts", "apps/evolution/src/plugins/e.ts", "apps/evolution/src/plugins/f.ts"],
         acceptanceTest: "t",
       }),
     ).toThrow(/too many files/);
@@ -45,7 +45,7 @@ describe("Phase 4 — sandbox", () => {
         return { code: 0, output: "ok" };
       },
     });
-    const res = await runner.applyAndTest("patch-1", { "src/plugins/x/index.ts": "export const x = 1;\n" });
+    const res = await runner.applyAndTest("patch-1", { "apps/evolution/src/plugins/x/index.ts": "export const x = 1;\n" });
     expect(res.ok).toBe(true);
     expect(res.filesChanged).toBe(1);
     expect(calls[0]).toContain("patch-1");
@@ -56,7 +56,7 @@ describe("Phase 4 — sandbox", () => {
     expect(runner.validate({ "../evil.ts": "x" }).ok).toBe(false);
     expect(runner.validate({ "/etc/passwd": "x" }).ok).toBe(false);
     expect(runner.validate({ "src/core/api.ts": "x" }).ok).toBe(false);
-    expect(runner.validate({ "tests/big.ts": "x\n".repeat(DEFAULT_PATCH_LIMITS.maxLines + 1) }).ok).toBe(false);
+    expect(runner.validate({ "apps/evolution/tests/big.ts": "x\n".repeat(DEFAULT_PATCH_LIMITS.maxLines + 1) }).ok).toBe(false);
     expect(runner.validate({}).ok).toBe(false);
     const res = await runner.applyAndTest("patch-2", { "config/x.yaml": "a: 1" });
     expect(res.ok).toBe(false);
@@ -74,7 +74,7 @@ describe("Phase 4 — publisher.publishPatch", () => {
       spec: "spec",
       diff: "diff",
       testResult: "passed",
-      files: ["src/plugins/analyst/retry.ts"],
+      files: ["apps/evolution/src/plugins/analyst/retry.ts"],
     });
     expect(String(out.branch)).toMatch(/^evolution\//);
     expect(() =>

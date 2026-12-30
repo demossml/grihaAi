@@ -33,11 +33,11 @@ beforeAll(() => {
   git("config", "user.email", "t@t.local");
   git("config", "user.name", "t");
   writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", version: "1.0.0", type: "module", scripts: { test: "node --test tests/" } }));
-  mkdirSync(join(repo, "src", "plugins"), { recursive: true });
-  mkdirSync(join(repo, "tests"), { recursive: true });
-  writeFileSync(join(repo, "src", "plugins", "retry.js"), BUGGY);
+  mkdirSync(join(repo, "apps", "evolution", "src", "plugins"), { recursive: true });
+  mkdirSync(join(repo, "apps", "evolution", "tests"), { recursive: true });
+  writeFileSync(join(repo, "apps", "evolution", "src", "plugins", "retry.js"), BUGGY);
   writeFileSync(
-    join(repo, "tests", "retry.test.js"),
+    join(repo, "apps", "evolution", "tests", "retry.test.js"),
     `import test from "node:test";\nimport assert from "node:assert/strict";\nimport { backoff } from "../src/plugins/retry.js";\n\ntest("backoff is capped at 30s", () => {\n  assert.equal(backoff(60), 30000);\n});\n`,
   );
   git("add", "-A");
@@ -49,7 +49,7 @@ describe("Phase I — E2E self-improvement loop", () => {
     const issue = {
       number: 12,
       title: "Cap retry backoff at 30s",
-      body: "Retries can grow unbounded.\n\ntargets: src/plugins/retry.js, tests/retry.test.js\nacceptance: tests/retry.test.js",
+      body: "Retries can grow unbounded.\n\ntargets: apps/evolution/src/plugins/retry.js, apps/evolution/tests/retry.test.js\nacceptance: apps/evolution/tests/retry.test.js",
       labels: ["evolution"],
       state: "open",
       html_url: "https://github.com/o/r/issues/12",
@@ -61,8 +61,8 @@ describe("Phase I — E2E self-improvement loop", () => {
     const worktrees = mkdtempSync(join(tmpdir(), "evo-e2e-wt-"));
     const responses = [
       { tool: "search_files", args: { query: "backoff" } },
-      { tool: "read_file", args: { path: "src/plugins/retry.js" } },
-      { tool: "write_file", args: { path: "src/plugins/retry.js", content: FIXED } },
+      { tool: "read_file", args: { path: "apps/evolution/src/plugins/retry.js" } },
+      { tool: "write_file", args: { path: "apps/evolution/src/plugins/retry.js", content: FIXED } },
       { tool: "run_tests", args: {} },
       { done: true, summary: "capped backoff at 30s" },
     ];
@@ -95,7 +95,7 @@ describe("Phase I — E2E self-improvement loop", () => {
 
     expect(out.ok).toBe(true);
     expect(out.request.status).toBe("ready_for_review");
-    expect(out.files).toEqual(["src/plugins/retry.js"]);
+    expect(out.files).toEqual(["apps/evolution/src/plugins/retry.js"]);
     expect(out.diff).toContain("Math.min(attempt * 1000, 30000)");
     expect(out.testOutput.length).toBeGreaterThan(0);
     expect(existsSync(worktree.dirFor(out.request.id))).toBe(true);

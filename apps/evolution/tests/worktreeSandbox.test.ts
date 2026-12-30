@@ -51,3 +51,26 @@ describe("Phase B — git worktree sandbox", () => {
     await expect(sb.create("p3")).rejects.toThrow(/worktree_add_failed/);
   });
 });
+
+describe("W0-2 — linkNodeModules", () => {
+  it("symlinks node_modules into a fresh worktree and passes the configured test args", async () => {
+    const nm = mkdtempSync(join(tmpdir(), "evo-nm-"));
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const sb = new WorktreeSandbox({
+      repoRoot: repo,
+      worktreesDir: worktrees,
+      linkNodeModules: nm,
+      testCmd: ["npm", ["test", "-w", "@griha/evolution"]],
+      exec: async (cmd, args) => {
+        calls.push({ cmd, args });
+        if (cmd === "git") return await defaultExec(cmd, args, repo);
+        return { code: 0, output: "ok" };
+      },
+    });
+    const { dir } = await sb.create("p-link");
+    expect(existsSync(join(dir, "node_modules"))).toBe(true);
+    await sb.runTests("p-link");
+    const t = calls.find((c) => c.cmd === "npm");
+    expect(t?.args).toEqual(["test", "-w", "@griha/evolution"]);
+  });
+});

@@ -158,6 +158,28 @@ const EvolutionSchema = z.object({
     .object({
       max_level: z.enum(["A0", "A1", "A2", "A3", "A4", "A5", "A6"]).default("A1"),
       default_decision: z.string().default("deny"),
+      allow_main_merge: z.boolean().default(false),
+      allow_main_write: z.boolean().default(false),
+      allow_deploy: z.boolean().default(false),
+      max_files_per_patch: z.number().default(5),
+      max_lines_per_patch: z.number().default(300),
+      max_merges_per_day: z.number().default(5),
+      max_tokens_per_day: z.number().default(300_000),
+      require_green_tests: z.boolean().default(true),
+      self_patch_interval_minutes: z.number().default(60),
+      paused: z.boolean().default(false),
+      auto_merge_paths: z
+        .array(z.string())
+        .default([
+          "apps/evolution/src/codegen/",
+          "apps/evolution/skills/",
+          "apps/evolution/prompts/",
+          "apps/evolution/tests/",
+          "apps/agent/.pi/extensions/evolution/",
+          "packages/skills/",
+          "packages/tool-catalog/",
+          "docs/",
+        ]),
     })
     .prefault({}),
 });

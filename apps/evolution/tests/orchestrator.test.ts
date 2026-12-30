@@ -80,3 +80,38 @@ describe("Waves J–L — orchestrator closes the loop", () => {
     expect((await orch.archiveState()).pushed).toBe(false);
   });
 });
+
+describe("W3-6 — finalizePatch", () => {
+  it("merges then deploys when the policy allows", async () => {
+    const calls: string[] = [];
+    const orch = new EvolutionOrchestrator({
+      autonomy: {
+        merger: { evaluateAndMerge: async () => ({ merged: true, outcome: "merged", reason: "merged", mergeSha: "m1" }) } as never,
+        deployer: { afterMerge: async (x) => { calls.push(`deploy:${x.mergeSha}`); return { deployed: true, toSha: "m1" }; } } as never,
+      },
+    });
+    const res = await orch.finalizePatch({
+      patchId: "p1", prNumber: 5, branch: "evolution/p1", title: "t", files: ["docs/x.md"],
+      linesChanged: 1, testsPassed: true, tokensUsed: 10, revertBase: { "docs/x.md": "old" },
+    });
+    expect(res.merge.merged).toBe(true);
+    expect(res.deploy).toEqual({ deployed: true, toSha: "m1" });
+    expect(calls).toEqual(["deploy:m1"]);
+  });
+
+  it("does not deploy when merge needs a human", async () => {
+    const deployer = { afterMerge: async () => ({ deployed: true }) };
+    const orch = new EvolutionOrchestrator({
+      autonomy: {
+        merger: { evaluateAndMerge: async () => ({ merged: false, outcome: "human_approval", reason: "outside_auto_merge_paths:x" }) } as never,
+        deployer: deployer as never,
+      },
+    });
+    const res = await orch.finalizePatch({
+      patchId: "p1", prNumber: 5, branch: "evolution/p1", title: "t", files: ["apps/api/x.ts"],
+      linesChanged: 1, testsPassed: true, tokensUsed: 10, revertBase: {},
+    });
+    expect(res.merge.outcome).toBe("human_approval");
+    expect(res.deploy).toBeUndefined();
+  });
+});

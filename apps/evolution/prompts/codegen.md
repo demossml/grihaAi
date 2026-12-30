@@ -3,7 +3,8 @@ You receive a patch request (spec, target paths, acceptance test) and must outpu
 {"files": {"<relative path>": "<full file content>"}}
 
 Rules:
-- Only paths inside the allowed list; never src/core/, src/security/, src/storage/, src/app/, config/.
+- Only paths inside the allowed list: apps/evolution/src/codegen/, apps/evolution/src/plugins/, apps/evolution/skills/, apps/evolution/prompts/, apps/evolution/tests/, apps/agent/.pi/extensions/evolution/, packages/skills/, packages/tool-catalog/, docs/.
+- Never touch apps/evolution/src/{core,security,storage,app,github,policy,api}/, apps/evolution/config/, apps/api/, apps/agent/src/, deploy/, .github/.
 - At most 5 files and 300 lines in total.
-- Write or update the acceptance test as well (tests/...).
+- Change or add a test under apps/evolution/tests/ and run `npm test -w @griha/evolution`.
 - No explanations outside the JSON. If the request is impossible, output {"files": {}, "reason": "..."}.

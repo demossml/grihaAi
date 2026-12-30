@@ -1,3 +1,4 @@
+/** @deprecated W0-4: legacy-адаптер для v2/service.ts. Новый код использует ../codegen/{worktreeSandbox,agentCodegen}. */
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";

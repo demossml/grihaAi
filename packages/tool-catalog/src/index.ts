@@ -991,6 +991,53 @@ tool(
     { domain: "evolution", toolset: "evolution", risk: "low", write: false, ownerOnly: true, channels: [...PWA], availability: ["evolution_owner"] },
   ),
   tool(
+    "evolution_propose_patch",
+    "Предложить патч кода через Evolution (только владелец): создаёт ветку evolution/* и PR в рамках лимитов.",
+    {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        spec: { type: "string" },
+        target_paths: { type: "array", items: { type: "string" } },
+        acceptance_test: { type: "string" },
+        finding_id: { type: "string" },
+        context: { type: "string" },
+      },
+      required: ["title", "spec", "target_paths"],
+    },
+    { domain: "evolution", toolset: "evolution", risk: "high", write: true, ownerOnly: true, channels: [...PWA], availability: ["evolution_owner"] },
+  ),
+  tool(
+    "evolution_patch_status",
+    "Статус патча Evolution по patch_id.",
+    { type: "object", properties: { patch_id: { type: "string" } }, required: ["patch_id"] },
+    { domain: "evolution", toolset: "evolution", risk: "low", write: false, ownerOnly: true, channels: [...PWA], availability: ["evolution_owner"] },
+  ),
+  tool(
+    "evolution_list_patches",
+    "Список патчей Evolution.",
+    { type: "object", properties: {} },
+    { domain: "evolution", toolset: "evolution", risk: "low", write: false, ownerOnly: true, channels: [...PWA], availability: ["evolution_owner"] },
+  ),
+  tool(
+    "evolution_github_poll",
+    "Проверить issues GitHub с меткой evolution и запустить патчи (только владелец).",
+    { type: "object", properties: {} },
+    { domain: "evolution", toolset: "evolution", risk: "medium", write: true, ownerOnly: true, channels: [...PWA], availability: ["evolution_owner"] },
+  ),
+  tool(
+    "evolution_github_state",
+    "Отправить state Evolution в ветку evolution/state (PR, только владелец).",
+    { type: "object", properties: { label: { type: "string" } } },
+    { domain: "evolution", toolset: "evolution", risk: "medium", write: true, ownerOnly: true, channels: [...PWA], availability: ["evolution_owner"] },
+  ),
+  tool(
+    "evolution_self_update",
+    "Самообновление Evolution из main (fetch → worktree-тест → ff-merge → restart; только владелец).",
+    { type: "object", properties: {} },
+    { domain: "evolution", toolset: "evolution", risk: "high", write: true, ownerOnly: true, channels: [...PWA], availability: ["evolution_owner"] },
+  ),
+  tool(
     "expense_add",
     "Записать расход пользователя. Сумма положительная, валюта ISO (RUB/USD/EUR), дата ISO.",
     {

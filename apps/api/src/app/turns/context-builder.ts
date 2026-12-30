@@ -385,7 +385,7 @@ export function buildDialogueContext(input: {
     text: userMessage,
     role: user.role,
     availableTools: ["subagent_run", "skill_create", "skill_list", "skill_show", "skill_run", "skill_test", "skill_activate", "skill_rollback", "skill_delete", "skill_run_code", "skill_save_snippet", "skill_list_snippets", "task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "web_fetch", "web_search", "render_ui", "tgcli_status", "tgcli_auth_start", "tgcli_auth_code", "tgcli_auth_password", "tgcli_logout", "tgcli_chats", "tgcli_messages", "tgcli_search", "tgcli_send",
-      "knowledge_import", "knowledge_save", "knowledge_list", "knowledge_search", "knowledge_read", "knowledge_delete", "expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status", "coffee_sales_sellers", "coffee_timesheet_get", "coffee_timesheet_periods", "coffee_timesheet_status", ...(secretaryRoomToolsAllowed ? ["room_list", "room_history", "room_search"] : []), ...(user.role === "owner" ? ["evolution_start_investigation", "evolution_get_investigation", "evolution_get_report", "evolution_list_errors", "evolution_logs_query", "evolution_logs_sql", "host_list_dir", "host_read_file", "host_search_files", "host_write_file", "host_exec", "host_install_package", "host_self_propose", "host_self_apply", "host_self_rollback", "host_operations_list", ...CLI_META_TOOL_NAMES, ...cliToolNames, "workflow_start", "workflow_status", "workflow_list", "workflow_cancel", "workflow_signal"] : [])],
+      "knowledge_import", "knowledge_save", "knowledge_list", "knowledge_search", "knowledge_read", "knowledge_delete", "expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status", "coffee_sales_sellers", "coffee_timesheet_get", "coffee_timesheet_periods", "coffee_timesheet_status", ...(secretaryRoomToolsAllowed ? ["room_list", "room_history", "room_search"] : []), ...(user.role === "owner" ? ["evolution_start_investigation", "evolution_get_investigation", "evolution_get_report", "evolution_list_errors", "evolution_logs_query", "evolution_logs_sql", "evolution_propose_patch", "evolution_patch_status", "evolution_list_patches", "evolution_github_poll", "evolution_github_state", "evolution_self_update", "host_list_dir", "host_read_file", "host_search_files", "host_write_file", "host_exec", "host_install_package", "host_self_propose", "host_self_apply", "host_self_rollback", "host_operations_list", ...CLI_META_TOOL_NAMES, ...cliToolNames, "workflow_start", "workflow_status", "workflow_list", "workflow_cancel", "workflow_signal"] : [])],
     ...(user.role === "owner" ? { dynamicTools: cliDynamicManifest } : {}),
     isGroupChat,
     disabledSkills,
@@ -759,7 +759,8 @@ export function buildDialogueContext(input: {
         "Для команд «подними контур исследования», «исследуй последние N сообщений», «проверь ошибки за час» вызывай evolution_start_investigation. " +
         "Для фидбека «Гриша, ты ошибся» вызывай evolution_start_investigation с trigger='user_feedback' и context.correction. " +
         "Несколько сообщений/шагов используй evolution_get_investigation и evolution_get_report; ошибки — evolution_list_errors; логи — evolution_logs_query/evolution_logs_sql. " +
-        "Эти инструменты доступны только владельцу; не выдумывай результаты, возвращай фактические данные инструмента.",
+        "Эти инструменты доступны только владельцу; не выдумывай результаты, возвращай фактические данные инструмента. " +
+        "Патчи и автономия: evolution_propose_patch (title, spec, target_paths, acceptance_test), статус — evolution_patch_status/evolution_list_patches; «проверь issues» — evolution_github_poll; «отправь себя» — evolution_github_state; «обновись» — evolution_self_update. Merge и деплой — по политике автономии или владельцем.",
     );
   }
   const activePlan = turn.planId ? store.getPlanArtifact(turn.planId, turn.tenantId) : null;
@@ -943,7 +944,8 @@ export function buildDialogueContext(input: {
   }
   if (user.role === "owner" && advertisedToolNames.includes("evolution_start_investigation")) {
     capabilityParts.push(
-      "Для владельца доступен контур исследований Grisha Evolution: начни с evolution_start_investigation, результаты и ошибки смотри через evolution_get_investigation/evolution_get_report/evolution_list_errors.",
+      "Для владельца доступен контур исследований Grisha Evolution: начни с evolution_start_investigation, результаты и ошибки смотри через evolution_get_investigation/evolution_get_report/evolution_list_errors. " +
+      "Патчи: evolution_propose_patch → evolution_patch_status → evolution_list_patches; GitHub: evolution_github_poll, evolution_github_state; обновление: evolution_self_update.",
     );
   }
   if (user.role === "owner" && advertisedToolNames.some((name) => name.startsWith("room_"))) {

@@ -84,6 +84,8 @@ describe("EventValidator, lifecycle, HTTP config and OpenAPI", () => {
       ingestToken: "",
       maxBodyBytes: 5 * 1024 * 1024,
       rateLimitPerMinute: 300,
+      ownerToken: "",
+      autopilotToken: "",
     });
     expect(
       getHttpConfig({
@@ -101,6 +103,8 @@ describe("EventValidator, lifecycle, HTTP config and OpenAPI", () => {
       ingestToken: "i",
       maxBodyBytes: 5 * 1024 * 1024,
       rateLimitPerMinute: 300,
+      ownerToken: "",
+      autopilotToken: "",
     });
     expect(() => assertHttpConfig(getHttpConfig({}))).toThrow("EVOLUTION_AGENT_TOKEN is required");
     expect(() =>

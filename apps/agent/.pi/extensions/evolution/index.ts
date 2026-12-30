@@ -224,4 +224,161 @@ export default function evolutionExtension(pi: ExtensionAPI): void {
       }
     },
   });
+
+  pi.registerTool({
+    name: "evolution_propose_patch",
+    label: "Propose Evolution patch",
+    description:
+      "Предложить патч кода через Evolution (только владелец): создаёт ветку evolution/* и PR в рамках лимитов.",
+    parameters: Type.Object({
+      title: Type.String(),
+      spec: Type.String(),
+      target_paths: Type.Array(Type.String()),
+      acceptance_test: Type.Optional(Type.String()),
+      finding_id: Type.Optional(Type.String()),
+      context: Type.Optional(Type.String()),
+    }),
+    async execute(
+      _toolCallId: string,
+      params: {
+        title: string;
+        spec: string;
+        target_paths: string[];
+        acceptance_test?: string;
+        finding_id?: string;
+        context?: string;
+      },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<Record<string, unknown>>> {
+      if (!ownerContext(ctx)) return deny<Record<string, unknown>>();
+      if (!client?.configured) return result({ ok: false, error: "evolution_not_configured" });
+      try {
+        return result(
+          await client.proposePatch({
+            findingId: params.finding_id ?? "chat",
+            title: params.title,
+            spec: params.spec,
+            targetPaths: params.target_paths,
+            acceptanceTest: params.acceptance_test ?? "apps/evolution/tests/",
+            context: params.context,
+            agent: true,
+          }),
+        );
+      } catch (err) {
+        return result({ ok: false, error: err instanceof Error ? err.message : "evolution_request_failed" });
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "evolution_patch_status",
+    label: "Evolution patch status",
+    description: "Статус патча Evolution по patch_id.",
+    parameters: Type.Object({ patch_id: Type.String() }),
+    async execute(
+      _toolCallId: string,
+      params: { patch_id: string },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<Record<string, unknown>>> {
+      if (!ownerContext(ctx)) return deny<Record<string, unknown>>();
+      if (!client?.configured) return result({ ok: false, error: "evolution_not_configured" });
+      try {
+        return result(await client.getPatch(params.patch_id));
+      } catch (err) {
+        return result({ ok: false, error: err instanceof Error ? err.message : "evolution_request_failed" });
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "evolution_list_patches",
+    label: "List Evolution patches",
+    description: "Список патчей Evolution.",
+    parameters: Type.Object({}),
+    async execute(
+      _toolCallId: string,
+      _params: Record<string, unknown>,
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<Record<string, unknown>>> {
+      if (!ownerContext(ctx)) return deny<Record<string, unknown>>();
+      if (!client?.configured) return result({ ok: false, error: "evolution_not_configured" });
+      try {
+        return result(await client.listPatches());
+      } catch (err) {
+        return result({ ok: false, error: err instanceof Error ? err.message : "evolution_request_failed" });
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "evolution_github_poll",
+    label: "Poll Evolution GitHub issues",
+    description: "Проверить issues GitHub с меткой evolution и запустить патчи (только владелец).",
+    parameters: Type.Object({}),
+    async execute(
+      _toolCallId: string,
+      _params: Record<string, unknown>,
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<Record<string, unknown>>> {
+      if (!ownerContext(ctx)) return deny<Record<string, unknown>>();
+      if (!client?.configured) return result({ ok: false, error: "evolution_not_configured" });
+      try {
+        return result(await client.pollGithubIssues());
+      } catch (err) {
+        return result({ ok: false, error: err instanceof Error ? err.message : "evolution_request_failed" });
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "evolution_github_state",
+    label: "Push Evolution state",
+    description: "Отправить state Evolution в ветку evolution/state (PR, только владелец).",
+    parameters: Type.Object({ label: Type.Optional(Type.String()) }),
+    async execute(
+      _toolCallId: string,
+      params: { label?: string },
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<Record<string, unknown>>> {
+      if (!ownerContext(ctx)) return deny<Record<string, unknown>>();
+      if (!client?.configured) return result({ ok: false, error: "evolution_not_configured" });
+      try {
+        return result(await client.archiveState(params.label));
+      } catch (err) {
+        return result({ ok: false, error: err instanceof Error ? err.message : "evolution_request_failed" });
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "evolution_self_update",
+    label: "Self-update Evolution",
+    description: "Самообновление Evolution из main (fetch → worktree-тест → ff-merge → restart; только владелец).",
+    parameters: Type.Object({}),
+    async execute(
+      _toolCallId: string,
+      _params: Record<string, unknown>,
+      _signal: unknown,
+      _onUpdate: unknown,
+      ctx: ExtensionContext,
+    ): Promise<AgentToolResult<Record<string, unknown>>> {
+      if (!ownerContext(ctx)) return deny<Record<string, unknown>>();
+      if (!client?.configured) return result({ ok: false, error: "evolution_not_configured" });
+      try {
+        return result(await client.selfUpdate());
+      } catch (err) {
+        return result({ ok: false, error: err instanceof Error ? err.message : "evolution_request_failed" });
+      }
+    },
+  });
 }

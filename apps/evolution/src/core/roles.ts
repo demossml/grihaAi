@@ -1,9 +1,10 @@
 /** Roles and permissions (Roam-style): who may read, propose, review, merge. */
 export type Action = "read" | "propose" | "review" | "merge" | "admin";
-export type Actor = "owner" | "agent" | "viewer";
+export type Actor = "owner" | "agent" | "viewer" | "autopilot";
 
 const MATRIX: Record<Actor, Action[]> = {
   owner: ["read", "propose", "review", "merge", "admin"],
+  autopilot: ["read", "propose", "review", "merge"],
   agent: ["read", "propose"],
   viewer: ["read"],
 };

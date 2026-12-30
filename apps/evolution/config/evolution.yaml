@@ -37,13 +37,13 @@ evolution:
     reports_retention: permanent
 
   github:
-    enabled: false
+    enabled: true
     branch_prefix: "evolution/"
     allow_main_write: false
     allow_main_merge: false
     allow_production_access: false
     create_pull_requests: true
-    repository: ""
+    repository: "demossml/grihaAi"
     api_base: "https://api.github.com"
     token_env: "GITHUB_TOKEN"
     base_branch: "main"
@@ -52,13 +52,13 @@ evolution:
     poll_interval_minutes: 30
     outbox_path: "data/github_outbox.jsonl"
     self_update:
-      enabled: false
+      enabled: true
       check_interval_minutes: 30
       rollback_on_fail: true
       install: true
 
   development:
-    code_generation: false
+    code_generation: true
     code_modification: false
     automatic_merge: false
     automatic_deployment: false
@@ -75,3 +75,17 @@ evolution:
   logging:
     level: info
     format: json
+
+  autonomy:
+    max_level: "A5"
+    default_decision: "deny"
+    allow_main_merge: true
+    allow_main_write: false
+    allow_deploy: true
+    max_files_per_patch: 5
+    max_lines_per_patch: 300
+    max_merges_per_day: 5
+    max_tokens_per_day: 300000
+    require_green_tests: true
+    self_patch_interval_minutes: 60
+    paused: false

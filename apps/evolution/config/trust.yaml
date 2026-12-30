@@ -1,0 +1,4 @@
+# W8-3: skill dirs that the evolution codegen agent trusts (relative to the repo root)
+trusted_dirs:
+  - "apps/evolution/skills"
+  - "packages/skills/skills"

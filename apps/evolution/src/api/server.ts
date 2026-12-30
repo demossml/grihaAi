@@ -5,6 +5,9 @@ import type { EvolutionHttpConfig } from "./config.js";
 import { buildOpenApi } from "./openapi.js";
 import { IngestStorageFullError } from "../v2/service.js";
 import { RoleGuard, type Actor } from "../core/roles.js";
+import { PromptTemplateRegistry } from "../core/promptTemplates.js";
+import { resolve } from "node:path";
+import { ROOT } from "../app/config.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -60,6 +63,13 @@ function sameToken(a: string, b: string): boolean {
   const left = Buffer.from(a, "utf8");
   const right = Buffer.from(b, "utf8");
   return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function actorForToken(req: IncomingMessage, config: { ownerToken?: string; autopilotToken?: string }): Actor {
+  const token = bearerToken(req) ?? "";
+  if (token && config.ownerToken && sameToken(token, config.ownerToken)) return "owner";
+  if (token && config.autopilotToken && sameToken(token, config.autopilotToken)) return "autopilot";
+  return "agent";
 }
 
 function parseLimit(value: string | null, fallback = 100): number {
@@ -362,9 +372,74 @@ export class EvolutionApiServer {
       return;
     }
 
+    if (method === "GET" && path === "/api/v1/sessions") {
+      const items = this.app.sessionsStore.list().map((id) => {
+        const meta = this.app.sessionsStore.meta(id);
+        return {
+          session_id: id,
+          title: meta?.label ?? "",
+          entries: this.app.sessionsStore.entries(id).length,
+          updated_at: meta?.created_at ?? null,
+          url: this.urlFor(`/api/v1/sessions/${encodeURIComponent(id)}`),
+        };
+      });
+      sendJson(res, 200, { ok: true, items });
+      return;
+    }
+
+    if (method === "GET" && path.startsWith("/api/v1/sessions/")) {
+      const rest = path.slice("/api/v1/sessions/".length);
+      if (rest.endsWith("/export")) {
+        const sessionId = decodeURIComponent(rest.slice(0, -"/export".length));
+        const meta = this.app.sessionsStore.meta(sessionId);
+        if (!meta) throw new HttpError(404, "session_not_found");
+        const format = url.searchParams.get("format") ?? "md";
+        if (format === "jsonl") {
+          res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8" });
+          res.end(this.app.sessionsStore.exportJsonl(sessionId));
+          return;
+        }
+        const { markdown } = this.app.sessionsStore.exportMarkdown(sessionId);
+        res.writeHead(200, { "content-type": "text/markdown; charset=utf-8" });
+        res.end(markdown);
+        return;
+      }
+      const sessionId = decodeURIComponent(rest);
+      const meta = this.app.sessionsStore.meta(sessionId);
+      if (!meta) throw new HttpError(404, "session_not_found");
+      sendJson(res, 200, { ok: true, item: { ...meta, entries: this.app.sessionsStore.entries(sessionId), url: this.urlFor(`/api/v1/sessions/${encodeURIComponent(sessionId)}`) } });
+      return;
+    }
+
+    if (method === "GET" && path === "/api/v1/prompts/templates") {
+      const reg = new PromptTemplateRegistry(resolve(ROOT, "prompts", "templates"));
+      sendJson(res, 200, { ok: true, items: reg.scan().map((t) => ({ name: t.name, description: t.description })) });
+      return;
+    }
+
+    if (method === "GET" && path === "/api/v1/autonomy/status") {
+      sendJson(res, 200, this.app.autonomyStatus());
+      return;
+    }
+
+    if (method === "POST" && path === "/api/v1/autonomy/pause") {
+      const body = await readJson(req, this.config.maxBodyBytes);
+      const actor = actorForToken(req, this.config);
+      try {
+        new RoleGuard(actor).assert("admin");
+      } catch {
+        throw new HttpError(403, "role_not_allowed");
+      }
+      const paused = Boolean(body.paused);
+      this.app.setAutonomyPaused(paused);
+      this.audit("autonomy.pause", { method, path, paused });
+      sendJson(res, 200, { ok: true, paused });
+      return;
+    }
+
     if (method === "POST" && path === "/api/v1/patches") {
       const body = await readJson(req, this.config.maxBodyBytes);
-      const actor = (typeof body.actor === "string" ? body.actor : "agent") as Actor;
+      const actor = actorForToken(req, this.config);
       try {
         new RoleGuard(actor).assert("propose");
       } catch {
@@ -409,15 +484,15 @@ export class EvolutionApiServer {
       const patchId = decodeURIComponent(path.slice("/api/v1/patches/".length));
       const item = this.app.getPatch(patchId);
       if (!item) throw new HttpError(404, "patch_not_found");
-      sendJson(res, 200, { ok: true, item });
+      sendJson(res, 200, { ok: true, item: { ...item, url: this.urlFor(`/api/v1/patches/${encodeURIComponent(patchId)}`) } });
       return;
     }
 
     if (method === "POST" && path === "/api/v1/self-update") {
-      const body = await readJson(req, this.config.maxBodyBytes);
-      const actor = (typeof body.actor === "string" ? body.actor : "agent") as Actor;
+      await readJson(req, this.config.maxBodyBytes);
+      const actor = actorForToken(req, this.config);
       try {
-        new RoleGuard(actor).assert("admin");
+        new RoleGuard(actor).assert("merge");
       } catch {
         throw new HttpError(403, "role_not_allowed");
       }
@@ -428,8 +503,8 @@ export class EvolutionApiServer {
     }
 
     if (method === "POST" && path === "/api/v1/github/sync") {
-      const body = await readJson(req, this.config.maxBodyBytes);
-      const actor = (typeof body.actor === "string" ? body.actor : "agent") as Actor;
+      await readJson(req, this.config.maxBodyBytes);
+      const actor = actorForToken(req, this.config);
       try {
         new RoleGuard(actor).assert("admin");
       } catch {
@@ -442,8 +517,8 @@ export class EvolutionApiServer {
     }
 
     if (method === "POST" && path === "/api/v1/github/poll") {
-      const body = await readJson(req, this.config.maxBodyBytes);
-      const actor = (typeof body.actor === "string" ? body.actor : "agent") as Actor;
+      await readJson(req, this.config.maxBodyBytes);
+      const actor = actorForToken(req, this.config);
       try {
         new RoleGuard(actor).assert("admin");
       } catch {
@@ -457,7 +532,7 @@ export class EvolutionApiServer {
 
     if (method === "POST" && path === "/api/v1/github/state") {
       const body = await readJson(req, this.config.maxBodyBytes);
-      const actor = (typeof body.actor === "string" ? body.actor : "agent") as Actor;
+      const actor = actorForToken(req, this.config);
       try {
         new RoleGuard(actor).assert("admin");
       } catch {
@@ -682,10 +757,22 @@ export class EvolutionApiServer {
     sendJson(res, 202, { ok: true, accepted, rejected });
   }
 
+  /** W7-3: everything has an address. */
+  private urlFor(path: string): string {
+    const base = (process.env.EVOLUTION_PUBLIC_BASE_URL ?? `http://${this.config.host === "0.0.0.0" ? "127.0.0.1" : this.config.host}:${this.port ?? this.config.port}`).replace(/\/$/, "");
+    return `${base}${path}`;
+  }
+
   private requireToken(req: IncomingMessage, expected: string): void {
     const token = bearerToken(req);
     if (!token) throw new HttpError(401, "unauthorized");
     if (sameToken(token, expected)) return;
+    // W1-0: owner/autopilot tokens are accepted wherever the agent token is (actor is derived later).
+    if (expected === this.config.agentToken) {
+      for (const t of [this.config.ownerToken, this.config.autopilotToken]) {
+        if (t && sameToken(token, t)) return;
+      }
+    }
     const other =
       expected === this.config.agentToken ? this.config.ingestToken : this.config.agentToken;
     if (other && sameToken(token, other)) throw new HttpError(403, "forbidden");

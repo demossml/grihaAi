@@ -29,6 +29,9 @@ const ACTION_MIN_LEVEL: Record<string, AutonomyLevel> = {
   publish_pr: "A4",
   auto_approve: "A5",
   self_patch: "A6",
+  merge: "A5",
+  deploy: "A5",
+  main_write: "A5",
 };
 const HARD_DENY_ACTIONS: Record<string, true> = { merge: true, deploy: true, main_write: true };
 const SELF_GOVERNANCE_PREFIXES = [
@@ -61,12 +64,15 @@ const TEST_PATH = /(^|\/)(tests?\/|__tests__\/|.*\.(test|spec)\.(ts|tsx|js|mjs))
 export class PolicyEngine {
   readonly policyVersion: string;
   private readonly maxLevel: AutonomyLevel;
+  /** W3-2: merge/deploy/main_write are allowed only when autonomy explicitly enables them. */
+  private readonly allowMainActions: boolean;
 
   constructor(
     private readonly db: Database,
     private readonly audit: AuditLog,
-    opts: { policyVersion?: string; maxLevel?: AutonomyLevel } = {},
+    opts: { policyVersion?: string; maxLevel?: AutonomyLevel; allowMainActions?: boolean } = {},
   ) {
+    this.allowMainActions = opts.allowMainActions ?? false;
     this.policyVersion = opts.policyVersion ?? "2.0.0";
     const envLevel = (process.env.EVOLUTION_AUTONOMY_LEVEL ?? "").toUpperCase();
     const resolved = opts.maxLevel ?? (envLevel in LEVEL_ORDER ? (envLevel as AutonomyLevel) : "A1");
@@ -145,7 +151,7 @@ export class PolicyEngine {
     let outcome: PolicyDecision["outcome"] = "deny";
     let reason = "default_deny";
     const requiredGates = this.gatesFor(action, risk);
-    if (HARD_DENY_ACTIONS[action]) {
+    if (HARD_DENY_ACTIONS[action] && !this.allowMainActions) {
       allowed = false;
       outcome = "deny";
       reason = "hard_deny_action";
@@ -169,6 +175,14 @@ export class PolicyEngine {
       allowed = false;
       outcome = "deny";
       reason = "validation_required_before_publish";
+    } else if ((action === "merge" || action === "main_write" || action === "deploy") && input.validationPassed !== true) {
+      allowed = false;
+      outcome = "deny";
+      reason = "validation_required";
+    } else if ((action === "merge" || action === "deploy") && risk !== "R0" && risk !== "R1" && risk !== "R2") {
+      allowed = false;
+      outcome = "human_approval";
+      reason = `merge_risk_${risk}`;
     } else {
       allowed = true;
       outcome = "allow";
