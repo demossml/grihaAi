@@ -89,6 +89,21 @@ const EvolutionSchema = z.object({
       allow_production_access: z.boolean().default(false),
       create_pull_requests: z.boolean().default(true),
       repository: z.string().default(""),
+      api_base: z.string().default("https://api.github.com"),
+      token_env: z.string().default("GITHUB_TOKEN"),
+      base_branch: z.string().default("main"),
+      state_branch: z.string().default("evolution/state"),
+      issues_label: z.string().default("evolution"),
+      poll_interval_minutes: z.number().default(30),
+      outbox_path: z.string().default("data/github_outbox.jsonl"),
+      self_update: z
+        .object({
+          enabled: z.boolean().default(false),
+          check_interval_minutes: z.number().default(30),
+          rollback_on_fail: z.boolean().default(true),
+          install: z.boolean().default(true),
+        })
+        .prefault({}),
     })
     .prefault({}),
   development: z

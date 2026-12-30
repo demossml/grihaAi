@@ -6,6 +6,7 @@ import {
   nowIso,
   type Event,
 } from "./eventModels.js";
+import { EventSanitizer } from "../security/eventSanitizer.js";
 
 const KNOWN = new Set([
   "event_id",
@@ -44,8 +45,12 @@ const KNOWN = new Set([
 ]);
 
 export class EventNormalizer {
+  private readonly sanitizer = new EventSanitizer();
+
   normalize(raw: Record<string, unknown>): Event {
-    const data: Record<string, unknown> = { ...raw };
+    // P0-1: redact secrets + enforce size limits before anything else sees the event.
+    const { event: clean } = this.sanitizer.sanitize(raw);
+    const data: Record<string, unknown> = { ...clean };
 
     if (!data.event_id) data.event_id = newId("evt");
     if (!data.timestamp) data.timestamp = nowIso();

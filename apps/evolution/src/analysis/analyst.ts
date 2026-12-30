@@ -56,7 +56,17 @@ export class LLMAnalyst {
     private readonly promptGen: PromptGenerator,
     private readonly audit: AuditLog,
     private readonly provider: LLMProvider = new StubLLMProvider(),
+    private readonly skills: Array<{ name: string; description: string; path: string }> = [],
   ) {}
+
+  /** System prompt + skill catalogue (name + description + path only — bodies load on demand). */
+  private systemPrompt(): string {
+    if (!this.skills.length) return SYSTEM_PROMPT;
+    const cat = this.skills
+      .map((s) => `- ${s.name}: ${s.description} (${s.path})`)
+      .join("\n");
+    return `${SYSTEM_PROMPT}\n\nAvailable skills (load the SKILL.md when the task matches):\n${cat}`;
+  }
 
   async runJob(job: Record<string, unknown>): Promise<Record<string, unknown> | null> {
     const analysisId = String(job.analysis_id);
@@ -82,7 +92,7 @@ export class LLMAnalyst {
       }
 
       const { text: diagnosisText, tokens } = await this.provider.complete(
-        SYSTEM_PROMPT,
+        this.systemPrompt(),
         context,
       );
 

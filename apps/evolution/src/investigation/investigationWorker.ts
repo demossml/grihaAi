@@ -152,6 +152,7 @@ export interface InvestigationWorkerOptions {
   defaultMaxTokens?: number;
   defaultTimeoutSeconds?: number;
   pollIntervalMs?: number;
+  sessions?: import("../core/sessions.js").SessionStore;
 }
 
 export class InvestigationWorker {
@@ -321,6 +322,12 @@ export class InvestigationWorker {
         tokensUsed,
       });
       if (tokensUsed > 0) this.opts.analysisRepo.addTokenUsage(tokensUsed);
+      if (this.opts.sessions) {
+        const s = this.opts.sessions.create({ label: `investigation: ${title}` });
+        this.opts.sessions.append(s.id, { role: "user", kind: "question", payload: { investigation_id: investigationId, question } });
+        this.opts.sessions.append(s.id, { role: "assistant", kind: "report", payload: { report_id: reportId, tokens: tokensUsed } });
+        this.opts.sessions.append(s.id, { role: "summary", kind: "investigation_result", payload: { report_id: reportId } });
+      }
       this.opts.audit.record("investigation_completed", {
         details: { investigation_id: investigationId, report_id: reportId, tokens: tokensUsed },
       });

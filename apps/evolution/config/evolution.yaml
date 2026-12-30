@@ -44,6 +44,18 @@ evolution:
     allow_production_access: false
     create_pull_requests: true
     repository: ""
+    api_base: "https://api.github.com"
+    token_env: "GITHUB_TOKEN"
+    base_branch: "main"
+    state_branch: "evolution/state"
+    issues_label: "evolution"
+    poll_interval_minutes: 30
+    outbox_path: "data/github_outbox.jsonl"
+    self_update:
+      enabled: false
+      check_interval_minutes: 30
+      rollback_on_fail: true
+      install: true
 
   development:
     code_generation: false

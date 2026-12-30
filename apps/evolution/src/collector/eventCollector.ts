@@ -19,6 +19,9 @@ export class EventCollector {
   dropped = 0;
   invalid = 0;
   handlerErrors = 0;
+  /** P0-2: events that failed handler processing and were parked for retry. */
+  deadLetters: Array<{ event: Event; error: string }> = [];
+  maxDeadLetters = 500;
 
   constructor(opts: { onEvent?: EventHandler; maxQueueSize?: number } = {}) {
     this.onEvent = opts.onEvent ?? null;
@@ -32,6 +35,7 @@ export class EventCollector {
       invalid: this.invalid,
       queued: this.queue.length,
       handler_errors: this.handlerErrors,
+      dead_letters: this.deadLetters.length,
     };
   }
 
@@ -84,6 +88,21 @@ export class EventCollector {
     return true;
   }
 
+  /** Retry parked events; successful ones leave the DLQ, failed ones stay. */
+  async retryDeadLetters(): Promise<{ retried: number; resolved: number }> {
+    const pending = this.deadLetters.splice(0);
+    let resolved = 0;
+    for (const item of pending) {
+      try {
+        if (this.onEvent) await this.onEvent(item.event);
+        resolved += 1;
+      } catch (err) {
+        this.deadLetters.push({ event: item.event, error: String(err) });
+      }
+    }
+    return { retried: pending.length, resolved };
+  }
+
   private waitForItem(): Promise<void> {
     if (this.queue.length > 0 || !this.running) return Promise.resolve();
     return new Promise((resolve) => {
@@ -106,10 +125,13 @@ export class EventCollector {
         if (this.onEvent) await this.onEvent(event);
       } catch (err) {
         this.handlerErrors += 1;
+        if (this.deadLetters.length >= this.maxDeadLetters) this.deadLetters.shift();
+        this.deadLetters.push({ event, error: String(err) });
         logger.error({
           msg: "event_collector.handler_error",
           error: String(err),
           event_id: event.event_id,
+          dlq: this.deadLetters.length,
         });
       }
     }

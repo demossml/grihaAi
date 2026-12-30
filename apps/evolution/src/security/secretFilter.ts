@@ -7,6 +7,15 @@ const PATTERNS: Array<[RegExp, string]> = [
   [/sk-[a-zA-Z0-9]{20,}/g, "sk-<REDACTED>"],
   [/ghp_[a-zA-Z0-9]{20,}/g, "ghp_<REDACTED>"],
   [/github_pat_[a-zA-Z0-9_]{20,}/g, "github_pat_<REDACTED>"],
+  [/gh[ousr]_[A-Za-z0-9]{20,}/g, "gh_<REDACTED>"],
+  [/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g, "jwt_<REDACTED>"],
+  [/AKIA[0-9A-Z]{16}/g, "AKIA<REDACTED>"],
+  [/ASIA[0-9A-Z]{16}/g, "ASIA<REDACTED>"],
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "<REDACTED_PEM>"],
+  [/(authorization)\s*:\s*(basic|bearer)\s+[A-Za-z0-9+/=._-]+/gi, "$1: $2 <REDACTED>"],
+  [/[a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:[^\s@/]+@[^\s]+/gi, "<REDACTED_DSN>"],
+  [/(token|secret|password|passwd|pwd|api[_-]?key)\s*[=:]\s*['"]?[^\s'",;}]{6,}/gi, "$1=<REDACTED>"],
+  [/\b[0-9a-f]{40,}\b/gi, "<REDACTED_HEX>"],
 ];
 
 const SENSITIVE_KEYS = new Set([

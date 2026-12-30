@@ -4,6 +4,7 @@ import type { EvolutionApp } from "../app/main.js";
 import type { EvolutionHttpConfig } from "./config.js";
 import { buildOpenApi } from "./openapi.js";
 import { IngestStorageFullError } from "../v2/service.js";
+import { RoleGuard, type Actor } from "../core/roles.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -358,6 +359,116 @@ export class EvolutionApiServer {
       if (!item) throw new HttpError(404, "investigation_not_found");
       this.audit("investigations.get", { method, path, investigation_id: investigationId });
       sendJson(res, 200, { ok: true, item });
+      return;
+    }
+
+    if (method === "POST" && path === "/api/v1/patches") {
+      const body = await readJson(req, this.config.maxBodyBytes);
+      const actor = (typeof body.actor === "string" ? body.actor : "agent") as Actor;
+      try {
+        new RoleGuard(actor).assert("propose");
+      } catch {
+        throw new HttpError(403, "role_not_allowed");
+      }
+      const input = {
+        findingId: String(body.findingId ?? ""),
+        title: String(body.title ?? ""),
+        spec: String(body.spec ?? ""),
+        targetPaths: Array.isArray(body.targetPaths) ? body.targetPaths.map(String) : [],
+        acceptanceTest: String(body.acceptanceTest ?? ""),
+        context: typeof body.context === "string" ? body.context : undefined,
+      };
+      if (!input.title || !input.spec || !input.targetPaths.length || !input.acceptanceTest) {
+        throw new HttpError(400, "invalid_patch_request");
+      }
+      let result: Record<string, unknown>;
+      try {
+        if (body.agent === true) {
+          result = await this.app.proposePatchAgent(input);
+        } else {
+          const outcome = await this.app.proposePatch(input);
+          result = { ...outcome.request, reason: outcome.reason ?? null };
+        }
+      } catch (err) {
+        const msg = String(err);
+        throw new HttpError(msg.includes("codegen_disabled") ? 503 : 400, msg.slice(0, 200));
+      }
+      this.audit("patches.propose", { method, path, patch_id: result.id, status: result.status });
+      sendJson(res, 201, { ok: true, patch_id: result.id, status: result.status, branch: result.branch ?? null, reason: result.reason ?? null, files: result.files ?? null });
+      return;
+    }
+
+    if (method === "GET" && path === "/api/v1/patches") {
+      const items = this.app.listPatches();
+      this.audit("patches.list", { method, path, count: items.length });
+      sendJson(res, 200, { ok: true, items });
+      return;
+    }
+
+    if (method === "GET" && path.startsWith("/api/v1/patches/")) {
+      const patchId = decodeURIComponent(path.slice("/api/v1/patches/".length));
+      const item = this.app.getPatch(patchId);
+      if (!item) throw new HttpError(404, "patch_not_found");
+      sendJson(res, 200, { ok: true, item });
+      return;
+    }
+
+    if (method === "POST" && path === "/api/v1/self-update") {
+      const body = await readJson(req, this.config.maxBodyBytes);
+      const actor = (typeof body.actor === "string" ? body.actor : "agent") as Actor;
+      try {
+        new RoleGuard(actor).assert("admin");
+      } catch {
+        throw new HttpError(403, "role_not_allowed");
+      }
+      const result = await this.app.selfUpdateNow();
+      this.audit("self_update.apply", { method, path, ok: result.ok, reason: result.reason ?? null });
+      sendJson(res, 200, { ok: result.ok, reason: result.reason ?? null, to_sha: result.toSha ?? null });
+      return;
+    }
+
+    if (method === "POST" && path === "/api/v1/github/sync") {
+      const body = await readJson(req, this.config.maxBodyBytes);
+      const actor = (typeof body.actor === "string" ? body.actor : "agent") as Actor;
+      try {
+        new RoleGuard(actor).assert("admin");
+      } catch {
+        throw new HttpError(403, "role_not_allowed");
+      }
+      const result = await this.app.githubSync();
+      this.audit("github.sync", { method, path, ...result });
+      sendJson(res, 200, { ok: result.ok, sent: result.sent, failed: result.failed });
+      return;
+    }
+
+    if (method === "POST" && path === "/api/v1/github/poll") {
+      const body = await readJson(req, this.config.maxBodyBytes);
+      const actor = (typeof body.actor === "string" ? body.actor : "agent") as Actor;
+      try {
+        new RoleGuard(actor).assert("admin");
+      } catch {
+        throw new HttpError(403, "role_not_allowed");
+      }
+      const result = await this.app.pollGithubIssues();
+      this.audit("github.poll", { method, path, started: result.started.length, failed: result.failed.length });
+      sendJson(res, 200, { ok: true, started: result.started, failed: result.failed });
+      return;
+    }
+
+    if (method === "POST" && path === "/api/v1/github/state") {
+      const body = await readJson(req, this.config.maxBodyBytes);
+      const actor = (typeof body.actor === "string" ? body.actor : "agent") as Actor;
+      try {
+        new RoleGuard(actor).assert("admin");
+      } catch {
+        throw new HttpError(403, "role_not_allowed");
+      }
+      const result = await this.app.archiveStateNow({
+        sinceSha: typeof body.sinceSha === "string" ? body.sinceSha : undefined,
+        label: typeof body.label === "string" ? body.label : undefined,
+      });
+      this.audit("github.state", { method, path, branch: result.branch, pushed: result.pushed });
+      sendJson(res, 200, { ok: true, branch: result.branch, pushed: result.pushed, pr_url: result.prUrl ?? null });
       return;
     }
 

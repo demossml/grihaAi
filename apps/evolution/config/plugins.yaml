@@ -1,0 +1,10 @@
+# Plugin registry config (core API v1).
+# Empty list = core runs with built-in pipeline only (current behaviour).
+# Each plugin: name, module (path relative to repo root), permissions, enabled.
+plugins: []
+# Example:
+# plugins:
+#   - name: digest
+#     module: src/plugins/digest/index.ts
+#     enabled: true
+#     permissions: ["events:read", "reports:write"]

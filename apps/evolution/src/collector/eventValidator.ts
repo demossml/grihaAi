@@ -2,12 +2,16 @@ import { EVENT_TYPE_VALUES, SEVERITY_VALUES, type Event, Severity } from "./even
 
 export class EventValidator {
   readonly requiredFields = ["event_type", "source"] as const;
+  maxEventBytes = 262_144;
 
   validate(raw: unknown): { ok: true } | { ok: false; error: string } {
     if (!raw || typeof raw !== "object") {
       return { ok: false, error: "event must be an object" };
     }
     const obj = raw as Record<string, unknown>;
+    if (Buffer.byteLength(JSON.stringify(obj), "utf8") > this.maxEventBytes) {
+      return { ok: false, error: "event_too_large" };
+    }
     for (const field of this.requiredFields) {
       if (!(field in obj) || obj[field] == null || obj[field] === "") {
         return { ok: false, error: `missing required field: ${field}` };

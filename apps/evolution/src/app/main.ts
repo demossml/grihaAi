@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { resolve, isAbsolute } from "node:path";
+import { execFile } from "node:child_process";
 import { getSettings, ensureDirs, CONFIG_DIR, ROOT, type Settings, DATA_DIR } from "./config.js";
 import { EvolutionLifecycle, SystemState } from "./lifecycle.js";
 import { logger } from "./logger.js";
@@ -33,6 +34,20 @@ import { AuditLog } from "../security/audit.js";
 import { EvolutionApiServer } from "../api/server.js";
 import { assertHttpConfig, getHttpConfig } from "../api/config.js";
 import { EvolutionV2Service } from "../v2/service.js";
+import { PluginRegistry } from "../core/registry.js";
+import { SkillRegistry } from "../core/skills.js";
+import { SessionStore } from "../core/sessions.js";
+import { PatchPlanner } from "../codegen/patchPlanner.js";
+import { SandboxRunner } from "../codegen/sandbox.js";
+import { CodegenWorker, type CodegenInput, type CodegenOutcome } from "../codegen/codegenWorker.js";
+import { AgentCodegen } from "../codegen/agentCodegen.js";
+import { WorktreeSandbox } from "../codegen/worktreeSandbox.js";
+import { SelfUpdater } from "../github/selfUpdate.js";
+import { Outbox } from "../github/outbox.js";
+import { GitHubClient } from "../github/client.js";
+import { GitHubReader } from "../github/reader.js";
+import { StateArchive } from "../github/stateArchive.js";
+import { EvolutionOrchestrator } from "../github/orchestrator.js";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -69,6 +84,19 @@ export class EvolutionApp {
   investigationWorker!: InvestigationWorker;
   investigationTrigger!: InvestigationTrigger;
   v2!: EvolutionV2Service;
+  plugins!: PluginRegistry;
+  skills!: SkillRegistry;
+  codegen: CodegenWorker | null = null;
+  agentCodegen: AgentCodegen | null = null;
+  selfUpdater: SelfUpdater | null = null;
+  outbox: Outbox | null = null;
+  githubClient: GitHubClient | null = null;
+  orchestrator: EvolutionOrchestrator | null = null;
+  sessionsStore!: SessionStore;
+  private githubTimers: Array<ReturnType<typeof setInterval>> = [];
+  private githubPollMinutes = 0;
+  private selfUpdateMinutes = 0;
+  patchStore = new Map<string, Record<string, unknown>>();
 
   constructor(configPath?: string) {
     this.settings = getSettings(configPath);
@@ -156,6 +184,8 @@ export class EvolutionApp {
       },
     );
 
+    this.skills = new SkillRegistry();
+    this.sessionsStore = new SessionStore(resolve(DATA_DIR, "sessions"));
     const contextBuilder = new ContextBuilder(this.eventRepo, this.errorRepo);
     const reportGen = new ReportGenerator();
     const promptGen = new PromptGenerator();
@@ -168,6 +198,7 @@ export class EvolutionApp {
       promptGen,
       this.audit,
       this.llmClient.configured ? this.llmClient : new StubLLMProvider(),
+      this.skills.scan([resolve(ROOT, "skills")]),
     );
     this.manual = new ManualAnalyzer(this.db, this.analysisRepo, this.audit);
     this.investigationRepo = new InvestigationRepository(this.db);
@@ -190,12 +221,25 @@ export class EvolutionApp {
       defaultMaxTokens: evo.llm.token_budget.per_analysis,
       defaultTimeoutSeconds: evo.llm.timeout_seconds,
       pollIntervalMs: 1000,
+      sessions: this.sessionsStore,
     });
+    const ghToken = process.env[evo.github.token_env] ?? "";
+    this.githubClient =
+      evo.github.enabled && evo.github.repository && ghToken
+        ? new GitHubClient({ repo: evo.github.repository, token: ghToken, apiBase: evo.github.api_base })
+        : null;
+    const outboxPath = isAbsolute(evo.github.outbox_path)
+      ? evo.github.outbox_path
+      : resolve(DATA_DIR, evo.github.outbox_path.replace(/^data\//, ""));
+    this.outbox = new Outbox(outboxPath);
     this.publisher = new GitHubPublisher(this.db, this.audit, {
       enabled: evo.github.enabled,
       branchPrefix: evo.github.branch_prefix,
       repository: evo.github.repository,
       localMirror: resolve(DATA_DIR, "github_mirror"),
+      client: this.githubClient ?? undefined,
+      outbox: this.outbox,
+      baseBranch: evo.github.base_branch,
     });
     this.v2 = new EvolutionV2Service({
       db: this.db,
@@ -215,10 +259,101 @@ export class EvolutionApp {
     });
     this.v2.modules.seedDefaults(this.v2.codeTools.snapshot().data?.base_commit ?? "unknown");
 
+    if (evo.development.code_generation) {
+      this.agentCodegen = new AgentCodegen({
+        llm: this.llmClient.configured ? this.llmClient : new StubLLMProvider(),
+        worktree: new WorktreeSandbox({
+          repoRoot: resolve(ROOT, "../.."),
+          worktreesDir: resolve(DATA_DIR, "worktrees"),
+          testCmd: ["npm", ["test"]],
+        }),
+        publisher: this.publisher,
+        sessions: this.sessionsStore,
+        skills: this.skills,
+        remotePublish: this.githubClient !== null,
+        promptPath: resolve(ROOT, "prompts/codegen.md"),
+        llmConfigured: () => this.llmClient.configured,
+      });
+      this.codegen = new CodegenWorker({
+        llm: this.llmClient.configured ? this.llmClient : new StubLLMProvider(),
+        planner: new PatchPlanner(),
+        sandbox: new SandboxRunner({ workdir: resolve(DATA_DIR, "sandbox") }),
+        publisher: this.publisher,
+        promptPath: resolve(ROOT, "prompts/codegen.md"),
+        llmConfigured: () => this.llmClient.configured,
+      });
+    }
+    const su = evo.github.self_update;
+    this.selfUpdater = su.enabled
+      ? new SelfUpdater({
+          repoRoot: resolve(ROOT, "../.."),
+          baseBranch: evo.github.base_branch,
+          worktreesDir: resolve(DATA_DIR, "self-update"),
+          install: su.install ? ["npm", ["ci", "--no-audit", "--no-fund"]] : undefined,
+          test: ["npm", ["test"]],
+          restart: async () => {
+            await new Promise<void>((resolveRestart) => {
+              execFile("systemctl", ["--user", "restart", "grisha-evolution"], (err) => {
+                if (err) logger.warn({ msg: "self_update.restart_failed", error: String(err).slice(0, 200) });
+                resolveRestart();
+              });
+            });
+          },
+          audit: this.audit,
+        })
+      : null;
+
+    this.orchestrator = new EvolutionOrchestrator({
+      reader: this.githubClient
+        ? new GitHubReader(this.githubClient, {
+            label: evo.github.issues_label,
+            seenFile: resolve(DATA_DIR, "github_seen_issues.json"),
+          })
+        : undefined,
+      propose: this.agentCodegen
+        ? async (input) => {
+            const rec = await this.proposePatchAgent({
+              findingId: input.findingId,
+              title: input.title,
+              spec: input.spec,
+              targetPaths: input.targetPaths,
+              acceptanceTest: input.acceptanceTest,
+              context: input.url,
+            });
+            return {
+              request: { id: String(rec.id), status: String(rec.status), branch: rec.branch as string | undefined },
+              ok: Boolean(rec.ok),
+              reason: rec.reason as string | undefined,
+            };
+          }
+        : undefined,
+      archive: this.githubClient
+        ? new StateArchive({
+            repoRoot: resolve(ROOT, "../.."),
+            sessionsDir: resolve(DATA_DIR, "sessions"),
+            reportsDir: resolve(DATA_DIR, "reports"),
+          })
+        : undefined,
+      client: this.githubClient ?? undefined,
+      baseBranch: evo.github.base_branch,
+      audit: this.audit,
+    });
+    this.githubPollMinutes = evo.github.poll_interval_minutes;
+    this.selfUpdateMinutes = su.enabled ? su.check_interval_minutes : 0;
+
     this.bus.subscribe((e) => this.observer.handle(e));
     this.bus.subscribe((e) => this.investigationTrigger.handle(e));
     this.bus.subscribe((e) => this.capability.handle(e));
     this.bus.subscribe((e) => this.performance.handle(e));
+
+    // Plugin layer (core API v1): config/plugins.yaml, failures isolated from core.
+    this.plugins = new PluginRegistry({
+      root: ROOT,
+      emit: (event) => void this.ingest(event),
+      audit: (action, details) => this.audit.record(action, { details: details ?? {} }),
+    });
+    await this.plugins.loadFromConfig(resolve(CONFIG_DIR, "plugins.yaml"));
+    this.bus.subscribe((e) => this.plugins.dispatch(e));
 
     this.collector = new EventCollector({
       onEvent: (e) => this.bus.publish(e),
@@ -233,6 +368,7 @@ export class EvolutionApp {
       if (this.llmClient.configured) this.investigationWorker.start();
       else logger.warn({ msg: "investigation.worker_disabled", reason: "llm_not_configured" });
     }
+    this.startGithubTimers();
     try {
       this.storageManager.maintain();
     } catch (err) {
@@ -267,6 +403,8 @@ export class EvolutionApp {
     clearInterval(this.retentionTimer ?? undefined);
     clearInterval(this.storageTimer ?? undefined);
     this.v2?.stop();
+    for (const t of this.githubTimers) clearInterval(t);
+    this.githubTimers = [];
     await this.investigationWorker?.stop();
     await this.collector.stop();
     this.audit.record("system_stopped");
@@ -329,7 +467,16 @@ export class EvolutionApp {
       observer: this.observer.stats,
       capability: this.capability.stats,
       performance: this.performance.stats,
-      github: this.publisher.stats,
+      github_publisher: this.publisher.stats,
+      plugins: this.plugins?.stats() ?? [],
+      skills: this.skills?.list().map((sk) => sk.name) ?? [],
+      codegen: { enabled: this.codegen !== null, agent: this.agentCodegen !== null },
+      github: {
+        client: this.githubClient !== null,
+        outbox: this.outbox?.list().length ?? 0,
+        self_update: this.selfUpdater !== null,
+        issue_poll: this.githubPollMinutes > 0 && this.githubClient !== null,
+      },
       last_24h: summary,
       events_total: this.eventRepo.count(),
       storage: this.storageManager.getStatus(),
@@ -343,6 +490,95 @@ export class EvolutionApp {
       },
       v2: this.v2 ? { health: this.v2.health(), metrics: this.v2.metrics() } : null,
     };
+  }
+
+  /** Phase 4 entry point: propose → build → test → PR (never merge). */
+  async proposePatch(input: CodegenInput): Promise<CodegenOutcome> {
+    if (!this.codegen) {
+      throw new Error("codegen_disabled: set development.code_generation=true");
+    }
+    const out = await this.codegen.propose(input);
+    this.patchStore.set(out.request.id, { ...out.request, reason: out.reason ?? null });
+    return out;
+  }
+
+  /** Phase C — agent loop codegen in a git worktree (used by /api/v1/patches/agent). */
+  async proposePatchAgent(input: CodegenInput): Promise<Record<string, unknown>> {
+    if (!this.agentCodegen) throw new Error("codegen_disabled: set development.code_generation=true");
+    const out = await this.agentCodegen.propose(input);
+    const rec = {
+      ...out.request,
+      ok: out.ok,
+      files: out.files,
+      reason: out.reason ?? null,
+      steps: out.steps.length,
+      tokens: out.tokens,
+      session_id: out.sessionId ?? null,
+    };
+    this.patchStore.set(out.request.id, rec);
+    return rec;
+  }
+
+  listPatches(): Record<string, unknown>[] {
+    return [...this.patchStore.values()];
+  }
+
+  getPatch(id: string): Record<string, unknown> | null {
+    return this.patchStore.get(id) ?? null;
+  }
+
+  /** Phase G — apply the merged remote commit if tests are green; then archive state. */
+  async selfUpdateNow(): Promise<{ ok: boolean; reason?: string; toSha?: string; state_pr?: string | null }> {
+    if (!this.selfUpdater) return { ok: false, reason: "self_update_not_configured" };
+    try {
+      const r = await this.selfUpdater.apply();
+      let statePr: string | null = null;
+      if (r.ok && r.reason !== "noop" && this.orchestrator) {
+        const res = await this.orchestrator.archiveState({ sinceSha: r.fromSha, label: "self-update" });
+        statePr = res.prUrl ?? null;
+      }
+      return { ok: r.ok, reason: r.reason, toSha: r.toSha, state_pr: statePr };
+    } catch (err) {
+      return { ok: false, reason: String(err).slice(0, 200) };
+    }
+  }
+
+  /** Phase E — drain outbox of failed GitHub pushes (branch → commit → PR). */
+  async githubSync(): Promise<{ ok: boolean; sent: number; failed: number }> {
+    if (!this.outbox || !this.orchestrator) return { ok: false, sent: 0, failed: 0 };
+    const res = await this.orchestrator.drainOutbox(this.outbox);
+    return { ok: res.failed === 0, sent: res.sent, failed: res.failed };
+  }
+
+  /** Wave K — poll GitHub issues and start patches. */
+  async pollGithubIssues(): Promise<{ started: Array<{ issue: number; patchId: string; status: string }>; failed: Array<{ issue: number; error: string }> }> {
+    if (!this.orchestrator) return { started: [], failed: [] };
+    return this.orchestrator.pollIssues();
+  }
+
+  /** Wave K — build + push the state archive now. */
+  async archiveStateNow(opts: { sinceSha?: string; label?: string } = {}): Promise<{ branch: string; pushed: boolean; prUrl?: string }> {
+    if (!this.orchestrator) return { branch: "", pushed: false };
+    return this.orchestrator.archiveState(opts);
+  }
+
+  private startGithubTimers(): void {
+    if (this.githubPollMinutes > 0 && this.githubClient && this.agentCodegen) {
+      const ms = Math.max(1, this.githubPollMinutes) * 60_000;
+      this.githubTimers.push(
+        setInterval(() => {
+          void this.pollGithubIssues().catch((err) => logger.warn({ msg: "github.poll_failed", error: String(err).slice(0, 200) }));
+        }, ms),
+      );
+    }
+    if (this.selfUpdateMinutes > 0 && this.selfUpdater) {
+      const ms = Math.max(1, this.selfUpdateMinutes) * 60_000;
+      this.githubTimers.push(
+        setInterval(() => {
+          void this.selfUpdateNow().catch((err) => logger.warn({ msg: "self_update.failed", error: String(err).slice(0, 200) }));
+        }, ms),
+      );
+    }
   }
 
   canAcceptIngest(): boolean {
