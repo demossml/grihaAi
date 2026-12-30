@@ -114,6 +114,22 @@ describe("PWA badge clears when chat messages are read", () => {
     assert.ok(runtime.store.getNotification(created.notification.id)?.readAt);
   });
 
+  it("records push client telemetry events in audit", async () => {
+    const click = await api("/api/app/push/events", {
+      method: "POST",
+      body: JSON.stringify({ event: "notification_click", notificationId: "notif-1", action: "approve", badgeCount: 2, roomId: "room-1" }),
+    });
+    assert.equal(click.status, 200);
+    const badgeError = await api("/api/app/push/events", { method: "POST", body: JSON.stringify({ event: "badge_error", reason: "badging_unsupported", badgeCount: 3 }) });
+    assert.equal(badgeError.status, 200);
+    const invalid = await api("/api/app/push/events", { method: "POST", body: JSON.stringify({ event: "unknown" }) });
+    assert.equal(invalid.status, 400);
+    const audits = runtime.store.listAudit({ tenantId, action: "push.client.notification_click", limit: 10 });
+    assert.ok(audits.some((entry) => entry.targetId === "notif-1"));
+    const errorAudits = runtime.store.listAudit({ tenantId, action: "push.client.badge_error", limit: 10 });
+    assert.ok(errorAudits.some((entry) => entry.targetId === "client"));
+  });
+
   it("rejects unreadable/unknown conversations", async () => {
     const res = await api("/api/app/chat/missing-conversation/read", { method: "POST", body: "{}" });
     assert.equal(res.status, 404);

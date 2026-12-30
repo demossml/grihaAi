@@ -22,6 +22,14 @@
 | Safe area / viewport | `viewport-fit=cover`, `env(safe-area-inset-*)`, `visualViewport` → `--app-height`, `--keyboard-inset`, `100dvh` | ✅ |
 | Wake Lock / Media Session | экран не гаснет в «Живом диалоге», метаданные и обработчики pause/stop в Media Session | ✅ |
 | Read-state / наблюдаемость | IntersectionObserver для видимых сообщений, VisualViewport, Web Vitals, BroadcastChannel, SSE | ✅ |
+| `pushsubscriptionchange` | SW переподписывается с VAPID-ключом, сохраняет новую подписку и шлёт telemetry `subscription_change` | ✅ (добавлено 2026-12-30) |
+| Maskable-иконки | отдельные `maskable-192.png`/`maskable-512.png` со safe zone 80% (`scripts/generate-maskable.mjs`) | ✅ (добавлено 2026-12-30) |
+| Manifest screenshots | реальные скриншоты `public/screenshots/{chat,rooms,settings}.png` (780×1688, `form_factor: narrow`), версионируются сборкой | ✅ (добавлено 2026-12-30) |
+| Исходящий Web Share API | `pwa/share.ts` + кнопка «Поделиться» на сообщениях и артефактах, fallback на clipboard | ✅ (добавлено 2026-12-30) |
+| File/Protocol Handlers | manifest `file_handlers` (txt/md/csv/json/pdf/images) + `protocol_handlers` (`web+griha:`), `launch.ts`/`?protocol=` в boot | ✅ (добавлено 2026-12-30) |
+| Автопроверка обновлений SW | `registration.update()` на `visibilitychange`/`online` с cooldown 60с, плюс ручная кнопка ⟳ | ✅ (добавлено 2026-12-30) |
+| Push-телеметрия | SW/страница шлют `notification_click`/`badge_error`/`subscription_change` в `POST /push/events`, сервер пишет audit `push.client.*` | ✅ (добавлено 2026-12-30) |
+| Window Controls Overlay | CSS учитывает `env(titlebar-area-height/x)` в `display-mode: window-controls-overlay` | ✅ (добавлено 2026-12-30) |
 
 ## 2. Обязательно внедрить (must-have)
 
@@ -35,14 +43,15 @@
 
 ## 3. Рекомендуется внедрить (next)
 
-- **`pushsubscriptionchange` в SW** — авто-переподписка при ротации push-эндпоинта (Chrome/Android); сейчас при смене ключей помогает кнопка «Переподключить».
-- **Отдельная maskable-иконка 512×512 с safe zone** — сейчас maskable роль назначена обычным 192/512; на Android круглые/сквиркл-маски могут обрезать детали.
-- **`screenshots` в manifest** — улучшает install-preview (Chrome/Android), не влияет на функциональность.
-- **`share` (Web Share API) для исходящей отправки** — сейчас есть только входящий `share_target`; можно добавить «Поделиться» для сообщений/артефактов.
-- **`file_handlers`/`protocol_handlers` в manifest** — код `launch.ts` уже обрабатывает `launchQueue`, но manifest не объявляет обработчики; полезно для открытия txt/pdf/ссылок из ОС.
-- **Автопроверка обновления SW при visibilitychange/online** — сейчас браузер проверяет по своей эвристике + кнопка ⟳; можно вызывать `registration.update()` при возврате в приложение.
-- **Аналитика push-кликов и ошибок badge** (audit/telemetry) — для диагностики push на iOS.
-- **`window-controls-overlay` CSS (`env(titlebar-area-*)`)** — если реально используется на десктопе.
+Все рекомендации из обзора от 2026-12-30 внедрены (см. раздел 1): `pushsubscriptionchange`,
+отдельные maskable-иконки, manifest `screenshots`, исходящий Web Share, `file_handlers`/
+`protocol_handlers`, автопроверка обновлений SW, push-телеметрия и CSS для
+`window-controls-overlay`.
+
+Дальнейшие опциональные улучшения (не обязательны):
+- широкая (`form_factor: wide`) версия скриншотов для десктопного install-preview;
+- расширенная воронка установки/обновлений в телеметрии (сейчас audit покрывает push-клики и ошибки badge);
+- периодическая авто-проверка SW в фоне (сейчас проверка на visibilitychange/online + ручная ⟳).
 
 ## 4. Не нужно внедрять (для этого продукта)
 

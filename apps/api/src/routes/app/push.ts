@@ -321,5 +321,40 @@ export function createPushRoutes(store: SecretaryStore, deps: PushRouteDeps = {}
     }
   });
 
+  app.post("/events", async (c) => {
+    try {
+      const user = appUser(c);
+      const parsed = z.object({
+        event: z.enum(["notification_click", "badge_error", "subscription_change"]),
+        notificationId: z.string().max(120).optional(),
+        action: z.string().max(40).optional(),
+        reason: z.string().max(120).optional(),
+        badgeCount: z.number().int().min(0).max(100_000).optional(),
+        roomId: z.string().max(120).optional(),
+        ok: z.boolean().optional(),
+      }).safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const data = parsed.data;
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: `push.client.${data.event}`,
+        targetType: "push",
+        targetId: data.notificationId ?? "client",
+        meta: {
+          ...(data.notificationId ? { notificationId: data.notificationId } : {}),
+          ...(data.action ? { action: data.action } : {}),
+          ...(data.reason ? { reason: data.reason } : {}),
+          ...(data.badgeCount !== undefined ? { badgeCount: data.badgeCount } : {}),
+          ...(data.roomId ? { roomId: data.roomId } : {}),
+          ...(data.ok !== undefined ? { ok: data.ok } : {}),
+        },
+      });
+      return c.json({ ok: true });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
   return app;
 }

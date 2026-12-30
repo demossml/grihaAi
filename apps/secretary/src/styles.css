@@ -1397,3 +1397,11 @@ html, body, #app { touch-action: manipulation; -webkit-text-size-adjust: 100%; t
     width: 100%; max-width: none; height: var(--app-height, 100dvh); margin: 0; border: 0; border-radius: 0; box-shadow: none;
   }
 }
+@media (display-mode: window-controls-overlay) {
+  body { padding-top: env(titlebar-area-height, 0px); }
+  .topbar,
+  .thread-appbar {
+    padding-left: max(10px, env(titlebar-area-x, 0px));
+    padding-right: max(10px, env(titlebar-area-x, 0px));
+  }
+}

@@ -2,6 +2,7 @@
 import { state } from "../state.js";
 import { draftKey, readDraft } from "../pwa/drafts.js";
 import type { Conversation, RoomInviteItem, RoomMemberItem, RoomTelegramBindingItem, RoomTelegramState, Screen, SpaceMemberItem } from "../types.js";
+import { shareOutbound } from "../pwa/share.js";
 
 export interface RoomsActionContext {
   apiFetch: <T>(path: string, options?: RequestInit) => Promise<T>;
@@ -582,6 +583,17 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       } catch {
         toast("Не удалось скопировать", "error");
       }
+      return true;
+    }
+    case "share-message": {
+      const idx = Number(el.dataset.index ?? "-1");
+      const msg = state.messages[idx];
+      if (!msg) return true;
+      const outcome = await shareOutbound({ title: "Гриша", text: msg.content });
+      if (outcome === "shared") toast("Отправлено");
+      else if (outcome === "copied") toast("Текст скопирован — можно вставить в чат");
+      else if (outcome === "cancelled") toast("Отправка отменена");
+      else toast("Не удалось поделиться", "error");
       return true;
     }
     case "attach": {

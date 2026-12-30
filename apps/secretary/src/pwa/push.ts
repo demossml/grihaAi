@@ -27,13 +27,68 @@ export function normalizePushPayload(raw: unknown): PushNotificationPayload {
   };
 }
 
-export async function setAppBadge(count: number): Promise<void> {
+export interface BadgeSyncResult {
+  ok: boolean;
+  reason?: "navigator_unavailable" | "badging_unsupported" | "badging_failed";
+}
+
+export async function setAppBadge(count: number): Promise<BadgeSyncResult> {
+  if (typeof navigator === "undefined") return { ok: false, reason: "navigator_unavailable" };
   const navigatorWithBadge = navigator as Navigator & { setAppBadge?: (value?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
+  const hasSet = typeof navigatorWithBadge.setAppBadge === "function";
+  const hasClear = typeof navigatorWithBadge.clearAppBadge === "function";
   try {
-    if (count > 0) await navigatorWithBadge.setAppBadge?.(count);
-    else if (navigatorWithBadge.clearAppBadge) await navigatorWithBadge.clearAppBadge();
-    else await navigatorWithBadge.setAppBadge?.(0);
+    if (count > 0) {
+      if (!hasSet) return { ok: false, reason: "badging_unsupported" };
+      await navigatorWithBadge.setAppBadge?.(count);
+    } else if (hasClear) {
+      await navigatorWithBadge.clearAppBadge?.();
+    } else if (hasSet) {
+      await navigatorWithBadge.setAppBadge?.(0);
+    } else {
+      return { ok: false, reason: "badging_unsupported" };
+    }
+    return { ok: true };
   } catch {
-    // Badging is optional and browser-gated.
+    return { ok: false, reason: "badging_failed" };
+  }
+}
+
+export type PushTelemetryEvent = "notification_click" | "badge_error" | "subscription_change";
+
+export interface PushTelemetryInput {
+  event: PushTelemetryEvent;
+  notificationId?: string;
+  action?: string;
+  reason?: string;
+  badgeCount?: number;
+  roomId?: string;
+  ok?: boolean;
+  baseUrl?: string;
+}
+
+/** Best-effort client telemetry for push/badge diagnostics (server writes to audit). */
+export function reportPushTelemetry(input: PushTelemetryInput): void {
+  if (typeof fetch !== "function") return;
+  const base = (input.baseUrl ?? "/api/app").replace(/\/+$/, "");
+  const payload = {
+    event: input.event,
+    ...(input.notificationId ? { notificationId: input.notificationId.slice(0, 120) } : {}),
+    ...(input.action ? { action: input.action.slice(0, 40) } : {}),
+    ...(input.reason ? { reason: input.reason.slice(0, 120) } : {}),
+    ...(input.badgeCount !== undefined ? { badgeCount: Math.max(0, Math.floor(input.badgeCount)) } : {}),
+    ...(input.roomId ? { roomId: input.roomId.slice(0, 120) } : {}),
+    ...(input.ok !== undefined ? { ok: input.ok } : {}),
+  };
+  try {
+    void fetch(`${base}/push/events`, {
+      method: "POST",
+      credentials: "include",
+      keepalive: true,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }).catch(() => undefined);
+  } catch {
+    // telemetry must never break the UI
   }
 }

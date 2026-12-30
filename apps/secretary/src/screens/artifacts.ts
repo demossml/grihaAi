@@ -11,6 +11,7 @@ export function artifactsScreenHtml(input: { artifacts: ActionCenterArtifact[]; 
         ${artifact.summary ? `<div class="tiny">${esc(artifact.summary)}</div>` : ""}
         <div class="row-actions">
           <button class="btn small sec" data-action="artifact-open" data-id="${esc(artifact.id)}">Просмотр</button>
+          <button class="btn small sec" data-action="artifact-share" data-id="${esc(artifact.id)}">Поделиться</button>
           <a class="btn small" href="${apiBase}/artifacts/${encodeURIComponent(artifact.id)}?raw=1" target="_blank" rel="noopener">Скачать</a>
           <button class="btn small sec" data-action="artifact-delete" data-id="${esc(artifact.id)}">Удалить</button>
         </div>

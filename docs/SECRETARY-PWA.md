@@ -115,3 +115,14 @@ npm run test:e2e
 - На мобильных отключён page zoom (`viewport` `maximum-scale=1, user-scalable=no`, `touch-action: manipulation`, блокировка `gesturestart`/pinch/двойного тапа), приложение занимает весь экран в `standalone`/`minimal-ui`/`window-controls-overlay` и на touch-устройствах (см. `docs/PWA-TECH-REVIEW.md`).
 - Прочитанные сообщения снимают badge: комнаты — `POST /rooms/:id/read`, личные чаты — новый `POST /chat/:id/read` (помечает `kind=chat` уведомления прочитанными); push-клик применяет канонический `badgeCount` из ответа `POST /push/notifications/:id/read`, а не локальное вычитание. Личные push-уведомления ведут на `/app/?conversation=<id>`.
 - Иконки PWA версионируются content-hash при сборке (`scripts/icon-version.mjs`, `copy-assets.mjs`): `dist/manifest.webmanifest`, `dist/index.html`, `dist/sw.js` и cache-name получают версию `v<hash>`; замена файлов в `public/icons/` + пересборка автоматически обновляет URL у клиентов. На iOS старый ярлык может требовать пересоздания — см. `docs/PWA-TECH-REVIEW.md`.
+
+
+## Дополнительно внедрено в PWA (2026-12-30)
+
+- `pushsubscriptionchange` в SW: авто-переподписка с VAPID-ключом и сохранением подписки, telemetry `subscription_change`.
+- `maskable-192.png`/`maskable-512.png` со safe zone (генератор `apps/secretary/scripts/generate-maskable.mjs`) и `manifest.screenshots` (`public/screenshots/{chat,rooms,settings}.png`, 780×1688).
+- `file_handlers` (txt/md/csv/json/pdf/images) и `protocol_handlers` (`web+griha:` → `?protocol=%s`, чат с предзаполненным текстом); `launchQueue` уже загружает файлы во вложения.
+- Исходящий Web Share API: кнопка «Поделиться» у сообщений и артефактов (`pwa/share.ts`), fallback — копирование в clipboard.
+- Автопроверка обновлений SW при `visibilitychange`/`online` (cooldown 60с) + ручная кнопка ⟳.
+- Push-телеметрия: SW и страница отправляют `notification_click`/`badge_error`/`subscription_change` в `POST /api/app/push/events`; сервер пишет audit `push.client.*`.
+- CSS для `display-mode: window-controls-overlay` (`env(titlebar-area-height/x)`).

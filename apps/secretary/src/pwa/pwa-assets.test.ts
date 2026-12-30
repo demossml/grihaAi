@@ -15,9 +15,20 @@ describe("PWA installable contract", () => {
     assert.ok(Array.isArray(manifest.shortcuts) && manifest.shortcuts.length >= 4);
     assert.equal(manifest.share_target?.method, "GET");
     const icons = manifest.icons as Array<{ purpose?: string; src?: string }>;
-    assert.ok(icons.some((icon) => icon.purpose?.includes("maskable")));
+    assert.ok(icons.some((icon) => icon.purpose?.includes("maskable") && icon.src === "icons/maskable-512.png"));
+    assert.ok(icons.some((icon) => icon.purpose?.includes("maskable") && icon.src === "icons/maskable-192.png"));
     assert.ok(icons.some((icon) => icon.src === "icons/apple-touch-icon.png"));
     assert.ok(fs.existsSync(path.join(root, "public/icons/apple-touch-icon.png")));
+    assert.ok(fs.existsSync(path.join(root, "public/icons/maskable-512.png")));
+    assert.ok(Array.isArray(manifest.file_handlers) && manifest.file_handlers.length > 0);
+    const protocols = manifest.protocol_handlers as Array<{ protocol?: string; url?: string }>;
+    assert.ok(protocols.some((handler) => handler.protocol === "web+griha" && handler.url === "./?protocol=%s"));
+    const screenshots = manifest.screenshots as Array<{ src?: string; sizes?: string }>;
+    assert.ok(Array.isArray(screenshots) && screenshots.length >= 1);
+    for (const shot of screenshots) {
+      assert.ok(shot.src && fs.existsSync(path.join(root, "public", shot.src)), `screenshot ${shot.src} must exist`);
+      assert.match(shot.sizes ?? "", /^\d+x\d+$/);
+    }
   });
 
   it("locks page zoom and fits the whole screen in installed mode", () => {
@@ -29,6 +40,8 @@ describe("PWA installable contract", () => {
     assert.match(css, /touch-action:\s*manipulation/);
     assert.match(css, /display-mode:\s*standalone/);
     assert.match(css, /max-width:\s*none\s*!important/);
+    assert.match(css, /window-controls-overlay/);
+    assert.match(css, /titlebar-area-height/);
   });
 
   it("versions icon URLs in the built shell so installed clients fetch new icons", () => {
@@ -45,6 +58,11 @@ describe("PWA installable contract", () => {
       const builtHtml = fs.readFileSync(path.join(distDir, "index.html"), "utf8");
       assert.match(builtHtml, /apple-touch-icon\.v[0-9a-f]{10}\.png/);
       assert.match(builtHtml, /manifest\.webmanifest\?v=[0-9a-f]{10}/);
+      const builtShots = (JSON.parse(fs.readFileSync(path.join(distDir, "manifest.webmanifest"), "utf8")) as { screenshots?: Array<{ src: string }> }).screenshots ?? [];
+      for (const shot of builtShots) {
+        assert.match(shot.src, /screenshots\/.+\.v[0-9a-f]{10}\.png$/);
+        assert.ok(fs.existsSync(path.join(distDir, shot.src)), `${shot.src} must exist in dist`);
+      }
     }
   });
 

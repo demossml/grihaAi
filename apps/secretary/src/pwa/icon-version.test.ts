@@ -38,6 +38,9 @@ describe("PWA icon versioning (auto-update on build)", () => {
     assert.match(html, /href="\.\/icons\/apple-touch-icon\.vabc123\.png"/);
     assert.match(html, /href="\.\/manifest\.webmanifest\?v=abc123"/);
 
+    const withShots = rewriteManifestIcons({ screenshots: [{ src: "screenshots/chat.png", sizes: "780x1688" }] }, "abc123") as { screenshots: Array<{ src: string }> };
+    assert.equal(withShots.screenshots[0]?.src, "screenshots/chat.vabc123.png");
+
     const sw = rewriteServiceWorker(
       'const CACHE = "griha-secretary-v36";\nconst SHELL = ["./icons/icon-192.png"];\nicon: "./icons/icon-192.png",',
       "abc123",
@@ -64,13 +67,17 @@ describe("PWA icon versioning (auto-update on build)", () => {
       for (const name of ["icon-192.png", "icon-512.png", "apple-touch-icon.png"]) {
         fs.copyFileSync(path.join(iconsDir, name), path.join(dist, "icons", name));
       }
-      fs.writeFileSync(path.join(dist, "manifest.webmanifest"), JSON.stringify({ icons: [{ src: "icons/icon-192.png" }] }));
+      fs.mkdirSync(path.join(dist, "screenshots"), { recursive: true });
+      fs.writeFileSync(path.join(dist, "screenshots/chat.png"), Buffer.from("shot"));
+      fs.writeFileSync(path.join(dist, "manifest.webmanifest"), JSON.stringify({ icons: [{ src: "icons/icon-192.png" }], screenshots: [{ src: "screenshots/chat.png" }] }));
       fs.writeFileSync(path.join(dist, "index.html"), '<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" /><link rel="manifest" href="./manifest.webmanifest" />');
       fs.writeFileSync(path.join(dist, "sw.js"), 'const CACHE = "griha-secretary-v36";\nconst S = ["./icons/icon-192.png", "./icons/apple-touch-icon.png"];');
       applyIconVersionToDist({ distDir: dist, version: versionB });
       assert.ok(fs.existsSync(path.join(dist, "icons", `icon-192.v${versionB}.png`)));
       assert.ok(fs.existsSync(path.join(dist, "icons", `apple-touch-icon.v${versionB}.png`)));
+      assert.ok(fs.existsSync(path.join(dist, "screenshots", `chat.v${versionB}.png`)));
       assert.match(fs.readFileSync(path.join(dist, "manifest.webmanifest"), "utf8"), new RegExp(`icon-192\\.v${versionB}\\.png`));
+      assert.match(fs.readFileSync(path.join(dist, "manifest.webmanifest"), "utf8"), new RegExp(`chat\\.v${versionB}\\.png`));
       assert.match(fs.readFileSync(path.join(dist, "index.html"), "utf8"), new RegExp(`manifest\\.webmanifest\\?v=${versionB}`));
       assert.match(fs.readFileSync(path.join(dist, "sw.js"), "utf8"), new RegExp(`griha-secretary-v36-${versionB}`));
     } finally {

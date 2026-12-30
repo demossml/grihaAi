@@ -544,7 +544,10 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
       const forkButton = !isDeleted && role === "user" && !isRoom
         ? `<button type="button" data-action="fork-message" data-id="${esc(m.id)}" aria-label="Ответвить отсюда" title="Ответвить отсюда">${icon("branch")}</button>`
         : "";
-      const metaHtml = `<div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${selectButton}${replyButton}${threadButton}${forkButton}${feedbackButtons}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === input.messages.length - 1 && !input.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">${icon("retry")}</button>` : ""}` : ""}</span></div>`;
+      const shareButton = !isDeleted
+        ? `<button type="button" data-action="share-message" data-index="${idx}" aria-label="Поделиться" title="Поделиться">${icon("share")}</button>`
+        : "";
+      const metaHtml = `<div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${selectButton}${replyButton}${threadButton}${forkButton}${shareButton}${feedbackButtons}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === input.messages.length - 1 && !input.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">${icon("retry")}</button>` : ""}` : ""}</span></div>`;
       if (isDeleted) {
         return `<div class="msg ${role} deleted" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content"><span class="deleted-label">Сообщение удалено</span></div><div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span></div></div>`;
       }

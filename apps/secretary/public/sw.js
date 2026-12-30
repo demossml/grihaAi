@@ -27,6 +27,7 @@ const SHELL = [
   "./pwa/share-target.js",
   "./pwa/launch.js",
   "./pwa/push.js",
+  "./pwa/share.js",
   "./pwa/sync.js",
   "./pwa/perf.js",
   "./pwa/outbox.js",
@@ -90,6 +91,32 @@ function applyBadgeCount(count) {
     else self.navigator?.setAppBadge?.(0);
   } catch {
     /* Badging API is optional */
+  }
+}
+
+function scopeBasePath() {
+  return new URL(self.registration.scope).pathname.replace(/\/app\/?$/, "");
+}
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(base64);
+  const output = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) output[i] = raw.charCodeAt(i);
+  return output;
+}
+
+async function postPushTelemetry(base, payload) {
+  try {
+    await fetch(`${base}/api/app/push/events`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    /* telemetry is best-effort */
   }
 }
 
@@ -197,6 +224,38 @@ self.addEventListener("push", (event) => {
   ]));
 });
 
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil((async () => {
+    const base = scopeBasePath();
+    let ok = false;
+    try {
+      const keyRes = await fetch(`${base}/api/app/push/vapid-public-key`, { credentials: "include" });
+      const keyData = await keyRes.json();
+      if (!keyData?.ok || typeof keyData.publicKey !== "string") throw new Error("vapid_unavailable");
+      const subscription = await self.registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+      });
+      const json = subscription.toJSON();
+      if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) throw new Error("invalid_subscription");
+      const save = await fetch(`${base}/api/app/push/subscriptions`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          endpoint: json.endpoint,
+          keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
+          ...(self.navigator?.userAgent ? { userAgent: String(self.navigator.userAgent).slice(0, 300) } : {}),
+        }),
+      });
+      ok = Boolean(save && save.ok);
+    } catch {
+      ok = false;
+    }
+    await postPushTelemetry(base, { event: "subscription_change", ok });
+  })());
+});
+
 self.addEventListener("notificationclick", (event) => {
   const notification = event.notification;
   const action = event.action || "";
@@ -206,7 +265,15 @@ self.addEventListener("notificationclick", (event) => {
   const actionToken = typeof event.notification.data?.actionToken === "string" ? event.notification.data.actionToken : "";
   const target = notificationId ? `${base}${base.includes("?") ? "&" : "?"}notificationId=${encodeURIComponent(notificationId)}` : base;
   const clickedBadge = typeof event.notification.data?.badgeCount === "number" ? Math.max(0, event.notification.data.badgeCount - 1) : undefined;
-  const scopePath = new URL(self.registration.scope).pathname.replace(/\/app\/?$/, "");
+  const scopePath = scopeBasePath();
+  const clickedRoomId = typeof event.notification.data?.roomId === "string" ? event.notification.data.roomId : undefined;
+  const telemetry = postPushTelemetry(scopePath, {
+    event: "notification_click",
+    ...(notificationId ? { notificationId } : {}),
+    ...(action ? { action } : {}),
+    ...(clickedRoomId ? { roomId: clickedRoomId } : {}),
+    ...(typeof event.notification.data?.badgeCount === "number" ? { badgeCount: event.notification.data.badgeCount } : {}),
+  });
   const markRead = notificationId
     ? fetch(`${scopePath}/api/app/push/notifications/${encodeURIComponent(notificationId)}/read`, { method: "POST", credentials: "include" })
         .then(async (res) => {
@@ -242,7 +309,7 @@ self.addEventListener("notificationclick", (event) => {
     } catch {
       /* already closed */
     }
-    const summaryBadge = await markRead;
+    const [summaryBadge] = await Promise.all([markRead, telemetry]);
     if (typeof summaryBadge === "number") applyBadgeCount(summaryBadge);
     else if (typeof clickedBadge === "number") applyBadgeCount(clickedBadge);
     if (!result.ok && typeof self.registration?.showNotification === "function") {

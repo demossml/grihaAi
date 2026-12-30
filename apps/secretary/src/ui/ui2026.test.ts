@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { filterPaletteCommands, navigationPaletteCommands, paletteRowsHtml } from "./command-palette.js";
-import { parseShareTarget, sharePayloadToText, shortcutFromSearch } from "../pwa/share-target.js";
+import { parseShareTarget, protocolTextFromSearch, sharePayloadToText, shortcutFromSearch } from "../pwa/share-target.js";
 import { normalizePushPayload } from "../pwa/push.js";
 import { readThemePreference, resolveTheme } from "./theme.js";
 import { detectBuiltinAi, localSummarize } from "./builtin-ai.js";
@@ -27,6 +27,8 @@ describe("UI 2026 platform contracts", () => {
     assert.equal(sharePayloadToText(shared!), "Hello\nBody\nhttps://example.com");
     assert.equal(parseShareTarget("?share=1"), null);
     assert.equal(shortcutFromSearch("?shortcut=approvals"), "approvals");
+    assert.equal(protocolTextFromSearch("?protocol=web%2Bgriha%3A%2F%2Fopen%3Ftext%3Dhi"), "web+griha://open?text=hi");
+    assert.equal(protocolTextFromSearch("?protocol="), null);
   });
 
   it("normalizes push payload and caps notification actions to two", () => {

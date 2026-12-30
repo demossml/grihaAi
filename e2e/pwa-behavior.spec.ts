@@ -99,9 +99,17 @@ test("reading a personal chat clears the app badge and marks its notification re
 test("installed icon URLs are content-versioned and cache-busted", async ({ request }) => {
   const manifestResponse = await request.get("/app/manifest.webmanifest");
   expect(manifestResponse.status()).toBe(200);
-  const manifest = await manifestResponse.json() as { icons: Array<{ src: string }>; shortcuts: Array<{ icons?: Array<{ src: string }> }> };
+  const manifest = await manifestResponse.json() as {
+    icons: Array<{ src: string; purpose?: string }>;
+    shortcuts: Array<{ icons?: Array<{ src: string }> }>;
+    screenshots: Array<{ src: string; sizes?: string }>;
+    file_handlers: Array<{ action: string }>;
+    protocol_handlers: Array<{ protocol: string; url: string }>;
+  };
   expect(manifest.icons.length).toBeGreaterThan(0);
   for (const icon of manifest.icons) expect(icon.src).toMatch(/\.v[0-9a-f]{10}\.png$/);
+  expect(manifest.icons.some((icon) => icon.purpose === "maskable" && icon.src.includes("maskable-512"))).toBe(true);
+  expect(manifest.icons.some((icon) => icon.purpose === "maskable" && icon.src.includes("maskable-192"))).toBe(true);
   const version = /\.v([0-9a-f]{10})\.png$/.exec(manifest.icons[0]!.src)?.[1];
   expect(version).toBeTruthy();
   const iconResponse = await request.get(`/app/${manifest.icons[0]!.src}`);
@@ -109,10 +117,50 @@ test("installed icon URLs are content-versioned and cache-busted", async ({ requ
   expect(iconResponse.headers()["content-type"]).toContain("image/png");
   const shortcutIcons = manifest.shortcuts.flatMap((shortcut) => shortcut.icons ?? []);
   for (const icon of shortcutIcons) expect(icon.src).toBe(`icons/icon-192.v${version}.png`);
+  expect(manifest.screenshots.length).toBeGreaterThan(0);
+  for (const shot of manifest.screenshots) {
+    expect(shot.src).toMatch(new RegExp(`screenshots/.+\\.v${version}\\.png$`));
+    const shotResponse = await request.get(`/app/${shot.src}`);
+    expect(shotResponse.status()).toBe(200);
+    expect(shotResponse.headers()["content-type"]).toContain("image/png");
+  }
+  expect(manifest.file_handlers[0]?.action).toBe("./?file=1");
+  expect(manifest.protocol_handlers[0]).toEqual({ protocol: "web+griha", url: "./?protocol=%s", name: "Гриша: открыть текст или ссылку" });
   const html = await (await request.get("/app/")).text();
   expect(html).toContain(`./icons/apple-touch-icon.v${version}.png`);
   expect(html).toContain(`./manifest.webmanifest?v=${version}`);
   const sw = await (await request.get("/app/sw.js")).text();
   expect(sw).toContain(`griha-secretary-v36-${version}`);
   expect(sw).toContain(`./icons/icon-192.v${version}.png`);
+});
+
+
+test("outbound Web Share and protocol handler prefill chat", async ({ page }) => {
+  await page.addInitScript(() => {
+    const shared: unknown[] = [];
+    (window as unknown as { __grihaShared?: unknown[] }).__grihaShared = shared;
+    Object.defineProperty(navigator, "share", {
+      configurable: true,
+      value: async (data: ShareData) => { shared.push(data); },
+    });
+  });
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await loginDev(page);
+  await page.locator('[data-action="chat-menu"]').click();
+  await page.locator('[data-action="new-chat"]').click();
+  const marker = `Поделиться ${Date.now()}`;
+  await page.locator("#composer-input").fill(marker);
+  await page.locator("#send-btn").click();
+  await expect(page.locator(".msg.assistant", { hasText: marker }).last()).toContainText("Mock-ответ", { timeout: 15_000 });
+  await page.locator('.msg.assistant [data-action="share-message"]').last().click();
+  await expect.poll(async () => page.evaluate(() => (window as unknown as { __grihaShared?: Array<{ text?: string }> }).__grihaShared?.length ?? 0)).toBe(1);
+  const shared = await page.evaluate(() => (window as unknown as { __grihaShared?: Array<{ title?: string; text?: string }> }).__grihaShared ?? []);
+  expect(shared[0]?.title).toBe("Гриша");
+  expect(shared[0]?.text).toContain(marker);
+
+  await page.goto(`/app/?protocol=${encodeURIComponent("web+griha://open?text=Привет из ОС")}`);
+  await expect(page.locator(".thread-mode")).toBeVisible();
+  await expect(page.locator("#composer-input")).toHaveValue("web+griha://open?text=Привет из ОС");
+  expect(pageErrors).toEqual([]);
 });

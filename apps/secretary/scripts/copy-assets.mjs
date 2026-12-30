@@ -17,6 +17,14 @@ fs.mkdirSync(iconsDst, { recursive: true });
 for (const file of fs.readdirSync(iconsSrc)) {
   fs.copyFileSync(path.join(iconsSrc, file), path.join(iconsDst, file));
 }
+const screenshotsSrc = path.join(root, "public/screenshots");
+const screenshotsDst = path.join(dist, "screenshots");
+if (fs.existsSync(screenshotsSrc)) {
+  fs.mkdirSync(screenshotsDst, { recursive: true });
+  for (const file of fs.readdirSync(screenshotsSrc)) {
+    fs.copyFileSync(path.join(screenshotsSrc, file), path.join(screenshotsDst, file));
+  }
+}
 const version = computeIconVersion(iconsSrc);
 applyIconVersionToDist({ distDir: dist, version });
 console.log(`PWA icon version: ${version}`);

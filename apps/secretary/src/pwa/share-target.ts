@@ -25,3 +25,10 @@ export function shortcutFromSearch(search: string): string | null {
   const shortcut = new URLSearchParams(search).get("shortcut")?.trim();
   return shortcut || null;
 }
+
+/** `web+griha:` protocol handler payload (`?protocol=%s`): open chat prefilled with the shared text. */
+export function protocolTextFromSearch(search: string): string | null {
+  const raw = new URLSearchParams(search).get("protocol")?.trim();
+  if (!raw) return null;
+  return raw.slice(0, 20_000);
+}

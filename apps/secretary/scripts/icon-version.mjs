@@ -7,13 +7,18 @@ export const ICON_FILES = ["apple-touch-icon.png", "icon-192.png", "icon-512.png
 /** Content hash of the public icon set. Changes whenever any icon file changes. */
 export function computeIconVersion(iconsDir) {
   const hash = crypto.createHash("sha256");
-  const names = fs.existsSync(iconsDir)
-    ? fs.readdirSync(iconsDir).filter((name) => name.toLowerCase().endsWith(".png")).sort()
-    : [];
-  for (const name of names) {
-    const file = path.join(iconsDir, name);
-    hash.update(name);
-    if (fs.existsSync(file)) hash.update(fs.readFileSync(file));
+  const root = path.dirname(iconsDir);
+  const dirs = [
+    { dir: iconsDir, prefix: "icons/" },
+    { dir: path.join(root, "screenshots"), prefix: "screenshots/" },
+  ];
+  for (const { dir, prefix } of dirs) {
+    if (!fs.existsSync(dir)) continue;
+    for (const name of fs.readdirSync(dir).filter((entry) => entry.toLowerCase().endsWith(".png")).sort()) {
+      const file = path.join(dir, name);
+      hash.update(`${prefix}${name}`);
+      hash.update(fs.readFileSync(file));
+    }
   }
   return hash.digest("hex").slice(0, 10);
 }
@@ -28,6 +33,10 @@ export function versionedIconSrc(src, version) {
   return String(src).replace(/(^|\/)icons\/([A-Za-z0-9._-]+)\.png(\?[^"']*)?$/i, (_match, slash, name) => `${slash}icons/${versionedIconName(`${name}.png`, version)}`);
 }
 
+export function versionedScreenshotSrc(src, version) {
+  return String(src).replace(/(^|\/)screenshots\/([A-Za-z0-9._-]+)\.png(\?[^"']*)?$/i, (_match, slash, name) => `${slash}screenshots/${versionedIconName(`${name}.png`, version)}`);
+}
+
 export function rewriteManifestIcons(manifest, version) {
   const rewriteEntry = (entry) => {
     if (!entry || typeof entry !== "object" || typeof entry.src !== "string") return entry;
@@ -39,7 +48,15 @@ export function rewriteManifestIcons(manifest, version) {
     ...(Array.isArray(manifest.shortcuts)
       ? { shortcuts: manifest.shortcuts.map((shortcut) => ({ ...shortcut, ...(Array.isArray(shortcut.icons) ? { icons: shortcut.icons.map(rewriteEntry) } : {}) })) }
       : {}),
-    ...(Array.isArray(manifest.screenshots) ? { screenshots: manifest.screenshots.map(rewriteEntry) } : {}),
+    ...(Array.isArray(manifest.screenshots)
+      ? {
+          screenshots: manifest.screenshots.map((entry) =>
+            entry && typeof entry === "object" && typeof entry.src === "string"
+              ? { ...entry, src: versionedScreenshotSrc(entry.src, version) }
+              : entry,
+          ),
+        }
+      : {}),
   };
 }
 
@@ -62,6 +79,13 @@ export function applyIconVersionToDist({ distDir, version }) {
   for (const name of fs.readdirSync(iconsDst).filter((entry) => entry.toLowerCase().endsWith(".png"))) {
     const source = path.join(iconsDst, name);
     if (fs.statSync(source).isFile()) fs.copyFileSync(source, path.join(iconsDst, versionedIconName(name, version)));
+  }
+  const screenshotsDst = path.join(distDir, "screenshots");
+  if (fs.existsSync(screenshotsDst)) {
+    for (const name of fs.readdirSync(screenshotsDst).filter((entry) => entry.toLowerCase().endsWith(".png"))) {
+      const source = path.join(screenshotsDst, name);
+      if (fs.statSync(source).isFile()) fs.copyFileSync(source, path.join(screenshotsDst, versionedIconName(name, version)));
+    }
   }
   const manifestPath = path.join(distDir, "manifest.webmanifest");
   if (fs.existsSync(manifestPath)) {

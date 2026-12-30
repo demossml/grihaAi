@@ -118,9 +118,10 @@ import { openOverlay, closeOverlay } from "./ui/overlay.js";
 import { filterPaletteCommands, navigationPaletteCommands, paletteContentHtml, paletteRowsHtml, type PaletteCommand } from "./ui/command-palette.js";
 import { setupServiceWorkerUpdates, type ServiceWorkerUpdateHandle } from "./pwa/update.js";
 import { installViewportLock } from "./pwa/viewport-lock.js";
-import { parseShareTarget, sharePayloadToText, shortcutFromSearch } from "./pwa/share-target.js";
+import { parseShareTarget, protocolTextFromSearch, sharePayloadToText, shortcutFromSearch } from "./pwa/share-target.js";
 import { registerLaunchQueue } from "./pwa/launch.js";
-import { setAppBadge } from "./pwa/push.js";
+import { reportPushTelemetry, setAppBadge } from "./pwa/push.js";
+import { shareOutbound } from "./pwa/share.js";
 import { clearLoginTokenHref, readLoginToken } from "./lib/login-link.js";
 import { roomEventsUrl } from "./lib/room-stream.js";
 import { parseDeepLink } from "./pwa/deep-link.js";
@@ -612,8 +613,15 @@ async function boot(): Promise<void> {
       }
       return;
     }
-    const shared = parseShareTarget(location.search);
-    if (shared) {
+    const protocolText = protocolTextFromSearch(location.search);
+    const shared = protocolText ? null : parseShareTarget(location.search);
+    if (protocolText) {
+      state.screen = "chat";
+      state.composerText = protocolText;
+      const url = new URL(location.href);
+      url.searchParams.delete("protocol");
+      history.replaceState(null, "", url.toString());
+    } else if (shared) {
       state.screen = "chat";
       state.composerText = sharePayloadToText(shared);
       const url = new URL(location.href);
@@ -3245,8 +3253,20 @@ async function loadProviders(): Promise<void> {
   state.providers = res.providers;
 }
 
+let badgeErrorReported = false;
+
 function refreshAppBadge(): void {
-  void setAppBadge(state.notificationBadgeCount);
+  void setAppBadge(state.notificationBadgeCount).then((result) => {
+    if (!result.ok && !badgeErrorReported) {
+      badgeErrorReported = true;
+      reportPushTelemetry({
+        event: "badge_error",
+        reason: result.reason ?? "unknown",
+        badgeCount: state.notificationBadgeCount,
+        baseUrl: API_BASE,
+      });
+    }
+  });
 }
 
 async function loadApprovals(): Promise<void> {
@@ -3341,6 +3361,8 @@ let conversationReadSeq = 0;
 
 async function markConversationReadIfNeeded(force = false): Promise<void> {
   if (state.screen !== "chat" || state.activeRoomId) return;
+  // Shared group chats (without a room) don't produce personal chat notifications/badge items.
+  if (activeConversation()?.kind === "group" && !activeConversation()?.roomKey) return;
   const conversationId = state.conversationId;
   if (!conversationId || !isReadingVisible()) return;
   const newest = state.messages[state.messages.length - 1];
@@ -5522,9 +5544,23 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
    toast("Диагностика отправлена инженеру");
    return;
  }
- case "live-artifact-open": {
+  case "live-artifact-open": {
     const id = el.dataset.id ?? "";
     if (id) void showArtifact(id);
+    return;
+  }
+  case "artifact-share": {
+    const id = el.dataset.id ?? "";
+    const artifact = state.artifacts.find((item) => item.id === id) ?? (state.selectedArtifact?.id === id ? state.selectedArtifact : null);
+    if (!artifact) return;
+    const outcome = await shareOutbound({
+      title: "Артефакт Гриши",
+      text: [artifact.kind, artifact.summary].filter(Boolean).join("\n"),
+    });
+    if (outcome === "shared") toast("Отправлено");
+    else if (outcome === "copied") toast("Описание артефакта скопировано");
+    else if (outcome === "cancelled") toast("Отправка отменена");
+    else toast("Не удалось поделиться", "error");
     return;
   }
   case "toggle-live-echo-mode": {
