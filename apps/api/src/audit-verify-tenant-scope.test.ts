@@ -17,6 +17,7 @@ describe("V4-20 trimmedFromId is tenant-scoped", () => {
       const own = store.verifyAuditChain({ tenantId: "tenant-own" });
       assert.equal(own.ok, true, JSON.stringify(own));
       assert.equal(own.trimmedFromId, null, "foreign surviving row id must not leak to another tenant");
+      assert.equal(own.countsScope, "global", "F-02 / V4-20: global counters must be explicitly marked");
     } finally {
       store.close();
     }

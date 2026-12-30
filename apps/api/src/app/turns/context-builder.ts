@@ -584,7 +584,7 @@ export function buildDialogueContext(input: {
   const coffeeContext =
     COFFEE_HINT_PATTERN.test(userMessage) || history.messages.some((message) => COFFEE_HINT_PATTERN.test(message.content));
   if (coffeeContext) {
-    dynamicParts.push("Справка по 6.7 Coffee API: публичный health — GET https://app.67coffee.ru/health (не /api/health). API агента: база https://app.67coffee.ru/api/agent/v1, примеры GET /me, /stores, /sales/sellers?storeUuid=...&month=YYYY-MM. Для рейтинга продавцов и продаж используй инструмент coffee_sales_sellers; для табеля — coffee_timesheet_get, coffee_timesheet_periods, coffee_timesheet_status. Они сами берут сохранённый секрет secret:NAME для app.67coffee.ru (или env:GRIHA_COFFEE_TOKEN). Защищённые запросы требуют Bearer-токен; не вставляй токен в текст. Для одноразового ключа передавай storeUuid (или попроси указать точку) и не делай лишних preflight-запросов: при secret_single_use_consumed попроси новый токен.");
+    dynamicParts.push("Справка по 6.7 Coffee API: публичный health — GET https://app.67coffee.ru/health (не /api/health). API агента: база https://app.67coffee.ru/api/agent/v1, примеры GET /me, /stores, /sales/sellers?storeUuid=...&month=YYYY-MM. Для рейтинга продавцов и продаж используй инструмент coffee_sales_sellers; для табеля — coffee_timesheet_get, coffee_timesheet_periods, coffee_timesheet_status. Они сами берут сохранённый секрет secret:NAME для app.67coffee.ru (серверный env-токен подставляется сервером, не моделью). Защищённые запросы требуют Bearer-токен; не вставляй токен в текст. Для одноразового ключа передавай storeUuid (или попроси указать точку) и не делай лишних preflight-запросов: при secret_single_use_consumed попроси новый токен.");
   }
   // Surface available skills (markdown) to the PWA model, mirroring the Telegram
   // core-agent. Metadata is always listed; the full body is injected for skills
@@ -938,4 +938,3 @@ export function buildDialogueContext(input: {
     ...(cliToolDescriptors.length ? { cliToolDescriptors } : {}),
   };
 }
-

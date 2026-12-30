@@ -14,4 +14,16 @@ describe("V4-23 SECRETARY-PWA docs match dev/PWA guard", () => {
     assert.match(doc, /взаимоисключающ/i);
     assert.match(doc, /ошибке старта/i);
   });
+
+  it("F-09: technical specification does not show PWA and DEV enabled together", () => {
+    const spec = fs.readFileSync(path.join(ROOT, "docs/TECHNICAL-SPECIFICATION-GRIHA.md"), "utf8");
+    assert.match(spec, /GRIHA_SECRETARY_DEV/);
+    assert.match(spec, /взаимоисключающие/);
+    assert.equal(/GRIHA_SECRETARY_PWA=1[^\n]*GRIHA_SECRETARY_DEV=1/.test(spec), false);
+  });
+
+  it("F-09: env example documents legacy audit opt-in", () => {
+    const example = fs.readFileSync(path.join(ROOT, "deploy/griha-ai.env.example"), "utf8");
+    assert.match(example, /GRIHA_AUDIT_ALLOW_LEGACY=1/);
+  });
 });

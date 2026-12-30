@@ -74,6 +74,16 @@ describe("V4-33 / D20 approval-required returns HTTP 409", () => {
         body: "{}",
       });
       assert.equal(allowed.status, 200);
+      const paused = await app.request("/api/app/skills/cli-skills/status-gate/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ operation: "create_item", params: { idempotency_key: "f03-paused" } }),
+      });
+      assert.equal(paused.status, 200, "F-03: paused write execution keeps HTTP 200");
+      const pausedBody = (await paused.json()) as { ok?: boolean; status?: string; error?: string };
+      assert.equal(pausedBody.ok, false);
+      assert.equal(pausedBody.status, "paused");
+      assert.equal(pausedBody.error, "approval-required");
     } finally {
       store.close();
       if (prevHome === undefined) delete process.env.GRISH_AI_HOME;

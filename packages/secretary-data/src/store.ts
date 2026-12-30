@@ -8787,16 +8787,6 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return Number(row?.c ?? 0);
   }
 
-  releaseLatestProviderRpmHit(providerConfigId: string): void {
-    this.db
-      .prepare(
-        `DELETE FROM provider_rpm_hits WHERE rowid = (
-           SELECT rowid FROM provider_rpm_hits WHERE provider_config_id = ? ORDER BY hit_at DESC, rowid DESC LIMIT 1
-         )`,
-      )
-      .run(providerConfigId);
-  }
-
   /**
    * V4-15: атомарно проверить окно RPM и занять слот в одной IMMEDIATE-транзакции.
    * Возвращает rowid слота, чтобы освобождать именно свой слот при сбое вызова.
@@ -9430,6 +9420,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     legacyRows: number;
     trimmedFromId: number | null;
     headVerified: boolean;
+    countsScope: "global";
     legacy?: boolean;
     brokenOutsideScope?: boolean;
   } {
@@ -9451,6 +9442,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       legacyRows: number;
       trimmedFromId: number | null;
       headVerified: boolean;
+      countsScope: "global";
       brokenOutsideScope?: boolean;
     } => {
       // EVR-04/STR-1: never disclose an id that belongs to another tenant.
@@ -9462,6 +9454,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         legacyRows,
         trimmedFromId,
         headVerified: false,
+        countsScope: "global",
         ...(outside ? { brokenOutsideScope: true } : {}),
       };
     };
@@ -9500,7 +9493,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     }
     const allowLegacy = options.allowLegacy === true || process.env.GRIHA_AUDIT_ALLOW_LEGACY === "1";
     if (legacyRows > 0 && !allowLegacy) {
-      return { ok: false, checked, brokenAt: null, legacyRows, trimmedFromId, headVerified: false, legacy: true };
+      return { ok: false, checked, brokenAt: null, legacyRows, trimmedFromId, headVerified: false, countsScope: "global", legacy: true };
     }
     const legacyOnly = checked === 0 && legacyRows > 0;
     if (!legacyOnly && head && (lastHashedId === null || lastHashedId !== head.id || lastHashedHash !== head.rowHash)) {
@@ -9514,6 +9507,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
       legacyRows,
       trimmedFromId,
       headVerified: !legacyOnly && Boolean(head),
+      countsScope: "global",
       ...(legacyRows > 0 ? { legacy: true } : {}),
     };
   }

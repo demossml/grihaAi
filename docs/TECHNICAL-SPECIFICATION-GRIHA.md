@@ -772,7 +772,7 @@ npm run build -w @griha/secretary
 npm audit --omit=dev
 
 # локальный dev-запуск PWA (без Telegram-секретов)
-# GRISH_AI_HOME=/tmp/griha GRIHA_SECRETARY_PWA=1 GRIHA_SECRETARY_DEV=1 GRIHA_MINI_OWNER_IDS=<id> npm run ...
+# GRISH_AI_HOME=/tmp/griha GRIHA_SECRETARY_DEV=1 GRIHA_MINI_OWNER_IDS=<id> npm run ...   # devMode без PWA: режимы PWA и DEV взаимоисключающие
 # POST /api/app/auth/dev-login (devMode, loopback/dev-token) -> cookie -> открыть /app/
 
 # production (после инженера)

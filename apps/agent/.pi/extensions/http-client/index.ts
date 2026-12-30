@@ -19,7 +19,7 @@ const HttpRequestSchema = Type.Object({
   auth: Type.Optional(
     Type.Object({
       type: Type.Union([Type.Literal("bearer"), Type.Literal("header")]),
-      secretRef: Type.String({ description: "env:NAME, file:/absolute/path или secret:NAME (сохранённый пользователем токен)" }),
+      secretRef: Type.String({ description: "secret:NAME (сохранённый пользователем токен); чувствительные серверные env-переменные из модели запрещены" }),
       header: Type.Optional(Type.String()),
     }),
   ),
@@ -40,7 +40,7 @@ export default function httpClientExtension(pi: ExtensionAPI): void {
     name: "http_request",
     label: "External HTTP request",
     description:
-      "Выполнить внешний HTTP-запрос (GET/POST/PUT/PATCH/DELETE/HEAD) с политикой доступа, таймаутом, лимитом ответа и secretRef (secret:NAME из сохранённых секретов, env:NAME или file:/path). Используй для health-check/API/внешних IP; не для внутренних адресов без allowlist.",
+      "Выполнить внешний HTTP-запрос (GET/POST/PUT/PATCH/DELETE/HEAD) с политикой доступа, таймаутом, лимитом ответа и secretRef (secret:NAME из сохранённых секретов). Серверные env-переменные (GRIHA_*, *_TOKEN, *_KEY, *_SECRET) из модели запрещены (secret_not_allowed). Используй для health-check/API/внешних IP; не для внутренних адресов без allowlist.",
     parameters: HttpRequestSchema,
     async execute(
       _toolCallId: string,

@@ -2,6 +2,7 @@ import { after, before } from "node:test";
 import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 
 // BL-03 (второй проход 2026-12-29): настоящая гонка — не в .tmp-db, а в общем
 // $GRISH_AI_HOME/secretary.sqlite: параллельные тест-файлы одновременно открывают
@@ -22,7 +23,8 @@ if (process.env[AGENT_TEST_HOME_OPT_OUT]?.trim() !== "1" && process.env.GRISH_AI
 
 // `node --test` runs each test file in its own child process. Per-process DB
 // directory: no cross-process races, and cleanup is our own.
-const TEST_DB_ROOT = path.join(process.cwd(), "tests", ".tmp-db");
+const AGENT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const TEST_DB_ROOT = path.join(AGENT_ROOT, "tests", ".tmp-db");
 const TEST_DB_DIR = path.join(TEST_DB_ROOT, `pid-${process.pid}`);
 
 export function getTestDbPath(name = "test.sqlite"): string {

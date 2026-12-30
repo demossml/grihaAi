@@ -21,6 +21,13 @@ describe("V4-16 cached sandbox probe and public /meta shape", () => {
       assert.deepEqual(second, first);
       assert.equal(first.backend, "container");
       assert.equal(fs.readFileSync(counter, "utf8").trim().split("\n").filter(Boolean).length, 1);
+      const refreshed = cachedSandboxMeta(env, 60_000, 61_001);
+      assert.equal(refreshed.backend, "container");
+      assert.equal(
+        fs.readFileSync(counter, "utf8").trim().split("\n").filter(Boolean).length,
+        2,
+        "F-05: after TTL expiry the probe really re-runs",
+      );
     } finally {
       resetSandboxMetaCacheForTests();
       fs.rmSync(dir, { recursive: true, force: true });

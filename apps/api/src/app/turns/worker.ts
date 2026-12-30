@@ -1818,7 +1818,11 @@ export class TurnWorker {
     }
     if (name === "skill_list") {
       const workspaceId = typeof args.workspaceId === "string" && args.workspaceId.trim() ? args.workspaceId.trim() : undefined;
-      return this.cliSkills.list(turn.tenantId, { userId: turn.userId, ...(workspaceId ? { workspaceId } : {}) });
+      return this.cliSkills.list(turn.tenantId, {
+        userId: turn.userId,
+        ...(user?.role ? { userRole: user.role } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
+      });
     }
     if (name === "skill_show") {
       const workspaceId = typeof args.workspaceId === "string" && args.workspaceId.trim() ? args.workspaceId.trim() : undefined;

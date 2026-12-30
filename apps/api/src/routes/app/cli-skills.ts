@@ -97,7 +97,7 @@ export function createCliSkillRoutes(store: SecretaryStore, options: CliSkillRou
       const user = appUser(c);
       const workspaceId = c.req.query("workspaceId") ? String(c.req.query("workspaceId")) : undefined;
       assertWorkspaceAccess(store, user, workspaceId);
-      return c.json(manager.list(user.tenantId, { userId: user.id, ...(workspaceId ? { workspaceId } : {}) }));
+      return c.json(manager.list(user.tenantId, { userId: user.id, userRole: user.role, ...(workspaceId ? { workspaceId } : {}) }));
     } catch (error) {
       return appErrorResponse(error);
     }

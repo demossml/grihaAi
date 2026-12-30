@@ -77,7 +77,7 @@ Legacy voice path may still lack scan — see STATUS.
 
 ## Audit hash chain
 - New `audit_events` rows carry `prev_hash`/`row_hash` (SHA-256 chain over canonical event payload).
-- `GET /api/app/security/audit/verify` returns `{ ok, checked, brokenAt, legacyRows, trimmedFromId, headVerified }`. Legacy rows written before the chain migration are counted in `legacyRows` and fail closed (`ok:false, legacy:true, brokenAt:null`) unless the operator explicitly sets `GRIHA_AUDIT_ALLOW_LEGACY=1` (or calls `verifyAuditChain({ allowLegacy: true })`). Without the opt-in old databases report a broken chain on purpose.
+- `GET /api/app/security/audit/verify` returns `{ ok, checked, brokenAt, legacyRows, trimmedFromId, headVerified, countsScope }`. `countsScope` is always `"global"`: `checked`, `legacyRows` and `headVerified` describe the single global hash chain (a per-tenant subset cannot prove the chain tail), while `brokenAt` and `trimmedFromId` are tenant-scoped. Legacy rows written before the chain migration are counted in `legacyRows` and fail closed (`ok:false, legacy:true, brokenAt:null`) unless the operator explicitly sets `GRIHA_AUDIT_ALLOW_LEGACY=1` (or calls `verifyAuditChain({ allowLegacy: true })`). Without the opt-in old databases report a broken chain on purpose.
 - Retention trims the chain head; the hash of the last removed row is kept in `schema_meta` (`audit.chain.anchor`) and verification starts from it (`trimmedFromId` = first surviving row of the caller's tenant; if that row belongs to another tenant `trimmedFromId` is `null`). If retention removes the whole chain, `anchor` and `head` are cleared together and `audit.chain.generation` is incremented — the next appended event starts a new chain generation.
 - The tail is anchored in `schema_meta` (`audit.chain.head`): deleting the newest rows or wiping their `row_hash` yields `ok:false`. A `row_hash` gap after the chain start is treated as tampering.
 - `brokenAt` is disclosed only for rows of the caller's tenant; a break in another tenant returns `brokenAt: null` with `brokenOutsideScope: true`. This is a limitation of the single global chain, not a per-tenant proof.
@@ -111,6 +111,10 @@ Legacy voice path may still lack scan — see STATUS.
 ## Master key rotation
 - `scripts/rotate-master-key.ts` (`GRIHA_MASTER_KEY_OLD` / `GRIHA_MASTER_KEY_NEW`) re-encrypts provider keys, connector tokens and `app_secrets` in place.
 - Pending approval action links/tokens are derived from the master key (`deriveApprovalActionKey`). Rotation invalidates already-issued push approval tokens/links: approvals themselves live at most 10 minutes and push action tokens have a 15-minute TTL, so request/re-issue the action after rotation instead of reusing an old link (V4-35 / D22).
+
+## CLI skill HTTP statuses
+- `POST /api/app/skills/cli-skills/:name/activate` without the required owner/admin right or approval returns `409` with `{ ok:false, error:"approval-required" }` (V4-33 / D20).
+- A paused write execution (`POST .../:name/run` or `/code/run` for a write operation) is not an activation error: it returns HTTP `200` with `{ ok:false, status:"paused", error:"approval-required", executionId, approval }` so existing clients can read the execution id and show the approval prompt. Only non-paused `approval-required` responses use HTTP `409` (F-03 resolution).
 
 ## Voice settings
 - Per-user TTS voice/speed is stored in `user_settings` (`tts_voice`, `tts_speed`), validated against provider `availableVoices` and bounded to 0.5–2.0. Unknown voice on synthesis falls back to provider default with an audit event; quotas/redaction are unchanged.

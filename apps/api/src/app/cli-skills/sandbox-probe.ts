@@ -17,7 +17,13 @@ const BWRAP_PROBE_ARGS = [
   "/bin/true",
 ];
 const PROBE_TIMEOUT_MS = 5_000;
-const PROBE_CACHE = new Map<string, SandboxBackendProbe>();
+const PROBE_CACHE_TTL_MS = 60_000;
+const PROBE_CACHE = new Map<string, { probe: SandboxBackendProbe; expiresAt: number }>();
+
+export interface SandboxProbeOptions {
+  ttlMs?: number;
+  nowMs?: number;
+}
 
 function probeBinary(binary: string, args: string[], env: NodeJS.ProcessEnv): { ok: boolean; reason?: string } {
   const run = spawnSync(binary, args, { env, encoding: "utf8", timeout: PROBE_TIMEOUT_MS });
@@ -27,11 +33,13 @@ function probeBinary(binary: string, args: string[], env: NodeJS.ProcessEnv): { 
 }
 
 /** CLI-03: what the host/runtime can actually give us — mirrors resolveBackend()'s auto order. */
-export function detectSandboxBackend(env: NodeJS.ProcessEnv = process.env): SandboxBackendProbe {
+export function detectSandboxBackend(env: NodeJS.ProcessEnv = process.env, options: SandboxProbeOptions = {}): SandboxBackendProbe {
+  const nowMs = options.nowMs ?? Date.now();
+  const ttlMs = Math.max(0, options.ttlMs ?? PROBE_CACHE_TTL_MS);
   const requested = env.GRIHA_SANDBOX_BACKEND?.trim();
   const cacheKey = `${process.platform}|${env.PATH ?? ""}|${requested ?? ""}`;
   const cached = PROBE_CACHE.get(cacheKey);
-  if (cached) return cached;
+  if (cached && nowMs < cached.expiresAt) return cached.probe;
 
   const hasBwrap = process.platform === "linux" && isExecutableOnPath("bwrap", env);
   const hasSeatbelt = process.platform === "darwin" && isExecutableOnPath("sandbox-exec", env);
@@ -74,7 +82,7 @@ export function detectSandboxBackend(env: NodeJS.ProcessEnv = process.env): Sand
   else if (docker || podman) result = check("container");
   else result = { backend: null, binary: null, reason: "no sandbox backend available (bwrap/sandbox-exec/docker/podman)" };
 
-  PROBE_CACHE.set(cacheKey, result);
+  PROBE_CACHE.set(cacheKey, { probe: result, expiresAt: nowMs + ttlMs });
   return result;
 }
 
@@ -86,9 +94,9 @@ export interface SandboxMeta {
   reason?: string;
 }
 
-export function sandboxMeta(env: NodeJS.ProcessEnv = process.env): SandboxMeta {
+export function sandboxMeta(env: NodeJS.ProcessEnv = process.env, options: SandboxProbeOptions = {}): SandboxMeta {
   const mode = resolveSkillSandboxMode(env);
-  const probe = detectSandboxBackend(env);
+  const probe = detectSandboxBackend(env, options);
   return {
     backend: probe.backend,
     enforced: mode === "enforce" && probe.backend !== null,
@@ -113,7 +121,7 @@ export function cachedSandboxMeta(env: NodeJS.ProcessEnv = process.env, ttlMs: n
   const requested = env.GRIHA_SANDBOX_BACKEND?.trim() ?? "";
   const key = `${process.platform}|${env.PATH ?? ""}|${requested}|${resolveSkillSandboxMode(env)}`;
   if (cachedMeta && cachedMeta.key === key && nowMs < cachedMeta.expiresAt) return { ...cachedMeta.meta };
-  const meta = sandboxMeta(env);
+  const meta = sandboxMeta(env, { ttlMs, nowMs });
   cachedMeta = { key, expiresAt: nowMs + Math.max(0, ttlMs), meta };
   return { ...meta };
 }
@@ -125,4 +133,5 @@ export function publicSandboxMeta(meta: SandboxMeta): Pick<SandboxMeta, "backend
 
 export function resetSandboxMetaCacheForTests(): void {
   cachedMeta = null;
+  PROBE_CACHE.clear();
 }

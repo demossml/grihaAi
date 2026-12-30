@@ -397,15 +397,17 @@ describe("usage ingest endpoint for Telegram runtime (R-08)", () => {
     }
   });
 
-  it("provider RPM limit is shared across service instances and frees the slot on failure", () => {
+  it("provider RPM limit is shared across service instances and frees its own slot on failure", () => {
     const ctx = setup();
     try {
       const service1 = new ProviderService(ctx.store, ctx.config);
       const service2 = new ProviderService(ctx.store, ctx.config);
       const cfg = service1.create(ctx.owner, { kind: "deepseek", apiKey: "sk-test", limits: { rpm: 1 } });
-      assert.equal(service1.checkLimits(ctx.owner, cfg), null);
+      const acquired = service1.checkLimitsWithSlot(ctx.owner, cfg);
+      assert.equal(acquired.error, null);
+      assert.ok(typeof acquired.slotId === "number");
       assert.equal(service2.checkLimits(ctx.owner, cfg), "provider_rpm_limit_exceeded");
-      service2.releaseRpmHit(cfg);
+      service1.releaseRpmSlot(acquired.slotId!);
       assert.equal(service2.checkLimits(ctx.owner, cfg), null);
     } finally {
       ctx.cleanup();

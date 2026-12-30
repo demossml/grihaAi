@@ -30,12 +30,16 @@ test("records and plays a voice message", async ({ page }) => {
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await loginOwner(page);
   await ensureMockProvider(page);
-  await expect(page.locator('[data-action="record-voice-note"]')).toBeVisible();
-
-  await page.locator('[data-action="record-voice-note"]').click();
+  // Voice note is recorded by holding the send button (hold-to-talk), not a separate button.
+  const send = page.locator("#send-btn");
+  await expect(send).toBeVisible();
+  const box = await send.boundingBox();
+  if (!box) throw new Error("send button has no bounding box");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
   await expect(page.locator(".note-stage.voice")).toBeVisible({ timeout: 8_000 });
   await expect(page.locator("#note-timer")).toHaveText(/0:0[1-9]/, { timeout: 8_000 });
-  await page.locator('[data-action="note-stop"]').click();
+  await page.mouse.up();
   await expect(page.locator(".voice-note").first()).toBeVisible({ timeout: 15_000 });
   await expect(page.locator(".voice-note .note-duration").first()).toHaveText(/^\d+:\d{2}$/);
   await page.locator(".voice-note [data-action=\"note-toggle\"]").first().click();

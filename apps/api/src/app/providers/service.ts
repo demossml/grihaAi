@@ -259,11 +259,6 @@ export class ProviderService {
     return { error: null };
   }
 
-  /** @deprecated совместимость для старых вызовов; новый код освобождает свой слот по id. */
-  releaseRpmHit(config: ProviderConfig): void {
-    this.store.releaseLatestProviderRpmHit(config.id);
-  }
-
   releaseRpmSlot(slotId: number): void {
     this.store.releaseProviderRpmHit(slotId);
   }

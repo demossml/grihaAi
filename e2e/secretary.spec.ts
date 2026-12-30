@@ -185,7 +185,7 @@ test("economy chat: mode, streaming response, usage and daily budget", async ({ 
 
   await page.locator("#composer-input").fill("Привет, экономный Гриша");
   await page.locator("#send-btn").click();
-  await expect(page.locator(".msg.assistant")).toContainText("Mock-ответ", { timeout: 15_000 });
+  await expect(page.locator(".msg.assistant", { hasText: "Привет, экономный Гриша" }).last()).toContainText("Mock-ответ", { timeout: 15_000 });
 
   const usage = await readUsage(page);
   expect(usage.ok).toBe(true);
@@ -554,7 +554,7 @@ test("sends a photo-only message and opens PDF pages", async ({ page }) => {
 
   const pdf = Buffer.from(makeTwoPagePdf(), "binary");
   await page.locator("#attachment-input").setInputFiles({ name: "report.pdf", mimeType: "application/pdf", buffer: pdf });
-  await expect(page.locator("#send-btn")).toBeEnabled();
+  await expect(page.locator(".composer-card .attachment-chip", { hasText: "report.pdf" })).toBeVisible();
   await page.locator("#send-btn").click();
   const pdfPreview = page.locator(".pdf-preview-btn");
   await expect(pdfPreview).toBeVisible({ timeout: 10_000 });
@@ -580,7 +580,7 @@ test("deletes a sent photo message from chat", async ({ page }) => {
 
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAKAAAAB4CAYAAAB1ovlvAAAABHNCSVQICAgIfAhkiAAAAAFzUkdCAK7OHOkAAAFoSURBVHic7dSxDYNAEEVBjC6hJtOaE641ajKh3QD5s+SZBv4GT/t4Hu/PApG1PoD/JkBSAiQlQFICJCVAUgIkJUBSAiQlQFICJCVAUgIkJUBSAiQlQFICJCVAUgIkJUBSAiQlQFICJCVAUgIkJUBSAiQlQFICJDWq4fO1VdPc2OeV7PqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKRGNbzPq5rmh/iApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKQESEqApARISoCkBEhKgKS+Pz4IXEpqm7gAAAAASUVORK5CYII=", "base64");
   await page.locator("#attachment-input").setInputFiles({ name: "erase.png", mimeType: "image/png", buffer: png });
-  await expect(page.locator("#send-btn")).toBeEnabled();
+  await expect(page.locator(".composer-card .attachment-chip", { hasText: "erase.png" })).toBeVisible();
   await page.locator("#send-btn").click();
   await expect(page.locator(".msg-media .msg-image, .msg.media .msg-image")).toHaveCount(1, { timeout: 10_000 });
 
@@ -748,7 +748,9 @@ test("live voice button opens authenticated websocket session", async ({ page })
   await expect(page.locator('[data-action="toggle-live-echo-mode"]')).toBeVisible();
   await expect(page.locator(".live-meter-fill")).toBeVisible();
   await expect.poll(() => frames.some((frame) => frame.includes('"type":"session.ready"')), { timeout: 8_000 }).toBe(true);
-  await expect.poll(() => frames.some((frame) => frame.includes('"type":"audio.normalized"')), { timeout: 8_000 }).toBe(true);
+  // audio.normalized is intentionally not broadcast every 0.5s in protocol v3 (see
+  // docs/plans/evolution/LIVE-VOICE-DIAGNOSTICS-RUNBOOK.md); streaming continues
+  // straight to transcript/turn events. Server still answers explicit audio.end.
   await expect.poll(() => frames.some((frame) => frame.includes('"type":"transcript.final"')), { timeout: 15_000 }).toBe(true);
   await expect.poll(() => frames.some((frame) => frame.includes('"type":"assistant.completed"')), { timeout: 15_000 }).toBe(true);
   await expect.poll(() => frames.some((frame) => frame.includes('"type":"tts.chunk"')), { timeout: 15_000 }).toBe(true);
@@ -841,8 +843,8 @@ test("room AI replies do not leak into personal chat after closing the room", as
   await page.locator("#composer-input").fill(question);
   await page.locator("#send-btn").click();
   await expect(page.locator(".msg.user", { hasText: question })).toBeVisible({ timeout: 5_000 });
-  await page.locator(".msg.user", { hasText: question }).locator('[data-action="open-thread"]').click();
-  await expect(page.locator(".room-thread-panel")).toContainText("Mock-ответ", { timeout: 10_000 });
+  // 4dbf713: an answer to a root room prompt stays in the root timeline.
+  await expect(page.locator(".msg.assistant", { hasText: "Mock-ответ" })).toBeVisible({ timeout: 10_000 });
   await page.locator('[data-action="chat-back"]').click();
   await expect(page.locator(".rooms-page")).toBeVisible();
   await page.locator('.bottomnav [data-action="nav"][data-screen="chat"]').click();
@@ -1033,6 +1035,13 @@ test("room SSE keeps loaded history while adding new messages", async ({ page })
     content: index === 1 ? "ХронСтарт" : `Хрон${index}`,
     createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
   });
+  // Return the real conversation-event cursor so the server-side SSE afterSeq
+  // filter matches the live event emitted by POST /messages.
+  const initialSeq = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/app/rooms/${encodeURIComponent(id)}/messages?rootOnly=1&limit=1`, { credentials: "include" });
+    const body = (await res.json()) as { lastEventSeq?: number };
+    return body.lastEventSeq ?? 0;
+  }, roomId);
   let realMessage: Record<string, unknown> | null = null;
   await page.route(`**/api/app/rooms/${roomId}/messages*`, async (route) => {
     const request = route.request();
@@ -1046,7 +1055,7 @@ test("room SSE keeps loaded history while adding new messages", async ({ page })
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({ ok: true, messages: [synthetic(1)], hasMore: false, lastEventSeq: 101 }),
+        body: JSON.stringify({ ok: true, messages: [synthetic(1)], hasMore: false, lastEventSeq: initialSeq }),
       });
       return;
     }
@@ -1054,7 +1063,7 @@ test("room SSE keeps loaded history while adding new messages", async ({ page })
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ ok: true, messages: realMessage ? [...latest, realMessage] : latest, hasMore: true, lastEventSeq: 101 }),
+      body: JSON.stringify({ ok: true, messages: realMessage ? [...latest, realMessage] : latest, hasMore: true, lastEventSeq: initialSeq }),
     });
   });
   await page.reload();

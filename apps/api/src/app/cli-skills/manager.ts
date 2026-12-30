@@ -186,6 +186,32 @@ export class CliSkillManager {
     return role === "owner" || role === "admin";
   }
 
+  private contextRole(ctx?: CliSkillScopeCtx): string | undefined {
+    if (ctx?.userRole) return ctx.userRole;
+    if (ctx?.userId) return this.store.getUser(ctx.userId)?.role;
+    return undefined;
+  }
+
+  private isAdminContext(ctx?: CliSkillScopeCtx): boolean {
+    const role = this.contextRole(ctx);
+    return typeof role === "string" && this.isAdmin(role);
+  }
+
+  /**
+   * F-01 / V4-18: workspace-scoped скиллы доступны только участникам workspace.
+   * В модели хранения участник — владелец host_workspace (owner/admin тенанта
+   * сохраняют доступ для администрирования).
+   */
+  private workspaceAccessAllowed(tenantId: string, ctx?: CliSkillScopeCtx): boolean {
+    const workspaceId = ctx?.workspaceId?.trim();
+    if (!workspaceId) return false;
+    if (this.isAdminContext(ctx)) return true;
+    const userId = ctx?.userId?.trim();
+    if (!userId) return false;
+    const workspace = this.store.getHostWorkspace(workspaceId, tenantId);
+    return Boolean(workspace && workspace.userId === userId);
+  }
+
   private packageRoot(tenantId: string, name: string, version: string): string {
     const target = path.resolve(this.root, safeTenantDir(tenantId), name, version);
     if (!target.startsWith(`${this.root}${path.sep}`)) throw new Error("invalid_skill_path");
@@ -301,12 +327,14 @@ export class CliSkillManager {
     };
   }
 
-  list(tenantId: string, ctx?: { userId?: string; workspaceId?: string }): Record<string, unknown> {
+  list(tenantId: string, ctx?: { userId?: string; workspaceId?: string; userRole?: string }): Record<string, unknown> {
     const inScope = (row: Record<string, unknown>): boolean => {
       const scopeType = String(row.scope_type ?? "tenant");
       if (scopeType === "tenant") return true;
       if (scopeType === "user") return Boolean(ctx?.userId) && String(row.scope_id ?? "") === ctx!.userId;
-      if (scopeType === "workspace") return Boolean(ctx?.workspaceId) && String(row.scope_id ?? "") === ctx!.workspaceId;
+      if (scopeType === "workspace") {
+        return Boolean(ctx?.workspaceId) && String(row.scope_id ?? "") === ctx!.workspaceId && this.workspaceAccessAllowed(tenantId, ctx);
+      }
       return false;
     };
     // CLI-09: одна строка на навык — активная версия, иначе последняя неактивная (draft/tested/rejected).
@@ -324,19 +352,21 @@ export class CliSkillManager {
     return { ok: true, skills: items, count: items.length };
   }
 
-  private scopeVisible(row: Record<string, unknown>, ctx?: CliSkillScopeCtx): boolean {
-    if (ctx?.userRole === "owner" || ctx?.userRole === "admin") return true;
+  private scopeVisible(row: Record<string, unknown>, ctx: CliSkillScopeCtx | undefined, tenantId: string): boolean {
+    if (this.isAdminContext(ctx)) return true;
     const scopeType = String(row.scope_type ?? "tenant");
     if (scopeType === "tenant") return true;
     if (scopeType === "user") return Boolean(ctx?.userId) && String(row.scope_id ?? "") === ctx!.userId;
-    if (scopeType === "workspace") return Boolean(ctx?.workspaceId) && String(row.scope_id ?? "") === ctx!.workspaceId;
+    if (scopeType === "workspace") {
+      return Boolean(ctx?.workspaceId) && String(row.scope_id ?? "") === ctx!.workspaceId && this.workspaceAccessAllowed(tenantId, ctx);
+    }
     return false;
   }
 
   versions(tenantId: string, name: string, ctx?: CliSkillScopeCtx): Record<string, unknown> {
     if (!cliSkillNameValid(name)) return { ok: false, error: "validation-error", message: "invalid skill name" };
     const all = this.store.listCliSkillVersions(tenantId, name);
-    const visible = all.filter((row) => this.scopeVisible(row, ctx));
+    const visible = all.filter((row) => this.scopeVisible(row, ctx, tenantId));
     if (all.length > 0 && visible.length === 0) return { ok: false, error: "skill-not-found", errorCode: "skill-not-found" };
     const rows = visible.map(skillSummary);
     return { ok: true, skill_name: name, versions: rows, count: rows.length };
@@ -347,7 +377,7 @@ export class CliSkillManager {
     const row = version
       ? this.store.getCliSkillVersion(tenantId, name, version)
       : (this.store.getActiveCliSkill(tenantId, name) ?? this.findVersionRow(tenantId, name));
-    if (!row || !this.scopeVisible(row, ctx)) return { ok: false, error: "skill-not-found", errorCode: "skill-not-found" };
+    if (!row || !this.scopeVisible(row, ctx, tenantId)) return { ok: false, error: "skill-not-found", errorCode: "skill-not-found" };
     const manifest = parseJson<CliSkillManifestV2 | null>(row.manifest_json, null);
     const ownOnly = ctx?.userRole !== "owner" && ctx?.userRole !== "admin";
     const userId = ownOnly ? ctx?.userId : undefined;
@@ -886,10 +916,14 @@ export class CliSkillManager {
   }): Promise<Record<string, unknown>> {
     const disabled = this.v2Disabled();
     if (disabled) return disabled;
+    const role = this.roleFor(input.userId, input.userRole);
+    if (input.workspaceId && !this.workspaceAccessAllowed(input.tenantId, { userId: input.userId, userRole: role, workspaceId: input.workspaceId })) {
+      return { ok: false, error: "policy-denied", errorCode: "policy-denied", message: "skill is outside current scope" };
+    }
     return this.runtime.runOperation({
       tenantId: input.tenantId,
       userId: input.userId,
-      userRole: this.roleFor(input.userId, input.userRole),
+      userRole: role,
       ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
       skillName: input.name,
       operation: input.operation,
@@ -918,10 +952,14 @@ export class CliSkillManager {
   }): Promise<Record<string, unknown>> {
     const disabled = this.v2Disabled();
     if (disabled) return disabled;
+    const role = this.roleFor(input.userId, input.userRole);
+    if (input.workspaceId && !this.workspaceAccessAllowed(input.tenantId, { userId: input.userId, userRole: role, workspaceId: input.workspaceId })) {
+      return { ok: false, error: "policy-denied", errorCode: "policy-denied", message: "skill is outside current scope" };
+    }
     return this.runtime.runCode({
       tenantId: input.tenantId,
       userId: input.userId,
-      userRole: this.roleFor(input.userId, input.userRole),
+      userRole: role,
       ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
       code: input.code,
       ...(input.input ? { input: input.input } : {}),

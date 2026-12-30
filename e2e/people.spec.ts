@@ -58,7 +58,7 @@ test("owner invites a person into a space room, manages their rooms/role, remove
   const code = (await resultModal.locator(".invite-code").innerText()).trim();
   const inviteLink = (await resultModal.locator(".invite-link").innerText()).trim();
   expect(code).toMatch(/^[A-Z2-9]{8}$/);
-  expect(inviteLink).toContain(`?invite=${encodeURIComponent(code)}`);
+  expect(inviteLink).toContain(`#invite=${encodeURIComponent(code)}`);
   await resultModal.getByRole("button", { name: "Готово" }).click();
   await expect(resultModal).toHaveCount(0);
   await expect(page.locator(".people-pending")).toContainText("Ожидают входа");
@@ -152,7 +152,7 @@ test("admin sees People and can add existing users, but has no invite-code butto
 
   const adminContext = await browser.newContext();
   const adminPage = await adminContext.newPage();
-  await adminPage.goto(`/app/?invite=${encodeURIComponent(inviteResult.invite!.code)}`);
+  await adminPage.goto(`/app/#invite=${encodeURIComponent(inviteResult.invite!.code)}`);
   await adminPage.locator("#invite-name").fill("Админ E2E");
   await adminPage.locator('[data-action="claim-invite"]').click();
   await expect(adminPage.locator(".thread-mode")).toBeVisible();
@@ -170,6 +170,20 @@ test("desktop sidebar People, invite QR/share and replace pending code", async (
   await sidebarPeople.click();
   await expect(page.locator(".people-page")).toBeVisible();
   await expect(page.locator(".app-sidebar [data-action='nav-people']")).toHaveClass(/active/);
+
+  // Keep this test independent from pending invites left by other e2e specs (shared fixture DB).
+  await page.evaluate(async () => {
+    const res = await fetch("/api/app/invites", { credentials: "include" });
+    const body = (await res.json()) as { invites?: Array<{ id: string; usedAt?: string; revokedAt?: string }> };
+    for (const invite of body.invites ?? []) {
+      if (!invite.usedAt && !invite.revokedAt) {
+        await fetch(`/api/app/invites/${encodeURIComponent(invite.id)}`, { method: "DELETE", credentials: "include" });
+      }
+    }
+  });
+  await page.reload();
+  await page.locator(".app-sidebar [data-action='nav-people']").click();
+  await expect(page.locator(".people-page")).toBeVisible();
 
   await page.locator('[data-action="people-invite-open"]').click();
   const inviteModal = page.locator('[data-modal="people-invite"]');

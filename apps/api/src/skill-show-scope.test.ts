@@ -51,6 +51,21 @@ describe("V4-09 skill_show passes scope ctx in chat", () => {
       assert.equal(hidden.error, "skill-not-found");
       const wrongWorkspace = await executeTool(memberTurn, "skill_show", { name: "ws-show", workspaceId: "ws-other" });
       assert.equal(wrongWorkspace.ok, false);
+      const foreignMatching = await executeTool(memberTurn, "skill_show", { name: "ws-show", workspaceId: "ws-1" });
+      assert.equal(foreignMatching.ok, false, "F-01: non-member must not see workspace skill with the real foreign workspaceId");
+      assert.equal(foreignMatching.error, "skill-not-found");
+
+      const memberList = await executeTool(memberTurn, "skill_list", { workspaceId: "ws-1" });
+      assert.equal((memberList.skills as Array<{ skill_name: string }>).some((skill) => skill.skill_name === "ws-show"), false);
+      const ownerList = await executeTool(ownerTurn, "skill_list", { workspaceId: "ws-1" });
+      assert.equal((ownerList.skills as Array<{ skill_name: string }>).some((skill) => skill.skill_name === "ws-show"), true);
+
+      const memberRun = await executeTool(memberTurn, "skill_run", { name: "ws-show", operation: "get_items", workspaceId: "ws-1" });
+      assert.equal(memberRun.ok, false, JSON.stringify(memberRun));
+      assert.equal(memberRun.error, "policy-denied");
+      const memberCode = await executeTool(memberTurn, "skill_run_code", { workspaceId: "ws-1", code: "async () => 1" });
+      assert.equal(memberCode.ok, false, JSON.stringify(memberCode));
+      assert.equal(memberCode.error, "policy-denied");
     } finally {
       store.close();
       if (prevHome === undefined) delete process.env.GRISH_AI_HOME;

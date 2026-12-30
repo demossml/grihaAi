@@ -10,6 +10,8 @@ process.env.GRIHA_MINI_OWNER_IDS = "777000111";
 process.env.GRIHA_MASTER_KEY = Buffer.alloc(32, 9).toString("base64");
 process.env.GRIHA_STT_PROVIDER = "mock";
 process.env.GRIHA_TTS_PROVIDER = "mock";
+// Media-notes e2e exercises video circles explicitly; production default keeps video notes off.
+process.env.GRIHA_VIDEO_NOTES = "1";
 process.env.GRIHA_SECRETARY_REALTIME = "1";
 // The e2e suite shares one IP across every test; keep the default-app limiter generous.
 process.env.GRIHA_RATE_LIMIT_DEFAULT_PER_MINUTE = "10000";

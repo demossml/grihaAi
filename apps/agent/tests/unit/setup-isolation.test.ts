@@ -13,7 +13,7 @@ const GLOBAL_HOME_URL = pathToFileURL(path.resolve(AGENT_ROOT, "tests/global-hom
 describe("test DB isolation (BL-03)", () => {
   it("keeps each test process's databases in a process-private directory", () => {
     const dbPath = getTestDbPath("isolation-probe.sqlite");
-    const sharedDir = path.join(process.cwd(), "tests", ".tmp-db");
+    const sharedDir = path.join(AGENT_ROOT, "tests", ".tmp-db");
     assert.equal(path.dirname(dbPath) === sharedDir, false, "DBs must not land in the shared tests/.tmp-db directory");
     assert.equal(path.dirname(dbPath).startsWith(sharedDir + path.sep), true, "per-process dir stays under tests/.tmp-db");
   });
