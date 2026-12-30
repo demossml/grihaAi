@@ -143,7 +143,7 @@ export class EvolutionApp {
     this.rules = new RuleEngine(resolve(CONFIG_DIR, "rules.yaml"));
     const evo = this.settings.evolution;
     this.autonomyCfg = evo.autonomy;
-    this.autonomyPaused = evo.autonomy.paused;
+    this.autonomyPaused = this.loadPaused(evo.autonomy.paused);
     const interruptedJobs = this.jobs.markInterrupted();
     if (interruptedJobs) logger.warn({ msg: "evolution.jobs_interrupted", count: interruptedJobs });
     const storageCfg = evo.storage;
@@ -666,8 +666,27 @@ export class EvolutionApp {
     };
   }
 
+  /** Kill-switch survives restarts: the DB value wins over the config default. */
+  private loadPaused(fallback: boolean): boolean {
+    try {
+      const row = this.db.get<{ value: string }>("SELECT value FROM evolution_state WHERE key = 'autonomy_paused'");
+      if (row) return row.value === "1";
+    } catch {
+      // table may be absent on a fresh/old DB — fall back to config
+    }
+    return fallback;
+  }
+
   setAutonomyPaused(paused: boolean): void {
     this.autonomyPaused = paused;
+    try {
+      this.db.execute(
+        "INSERT INTO evolution_state (key, value) VALUES ('autonomy_paused', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [paused ? "1" : "0"],
+      );
+    } catch (err) {
+      logger.warn({ msg: "autonomy.pause_persist_failed", error: String(err).slice(0, 200) });
+    }
     this.audit.record("autonomy.paused", { actor: "owner", success: true, details: { paused } });
   }
 

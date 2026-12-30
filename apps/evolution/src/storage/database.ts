@@ -371,6 +371,10 @@ export class Database {
         last_run_at TEXT,
         next_run_at TEXT
       );
+      CREATE TABLE IF NOT EXISTS evolution_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
     `);
   }
 

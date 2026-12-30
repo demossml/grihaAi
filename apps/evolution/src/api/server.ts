@@ -538,10 +538,16 @@ export class EvolutionApiServer {
       } catch {
         throw new HttpError(403, "role_not_allowed");
       }
-      const result = await this.app.archiveStateNow({
-        sinceSha: typeof body.sinceSha === "string" ? body.sinceSha : undefined,
-        label: typeof body.label === "string" ? body.label : undefined,
-      });
+      let result: Awaited<ReturnType<EvolutionApp["archiveStateNow"]>>;
+      try {
+        result = await this.app.archiveStateNow({
+          sinceSha: typeof body.sinceSha === "string" ? body.sinceSha : undefined,
+          label: typeof body.label === "string" ? body.label : undefined,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new HttpError(502, `github_write_failed: ${msg.slice(0, 160)}`);
+      }
       this.audit("github.state", { method, path, branch: result.branch, pushed: result.pushed });
       sendJson(res, 200, { ok: true, branch: result.branch, pushed: result.pushed, pr_url: result.prUrl ?? null });
       return;
