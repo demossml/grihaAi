@@ -45,6 +45,8 @@ export const state: AppState = {
   calendarSources: null,
   calendarSourcesForm: { adding: false, url: "", name: "", busy: false, error: "" },
   taskFocusId: null,
+  taskDetailId: null,
+  taskDetailTab: "overview",
   caldockPop: null,
   keyboardOpen: false,
   newMessagesCount: 0,

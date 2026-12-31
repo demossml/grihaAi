@@ -9,6 +9,7 @@ export interface InspectorInput {
   actions: ReadonlyArray<{ text: string; at: string }>;
   context: { title: string; messages: number; mode: string; participants?: number };
   quickActions?: string;
+  roomPanel?: string;
 }
 
 export function inspectorSummaryHtml(day: CalendarDayView): string {
@@ -38,5 +39,6 @@ export function inspectorHtml(input: InspectorInput): string {
       <div class="tiny">Режим: ${esc(ctx.mode)}</div>
     </div>
     ${input.quickActions ? `<div class="inspector-section"><div class="section-title">Быстрые действия</div><div class="btn-row">${input.quickActions}</div></div>` : ""}
+    ${input.roomPanel ?? ""}
   </aside>`;
 }

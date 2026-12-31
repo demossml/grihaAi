@@ -1,5 +1,8 @@
-/** Thread mode: app bar, composer, timeline, room panels and thread panel (pure renderers). */
+import { isFlagEnabled } from "../lib/flags.js";
 import { taskCardMessageHtml } from "../ui/task-card.js";
+import { toolCardMessageHtml } from "../ui/tool-card.js";
+import { suggestionsMessageHtml } from "../ui/suggestions.js";
+import { dayDividerHtml, dayDividerLabel, dayKey } from "../ui/day-divider.js";
 import { messageTextHtml } from "../ui/code-highlight.js";
 import { esc, fmtDate, fmtSmartDate, icon, safeUrl } from "../lib/html.js";
 import { citationsHtml, normalizeTranscriptParts, progressCardHtml, transcriptPartsHtml } from "../ui/transcript-parts.js";
@@ -137,7 +140,7 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
       ${roomPanels}
       ${permissionSelect}
       ${group ? `<button class="icon-btn appbar-mode-btn" type="button" data-action="cycle-chat-ai-mode" aria-label="Режим Гриши" title="${esc(modeLabel)}">${icon("sparkles")}</button>` : ""}
-      <button class="icon-btn appbar-search-btn" type="button" data-action="open-search" aria-label="Поиск" title="Поиск">${icon("search")}</button>
+      <button class="icon-btn appbar-search-btn" type="button" data-action="open-search" aria-label="Поиск и команды" title="Поиск и команды">${icon("search")}${isFlagEnabled("design2027") ? `<span class="topbar-sub">Поиск и команды</span> <kbd>⌘K</kbd>` : ""}</button>
       <button class="icon-btn" type="button" data-action="chat-menu" aria-label="Меню чата" title="Меню" aria-haspopup="menu" aria-expanded="${input.chatMenuOpen}">${icon("more")}</button>
     </div>
     ${input.chatMenuOpen ? `<div class="chat-menu" data-popover="chat-menu" role="menu">
@@ -463,6 +466,7 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/help">/help</button>
       </div>` : ""}
       <textarea id="composer-input" rows="1" placeholder="${input.roomThread ? "Ответить в ветке..." : isRoom ? "Написать в комнату... (Гриша, ...)" : isGroup ? "Сообщение... (Гриша, ...)" : "Сообщение..."}" data-input="composer" aria-label="Сообщение">${esc(input.composerText)}</textarea>
+      ${isFlagEnabled("design2027") ? `<div class="composer-hint">Enter — отправить · Shift+Enter — новая строка</div>` : ""}
       ${voiceStatus}
       ${input.microphoneError ? `<div class="error-banner" role="alert" style="margin-bottom:6px">${esc(input.microphoneError)} <button type="button" class="icon-btn" data-action="clear-microphone-error" aria-label="Скрыть">${icon("close")}</button></div>` : ""}
       <div class="composer-toolbar">
@@ -508,10 +512,18 @@ export interface ThreadTimelineModel {
 export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
   const active = input.active;
   const isRoom = input.isRoom;
+  const todayIso = new Date().toISOString();
+  let previousDay = "";
   const messages = input.messages
     .map((m, idx) => {
       const role = m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "system";
       const isDeleted = Boolean(m.deletedAt);
+      const currentDay = dayKey(m.createdAt);
+      const divider = currentDay && currentDay !== previousDay ? dayDividerHtml(dayDividerLabel(m.createdAt, todayIso)) : "";
+      if (currentDay) previousDay = currentDay;
+      if (role === "system" && !isDeleted) {
+        return `${divider}<div class="sysline" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}">${esc(m.content)}</div>`;
+      }
       const isSelected = !isDeleted && input.selectedMessageId === m.id;
       const attachments = isDeleted ? "" : attachmentsHtml(m.attachments);
       const hasPhoto = !isDeleted && (m.attachments ?? []).some(isImageAttachment);
@@ -525,7 +537,9 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
         ? `<div class="reply-quote">${icon("reply")}<span>${esc(quoted ? quoted.content.slice(0, 120) : "сообщение")}</span></div>`
         : "";
       const taskCard = m.ui ? taskCardMessageHtml(m.ui) : "";
-      const widget = taskCard || (m.ui ? `<div class="griha-ui-mount" data-griha-ui="${esc(JSON.stringify(m.ui))}"></div>` : "");
+      const toolCard = m.ui && !taskCard ? toolCardMessageHtml(m.ui) : "";
+      const suggestions = m.ui && !taskCard && !toolCard ? suggestionsMessageHtml(m.ui) : "";
+      const widget = taskCard || toolCard || suggestions || (m.ui ? `<div class="griha-ui-mount" data-griha-ui="${esc(JSON.stringify(m.ui))}"></div>` : "");
       const parts = normalizeTranscriptParts(m.parts);
       const partsHtml = parts.length > 0 ? transcriptPartsHtml(parts) : "";
       const replyButton = !isDeleted && (isRoom || role === "user")
@@ -560,9 +574,9 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
         ? `${authorLabel}${quote}<div class="photo-caption-parts">${partsHtml}</div>${widget}`
         : contentHtml;
       if (hasPhoto) {
-        return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""} media${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><div class="msg-content msg-content-media">${attachments}<div class="photo-overlay">${photoCaptionHtml ? `<div class="photo-caption">${photoCaptionHtml}</div>` : ""}${metaHtml}${actionBar}</div></div></div>`;
+        return `${divider}<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""} media${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><div class="msg-content msg-content-media">${attachments}<div class="photo-overlay">${photoCaptionHtml ? `<div class="photo-caption">${photoCaptionHtml}</div>` : ""}${metaHtml}${actionBar}</div></div></div>`;
       }
-      return `<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><div class="msg-content">${contentHtml}${attachments}</div>${metaHtml}${actionBar}</div>`;
+      return `${divider}<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><div class="msg-content">${contentHtml}${attachments}</div>${metaHtml}${actionBar}</div>`;
     })
     .join("");
   const streaming = input.sending || input.streamingText

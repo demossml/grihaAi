@@ -7986,9 +7986,9 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return row ? rowToCalendarEvent(row) : null;
   }
 
-  createCalendarConnection(input: { tenantId: string; userId: string; provider: string; name: string; url: string }): { id: string; name: string; url: string; status: string; lastSyncAt: string | null } {
+  createCalendarConnection(input: { tenantId: string; userId: string; provider: string; name: string; url: string; auth?: { username: string; password: string } }): { id: string; name: string; url: string; status: string; lastSyncAt: string | null } {
     const id = shortId("ccal");
-    const config = JSON.stringify({ name: input.name, url: input.url });
+    const config = JSON.stringify({ name: input.name, url: input.url, ...(input.auth ? { auth: input.auth } : {}) });
     this.db
       .prepare(`INSERT INTO calendar_connections (id, tenant_id, user_id, provider, config_encrypted, status, created_at) VALUES (?, ?, ?, ?, ?, 'active', ?)`)
       .run(id, input.tenantId, input.userId, input.provider, config, this.nowIso);
@@ -8016,6 +8016,19 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         error: row.error ? String(row.error) : null,
       };
     });
+  }
+
+  /** Q5: логин/пароль CalDAV-подключения (только для серверного синка, наружу не отдаётся). */
+  getCalendarConnectionAuth(id: string, tenantId: string, userId: string): { username: string; password: string } | null {
+    const row = this.db.prepare(`SELECT config_encrypted FROM calendar_connections WHERE id = ? AND tenant_id = ? AND user_id = ?`).get(id, tenantId, userId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    try {
+      const config = JSON.parse(String(row.config_encrypted ?? "{}")) as { auth?: { username?: string; password?: string } };
+      if (config.auth?.username && config.auth?.password) return { username: config.auth.username, password: config.auth.password };
+    } catch {
+      // повреждённый конфиг — считаем, что кредов нет
+    }
+    return null;
   }
 
   deleteCalendarConnection(id: string, tenantId: string, userId: string): boolean {

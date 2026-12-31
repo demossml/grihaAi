@@ -14,7 +14,7 @@ import type { ActionCenterArtifact, ActionCenterSnapshot, RunDetail } from "./li
 
 export type { OutboxItem, TraceStepRecord, WorkingChatSummary, WorkingTrace, SkillImportPreview, SkillPack, SkillSummary, TaskItem, ReminderItem, FinanceCurrencySummary, FinanceExpenseItem, FinanceInvoiceItem, MemoryItem, ProviderPublic, WidgetDetail, WidgetSummary, ConnectorResult, ConnectorSummary, EnvironmentSummary, McpToolSummary, AssignmentEvent, AssignmentSummary, MemberSummary, AssistantStyle, NotificationPreferences, UsageSummary, ControlState };
 
-export type Screen = "chat" | "rooms" | "calendar" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "inbox" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "host" | "devices" | "workflows" | "traces" | "automations" | "plans" | "governance" | "workspace-ops" | "action-center" | "run-detail" | "artifacts" | "more" | "settings";
+export type Screen = "chat" | "rooms" | "calendar" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "inbox" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "host" | "devices" | "workflows" | "traces" | "automations" | "plans" | "governance" | "workspace-ops" | "action-center" | "run-detail" | "artifacts" | "more" | "settings" | "design";
 export type LiveVoiceStatus = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "waiting_approval" | "reconnecting" | "error";
 export interface RoomAgentExample {
   when: string;
@@ -292,13 +292,15 @@ export interface AppState {
   replyTo: { id: string; preview: string } | null;
   tasks: TaskItem[];
   taskFocusId: string | null;
+  taskDetailId: string | null;
+  taskDetailTab: import("./ui/task-detail.js").TaskDetailTab;
   chatQuery: string;
   roomsQuery: string;
   recentActions: Array<{ text: string; at: string }>;
   confirm: { title: string; text: string; confirmLabel: string; cancelLabel?: string; action: string; payload?: Record<string, string>; tone?: "danger" | "normal" } | null;
   calendarView: "week" | "day" | "month";
   calendarSources: { ics: Array<{ id: string; name: string; status: string; lastSyncAt?: string | null; error?: string | null }>; google: { configured: boolean; connected: boolean } } | null;
-  calendarSourcesForm: { adding: boolean; url: string; name: string; busy: boolean; error: string };
+  calendarSourcesForm: import("./ui/calendar-sources.js").CalendarSourcesForm;
   caldockPop: { open: boolean; date: string } | null;
   keyboardOpen: boolean;
   newMessagesCount: number;

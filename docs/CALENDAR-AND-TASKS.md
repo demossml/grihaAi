@@ -82,3 +82,15 @@
 
 ### Флаги (см. `docs/FEATURE-FLAGS.md`)
 `design2027`, `chatHub`, `roomsMobileTab`, `calendarScreen`, `calendarDock`, `roomTasks`, `smoothScroll2027` — по умолчанию `false`.
+
+## Паритет 2027 (Q1–Q8): новые ui_json-типы
+
+- `tool_table` — карточка `.tool`: `{ type, title, columns: [{ key, label }], rows: [[{ text, pill? }]] }`
+  (до 6 колонок, до 50 строк; `pill` из `ok|warn|err|acc|neu`). Генерируют `task_list` и `calendar_list`.
+- `suggestions` — блок «Что предлагаю сделать сегодня»: `{ type, title, items: [{ label, prompt }] }`;
+  клик кладёт `prompt` в композер (`data-action="composer-set"`).
+- Markdown-lite в тексте сообщений: `**жирный**`, `-`/`1.` списки, `| таблицы |` (при флаге `design2027`).
+- CalDAV (read-only): `POST /calendar/connections { provider: "caldav", url, username, password }` →
+  `POST /calendar/connections/:id/sync` (PROPFIND + REPORT `calendar-query`, SSRF-guard, 10 с таймаут, ≤ 1 МБ).
+  Креды хранятся в `calendar_connections.config_encrypted` и наружу не отдаются.
+- Экран «Дизайн-система 2027»: `screen="design"` (из «Ещё»).

@@ -36,6 +36,7 @@ export function moreScreenHtml(input: { canUse: (capability?: string) => boolean
         button("chat", 'data-action="go-screen" data-screen="inbox"', "Входящие запросы", "✉"),
         button("chat", 'data-action="open-search"', "Поиск по всему", "⌕"),
         button("chat", 'data-action="new-shared-chat"', "Создать общий чат", "＋"),
+        button("chat", 'data-action="go-screen" data-screen="design"', "Дизайн-система 2027", "◐"),
       ])}
       ${section("Пульт администратора", [
         adminButton("automation.manage", 'data-action="go-screen" data-screen="automations"', "Автоматизации и цели", "↻"),

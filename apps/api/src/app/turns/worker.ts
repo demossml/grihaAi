@@ -2146,7 +2146,22 @@ export class TurnWorker {
     }
     if (name === "task_list") {
       const status = typeof args.status === "string" ? args.status : undefined;
-      return { ok: true, tasks: this.store.listTasks(turn.tenantId, turn.userId, status) };
+      const tasks = this.store.listTasks(turn.tenantId, turn.userId, status);
+      if (tasks.length > 0) {
+        const pillOf = (value: string): "ok" | "warn" | "neu" | "err" => (value === "done" ? "ok" : value === "open" ? "warn" : value === "declined" || value === "cancelled" ? "err" : "neu");
+        const labelOf = (value: string): string => ({ open: "открыто", accepted: "принято", in_progress: "в работе", done: "готово", declined: "отклонено", cancelled: "отменено" }[value] ?? value);
+        this.pendingUi.set(turn.id, {
+          type: "tool_table",
+          title: "Задачи",
+          columns: [{ key: "title", label: "Задача" }, { key: "status", label: "Статус" }, { key: "due", label: "Срок" }],
+          rows: tasks.slice(0, 20).map((task) => [
+            { text: String(task.title ?? "") },
+            { text: labelOf(String(task.status ?? "open")), pill: pillOf(String(task.status ?? "open")) },
+            { text: task.dueDate ? String(task.dueDate) : task.dueAt ? String(task.dueAt).slice(0, 10) : "—" },
+          ]),
+        });
+      }
+      return { ok: true, tasks };
     }
     if (name === "room_task_create") {
       const title = typeof args.title === "string" ? args.title.trim() : "";
@@ -2268,6 +2283,19 @@ export class TurnWorker {
       const events = this.store.listCalendarEventsForUser(turn.tenantId, turn.userId, fromIso, toIso);
       const reminders = this.store.listReminders(turn.tenantId, turn.userId);
       const range = buildCalendarRange({ from, to, tz, userId: turn.userId, tasks, events, reminders });
+      const rows = range.days.flatMap((day) => day.items.slice(0, 3).map((item) => [
+        { text: String(item.title ?? "") },
+        { text: item.kind === "meeting" ? "встреча" : item.kind === "reminder" ? "напоминание" : item.kind === "order" ? "поручение" : "задача", pill: item.kind === "meeting" ? "acc" : item.kind === "reminder" ? "ok" : "warn" },
+        { text: String(item.date ?? day.date) },
+      ])).slice(0, 20);
+      if (rows.length > 0) {
+        this.pendingUi.set(turn.id, {
+          type: "tool_table",
+          title: `Календарь · ${from} — ${to}`,
+          columns: [{ key: "title", label: "Событие" }, { key: "kind", label: "Тип" }, { key: "date", label: "Дата" }],
+          rows,
+        });
+      }
       return { ok: true, from, to, tz, days: range.days.map((day) => ({ date: day.date, items: day.items.map((item) => ({ kind: item.kind, title: item.title, date: item.date, startsAt: item.startsAt, status: item.status })), counts: day.counts })) };
     }
     if (name === "automation_list") {
