@@ -1,4 +1,5 @@
 /** Thread mode: app bar, composer, timeline, room panels and thread panel (pure renderers). */
+import { messageTextHtml } from "../ui/code-highlight.js";
 import { esc, fmtDate, icon, safeUrl } from "../lib/html.js";
 import { citationsHtml, normalizeTranscriptParts, progressCardHtml, transcriptPartsHtml } from "../ui/transcript-parts.js";
 import type { LiveVoiceStatus, RoomAgentExample } from "../types.js";
@@ -551,7 +552,7 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
       if (isDeleted) {
         return `<div class="msg ${role} deleted" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content"><span class="deleted-label">Сообщение удалено</span></div><div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span></div></div>`;
       }
-      const contentHtml = `${authorLabel}${quote}${partsHtml}${!partsHtml && m.content ? `<span class="msg-text">${esc(m.content)}</span>` : ""}${widget}${m.progressCard ? progressCardHtml(m.progressCard) : ""}${citationsHtml(m.citations)}`;
+      const contentHtml = `${authorLabel}${quote}${partsHtml}${!partsHtml && m.content ? `<span class="msg-text">${messageTextHtml(m.content)}</span>` : ""}${widget}${m.progressCard ? progressCardHtml(m.progressCard) : ""}${citationsHtml(m.citations)}`;
       const photoCaptionHtml = partsHtml
         ? `${authorLabel}${quote}<div class="photo-caption-parts">${partsHtml}</div>${widget}`
         : contentHtml;

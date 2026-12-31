@@ -34,3 +34,22 @@
 - **Virtual transcript** — модуль готов, к рендеру треда не подключён (флаг off).
 - **Service Worker & COOP/COEP, Speculation Rules, fetchpriority, Built-in AI расширение, WebMCP tools** — волна 3, не выполнялась.
 - **Playwright visual/Lighthouse реальные прогоны** — не запускались в этом окружении (нужен браузер); конфиги готовы.
+
+## Раунд 2 (Platform 2027, волны 1–2 backend + волна 4 частично)
+
+| Пункт | Код | Тесты |
+|---|---|---|
+| Реестр отмены turn + мгновенный abort | `apps/api/src/app/turns/cancellation.ts`, wiring в `app/turns/worker.ts`, вызов в `routes/app/chat.ts` (`POST /turns/:id/cancel`) | `turns/cancellation.test.ts` |
+| Реестр Zod-схем (`compile` с фолбэком) | `apps/api/src/app/validation.ts` | `validation.test.ts` |
+| Undici HTTP-пул (opt-in функция) | `apps/api/src/app/http/provider-client.ts` | `provider-client.test.ts` |
+| SSE writer с backpressure | `apps/api/src/app/sse/writer.ts` | `writer.test.ts` |
+| Метрики Prometheus-формата + вывод в `/metrics` | `apps/api/src/app/observability/metrics.ts`, `index.ts` | `metrics.test.ts` |
+| OTel за `GRIHA_OTEL=1` | `apps/api/src/app/observability/otel.ts` | `otel.test.ts` |
+| Кэш prepared statements | `packages/secretary-data/src/statement-cache.ts` (+ экспорт) | `statement-cache.test.ts` |
+| COOP/COEP за `GRIHA_COEP=1` | `routes/app-static.ts` → `crossOriginIsolationHeaders` | `app-static-coop.test.ts` |
+| Подсветка кода в сообщениях за `shikiCode` (по умолчанию off) | `ui/code-highlight.ts` → `messageTextHtml`, `screens/thread.ts` | `code-highlight.test.ts` |
+| Бенч-скрипты | `scripts/bench-baseline.mjs`, `scripts/bench-zod.mjs`, `npm run bench:baseline` | — |
+
+Не подключено (модули/конфиги готовы, флаги выключены): SSE writer в роуты, Undici-пул к провайдерам,
+prepared-cache в `SecretaryStore`, OTel-спаны в воркер, popover/highlights/virtual-transcript wiring,
+Speculation Rules, fetchpriority, Built-in AI, WebMCP.

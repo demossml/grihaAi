@@ -23,6 +23,7 @@ import { getSecretaryRoomContextPayload, listSecretaryRoomsPayload, searchSecret
 import { dispatchRoomTelegramOutbox } from "../rooms/telegram-bridge.js";
 import { TraceWriter, type TraceWriteStep, type TraceWriteStatus, type TraceWriteTrace } from "../observability/trace-writer.js";
 import type { ConnectorService } from "../connectors/service.js";
+import { cancelRegistry } from "./cancellation.js";
 import { createEvolutionClientFromEnv, createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, DEFAULT_SUBAGENT_LIMITS, emptyResponseText, evaluateToolPolicy, EvolutionTelemetry, MAX_DELEGATION_PROMPT_CHARS, parseEvolutionCommand, requiredHostScope, resolveHostPath as resolvePolicyHostPath, sanitizeHostEnv, scopeAllowsHostTool, runTurnLoop, SubagentLimitManager, type EvolutionClient, type EvolutionSink, type SubagentLimits, type TelemetryCorrelation } from "@griha/core";
 import { enforceDecisionRouter, isForbiddenModelTool, toolManifestFor } from "@griha/decision-core";
 import { TOOL_CATALOG } from "@griha/tool-catalog";
@@ -1739,6 +1740,7 @@ export class TurnWorker {
           return;
         }
         const controller = new AbortController();
+        cancelRegistry.register(`job:${job.id}`, controller, "queued");
         const cancelWatch = setInterval(() => {
           if (this.store.getJob(job.id)?.status === "cancelled") controller.abort();
         }, 200);
@@ -1799,6 +1801,7 @@ export class TurnWorker {
         } finally {
           clearInterval(cancelWatch);
           clearInterval(leaseWatch);
+          cancelRegistry.unregister(`job:${job.id}`);
         }
         if (this.store.getJob(job.id)?.status === "cancelled") return;
         this.store.finishJob(job.id, "completed", { result: { ok: true, text } });
@@ -4362,6 +4365,7 @@ export class TurnWorker {
       if (outcome === "waiting") {
         clearInterval(cancelWatch);
         clearInterval(leaseWatch);
+        cancelRegistry.unregister(`turn:${turn.id}`);
         return;
       }
     } else {
@@ -4435,6 +4439,7 @@ export class TurnWorker {
       pendingDelta = "";
       lastFlushAt = Date.now();
     };
+    cancelRegistry.register(`turn:${turn.id}`, controller, "queued");
     try {
       const automationRun = this.store.getAutomationRunForTurn(turn.id, turn.tenantId);
       const profileMaxTurns = agentProfile && Number.isFinite(Number(agentProfile.max_turns)) && Number(agentProfile.max_turns) > 0 ? Math.trunc(Number(agentProfile.max_turns)) : null;
@@ -4869,6 +4874,7 @@ export class TurnWorker {
       flushDelta();
       clearInterval(cancelWatch);
       clearInterval(leaseWatch);
+      cancelRegistry.unregister(`turn:${turn.id}`);
     }
   }
 }

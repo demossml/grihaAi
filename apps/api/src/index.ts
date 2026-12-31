@@ -1,3 +1,4 @@
+import { platformMetrics } from "./app/observability/metrics.js";
 import { timingSafeEqual } from "node:crypto";
 import type { Server as HttpServer } from "node:http";
 import { Hono } from "hono";
@@ -151,7 +152,8 @@ export function createAppWithRuntime(options: CreateAppOptions = {}): { app: Hon
       const terminalNotifications = ops.notificationsDelivered + ops.notificationsPartial + ops.notificationsFailed;
       add("griha_notifications_delivery_ratio", terminalNotifications > 0 ? Number((ops.notificationsDelivered / terminalNotifications).toFixed(4)) : 0, "Delivered notifications divided by terminal notifications (0 when no terminal rows)");
     }
-    return new Response(`${lines.join("\n")}\n`, { headers: { "Content-Type": "text/plain; version=0.0.4; charset=utf-8", "Cache-Control": "no-store" } });
+    const platformText = platformMetrics.snapshot();
+    return new Response(`${lines.join("\n")}\n${platformText}`, { headers: { "Content-Type": "text/plain; version=0.0.4; charset=utf-8", "Cache-Control": "no-store" } });
   });
 
   app.get("/ready", (c) => {

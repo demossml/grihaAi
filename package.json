@@ -41,7 +41,9 @@
     "remote-executor": "tsx scripts/remote-executor.ts",
     "smoke": "npm run smoke -w @griha/evolution",
     "size:pwa": "node scripts/size-budget.mjs",
-    "a11y:e2e": "playwright test e2e/a11y.spec.ts"
+    "a11y:e2e": "playwright test e2e/a11y.spec.ts",
+    "bench:baseline": "node scripts/bench-baseline.mjs",
+    "bench:zod": "node scripts/bench-zod.mjs"
   },
   "overrides": {
     "exceljs": {

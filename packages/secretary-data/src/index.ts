@@ -7,3 +7,4 @@ export * from "./approval-migration.js";
 export * from "./app-secrets.js";
 export * from "./delegation.js";
 export * from "./agent-kernel-store.js";
+export * from "./statement-cache.js";

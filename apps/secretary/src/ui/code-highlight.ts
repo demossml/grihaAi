@@ -5,6 +5,7 @@
  * Источник данных экранируется: наружу уходят только span'ы с нашими классами.
  */
 import { esc } from "../lib/html.js";
+import { isFlagEnabled } from "../lib/flags.js";
 
 export type HighlightLang = "ts" | "js" | "json" | "bash" | "python" | "sql" | "html" | "css" | "text";
 
@@ -60,4 +61,25 @@ export function highlightCode(code: string, lang: string): CodeHighlightResult {
 export function highlightedCodeBlock(code: string, lang: string): string {
   const result = highlightCode(code, lang);
   return `<pre class="code-block"><code class="lang-${result.lang}">${result.html}</code></pre>`;
+}
+
+/**
+ * Рендер текста сообщения с поддержкой ```-блоков кода.
+ * При выключенном флаге shikiCode (по умолчанию) возвращает обычный экранированный текст.
+ */
+export function messageTextHtml(text: string): string {
+  if (!isFlagEnabled("shikiCode") || !text.includes("```")) return esc(text);
+  const parts: string[] = [];
+  const fence = /```([\w+-]*)\n([\s\S]*?)```/g;
+  let lastIndex = 0;
+  for (const match of text.matchAll(fence)) {
+    const index = match.index ?? 0;
+    if (index > lastIndex) parts.push(esc(text.slice(lastIndex, index)));
+    const lang = match[1] ?? "";
+    const code = (match[2] ?? "").replace(/\n$/, "");
+    parts.push(highlightedCodeBlock(code, lang));
+    lastIndex = index + match[0].length;
+  }
+  if (lastIndex < text.length) parts.push(esc(text.slice(lastIndex)));
+  return parts.length > 0 ? parts.join("") : esc(text);
 }

@@ -1,3 +1,5 @@
+import { cancelRegistry } from "../../app/turns/cancellation.js";
+import { platformMetrics } from "../../app/observability/metrics.js";
 import { Hono } from "hono";
 import { z } from "zod";
 import { randomBytes } from "node:crypto";
@@ -858,6 +860,9 @@ export function createChatRoutes(
       if (!turn || !conv || turn.tenantId !== user.tenantId || !conversations.canAccess(conv.id, user.tenantId, user.id)) throw new AppError(404, "turn_not_found");
       if (user.role === "viewer" || conversations.role(conv.id, user.id) === "viewer") throw new AppError(403, "conversation_read_only");
       const cancelled = store.cancelTurn(turn.id);
+      const outcome = cancelRegistry.cancel(`turn:${turn.id}`, "user");
+      platformMetrics.observe("griha_turn_cancel_seconds", (outcome?.latencyMs ?? 0) / 1000);
+      if (!outcome) platformMetrics.inc("griha_turn_cancel_late_total");
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "turn.cancelled", targetType: "turn", targetId: turn.id });
       return c.json({ ok: true, turn: cancelled });
     } catch (error) {

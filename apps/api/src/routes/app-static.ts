@@ -29,6 +29,15 @@ function contentDir(): string {
 }
 
 /** R-31: CSP for the PWA shell. Inline styles are used by the app's templates; no inline scripts. */
+/** Platform 2027, волна 4: COOP/COEP за флагом GRIHA_COEP=1 (по умолчанию выключено). */
+export function crossOriginIsolationHeaders(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  if (env.GRIHA_COEP !== "1") return {};
+  return {
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Embedder-Policy": "credentialless",
+  };
+}
+
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "script-src 'self'",
@@ -82,6 +91,7 @@ export function appStaticRoutes(): Hono {
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
         "X-Frame-Options": "DENY",
+        ...crossOriginIsolationHeaders(),
         ...(requested === "index.html" ? { "Permissions-Policy": "microphone=(self), camera=(), geolocation=()" } : {}),
       },
     });
