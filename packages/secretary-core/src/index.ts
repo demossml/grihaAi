@@ -550,6 +550,7 @@ export type TaskEventType =
   | "completed"
   | "reopened"
   | "cancelled"
+  | "edited"
   | "overdue";
 
 export interface TaskEventRecord {

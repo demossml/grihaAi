@@ -5,6 +5,7 @@ import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 import { applyTaskAction, taskPermissions, type TaskAction } from "@griha/secretary-core";
+import { createRoomTask } from "../../app/room-tasks.js";
 
 const TaskCreate = z.object({
   title: z.string().trim().min(1).max(300),
@@ -231,40 +232,30 @@ export function createTaskRoutes(store: SecretaryStore): Hono {
   app.post("/rooms/:id/tasks", async (c) => {
     try {
       const user = appUser(c);
-      const roomId = c.req.param("id");
-      const conv = store.getConversation(roomId);
-      if (!conv || conv.tenantId !== user.tenantId) throw new AppError(404, "room_not_found");
-      const role = store.getConversationRole(roomId, user.id);
-      if (role === null || role === "viewer") throw new AppError(403, "room_forbidden");
+      const roomId = c.req.param("id") ?? "";
       const parsed = RoomTaskCreate.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new AppError(400, "validation_error");
-      const members = store.listConversationMembers(roomId).map((m) => m.userId);
-      if (!members.includes(parsed.data.assigneeId)) throw new AppError(409, "assignee_not_in_room");
-      if (parsed.data.sourceMessageId) {
-        const existing = store.findTaskBySourceMessage(user.tenantId, roomId, parsed.data.sourceMessageId);
-        if (existing) return c.json({ ok: true, task: existing, deduplicated: true });
+      const result = createRoomTask(
+        store,
+        { tenantId: user.tenantId, userId: user.id, timezone: user.timezone ?? "Europe/Moscow" },
+        {
+          roomId,
+          assigneeId: parsed.data.assigneeId,
+          title: parsed.data.title,
+          ...(parsed.data.details ? { details: parsed.data.details } : {}),
+          ...(parsed.data.dueDate ? { dueDate: parsed.data.dueDate } : {}),
+          ...(parsed.data.dueAt ? { dueAt: parsed.data.dueAt } : {}),
+          ...(parsed.data.sourceMessageId ? { sourceMessageId: parsed.data.sourceMessageId } : {}),
+        },
+      );
+      if (!result.ok) {
+        if (result.error === "room_not_found") throw new AppError(404, "room_not_found");
+        if (result.error === "forbidden") throw new AppError(403, "room_forbidden");
+        if (result.error === "assignee_not_in_room") throw new AppError(409, "assignee_not_in_room");
+        throw new AppError(400, result.error);
       }
-      const task = store.createTask({
-        tenantId: user.tenantId,
-        userId: user.id,
-        title: parsed.data.title,
-        ...(parsed.data.details ? { details: parsed.data.details } : {}),
-        ...(parsed.data.dueDate ? { dueDate: parsed.data.dueDate } : {}),
-        ...(parsed.data.dueAt ? { dueAt: parsed.data.dueAt } : {}),
-        ...(parsed.data.dueDate && !parsed.data.dueAt ? { allDay: true } : {}),
-        kind: "order",
-        roomId,
-        assignerId: user.id,
-        assigneeId: parsed.data.assigneeId,
-        visibility: "room",
-        ...(parsed.data.sourceMessageId ? { sourceMessageId: parsed.data.sourceMessageId } : {}),
-        timezone: user.timezone ?? "Europe/Moscow",
-        source: "room",
-      });
-      store.addTaskEvent({ taskId: task.id, tenantId: user.tenantId, actorId: user.id, type: "created" });
-      store.addTaskEvent({ taskId: task.id, tenantId: user.tenantId, actorId: user.id, type: "assigned", payload: { assigneeId: parsed.data.assigneeId } });
-      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "room_task.create", targetType: "task", targetId: task.id });
-      return c.json({ ok: true, task }, 201);
+      if (result.deduplicated) return c.json({ ok: true, task: result.task, deduplicated: true });
+      return c.json({ ok: true, task: result.task }, 201);
     } catch (error) {
       return appErrorResponse(error);
     }

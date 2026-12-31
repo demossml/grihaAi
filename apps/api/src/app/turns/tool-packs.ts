@@ -17,7 +17,7 @@ export const TOOL_PACKS: Record<string, readonly string[]> = {
     "render_ui",
   ],
   // TLS-04: write-инструменты core не рекламируются, пока не выбраны в selected.
-  core_write: ["task_create", "reminder_create", "memory_save"],
+  core_write: ["task_create", "reminder_create", "memory_save", "room_task_create", "task_update", "event_create"],
   web: ["http_request", "web_fetch", "web_search"],
   coffee: ["coffee_sales_sellers", "coffee_timesheet_get", "coffee_timesheet_periods", "coffee_timesheet_status"],
   skills: ["skill_create", "skill_list", "skill_show", "skill_run", "skill_test", "skill_activate", "skill_rollback", "skill_delete", "skill_run_code", "skill_save_snippet", "skill_list_snippets"],

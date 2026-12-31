@@ -5812,6 +5812,22 @@ async function handleDesign2027Action(action: string, el: HTMLElement): Promise<
     render();
     return true;
   }
+  if (action === "task-accept" || action === "task-decline" || action === "task-complete") {
+    const taskId = el.dataset.taskId ?? "";
+    if (!taskId) return true;
+    try {
+      if (action === "task-accept") await apiFetch(`/tasks/${encodeURIComponent(taskId)}/accept`, { method: "POST", body: JSON.stringify({}) });
+      else if (action === "task-decline") await apiFetch(`/tasks/${encodeURIComponent(taskId)}/decline`, { method: "POST", body: JSON.stringify({ reason: "Отклонено из карточки поручения" }) });
+      else await apiFetch(`/tasks/${encodeURIComponent(taskId)}/status`, { method: "POST", body: JSON.stringify({ status: "done" }) });
+      toast(action === "task-accept" ? "Поручение принято" : action === "task-decline" ? "Поручение отклонено" : "Поручение выполнено");
+      await loadTasks().catch(() => undefined);
+      if (state.screen === "calendar") await loadCalendar().catch(() => undefined);
+      render();
+    } catch (error) {
+      toast(errorText(error), "error");
+    }
+    return true;
+  }
   if (action === "calendar-reload") {
     await loadCalendar();
     render();
