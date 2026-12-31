@@ -73,6 +73,7 @@ import { tracesScreenHtml } from "./screens/traces.js";
 import { calendarScreenHtml } from "./screens/calendar.js";
 import { parseCalendarSources } from "./ui/calendar-sources.js";
 import { inspectorHtml as inspectorViewHtml } from "./ui/inspector.js";
+import { confirmDialogHtml } from "./ui/confirm-dialog.js";
 import { shiftDate } from "./ui/calendar-view.js";
 import { shellClasses } from "./ui/shell.js";
 import { chatRowsHtml, chatsColumnHtml } from "./ui/chats-column.js";
@@ -4642,7 +4643,8 @@ function renderThread(app: HTMLElement): void {
   ${pdfModal}
   ${roomAgentModal}
   ${intentsModal}
-  ${chatBulkModal}`);
+  ${chatBulkModal}
+  ${confirmDialogHtml(state.confirm)}`);
   afterThreadRender();
   syncNativeDialogs();
   syncLightboxInert(app);
@@ -5694,7 +5696,7 @@ function render(): void {
       <nav class="bottomnav">${nav}</nav>
       ${mobileNavSlotHtml()}
     </div>
-  </div>`);
+  </div>${confirmDialogHtml(state.confirm)}`);
   syncNativeDialogs();
   scheduleDevicePairRefresh();
   const input = document.getElementById("composer-input") as HTMLTextAreaElement | null;
@@ -5959,6 +5961,26 @@ async function handleDesign2027Action(action: string, el: HTMLElement): Promise<
   }
   if (action === "calendar-ics-delete") {
     const id = el.dataset.id ?? "";
+    if (!id) return true;
+    state.confirm = {
+      title: "Удалить подписку?",
+      text: "События из этого .ics останутся в календаре, синхронизация остановится.",
+      confirmLabel: "Удалить",
+      action: "calendar-ics-delete-confirm",
+      payload: { id },
+      tone: "danger",
+    };
+    render();
+    return true;
+  }
+  if (action === "confirm-cancel") {
+    state.confirm = null;
+    render();
+    return true;
+  }
+  if (action === "calendar-ics-delete-confirm") {
+    const id = el.dataset.id ?? "";
+    state.confirm = null;
     if (!id) return true;
     try {
       await apiFetch(`/calendar/connections/${encodeURIComponent(id)}`, { method: "DELETE" });

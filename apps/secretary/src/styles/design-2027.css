@@ -203,3 +203,23 @@
 [data-design="2027"] .insp-row span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 [data-design="2027"] .insp-more { font-size: 11px; color: var(--g-muted); }
 [data-design="2027"] .insp-empty { font-size: 11.5px; color: var(--g-muted); }
+
+/* W-P5: диалог подтверждения, табы, тултипы, чипы */
+[data-design="2027"] .confirm-overlay { position: fixed; inset: 0; z-index: 60; background: var(--g-scrim); display: grid; place-items: center; padding: 16px; }
+[data-design="2027"] .confirm-dialog { width: min(420px, 100%); background: var(--g-surface); border: 1px solid var(--g-hairline); border-radius: var(--g-r-md); box-shadow: var(--g-shadow-lg); padding: 18px; display: flex; flex-direction: column; gap: 10px; }
+[data-design="2027"] .confirm-dialog h2 { font-size: 15px; margin: 0; }
+[data-design="2027"] .confirm-actions { justify-content: flex-end; }
+[data-design="2027"] .btn.pri.danger { background: var(--g-err); border-color: var(--g-err); color: var(--g-accent-ink); }
+[data-design="2027"] .tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(88px, max-content)); gap: 4px 6px; align-items: center; }
+[data-design="2027"] .tabs .tab-item { display: contents; }
+[data-design="2027"] .tabs input { position: absolute; opacity: 0; pointer-events: none; }
+[data-design="2027"] .tabs label { font-size: 12px; padding: 6px 12px; border-radius: var(--g-r-pill); border: 1px solid var(--g-hairline); background: var(--g-surface); color: var(--g-muted); cursor: pointer; text-align: center; }
+[data-design="2027"] .tabs input:checked + label { background: var(--g-accent-soft); border-color: var(--g-accent); color: var(--g-accent-deep); font-weight: 600; }
+[data-design="2027"] .tabs input:focus-visible + label { outline: 2px solid var(--g-accent); outline-offset: 2px; }
+[data-design="2027"] .tabs .tab-panel { display: none; grid-column: 1 / -1; padding-top: 8px; }
+[data-design="2027"] .tabs input:checked + label + .tab-panel { display: block; }
+[data-design="2027"] [data-tip] { position: relative; }
+[data-design="2027"] [data-tip]::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap; font-size: 10.5px; padding: 3px 7px; border-radius: var(--g-r-sm); background: var(--g-ink); color: var(--g-bg); opacity: 0; pointer-events: none; transition: opacity 120ms ease; z-index: 40; }
+[data-design="2027"] [data-tip]:hover::after, [data-design="2027"] [data-tip]:focus-visible::after { opacity: 1; }
+[data-design="2027"] .msg .tags, [data-design="2027"] .agenda .tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+[data-design="2027"] .chip { border-radius: var(--g-r-pill); background: var(--g-hairline-soft); color: var(--g-ink-2); font-size: 11px; padding: 2px 8px; border: 1px solid var(--g-hairline); }

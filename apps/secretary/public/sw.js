@@ -67,6 +67,8 @@ const SHELL = [
   "./ui/calendar-stats.js",
   "./ui/calendar-sources.js",
   "./ui/inspector.js",
+  "./ui/confirm-dialog.js",
+  "./ui/tabs.js",
   "./ui/thread-shell.js",
   "./ui/thread-diff.js",
   "./ui/task-card.js",

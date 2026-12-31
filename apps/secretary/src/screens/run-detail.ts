@@ -1,6 +1,8 @@
 /** Run detail: nodes, effects, pause/resume/cancel (PR-09). */
 import { esc, fmtDate } from "../lib/html.js";
 import type { RunDetail } from "../lib/run-stream.js";
+import { isFlagEnabled } from "../lib/flags.js";
+import { tabsHtml } from "../ui/tabs.js";
 
 export interface RunUsageSummary {
   calls: number;
@@ -65,7 +67,13 @@ export function runDetailScreenHtml(input: { detail: RunDetailView | null; loadi
       ${run.error ? `<div class="tiny">Ошибка: ${esc(run.error)}</div>` : ""}
       <div class="row-actions">${actions}</div>
     </div>
-    <div class="section-title">Узлы (${run.nodes.length})</div>
+    ${isFlagEnabled("design2027")
+      ? tabsHtml("run", [
+          { id: "overview", label: "Обзор", html: `<div class="section-title">Узлы (${run.nodes.length})</div><div class="card">${nodes}</div><div class="section-title">Эффекты (${run.effects.length})</div><div class="card">${effects}</div>` },
+          { id: "activity", label: "Активность", html: `<div class="section-title">Использование</div>${usageHtml}${run.output !== undefined ? `<div class="section-title">Результат</div><div class="card"><pre class="tiny" style="white-space:pre-wrap">${esc(JSON.stringify(run.output, null, 2))}</pre></div>` : ""}` },
+          { id: "files", label: "Файлы", html: `<div class="section-title">Файлы (${files.length})</div>${filesHtml}` },
+        ])
+      : `<div class="section-title">Узлы (${run.nodes.length})</div>
     <div class="card">${nodes}</div>
     <div class="section-title">Эффекты (${run.effects.length})</div>
     <div class="card">${effects}</div>
@@ -73,6 +81,6 @@ export function runDetailScreenHtml(input: { detail: RunDetailView | null; loadi
     ${usageHtml}
     <div class="section-title">Файлы (${files.length})</div>
     ${filesHtml}
-    ${run.output !== undefined ? `<div class="section-title">Результат</div><div class="card"><pre class="tiny" style="white-space:pre-wrap">${esc(JSON.stringify(run.output, null, 2))}</pre></div>` : ""}
+    ${run.output !== undefined ? `<div class="section-title">Результат</div><div class="card"><pre class="tiny" style="white-space:pre-wrap">${esc(JSON.stringify(run.output, null, 2))}</pre></div>` : ""}`}
   `;
 }

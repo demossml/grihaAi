@@ -14,6 +14,7 @@
   --g-faint: #a49c8e;
   --g-hairline: #e5e0d4;
   --g-hairline-soft: #efeade;
+  --g-scrim: rgb(28 22 10 / .45);
   --g-hover: #f1ede3;
   --g-bubble: #efeaff;
   --g-accent: #6d5efc;
@@ -52,6 +53,7 @@
   --g-faint: #80796d;
   --g-hairline: #35312b;
   --g-hairline-soft: #2b2823;
+  --g-scrim: rgb(0 0 0 / .6);
   --g-hover: #2d2a24;
   --g-bubble: #302b4d;
   --g-accent: #a296ff;
