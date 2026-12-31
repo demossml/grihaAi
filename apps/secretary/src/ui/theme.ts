@@ -22,11 +22,17 @@ export function applyTheme(preference: ThemePreference = readThemePreference()):
     document.documentElement.classList.toggle("dark", theme === "dark");
     document.documentElement.dataset.theme = theme;
     // Дизайн 2027: токены --g-* и палитра «Тёплый графит» включаются флагом design2027.
-    if (isFlagEnabled("design2027")) document.documentElement.dataset.design = "2027";
-    else delete document.documentElement.dataset.design;
+    applyDesignAttr(isFlagEnabled("design2027"));
     document.documentElement.style.colorScheme = theme;
   }
   return theme;
+}
+
+/** W9.8: атрибут data-design на <html> без перезагрузки. */
+export function applyDesignAttr(enabled: boolean): void {
+  if (typeof document === "undefined") return;
+  if (enabled) document.documentElement.dataset.design = "2027";
+  else delete document.documentElement.dataset.design;
 }
 
 export function watchSystemTheme(onChange: (dark: boolean) => void): () => void {

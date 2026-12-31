@@ -291,6 +291,9 @@ export interface AppState {
   conversationEvents: EventSource | null;
   replyTo: { id: string; preview: string } | null;
   tasks: TaskItem[];
+  taskFocusId: string | null;
+  caldockPop: { open: boolean; date: string } | null;
+  keyboardOpen: boolean;
   calendar: { from: string; to: string; tz: string; days: Array<{ date: string; items: Array<Record<string, unknown>>; counts: Record<string, number> }>; selected: string; today: string; loading?: boolean; error?: string } | null;
   reminders: ReminderItem[];
   memory: MemoryItem[];

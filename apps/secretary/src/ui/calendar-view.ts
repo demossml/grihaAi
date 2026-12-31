@@ -109,7 +109,7 @@ export function chatListHtml(entries: ChatListEntry[], activeId?: string, varian
         ? `<span class="ci orbwrap"><span class="orb"></span></span>`
         : `<span class="ci ${esc(e.color ?? "v")}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6l7-3z"/></svg></span>`;
       const unread = e.unread > 0 ? `<span class="unread">${esc(e.unread)}</span>` : "";
-      return `<a class="chat-item${active}" href="${safeUrl(e.kind === "grisha" ? "/chat" : `/rooms/${e.id}`)}" data-chat-id="${esc(e.id)}">${icon}<span class="txt"><b>${esc(e.title)}</b><small>${esc(e.preview)}</small></span><span class="side-meta"><time>${esc(e.time)}</time>${unread}</span></a>`;
+      return `<a class="chat-item${active}" href="${safeUrl(e.kind === "grisha" ? "/chat" : `/rooms/${e.id}`)}" data-chat-id="${esc(e.id)}" data-action="chat-open" data-kind="${e.kind}">${icon}<span class="txt"><b>${esc(e.title)}</b><small>${esc(e.preview)}</small></span><span class="side-meta"><time>${esc(e.time)}</time>${unread}</span></a>`;
     })
     .join("");
   const cls = variant === "full" ? "chats full" : "chats";

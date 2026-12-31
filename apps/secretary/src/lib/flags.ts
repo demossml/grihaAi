@@ -78,6 +78,13 @@ export const FLAG_NAMES: readonly FeatureFlag[] = [
   "relativeTime",
   "shortcutsExt",
   "i18n",
+  "design2027",
+  "chatHub",
+  "roomsMobileTab",
+  "calendarScreen",
+  "calendarDock",
+  "roomTasks",
+  "smoothScroll2027",
 ];
 
 export const FLAGS_STORAGE_KEY = "griha_ff_v1";

@@ -1,0 +1,24 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { isKeyboardOpen, mobileNavVisibility } from "./mobile-nav-state.js";
+
+const base = { flag: true, design: true, width: 390, keyboardOpen: false, lightboxOpen: false };
+
+test("mobileNavVisibility: таблица условий", () => {
+  assert.equal(mobileNavVisibility(base), true);
+  assert.equal(mobileNavVisibility({ ...base, flag: false }), false);
+  assert.equal(mobileNavVisibility({ ...base, design: false }), false);
+  assert.equal(mobileNavVisibility({ ...base, width: 768 }), false);
+  assert.equal(mobileNavVisibility({ ...base, width: 1024 }), false);
+  assert.equal(mobileNavVisibility({ ...base, keyboardOpen: true }), false);
+  assert.equal(mobileNavVisibility({ ...base, lightboxOpen: true }), false);
+  assert.equal(mobileNavVisibility({ ...base, width: 767 }), true);
+});
+
+test("isKeyboardOpen: порог 120px", () => {
+  assert.equal(isKeyboardOpen(800, undefined), false);
+  assert.equal(isKeyboardOpen(800, 700), false);
+  assert.equal(isKeyboardOpen(800, 679), true);
+  assert.equal(isKeyboardOpen(800, 680), false);
+  assert.equal(isKeyboardOpen(800, 800), false);
+});
