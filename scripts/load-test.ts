@@ -106,7 +106,7 @@ async function main(): Promise<void> {
     }));
 
     // Turn pipeline with a mock provider (200 tokens per call).
-    const config = resolveSecretaryConfig({ enabled: true, devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 131), voiceDir: path.join(home, "voice") });
+    const config = resolveSecretaryConfig({ devMode: true, ownerTelegramId: OWNER_TG, masterKey: Buffer.alloc(32, 131), voiceDir: path.join(home, "voice") });
     const fetchImpl: typeof fetch = async () => sse([{ choices: [{ delta: { content: "Mock-ответ для нагрузочного теста." } }] }, { usage: { prompt_tokens: 150, completion_tokens: 30 } }]);
     const providers = new ProviderService(store, config, fetchImpl);
     providers.create(owner, { kind: "deepseek", apiKey: "sk-load" });

@@ -1,15 +1,15 @@
 {
-  "generatedAt": "2026-12-31T09:48:20.030Z",
-  "commit": "6a0a1c1",
+  "generatedAt": "2026-12-31T11:03:05.427Z",
+  "commit": "cc014c1",
   "bundles": {
     "apps/secretary/dist/app.js": {
-      "gzipBytes": 55620
+      "gzipBytes": 57831
     },
     "apps/secretary/dist/griha-runtime.js": {
       "gzipBytes": 4026
     },
     "apps/secretary/dist/styles.css": {
-      "gzipBytes": 23926
+      "gzipBytes": 24348
     }
   },
   "zod": {
