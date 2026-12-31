@@ -28,6 +28,9 @@ import { createEvolutionClientFromEnv, createPwaToolRegistry, DEFAULT_DELEGATION
 import { enforceDecisionRouter, isForbiddenModelTool, toolManifestFor } from "@griha/decision-core";
 import { TOOL_CATALOG } from "@griha/tool-catalog";
 import { createRoomTask, resolveRoomAssignee } from "../room-tasks.js";
+import { notifyTaskEvent, runTasksTick } from "../task-notify.js";
+
+let tasksTickTimer: ReturnType<typeof setInterval> | null = null;
 import { HttpToolError, SERVER_TRUSTED_SECRET_REF, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
 import { createWebFetchService, createWebSearchService, loadWebToolsConfig } from "@griha/web-tools";
 import { createTgCliService, createTgCliVaultStore } from "@griha/tgcli";
@@ -414,6 +417,17 @@ export class TurnWorker {
       void this.tick().catch((err: unknown) => console.error("[app-worker]", err instanceof Error ? err.message : String(err)));
     }, intervalMs);
     this.timer.unref?.();
+    if (!tasksTickTimer) {
+      const tickMs = Math.max(60_000, Number(process.env.GRIHA_TASKS_TICK_MS ?? 300_000) || 300_000);
+      tasksTickTimer = setInterval(() => {
+        try {
+          runTasksTick(this.store);
+        } catch (err) {
+          console.error("[tasks-tick]", err instanceof Error ? err.message : String(err));
+        }
+      }, tickMs);
+      tasksTickTimer.unref?.();
+    }
   }
 
   isStarted(): boolean {
@@ -2191,6 +2205,8 @@ export class TurnWorker {
         }
         this.store.updateTaskFields(task.id, turn.tenantId, turn.userId, { ...applied.patch, status: applied.next });
         this.store.addTaskEvent({ taskId: task.id, tenantId: turn.tenantId, actorId: turn.userId, type: "status_changed", payload: { action, status: applied.next } });
+        const notifyEvent = action === "accept" ? "accepted" : action === "decline" ? "declined" : action === "complete" ? "done" : null;
+        if (notifyEvent) notifyTaskEvent(this.store, { ...task, ...applied.patch, status: applied.next }, notifyEvent, { actorId: turn.userId });
         patch.status = action;
       }
       if (typeof args.dueDate === "string") {

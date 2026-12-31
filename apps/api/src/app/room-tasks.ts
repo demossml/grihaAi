@@ -3,6 +3,7 @@
  */
 import type { SecretaryStore } from "@griha/secretary-data";
 import type { TaskRecord } from "@griha/secretary-core";
+import { notifyTaskEvent } from "./task-notify.js";
 
 export interface RoomTaskActor {
   tenantId: string;
@@ -60,6 +61,7 @@ export function createRoomTask(store: SecretaryStore, actor: RoomTaskActor, inpu
   store.addTaskEvent({ taskId: task.id, tenantId: actor.tenantId, actorId: actor.userId, type: "created" });
   store.addTaskEvent({ taskId: task.id, tenantId: actor.tenantId, actorId: actor.userId, type: "assigned", payload: { assigneeId: input.assigneeId } });
   store.appendAudit({ tenantId: actor.tenantId, userId: actor.userId, action: "room_task.create", targetType: "task", targetId: task.id });
+  notifyTaskEvent(store, task, "assigned", { actorId: actor.userId });
   return { ok: true, task, deduplicated: false };
 }
 

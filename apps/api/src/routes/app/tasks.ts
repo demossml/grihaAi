@@ -6,6 +6,7 @@ import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 import { applyTaskAction, taskPermissions, type TaskAction } from "@griha/secretary-core";
 import { createRoomTask } from "../../app/room-tasks.js";
+import { notifyTaskEvent } from "../../app/task-notify.js";
 
 const TaskCreate = z.object({
   title: z.string().trim().min(1).max(300),
@@ -308,6 +309,8 @@ async function runTaskAction(store: SecretaryStore, c: Context, action: TaskActi
     if (!updated) throw new AppError(404, "task_not_found");
     store.addTaskEvent({ taskId: task.id, tenantId: user.tenantId, actorId: user.id, type: action === "accept" ? "accepted" : action === "decline" ? "declined" : action === "complete" ? "completed" : action === "reopen" ? "reopened" : action === "cancel" ? "cancelled" : "status_changed", payload: { from: task.status, to: result.next } });
     store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: `task.${action}`, targetType: "task", targetId: task.id });
+    const notifyEvent = action === "accept" ? "accepted" : action === "decline" ? "declined" : action === "complete" ? "done" : null;
+    if (notifyEvent) notifyTaskEvent(store, updated, notifyEvent, { actorId: user.id, ...(reason ? { comment: reason } : {}) });
     return c.json({ ok: true, task: updated });
   } catch (error) {
     return appErrorResponse(error);

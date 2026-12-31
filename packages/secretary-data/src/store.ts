@@ -7897,6 +7897,19 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return row ? rowToTask(row) : null;
   }
 
+  /** W12.3: все активные задачи со сроком (для фоновой проверки due_soon/overdue). */
+  listAllActiveTasksWithDue(): TaskRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM tasks
+         WHERE status IN ('open', 'accepted', 'in_progress')
+           AND (due_at IS NOT NULL OR due_date IS NOT NULL)
+         ORDER BY COALESCE(due_at, due_date) ASC`,
+      )
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((row) => rowToTask(row));
+  }
+
   listTasksForRange(tenantId: string, userId: string, from: string, to: string): TaskRecord[] {
     // from/to — UTC ISO; берём с запасом по датам (all-day задачи хранят due_date)
     const fromDate = from.slice(0, 10);
