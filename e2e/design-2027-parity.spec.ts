@@ -6,6 +6,8 @@ import { expect, test, type Page } from "@playwright/test";
  */
 
 async function loginDev(page: Page): Promise<void> {
+  // Q-1:1: фиксируем время эталона — 31.12.2026 09:12 МСК (06:12 UTC).
+  await page.clock.install({ time: new Date("2026-12-31T06:12:00.000Z") });
   await page.goto("/app/");
   await page.locator('[data-action="dev-login"]').click();
   await expect(page.locator(".app-shell")).toBeVisible();
@@ -22,12 +24,29 @@ test.describe("Design 2027 parity", () => {
     await expect(page.locator(".design-screen .confirm-dialog")).toBeVisible();
   });
 
-  test("Q4: календарь показывает человекочитаемый период и кнопку «Открыть»", async ({ page }) => {
+  test("Q4: календарь — период, вид «Месяц» с легендой типов", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await loginDev(page);
     await page.locator('.side-nav [data-screen="calendar"]').first().click();
     await expect(page.locator(".calendar-screen")).toBeVisible();
-    await expect(page.locator(".calendar-screen .screen-head small")).not.toHaveText(/^\d{4}-\d{2}-\d{2}/);
+    await expect(page.locator(".calendar-screen .screen-head small")).toContainText("задачи, встречи и напоминания");
+    await page.locator('[data-action="calendar-view"][data-view="month"]').click();
+    await expect(page.locator(".month-legend")).toBeVisible();
+  });
+
+  test("каркас: сайдбар с ws-head, профилем и порядком Чат · Календарь · Задачи · Память", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await loginDev(page);
+    await expect(page.locator(".app-sidebar .ws-head b")).toHaveText("Principal · Гриша");
+    await expect(page.locator(".app-sidebar .profile")).toBeVisible();
+    const labels = await page.locator(".app-sidebar .side-nav button span").allTextContents();
+    expect(labels.slice(0, 4)).toEqual(["Чат", "Календарь", "Задачи", "Память"]);
+  });
+
+  test("тултипы: иконочные кнопки получают data-tip", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await loginDev(page);
+    await expect(page.locator(".appbar-search-btn")).toHaveAttribute("data-tip", /.+/);
   });
 
   test("Q7: «Открыть» на карточке задачи открывает панель с табами", async ({ page }) => {

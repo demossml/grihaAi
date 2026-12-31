@@ -114,4 +114,11 @@ export function icon(name: string): string {
  */
 export function setInnerHtml(el: Element, html: string): void {
   el.innerHTML = toTrustedHtml(html);
+  // Q-1:1: тултипы прототипа — любой иконочный button[title] получает data-tip.
+  if (typeof (el as HTMLElement).querySelectorAll === "function") {
+    for (const node of el.querySelectorAll("button[title]:not([data-tip])")) {
+      const title = node.getAttribute("title") ?? "";
+      if (title) node.setAttribute("data-tip", title);
+    }
+  }
 }

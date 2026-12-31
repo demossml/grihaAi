@@ -301,7 +301,24 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
       return true;
     }
     case "reminder-delete": {
-      await apiFetch(`/reminders/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "DELETE" });
+      const id = el.dataset.id ?? "";
+      if (!id) return true;
+      state.confirm = {
+        title: "Удалить напоминание?",
+        text: "Гриша больше не напомнит об этом событии.",
+        confirmLabel: "Удалить",
+        action: "reminder-delete-confirm",
+        payload: { id },
+        tone: "danger",
+      };
+      render();
+      return true;
+    }
+    case "reminder-delete-confirm": {
+      const id = el.dataset.id ?? "";
+      state.confirm = null;
+      if (!id) return true;
+      await apiFetch(`/reminders/${encodeURIComponent(id)}`, { method: "DELETE" });
       await loadTasks();
       render();
       return true;
