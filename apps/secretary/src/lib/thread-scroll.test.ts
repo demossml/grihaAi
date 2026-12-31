@@ -70,4 +70,27 @@ describe("thread scroll controller (W7)", () => {
     queue.shift()?.();
     assert.deepEqual(flushed, ["Привет!"]);
   });
+  it("keeps the reader's anchor when content above grows by 120px (not pinned)", () => {
+    const next = planScrollAfterMutation({
+      pinned: false,
+      prevScrollTop: 400,
+      nextScrollHeight: 2000,
+      nextClientHeight: 600,
+      anchorBefore: { id: "m-17", offsetTop: -40 },
+      anchorAfter: { id: "m-17", offsetTop: 80 },
+    });
+    assert.equal(next, 520);
+  });
+
+  it("does not touch scrollTop when the anchor did not move", () => {
+    const next = planScrollAfterMutation({
+      pinned: false,
+      prevScrollTop: 400,
+      nextScrollHeight: 2000,
+      nextClientHeight: 600,
+      anchorBefore: { id: "m-17", offsetTop: -40 },
+      anchorAfter: { id: "m-17", offsetTop: -40 },
+    });
+    assert.equal(next, null);
+  });
 });

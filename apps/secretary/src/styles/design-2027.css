@@ -130,6 +130,13 @@
   [data-design="2027"] .mini-shell.app-shell.ph-nav { grid-template-columns: 250px 280px minmax(0, 1fr) 300px; }
 }
 
+
+/* W10.6: зарезервированные размеры — лента не прыгает при подгрузке медиа */
+[data-design="2027"] .msg-media img { aspect-ratio: var(--g-media-ratio, 4 / 3); width: 100%; height: auto; object-fit: cover; }
+[data-design="2027"] .task-card { min-height: 72px; }
+[data-design="2027"] .avatar, [data-design="2027"] .chat-item .ci { min-width: 28px; min-height: 28px; }
+[data-design="2027"] .new-pill-wrap { display: flex; justify-content: center; padding: 4px 12px 8px; }
+
 @media (prefers-reduced-motion: reduce) {
   [data-design="2027"] *, [data-design="2027"] .new-pill, [data-design="2027"] .caldock-pop { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }

@@ -73,7 +73,7 @@ import { tracesScreenHtml } from "./screens/traces.js";
 import { calendarScreenHtml } from "./screens/calendar.js";
 import { chatsColumnHtml, shellClasses } from "./ui/shell.js";
 import { buildChatListEntries } from "./lib/chat-list.js";
-import { agendaHtml, calendarDockHtml, chatListHtml, mobileNavHtml, type CalendarDayView, type ChatListEntry } from "./ui/calendar-view.js";
+import { agendaHtml, calendarDockHtml, chatListHtml, mobileNavHtml, newMessagesPillHtml, type CalendarDayView, type ChatListEntry } from "./ui/calendar-view.js";
 import { isKeyboardOpen, mobileNavVisibility } from "./ui/mobile-nav-state.js";
 import { caldockPopReducer } from "./ui/caldock-pop.js";
 import { calendarRangeFor, parseAppLink, resolveChatOpen } from "./lib/app-links.js";
@@ -138,7 +138,7 @@ import { roomEventsUrl } from "./lib/room-stream.js";
 import { parseDeepLink } from "./pwa/deep-link.js";
 import { followDeepRoomLink } from "./lib/deep-link.js";
 import { parseAutomationDeepLink, type AutomationDeepLink } from "./lib/automation-deeplink.js";
-import { captureThreadScroll, restoreThreadScrollTop } from "./lib/thread-scroll.js";
+import { captureThreadScroll, restoreThreadScrollTop, planScrollAfterMutation, shouldShowNewMessagesPill } from "./lib/thread-scroll.js";
 import { observeWebVitals, type PerfSample } from "./pwa/perf.js";
 import { requestOutboxSync } from "./pwa/sync.js";
 import { detectBuiltinAi, localSummarize } from "./ui/builtin-ai.js";
@@ -4315,6 +4315,7 @@ function updateStreamingDOM(): void {
     return;
   }
   if (streamingRaf !== null) return;
+  if (isFlagEnabled("smoothScroll2027") && typeof document !== "undefined" && document.hidden) return;
   streamingRaf = window.requestAnimationFrame(() => {
     streamingRaf = null;
     updateStreamingDOMNow();
@@ -4350,7 +4351,9 @@ function afterThreadRender(): void {
       },
       { passive: true },
     );
-    if (state.chatPinnedToBottom) {
+    if (isFlagEnabled("smoothScroll2027") && pendingScrollPlan) {
+      applyScrollPlan(scroll);
+    } else if (state.chatPinnedToBottom) {
       scrollThreadToBottom(false);
     } else if (pendingThreadScrollTop !== null) {
       const restored = restoreThreadScrollTop(pendingThreadScrollTop, {
@@ -4455,6 +4458,63 @@ function mobileNavSlotHtml(): string {
   return `<div id="mobile-nav-2027"${visible ? "" : " hidden"}>${mobileNavHtml(active, unreadRooms)}</div>`;
 }
 
+/** W10.3: якорь ленты до мутации — первое видимое сообщение. */
+let pendingScrollPlan: { pinned: boolean; prevScrollTop: number; anchorId: string | null; anchorOffset: number } | null = null;
+let lastThreadMessageIds: Set<string> = new Set();
+
+function captureScrollAnchor(scroll: HTMLElement): void {
+  if (!isFlagEnabled("smoothScroll2027")) {
+    pendingScrollPlan = null;
+    return;
+  }
+  const scrollerTop = scroll.getBoundingClientRect().top;
+  const nodes = Array.from(scroll.querySelectorAll<HTMLElement>("[data-message-id]"));
+  const firstVisible = nodes.find((node) => node.getBoundingClientRect().bottom > scrollerTop + 1);
+  pendingScrollPlan = {
+    pinned: state.chatPinnedToBottom,
+    prevScrollTop: scroll.scrollTop,
+    anchorId: firstVisible?.dataset.messageId ?? null,
+    anchorOffset: firstVisible ? firstVisible.getBoundingClientRect().top - scrollerTop : 0,
+  };
+}
+
+function applyScrollPlan(scroll: HTMLElement): void {
+  const plan = pendingScrollPlan;
+  pendingScrollPlan = null;
+  if (!plan) return;
+  const scrollerTop = scroll.getBoundingClientRect().top;
+  const anchorNode = plan.anchorId ? scroll.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(plan.anchorId)}"]`) : null;
+  const nextTop = planScrollAfterMutation({
+    pinned: plan.pinned,
+    prevScrollTop: plan.prevScrollTop,
+    nextScrollHeight: scroll.scrollHeight,
+    nextClientHeight: scroll.clientHeight,
+    anchorBefore: plan.anchorId ? { id: plan.anchorId, offsetTop: plan.anchorOffset } : null,
+    anchorAfter: anchorNode && plan.anchorId ? { id: plan.anchorId, offsetTop: anchorNode.getBoundingClientRect().top - scrollerTop } : null,
+  });
+  if (nextTop !== null) scroll.scrollTop = nextTop;
+}
+
+function currentThreadMessageIds(): string[] {
+  const list = state.activeRoomId ? state.roomMessages : state.messages;
+  return list.map((message) => message.id).filter(Boolean);
+}
+
+/** W10.4: считаем новые сообщения, пришедшие пока пользователь не внизу. */
+function trackNewMessages(): void {
+  const ids = currentThreadMessageIds();
+  const added = ids.filter((id) => !lastThreadMessageIds.has(id)).length;
+  if (state.chatPinnedToBottom) state.newMessagesCount = 0;
+  else if (added > 0 && lastThreadMessageIds.size > 0) state.newMessagesCount += added;
+  lastThreadMessageIds = new Set(ids);
+}
+
+function newMessagesPillSlotHtml(): string {
+  if (!isFlagEnabled("smoothScroll2027")) return "";
+  if (!shouldShowNewMessagesPill(state.chatPinnedToBottom, state.newMessagesCount, Boolean(state.streamingText))) return "";
+  return `<div class="new-pill-wrap">${newMessagesPillHtml(state.newMessagesCount)}</div>`;
+}
+
 function renderThread(app: HTMLElement): void {
   const body = state.booting
     ? `<div class="skeleton"></div><div class="skeleton short"></div>`
@@ -4497,6 +4557,8 @@ function renderThread(app: HTMLElement): void {
     ? `<div class="outbox-strip bulk-undo-banner" role="status"><span>Чаты обновлены (${state.chatBulkUndo.ids.length})</span><button class="btn small" type="button" data-action="bulk-undo">Отменить</button></div>`
     : "";
   const previousScroll = document.getElementById("thread-scroll");
+  if (previousScroll) captureScrollAnchor(previousScroll);
+  trackNewMessages();
   pendingThreadScrollTop = captureThreadScroll(
     previousScroll
       ? {
@@ -4534,6 +4596,7 @@ function renderThread(app: HTMLElement): void {
       <main id="thread-scroll" tabindex="-1" class="thread-scroll${isFlagEnabled("contentVisibility") ? " cv-on" : ""}">${body}</main>
       ${roomThreadScreenHtml(roomThreadModel())}
       <button class="scroll-bottom-btn" id="scroll-bottom" type="button" data-action="scroll-bottom" hidden aria-label="Вниз">↓</button>
+      ${newMessagesPillSlotHtml()}
       ${calendarDockSlotHtml()}
       ${state.booting ? "" : threadComposerScreenHtml(threadComposerModel())}
       ${mobileNavSlotHtml()}

@@ -40,6 +40,7 @@ export const state: AppState = {
   taskFocusId: null,
   caldockPop: null,
   keyboardOpen: false,
+  newMessagesCount: 0,
   reminders: [],
   memory: [],
   memoryQuery: "",
