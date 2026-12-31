@@ -3942,7 +3942,7 @@ function navButtonsHtml(placement: "bottom" | "sidebar" = "bottom"): string {
     const active =
       (state.screen === item.screen && !(placement === "sidebar" && peopleActive)) ||
       (item.screen === "more" &&
-        ["providers", "widgets", "approvals", "inbox", "jobs", "connectors", "environments", "skills", "finance", "members", "assignments", "search", "digest", "traces", "automations", "plans", "governance", "workspace-ops", "devices", "host", "workflows", "action-center", "run-detail", "artifacts"].includes(state.screen));
+        ["providers", "widgets", "approvals", "inbox", "jobs", "connectors", "environments", "skills", "finance", "members", "assignments", "search", "digest", "traces", "automations", "plans", "governance", "workspace-ops", "devices", "host", "workflows", "action-center", "run-detail", "artifacts", "design"].includes(state.screen));
     return { screen: item.screen, html: `<button class="${active ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>` };
   });
   if (placement === "sidebar" && isTenantAdminUser() && canUse("rooms")) {
