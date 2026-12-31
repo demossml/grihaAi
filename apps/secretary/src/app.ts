@@ -72,6 +72,7 @@ import { handleChangeElement, handleInputElement, handleKeydownEvent } from "./e
 import { tracesScreenHtml } from "./screens/traces.js";
 import { calendarScreenHtml } from "./screens/calendar.js";
 import { parseCalendarSources } from "./ui/calendar-sources.js";
+import { inspectorHtml as inspectorViewHtml } from "./ui/inspector.js";
 import { shiftDate } from "./ui/calendar-view.js";
 import { shellClasses } from "./ui/shell.js";
 import { chatRowsHtml, chatsColumnHtml } from "./ui/chats-column.js";
@@ -418,6 +419,10 @@ function getSyncClient(): GrihaSyncClient | null {
 
 function toast(text: string, kind: Toast["kind"] = "ok"): void {
   state.toast = { text, kind };
+  if (kind === "ok") {
+    const at = new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+    state.recentActions = [{ text, at }, ...state.recentActions].slice(0, 5);
+  }
   render();
   setTimeout(() => {
     if (state.toast?.text === text) {
@@ -3949,20 +3954,22 @@ function inspectorHtml(): string {
   const approvalCount = state.approvals.filter((item) => item.status === "pending").length;
   const quickActions = [
     canUse("chat") ? `<button class="btn small sec" data-action="open-search">Поиск</button>` : "",
-    canUse("approvals.read") ? `<button class="btn small sec" data-action="nav" data-screen="approvals">Подтверждения</button>` : "",
+    canUse("approvals.read") ? `<button class="btn small sec" data-action="nav" data-screen="approvals">Подтверждения${approvalCount ? ` · ${approvalCount}` : ""}</button>` : "",
   ].join("");
-  return `<aside class="app-inspector" aria-label="Инспектор">
-    <div class="inspector-section"><div class="section-title">Контекст</div>
-      <div class="tiny">${conversation?.title ? esc(conversation.title) : "Текущий диалог"}</div>
-      <div class="tiny">Сообщений: ${state.messages.length}</div>
-      <div class="tiny">Режим: ${esc(state.dialogueMode)}</div>
-    </div>
-    <div class="inspector-section"><div class="section-title">Активность</div>
-      <div class="tiny">${state.sending ? "Гриша отвечает..." : state.turnId ? `Turn: ${esc(state.turnId.slice(0, 16))}...` : "Ожидание"}</div>
-      <div class="tiny">Ожидают подтверждения: ${approvalCount}</div>
-    </div>
-    ${quickActions ? `<div class="inspector-section"><div class="section-title">Быстрые действия</div><div class="btn-row">${quickActions}</div></div>` : ""}
-  </aside>`;
+  const day = selectedCalendarDay();
+  const today = state.calendar?.today ?? day.date;
+  return inspectorViewHtml({
+    day,
+    today,
+    actions: state.recentActions,
+    context: {
+      title: conversation?.title ?? (state.activeRoomId ? "Комната" : "Личный чат"),
+      messages: state.messages.length,
+      mode: state.dialogueMode,
+      ...(state.roomMembers?.length ? { participants: state.roomMembers.length } : {}),
+    },
+    quickActions,
+  });
 }
 
 function sidebarHtml(): string {
@@ -4251,6 +4258,15 @@ function updateThreadScrollButton(): void {
   button.hidden = !scroll || state.chatPinnedToBottom || scroll.scrollHeight <= scroll.clientHeight + 4;
 }
 
+/** W-P3: полоса прогресса прокрутки треда (transform, без reflow). */
+function updateScrollProgress(scroll: HTMLElement): void {
+  const bar = document.getElementById("scroll-progress-bar");
+  if (!bar) return;
+  const max = scroll.scrollHeight - scroll.clientHeight;
+  const ratio = max <= 0 ? 1 : Math.min(1, Math.max(0, scroll.scrollTop / max));
+  bar.style.transform = `scaleX(${ratio.toFixed(4)})`;
+}
+
 function scrollThreadToBottom(smooth = false): void {
   const scroll = document.getElementById("thread-scroll");
   if (!scroll) return;
@@ -4350,6 +4366,7 @@ function afterThreadRender(): void {
       () => {
         state.chatPinnedToBottom = isThreadPinnedToBottom(scroll);
         updateThreadScrollButton();
+        updateScrollProgress(scroll);
         if (state.chatPinnedToBottom) markVisibleRoomReadIfNeeded();
       },
       { passive: true },
@@ -4370,6 +4387,7 @@ function afterThreadRender(): void {
   pendingThreadScrollTop = null;
   updateComposerControlsDOM();
   updateThreadScrollButton();
+  if (scroll) updateScrollProgress(scroll);
   setupRoomReadObserver();
   void markConversationReadIfNeeded();
   markVisibleThreadRead();
@@ -4608,6 +4626,7 @@ function renderThread(app: HTMLElement): void {
       ${offlineBannerHtml()}
       ${bulkUndoBanner}
       <div data-popover="room-panel">${roomPanelScreenHtml(roomPanelModel())}</div>
+      <div class="scroll-progress" aria-hidden="true"><i id="scroll-progress-bar"></i></div>
       <main id="thread-scroll" tabindex="-1" class="thread-scroll${isFlagEnabled("contentVisibility") ? " cv-on" : ""}">${body}</main>
       ${roomThreadScreenHtml(roomThreadModel())}
       <button class="scroll-bottom-btn" id="scroll-bottom" type="button" data-action="scroll-bottom" hidden aria-label="Вниз">↓</button>
@@ -5861,6 +5880,19 @@ async function handleDesign2027Action(action: string, el: HTMLElement): Promise<
       render();
     } catch (error) {
       toast(errorText(error), "error");
+    }
+    return true;
+  }
+  if (action === "code-copy") {
+    const wrap = el.closest(".code-wrap");
+    const code = wrap?.querySelector("code")?.textContent ?? "";
+    if (!code) return true;
+    try {
+      await navigator.clipboard.writeText(code);
+      el.textContent = "Скопировано";
+      window.setTimeout(() => { el.textContent = "Копировать"; }, 1500);
+    } catch {
+      toast("Не удалось скопировать", "error");
     }
     return true;
   }

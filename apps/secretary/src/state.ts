@@ -38,6 +38,7 @@ export const state: AppState = {
   tasks: [],
   calendar: null,
   chatQuery: "",
+  recentActions: [],
   calendarView: "week",
   calendarSources: null,
   calendarSourcesForm: { adding: false, url: "", name: "", busy: false, error: "" },

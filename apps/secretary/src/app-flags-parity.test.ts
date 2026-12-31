@@ -29,7 +29,8 @@ test("design flags: все новые классы 2027 гейтированы �
 
 test("design-2027.css: каждый селектор привязан к data-design=2027", () => {
   const withoutComments = cssSource.replace(/\/\*[\s\S]*?\*\//g, "");
-  const withoutMedia = withoutComments.replace(/@media[^{]+\{/g, "");
+  const withoutKeyframes = withoutComments.replace(/@keyframes[^{]+\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, "");
+  const withoutMedia = withoutKeyframes.replace(/@media[^{]+\{/g, "");
   const selectors = withoutMedia
     .split("}")
     .map((block) => block.split("{")[0] ?? "")

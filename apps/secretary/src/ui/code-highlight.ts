@@ -57,10 +57,10 @@ export function highlightCode(code: string, lang: string): CodeHighlightResult {
   return { html, lang: normalized };
 }
 
-/** Оборачивает результат в `<pre><code>` с классом языка. */
+/** W-P3: оборачивает результат в `<pre><code>` с классом языка и кнопкой «Копировать». */
 export function highlightedCodeBlock(code: string, lang: string): string {
   const result = highlightCode(code, lang);
-  return `<pre class="code-block"><code class="lang-${result.lang}">${result.html}</code></pre>`;
+  return `<div class="code-wrap"><button class="code-copy" type="button" data-action="code-copy" aria-label="Копировать код">Копировать</button><pre class="code-block"><code class="lang-${result.lang}">${result.html}</code></pre></div>`;
 }
 
 /**

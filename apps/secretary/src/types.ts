@@ -293,6 +293,7 @@ export interface AppState {
   tasks: TaskItem[];
   taskFocusId: string | null;
   chatQuery: string;
+  recentActions: Array<{ text: string; at: string }>;
   calendarView: "week" | "day" | "month";
   calendarSources: { ics: Array<{ id: string; name: string; status: string; lastSyncAt?: string | null; error?: string | null }>; google: { configured: boolean; connected: boolean } } | null;
   calendarSourcesForm: { adding: boolean; url: string; name: string; busy: boolean; error: string };
