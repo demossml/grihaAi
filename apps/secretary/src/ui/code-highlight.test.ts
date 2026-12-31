@@ -25,7 +25,7 @@ describe("code highlight", () => {
 
   it("wraps in a code block with a copy button", () => {
     const block = highlightedCodeBlock("def f(): pass", "python");
-    assert.match(block, /^<div class="code-wrap">/);
+    assert.match(block, /^<div class="code-wrap code">/);
     assert.match(block, /data-action="code-copy"/);
     assert.match(block, /<pre class="code-block"><code class="lang-python">/);
     assert.match(block, /hl-keyword">def</);
