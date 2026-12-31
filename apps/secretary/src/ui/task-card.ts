@@ -79,7 +79,7 @@ export function taskCardMessageHtml(raw: unknown): string {
   const title = `<div class="gcard-title">${done ? "<s>" : ""}${esc(payload.title)}${done ? "</s>" : ""}</div>`;
   const status = `<div class="gcard-status"><span aria-hidden="true">→</span> ${esc(label)}</div>`;
   const meta = payload.assigneeName || payload.dueDate
-    ? `<small class="gcard-meta">${payload.assigneeName ? `Исполнитель: ${esc(payload.assigneeName)}` : ""}${payload.assigneeName && payload.dueDate ? " · " : ""}${payload.dueDate ? `срок ${esc(payload.dueDate)}` : ""}</small>`
+    ? `<small class="gcard-meta">${payload.assigneeName ? `${done ? "Отмечено" : "Исполнитель"}: ${esc(payload.assigneeName)}` : ""}${payload.assigneeName && payload.dueDate ? " · " : ""}${payload.dueDate ? `срок ${esc(payload.dueDate)}` : ""}</small>`
     : "";
   const pills = `<div class="gcard-pills"><span class="pill ${payload.status === "open" ? "neu" : payload.status === "declined" || payload.status === "cancelled" ? "err" : "ok"}">${esc(label)}</span><span class="pill neu">задача</span></div>`;
   const actions: string[] = [];
