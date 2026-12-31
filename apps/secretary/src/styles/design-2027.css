@@ -140,3 +140,13 @@
 @media (prefers-reduced-motion: reduce) {
   [data-design="2027"] *, [data-design="2027"] .new-pill, [data-design="2027"] .caldock-pop { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }
+
+/* W-P1: колонка «Чаты» — поиск, пустой результат, подвал */
+[data-design="2027"] .chats-search-wrap { padding: 8px 8px 4px; }
+[data-design="2027"] .chats-search { width: 100%; border: 1px solid var(--g-hairline); background: var(--g-surface); color: var(--g-ink); border-radius: var(--g-r-pill); padding: 7px 11px; font-size: 12px; outline: none; }
+[data-design="2027"] .chats-search::placeholder { color: var(--g-faint); }
+[data-design="2027"] .chats-search:focus-visible { border-color: var(--g-accent); outline: 2px solid var(--g-accent-soft); }
+[data-design="2027"] .chats-empty { padding: 14px 10px; font-size: 12px; color: var(--g-muted); text-align: center; }
+[data-design="2027"] .chats-foot { margin-top: auto; padding: 8px; border-top: 1px solid var(--g-hairline); }
+[data-design="2027"] .chats-new { width: 100%; justify-content: center; }
+[data-design="2027"] .chat-item.on .unread { background: var(--g-accent); }

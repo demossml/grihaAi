@@ -37,6 +37,7 @@ export const state: AppState = {
   replyTo: null,
   tasks: [],
   calendar: null,
+  chatQuery: "",
   taskFocusId: null,
   caldockPop: null,
   keyboardOpen: false,

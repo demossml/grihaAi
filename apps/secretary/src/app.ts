@@ -71,7 +71,8 @@ import { handleWorkspaceAction } from "./events/workspace.js";
 import { handleChangeElement, handleInputElement, handleKeydownEvent } from "./events/input.js";
 import { tracesScreenHtml } from "./screens/traces.js";
 import { calendarScreenHtml } from "./screens/calendar.js";
-import { chatsColumnHtml, shellClasses } from "./ui/shell.js";
+import { shellClasses } from "./ui/shell.js";
+import { chatRowsHtml, chatsColumnHtml } from "./ui/chats-column.js";
 import { buildChatListEntries } from "./lib/chat-list.js";
 import { agendaHtml, calendarDockHtml, chatListHtml, mobileNavHtml, newMessagesPillHtml, type CalendarDayView, type ChatListEntry } from "./ui/calendar-view.js";
 import { isKeyboardOpen, mobileNavVisibility } from "./ui/mobile-nav-state.js";
@@ -4383,15 +4384,27 @@ function offlineBannerHtml(): string {
 
 let pendingThreadScrollTop: number | null = null;
 
-/** W9.1: колонка «Чаты» из комнат и личного чата. */
-function chatColumnHtml(): string {
+/** W9.1 / W-P1: колонка «Чаты» из комнат и личного чата (поиск + подвал). */
+function chatColumnEntries(): { entries: ChatListEntry[]; activeId: string | undefined } {
   const personal = state.conversations[0];
   const entries: ChatListEntry[] = buildChatListEntries({
     personal: { id: "grisha", title: "Гриша", updatedAt: personal?.updatedAt, preview: personal?.title ?? "Личный чат с Гришей" },
     rooms: state.rooms.map((room) => ({ id: room.id, title: room.title, unreadCount: room.unreadCount ?? 0, lastMessage: room.lastMessage, updatedAt: room.updatedAt })),
   });
-  const activeId = state.activeRoomId ?? (state.screen === "chat" ? "grisha" : undefined);
-  return chatsColumnHtml(chatListHtml(entries, activeId, "compact"), true);
+  return { entries, activeId: state.activeRoomId ?? (state.screen === "chat" ? "grisha" : undefined) };
+}
+
+function chatColumnHtml(): string {
+  const { entries, activeId } = chatColumnEntries();
+  return chatsColumnHtml(entries, { activeId, query: state.chatQuery });
+}
+
+/** W-P1: перерисовка только списка чатов при поиске (инпут не теряет фокус). */
+function refreshChatColumn(): void {
+  const list = document.getElementById("chats-list-2027");
+  if (!list) return;
+  const { entries, activeId } = chatColumnEntries();
+  setInnerHtml(list, chatRowsHtml(entries, activeId, state.chatQuery));
 }
 
 function calendarDayViews(): CalendarDayView[] {
@@ -6089,6 +6102,7 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
 
 function inputEventContext() {
   return {
+    refreshChatColumn,
     apiFetch,
     updatePersonRooms: async (userId: string, roomIds: string[]) => {
       const spaceId = state.peopleData?.space.id ?? state.activeSpaceId;

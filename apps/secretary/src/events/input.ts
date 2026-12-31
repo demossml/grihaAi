@@ -17,6 +17,7 @@ export interface InputEventContext {
   uploadAttachmentFiles: (files: FileList | null) => Promise<void>;
   autoGrowComposer: (el: HTMLTextAreaElement) => void;
   updateComposerControlsDOM: () => void;
+  refreshChatColumn: () => void;
   sendMessage: () => Promise<unknown>;
   loadMemory: () => Promise<void>;
   loadSearch: () => Promise<void>;
@@ -172,7 +173,7 @@ export function handleChangeElement(
 
 export function handleInputElement(
   el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement,
-  ctx: Pick<InputEventContext, "autoGrowComposer" | "updateComposerControlsDOM">,
+  ctx: Pick<InputEventContext, "autoGrowComposer" | "updateComposerControlsDOM" | "refreshChatColumn">,
 ): void {
   const kind = el.dataset.input;
   if (kind === "composer") {
@@ -180,6 +181,9 @@ export function handleInputElement(
     writeDraft(draftKey(state.conversationId, state.activeRoomId), el.value);
     if (el instanceof HTMLTextAreaElement) ctx.autoGrowComposer(el);
     ctx.updateComposerControlsDOM();
+  } else if (kind === "chat-query") {
+    state.chatQuery = el.value;
+    ctx.refreshChatColumn();
   } else if (kind === "memory-query") {
     state.memoryQuery = el.value;
   } else if (kind === "search-query") {

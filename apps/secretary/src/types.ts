@@ -292,6 +292,7 @@ export interface AppState {
   replyTo: { id: string; preview: string } | null;
   tasks: TaskItem[];
   taskFocusId: string | null;
+  chatQuery: string;
   caldockPop: { open: boolean; date: string } | null;
   keyboardOpen: boolean;
   newMessagesCount: number;
