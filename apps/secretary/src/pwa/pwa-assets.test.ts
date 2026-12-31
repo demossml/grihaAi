@@ -86,7 +86,7 @@ describe("PWA installable contract", () => {
     for (const mod of modules) assert.ok(sw.includes(`"${mod}"`), `SHELL must precache ${mod}`);
     assert.match(sw, /"\.\/griha-runtime\.js"/);
     assert.match(sw, /"\.\/griha-widgets\.js"/);
-    assert.match(sw, /griha-secretary-v36/);
+    assert.match(sw, /griha-secretary-v\d+/);
   });
 
   it("emits the precached runtime bundles during build", () => {

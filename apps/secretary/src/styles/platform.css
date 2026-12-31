@@ -1,0 +1,293 @@
+/* ==========================================================================
+   Platform 2027 — слой современных возможностей веб-платформы (без JS).
+   Подключается из styles.css после базовых стилей и компонентов.
+   Всё прогрессивно: старые браузеры просто не применяют новые правила.
+   ========================================================================== */
+
+/* ---------- 1. Типизированные токены (@property) ---------- */
+@property --griha-lift {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --griha-elev-opacity {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+@property --griha-ring-alpha {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+:root {
+  --elev-1: 0 1px 2px oklch(0 0 0 / 0.06), 0 1px 1px oklch(0 0 0 / 0.04);
+  --elev-2: 0 2px 6px oklch(0 0 0 / 0.08), 0 1px 2px oklch(0 0 0 / 0.05);
+  --elev-3: 0 8px 24px oklch(0 0 0 / 0.12), 0 2px 6px oklch(0 0 0 / 0.06);
+  --elev-4: 0 16px 40px oklch(0 0 0 / 0.18), 0 4px 12px oklch(0 0 0 / 0.08);
+  --surface-hairline: color-mix(in oklab, var(--foreground) 8%, transparent);
+  --surface-glass: color-mix(in oklab, var(--card) 82%, transparent);
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --motion-slow: 260ms;
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+
+/* ---------- 2. Типографика ---------- */
+body {
+  font-feature-settings: "cv11", "ss01", "ss03";
+  font-optical-sizing: auto;
+  text-rendering: optimizeLegibility;
+}
+h1, h2, h3, .topbar .title, .people-sheet-name, .card-title, .section-title {
+  text-wrap: balance;
+  letter-spacing: -0.012em;
+}
+.muted, .tiny, p, .msg {
+  text-wrap: pretty;
+}
+.stat .n, .usage-number, time, [data-numeric] {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+::selection {
+  background: color-mix(in oklab, var(--primary) 24%, transparent);
+  color: var(--foreground);
+}
+
+/* ---------- 3. Единый фокус и доступность ---------- */
+:is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--ring) 85%, var(--primary));
+  outline-offset: 3px;
+}
+:is(button, a, [role="button"]):focus-visible {
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--primary) 18%, transparent);
+}
+
+/* ---------- 4. Приподнятые поверхности и «подъём» при наведении ---------- */
+.card {
+  box-shadow: var(--elev-1);
+  transition: box-shadow var(--motion-base) var(--ease-out-expo), transform var(--motion-base) var(--ease-out-expo);
+}
+@media (hover: hover) and (pointer: fine) {
+  .card:where(.hoverable, [data-action]):hover,
+  .room-card:hover,
+  .stat:hover {
+    box-shadow: var(--elev-3);
+    transform: translateY(-1px);
+  }
+}
+.skeleton {
+  background: linear-gradient(
+    100deg,
+    var(--muted) 20%,
+    color-mix(in oklab, var(--muted) 60%, var(--card)) 40%,
+    var(--muted) 60%
+  );
+  background-size: 220% 100%;
+  animation: griha-shimmer 1.6s linear infinite;
+}
+@keyframes griha-shimmer {
+  from { background-position: 180% 0; }
+  to { background-position: -20% 0; }
+}
+
+/* ---------- 5. Container queries: компонент подстраивается под свою ширину ---------- */
+.content,
+.thread-scroll {
+  container-type: inline-size;
+  container-name: page;
+}
+@container page (min-width: 560px) {
+  .stat-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .card { padding: 16px; }
+  .msg { max-width: min(72%, 68ch); }
+}
+@container page (max-width: 380px) {
+  .stat-grid { grid-template-columns: 1fr; }
+  .topbar .title small { display: none; }
+}
+/* ---------- 6. Scroll-driven animations: сообщения проявляются на компоновщике ---------- */
+@keyframes griha-msg-in {
+  from { opacity: 0.001; transform: translateY(10px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+@supports (animation-timeline: view()) {
+  .thread-scroll .msg:not(.selected) {
+    animation: griha-msg-in linear both;
+    animation-timeline: view();
+    animation-range: entry 0% entry 26%;
+  }
+}
+@keyframes griha-card-in {
+  from { opacity: 0.001; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@supports (animation-timeline: view()) {
+  .content .card {
+    animation: griha-card-in linear both;
+    animation-timeline: view();
+    animation-range: entry 0% entry 12%;
+  }
+}
+
+/* ---------- 7. View Transitions: имена, кривые, типы (forward/back) ---------- */
+.topbar, .thread-appbar { view-transition-name: appbar; }
+.composer-dock { view-transition-name: composer; }
+.thread-scroll { view-transition-name: page; }
+.content { view-transition-name: page; }
+
+@keyframes griha-vt-out { to { opacity: 0; transform: translateY(-4px) scale(0.995); } }
+@keyframes griha-vt-in { from { opacity: 0; transform: translateY(8px) scale(0.995); } }
+@keyframes griha-vt-out-back { to { opacity: 0; transform: translateY(8px) scale(0.995); } }
+@keyframes griha-vt-in-back { from { opacity: 0; transform: translateY(-6px) scale(0.995); } }
+
+::view-transition-old(page) {
+  animation: 110ms ease-in both griha-vt-out;
+}
+::view-transition-new(page) {
+  animation: 200ms var(--ease-out-expo) both griha-vt-in;
+}
+:active-view-transition-type(back) ::view-transition-old(page) {
+  animation-name: griha-vt-out-back;
+}
+:active-view-transition-type(back) ::view-transition-new(page) {
+  animation-name: griha-vt-in-back;
+}
+::view-transition-group(appbar),
+::view-transition-group(composer) {
+  animation-duration: 220ms;
+  animation-timing-function: var(--ease-out-expo);
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 160ms;
+}
+
+/* ---------- 8. @starting-style: вход диалогов, тостов, поповеров ---------- */
+@starting-style {
+  .toast {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  dialog[open],
+  .sheet-backdrop {
+    opacity: 0;
+  }
+  dialog[open] > * {
+    transform: translateY(10px) scale(0.98);
+  }
+}
+.toast {
+  transition: opacity var(--motion-base) var(--ease-out-expo), transform var(--motion-base) var(--ease-spring);
+  box-shadow: var(--elev-3);
+}
+dialog[open] {
+  transition: opacity var(--motion-base) var(--ease-out-expo), overlay var(--motion-base) allow-discrete, display var(--motion-base) allow-discrete;
+}
+dialog[open] > * {
+  transition: transform var(--motion-base) var(--ease-spring);
+}
+
+/* ---------- 9. Popover API + anchor positioning (задел для подсказок/меню) ---------- */
+[popover] {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--elev-3);
+  overflow: visible;
+}
+@supports (anchor-name: --a) {
+  [data-anchor] {
+    anchor-name: --griha-anchor;
+  }
+  [popover][data-anchored] {
+    position-anchor: --griha-anchor;
+    position-try-fallbacks: flip-block, flip-inline, bottom span-inline-end;
+    inset: auto;
+    top: anchor(bottom);
+    left: anchor(left);
+    margin: 6px 0 0;
+  }
+  [popover][data-anchored][data-placement="top"] {
+    inset: auto;
+    bottom: anchor(top);
+    left: anchor(left);
+    margin: 0 0 6px;
+  }
+}
+[popover]::backdrop {
+  background: transparent;
+}
+[popover]:popover-open {
+  animation: griha-pop-in 180ms var(--ease-out-expo);
+}
+@keyframes griha-pop-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---------- 10. Liquid-glass акценты для «плавающих» слоёв ---------- */
+@supports (backdrop-filter: blur(1px)) {
+  .toast,
+  .thread-appbar,
+  .composer-dock {
+    background: var(--surface-glass);
+    -webkit-backdrop-filter: saturate(1.25) blur(14px);
+    backdrop-filter: saturate(1.25) blur(14px);
+  }
+  .thread-appbar { border-bottom-color: var(--surface-hairline); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .toast, .thread-appbar, .composer-dock {
+    background: var(--card);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* ---------- 11. Улучшенные скроллбары (desktop) ---------- */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--foreground) 22%, transparent) transparent;
+}
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, var(--foreground) 20%, transparent);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklab, var(--foreground) 32%, transparent);
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-track { background: transparent; }
+
+/* ---------- 12. Контраст и уменьшение движения ---------- */
+@media (prefers-contrast: more) {
+  :root { --border: color-mix(in oklab, var(--foreground) 45%, var(--background)); }
+  .btn, .chip, .card { border-width: 1.5px; }
+  .msg.assistant { border-color: color-mix(in oklab, var(--foreground) 35%, var(--border)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thread-scroll .msg,
+  .content .card,
+  .skeleton,
+  [popover]:popover-open {
+    animation: none !important;
+  }
+  ::view-transition-old(*),
+  ::view-transition-new(*),
+  ::view-transition-group(*) {
+    animation-duration: 1ms !important;
+  }
+  .card, .toast, dialog[open], dialog[open] > * {
+    transition: none !important;
+  }
+}

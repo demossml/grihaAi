@@ -112,7 +112,7 @@ import {
   registerConnectivity,
   type InstallPromptController,
 } from "./pwa/lifecycle.js";
-import { withViewTransition } from "./ui/view-transition.js";
+import { transitionDirection, withViewTransition } from "./ui/view-transition.js";
 import { applyTheme as applyDocumentTheme, readThemePreference, THEME_STORAGE_KEY, watchSystemTheme, type ThemePreference } from "./ui/theme.js";
 import { openOverlay, closeOverlay } from "./ui/overlay.js";
 import { filterPaletteCommands, navigationPaletteCommands, paletteContentHtml, paletteRowsHtml, type PaletteCommand } from "./ui/command-palette.js";
@@ -753,6 +753,9 @@ async function openScreen(screen: Screen): Promise<void> {
     state.conversationEvents?.close();
     state.conversationEvents = null;
   }
+  const fromIndex = NAV.findIndex((item) => item.screen === state.screen);
+  const toIndex = NAV.findIndex((item) => item.screen === screen);
+  const direction = fromIndex >= 0 && toIndex >= 0 ? transitionDirection(fromIndex, toIndex) : "forward";
   state.screen = screen;
   state.error = null;
   syncActionCenterSubscription();
@@ -761,7 +764,7 @@ async function openScreen(screen: Screen): Promise<void> {
   // screens render once after load to avoid wiping user input.
   if (screen === "chat" || screen === "more") render();
   await loadCurrent();
-  await withViewTransition(() => render());
+  await withViewTransition(() => render(), { types: [direction] });
 }
 
 async function loadCurrent(): Promise<void> {
