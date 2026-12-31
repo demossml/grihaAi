@@ -144,8 +144,10 @@ export class EvolutionApp {
     const evo = this.settings.evolution;
     this.autonomyCfg = evo.autonomy;
     this.autonomyPaused = this.loadPaused(evo.autonomy.paused);
-    const interruptedJobs = this.jobs.markInterrupted();
-    if (interruptedJobs) logger.warn({ msg: "evolution.jobs_interrupted", count: interruptedJobs });
+    const resumedJobs = this.jobs.resumeOnStart();
+    if (resumedJobs.requeued || resumedJobs.failed) {
+      logger.warn({ msg: "evolution.jobs_resumed", requeued: resumedJobs.requeued, failed: resumedJobs.failed });
+    }
     const storageCfg = evo.storage;
     const maxBytes = Number(process.env.EVOLUTION_MAX_DB_BYTES ?? storageCfg.max_db_bytes);
     const usable = Math.max(1024, maxBytes - storageCfg.reserve_bytes);
@@ -281,6 +283,7 @@ export class EvolutionApp {
           : evo.autonomy.max_level;
       })(),
       allowMainActions: evo.autonomy.allow_main_merge || evo.autonomy.allow_deploy,
+      allowSelfPatch: evo.autonomy.allow_self_patch,
       modelProfile: evo.llm.model,
     });
     this.v2.modules.seedDefaults(this.v2.codeTools.snapshot().data?.base_commit ?? "unknown");
@@ -319,10 +322,14 @@ export class EvolutionApp {
           install: su.install ? ["npm", ["ci", "--no-audit", "--no-fund"]] : undefined,
           test: ["npm", ["test", "-w", "@griha/evolution"]],
           restart: async () => {
-            await new Promise<void>((resolveRestart) => {
+            await new Promise<void>((resolveRestart, rejectRestart) => {
               execFile("systemctl", ["--user", "restart", "grisha-evolution"], (err) => {
-                if (err) logger.warn({ msg: "self_update.restart_failed", error: String(err).slice(0, 200) });
-                resolveRestart();
+                if (err) {
+                  logger.warn({ msg: "self_update.restart_failed", error: String(err).slice(0, 200) });
+                  rejectRestart(new Error(`systemctl_restart_failed: ${String(err).slice(0, 160)}`));
+                } else {
+                  resolveRestart();
+                }
               });
             });
           },
@@ -365,6 +372,8 @@ export class EvolutionApp {
           audit: this.audit,
           autonomy: evo.autonomy,
           isPaused: () => this.autonomyPaused,
+          policy: this.v2.policy,
+          targetPaths: evo.autonomy.auto_merge_paths,
         })
       : null;
     this.orchestrator = new EvolutionOrchestrator({
@@ -456,6 +465,7 @@ export class EvolutionApp {
     }
     this.startGithubTimers();
     this.startScheduleTimer();
+    void this.drainQueued().catch((err) => logger.warn({ msg: "jobs.drain_failed", error: String(err).slice(0, 200) }));
     try {
       this.storageManager.maintain();
     } catch (err) {
@@ -600,7 +610,10 @@ export class EvolutionApp {
       if (job) this.jobs.fail(job.job_id, err instanceof Error ? err.message : String(err), true);
       throw err;
     }
-    if (job) this.jobs.complete(job.job_id);
+    if (job) {
+      this.jobs.setPayload(job.job_id, { tokensUsed: typeof out.tokens === "number" ? out.tokens : 0 });
+      this.jobs.complete(job.job_id);
+    }
     const rec = {
       ...out.request,
       ok: out.ok,
@@ -731,6 +744,29 @@ export class EvolutionApp {
   async archiveStateNow(opts: { sinceSha?: string; label?: string } = {}): Promise<{ branch: string; pushed: boolean; prUrl?: string }> {
     if (!this.orchestrator) return { branch: "", pushed: false };
     return this.orchestrator.archiveState(opts);
+  }
+
+  /** W4-2: re-drive queued jobs left over from the previous run. */
+  async drainQueued(): Promise<{ autoPatch: number; outbox: number; autoMerge: number }> {
+    const queuedPatches = this.jobs.listByStatus("auto_patch", "queued");
+    for (const job of queuedPatches) this.jobs.fail(job.job_id, "requeued_after_restart", false);
+    if (queuedPatches.length && this.selfPatchTrigger) {
+      void this.selfPatchTrigger.runOnce().catch((err) =>
+        logger.warn({ msg: "jobs.drain_auto_patch_failed", error: String(err).slice(0, 200) }),
+      );
+    }
+    // an interrupted merge is never replayed automatically — leaves a trace for a human
+    const queuedMerges = this.jobs.listByStatus("auto_merge", "queued");
+    for (const job of queuedMerges) this.jobs.fail(job.job_id, "interrupted_merge_requires_review", false);
+    let outbox = 0;
+    if (this.outbox && this.orchestrator && this.githubClient) {
+      try {
+        outbox = (await this.githubSync()).sent;
+      } catch (err) {
+        logger.warn({ msg: "jobs.drain_outbox_failed", error: String(err).slice(0, 200) });
+      }
+    }
+    return { autoPatch: queuedPatches.length, outbox, autoMerge: queuedMerges.length };
   }
 
   /** W9-2/W9-3: runs due schedules (daily backup + job kinds) every 30s. */

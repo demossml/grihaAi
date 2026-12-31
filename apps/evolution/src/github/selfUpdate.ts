@@ -22,7 +22,7 @@ export interface SelfUpdaterDeps {
 
 export interface SelfUpdateResult {
   ok: boolean;
-  reason?: "noop" | "tests_failed" | "install_failed" | "fetch_failed" | "merge_failed";
+  reason?: "noop" | "tests_failed" | "install_failed" | "fetch_failed" | "merge_failed" | "restart_failed";
   fromSha: string;
   toSha: string;
   testLog: string;
@@ -93,7 +93,15 @@ export class SelfUpdater {
       this.deps.audit?.record("self_update_rolled_back", { details: { fromSha, toSha, reason: "merge_failed" } });
       return { ok: false, reason: "merge_failed", fromSha, toSha, testLog: log.slice(-4000) };
     }
-    await this.deps.restart?.();
+    try {
+      await this.deps.restart?.();
+    } catch (err) {
+      const reason = String(err instanceof Error ? err.message : err).slice(0, 300);
+      // the new code did not come up: put main back where the running process is
+      await this.exec("git", ["reset", "--hard", fromSha], this.deps.repoRoot);
+      this.deps.audit?.record("self_update_rolled_back", { details: { fromSha, toSha, reason: "restart_failed", error: reason } });
+      return { ok: false, reason: "restart_failed", fromSha, toSha, testLog: `${log.slice(-3600)}\nrestart failed: ${reason}` };
+    }
     this.deps.audit?.record("self_update_applied", { details: { fromSha, toSha } });
     return { ok: true, fromSha, toSha, testLog: log.slice(-4000) };
   }

@@ -20,6 +20,7 @@ const cfg: AutonomyConfig = {
   max_merges_per_day: 5,
   max_tokens_per_day: 300_000,
   require_green_tests: true,
+  allow_self_patch: false,
   self_patch_interval_minutes: 60,
   paused: false,
   auto_merge_paths: ["docs/", "apps/evolution/tests/"],
@@ -122,6 +123,17 @@ describe("W3-4 — AutoMerger", () => {
     const client = makeClient();
     const merger = new AutoMerger({ client: client as never, policy, autonomy: { ...cfg, max_tokens_per_day: 50 }, audit, jobs });
     const res = await merger.evaluateAndMerge(input({ tokensUsed: 100 }));
+    expect(res).toMatchObject({ merged: false, outcome: "limit_reached", reason: "daily_token_limit" });
+    expect(client.mergePullRequest).not.toHaveBeenCalled();
+  });
+
+  it("counts codegen tokens recorded on patch jobs against the daily budget", async () => {
+    const client = makeClient();
+    const job = jobs.enqueue("patch", { findingId: "fnd_x" });
+    jobs.setPayload(job.job_id, { tokensUsed: 60 });
+    jobs.complete(job.job_id);
+    const merger = new AutoMerger({ client: client as never, policy, autonomy: { ...cfg, max_tokens_per_day: 50 }, audit, jobs });
+    const res = await merger.evaluateAndMerge(input({ tokensUsed: 10 }));
     expect(res).toMatchObject({ merged: false, outcome: "limit_reached", reason: "daily_token_limit" });
     expect(client.mergePullRequest).not.toHaveBeenCalled();
   });

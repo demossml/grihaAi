@@ -20,6 +20,7 @@ const cfg: AutonomyConfig = {
   max_merges_per_day: 5,
   max_tokens_per_day: 300_000,
   require_green_tests: true,
+  allow_self_patch: false,
   self_patch_interval_minutes: 60,
   paused: false,
   auto_merge_paths: ["apps/evolution/tests/"],
@@ -104,5 +105,39 @@ describe("W3-8 — SelfPatchTrigger", () => {
     });
     expect(await trigger.runOnce()).toEqual({ started: [], skipped: [] });
     expect(list).not.toHaveBeenCalled();
+  });
+
+  it("consults the policy engine before proposing and skips on human_approval", async () => {
+    const propose = vi.fn(async () => ({ request: { id: "p", status: "s" } }));
+    const decide = vi.fn(() => ({ decisionId: "d", action: "self_patch", risk: "R5", allowed: false, outcome: "human_approval", reason: "self_patch_not_enabled", required_gates: [], policy_version: "2", affected_paths: [] }));
+    const trigger = new SelfPatchTrigger({
+      findings: { list: () => [finding({ finding_id: "fnd_ok" })] } as unknown as FindingRepository,
+      propose,
+      jobs,
+      audit,
+      autonomy: cfg,
+      policy: { decide: decide as never },
+    });
+    const res = await trigger.runOnce();
+    expect(propose).not.toHaveBeenCalled();
+    expect(res.skipped[0]).toEqual({ findingId: "fnd_ok", reason: "policy_human_approval:self_patch_not_enabled" });
+    expect(jobs.findByPayload("auto_patch", "findingId", "fnd_ok")).toBeNull();
+  });
+
+  it("passes configured target paths to the proposal and re-tries findings whose job failed", async () => {
+    const failed = jobs.enqueue("auto_patch", { findingId: "fnd_ok" });
+    jobs.fail(failed.job_id, "boom", false);
+    const propose = vi.fn(async () => ({ request: { id: "patch_2", status: "ok" } }));
+    const trigger = new SelfPatchTrigger({
+      findings: { list: () => [finding({ finding_id: "fnd_ok" })] } as unknown as FindingRepository,
+      propose,
+      jobs,
+      audit,
+      autonomy: cfg,
+      targetPaths: ["apps/evolution/src/codegen/", "apps/evolution/tests/", 42 as never, "../escape"],
+    });
+    const res = await trigger.runOnce();
+    expect(res.started).toEqual([{ findingId: "fnd_ok", patchId: "patch_2" }]);
+    expect(propose.mock.calls[0][0].targetPaths).toEqual(["apps/evolution/src/codegen/", "apps/evolution/tests/"]);
   });
 });

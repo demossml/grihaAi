@@ -422,7 +422,7 @@ export class EvolutionApiServer {
       return;
     }
 
-    if (method === "POST" && path === "/api/v1/autonomy/pause") {
+    if (method === "POST" && (path === "/api/v1/autonomy/pause" || path === "/api/v1/autonomy/resume")) {
       const body = await readJson(req, this.config.maxBodyBytes);
       const actor = actorForToken(req, this.config);
       try {
@@ -430,7 +430,7 @@ export class EvolutionApiServer {
       } catch {
         throw new HttpError(403, "role_not_allowed");
       }
-      const paused = Boolean(body.paused);
+      const paused = path === "/api/v1/autonomy/resume" ? false : Boolean(body.paused);
       this.app.setAutonomyPaused(paused);
       this.audit("autonomy.pause", { method, path, paused });
       sendJson(res, 200, { ok: true, paused });

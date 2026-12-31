@@ -101,12 +101,15 @@ export class EventRepository {
     add("turn_id", filters.turn_id);
     add("message_id", filters.message_id);
     if (filters.from) {
+      const from = String(filters.from);
+      // a bare YYYY-MM-DD means "the whole day", not "00:00:00"
       where.push("timestamp >= ?");
-      params.push(String(filters.from));
+      params.push(/^\d{4}-\d{2}-\d{2}$/.test(from) ? `${from}T00:00:00.000Z` : from);
     }
     if (filters.to) {
+      const to = String(filters.to);
       where.push("timestamp <= ?");
-      params.push(String(filters.to));
+      params.push(/^\d{4}-\d{2}-\d{2}$/.test(to) ? `${to}T23:59:59.999Z` : to);
     }
     if (filters.q) {
       const q = String(filters.q).trim();

@@ -67,4 +67,19 @@ describe("Phase G — self-update", () => {
     expect(git(local, "rev-parse", "main")).toBe(before);
     expect(restarts).toBe(0);
   });
+
+  it("rolls main back when restart fails", async () => {
+    const before = git(local, "rev-parse", "main");
+    pushCandidate("process.exit(0); // restart-fail\n", "restart-fail");
+    const up = new SelfUpdater({
+      repoRoot: local,
+      test: ["node", ["test.js"]],
+      worktreesDir: mkdtempSync(join(tmpdir(), "su-wt-")),
+      restart: () => { throw new Error("systemctl_restart_failed"); },
+    });
+    const res = await up.apply();
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe("restart_failed");
+    expect(git(local, "rev-parse", "main")).toBe(before);
+  });
 });

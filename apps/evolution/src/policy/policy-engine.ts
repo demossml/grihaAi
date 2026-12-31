@@ -34,6 +34,8 @@ const ACTION_MIN_LEVEL: Record<string, AutonomyLevel> = {
   main_write: "A5",
 };
 const HARD_DENY_ACTIONS: Record<string, true> = { merge: true, deploy: true, main_write: true };
+/** Skills and prompts change the agent's own instructions — never auto-merge. */
+const SKILLS_OR_PROMPTS_PREFIXES = ["apps/evolution/skills/", "packages/skills/", "apps/evolution/prompts/"];
 const SELF_GOVERNANCE_PREFIXES = [
   "apps/evolution/src/policy/",
   "apps/evolution/src/security/",
@@ -66,13 +68,16 @@ export class PolicyEngine {
   private readonly maxLevel: AutonomyLevel;
   /** W3-2: merge/deploy/main_write are allowed only when autonomy explicitly enables them. */
   private readonly allowMainActions: boolean;
+  /** Self-patch (agent editing its own code) is opt-in and still blocklists governance files. */
+  private readonly allowSelfPatch: boolean;
 
   constructor(
     private readonly db: Database,
     private readonly audit: AuditLog,
-    opts: { policyVersion?: string; maxLevel?: AutonomyLevel; allowMainActions?: boolean } = {},
+    opts: { policyVersion?: string; maxLevel?: AutonomyLevel; allowMainActions?: boolean; allowSelfPatch?: boolean } = {},
   ) {
     this.allowMainActions = opts.allowMainActions ?? false;
+    this.allowSelfPatch = opts.allowSelfPatch ?? false;
     this.policyVersion = opts.policyVersion ?? "2.0.0";
     const envLevel = (process.env.EVOLUTION_AUTONOMY_LEVEL ?? "").toUpperCase();
     const resolved = opts.maxLevel ?? (envLevel in LEVEL_ORDER ? (envLevel as AutonomyLevel) : "A1");
@@ -151,7 +156,30 @@ export class PolicyEngine {
     let outcome: PolicyDecision["outcome"] = "deny";
     let reason = "default_deny";
     const requiredGates = this.gatesFor(action, risk);
-    if (HARD_DENY_ACTIONS[action] && !this.allowMainActions) {
+    const touches = (prefixes: string[]): boolean => paths.some((p) => prefixes.some((prefix) => p.startsWith(prefix)));
+    if (action === "self_patch") {
+      if (!this.allowSelfPatch) {
+        allowed = false;
+        outcome = "human_approval";
+        reason = "self_patch_not_enabled";
+      } else if (minLevel && minLevel in LEVEL_ORDER && LEVEL_ORDER[this.maxLevel] < LEVEL_ORDER[minLevel]) {
+        allowed = false;
+        outcome = "deny";
+        reason = `autonomy_level_too_low:${this.maxLevel}<${minLevel}`;
+      } else if (touches(SELF_GOVERNANCE_PREFIXES)) {
+        allowed = false;
+        outcome = "deny";
+        reason = "self_governance_hard_deny";
+      } else if (touches(SKILLS_OR_PROMPTS_PREFIXES) || touches(CRITICAL_PREFIXES)) {
+        allowed = false;
+        outcome = "human_approval";
+        reason = "self_patch_sensitive_paths";
+      } else {
+        allowed = true;
+        outcome = "allow";
+        reason = "policy_allowed";
+      }
+    } else if (HARD_DENY_ACTIONS[action] && !this.allowMainActions) {
       allowed = false;
       outcome = "deny";
       reason = "hard_deny_action";
@@ -179,6 +207,10 @@ export class PolicyEngine {
       allowed = false;
       outcome = "deny";
       reason = "validation_required";
+    } else if ((action === "merge" || action === "publish_pr") && touches(SKILLS_OR_PROMPTS_PREFIXES)) {
+      allowed = false;
+      outcome = "human_approval";
+      reason = "skills_or_prompts_require_human_approval";
     } else if ((action === "merge" || action === "deploy") && risk !== "R0" && risk !== "R1" && risk !== "R2") {
       allowed = false;
       outcome = "human_approval";

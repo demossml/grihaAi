@@ -286,7 +286,11 @@ describe("Evolution 2.0 ingest, evidence and queue", () => {
     expect(policy.decide({ action: "patch", paths: ["deploy/grisha-ai.service"] }).outcome).toBe("proposal_only");
     expect(policy.decide({ action: "patch", paths: ["docs/readme.md"] }).allowed).toBe(true);
     expect(policy.decide({ action: "publish_pr", risk: "R2", validationPassed: false }).allowed).toBe(false);
-    expect(policy.decide({ action: "self_patch", risk: "R2" }).outcome).toBe("deny");
+    // self_patch is opt-in: default config turns it into human approval, never a silent deny
+    expect(policy.decide({ action: "self_patch", risk: "R2" }).outcome).toBe("human_approval");
+    expect(policy.decide({ action: "self_patch", paths: ["apps/evolution/src/policy/policy-engine.ts"] }).outcome).toBe("human_approval");
+    // skills/prompts are never auto-merged
+    expect(policy.decide({ action: "merge", risk: "R1", paths: ["apps/evolution/skills/foo/SKILL.md"], validationPassed: true }).allowed).toBe(false);
   });
 
   it("plans inspections without rescanning unchanged commits and invalidates on new commit/version", async () => {

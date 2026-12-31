@@ -120,6 +120,31 @@ export class JobStore {
     ).changes;
   }
 
+  /** On boot: running jobs with retries left go back to the queue, the rest fail. */
+  resumeOnStart(): { requeued: number; failed: number } {
+    const now = new Date().toISOString();
+    const requeued = this.db.execute(
+      "UPDATE evolution_jobs SET status = 'queued', last_error = 'interrupted_by_restart', updated_at = ? WHERE status = 'running' AND attempts < ?",
+      [now, MAX_ATTEMPTS],
+    ).changes;
+    const failed = this.db.execute(
+      "UPDATE evolution_jobs SET status = 'failed', last_error = 'interrupted_by_restart', updated_at = ? WHERE status = 'running'",
+      [now],
+    ).changes;
+    return { requeued, failed };
+  }
+
+  /** Merge extra fields into an existing job payload. */
+  setPayload(jobId: string, patch: Record<string, unknown>): void {
+    const job = this.get(jobId);
+    if (!job) return;
+    this.db.execute("UPDATE evolution_jobs SET payload_json = ?, updated_at = ? WHERE job_id = ?", [
+      JSON.stringify({ ...job.payload, ...patch }),
+      new Date().toISOString(),
+      jobId,
+    ]);
+  }
+
   todayCount(kind: JobKind): number {
     const today = new Date().toISOString().slice(0, 10);
     const row = this.db.get<{ c: number }>(

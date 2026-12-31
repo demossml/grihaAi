@@ -32,6 +32,7 @@ export interface EvolutionV2Options {
   worktreeRoot?: string;
   autonomyLevel?: AutonomyLevel;
   allowMainActions?: boolean;
+  allowSelfPatch?: boolean;
   gateRunner?: (gate: string, cwd: string) => Promise<{ gate: string; status: "passed" | "failed" | "skipped" | "inconclusive"; exit_code: number | null; output: string; duration_ms: number; timed_out?: boolean }> | { gate: string; status: "passed" | "failed" | "skipped" | "inconclusive"; exit_code: number | null; output: string; duration_ms: number; timed_out?: boolean };
   modelProfile?: string;
 }
@@ -89,6 +90,7 @@ export class EvolutionV2Service {
     this.policy = new PolicyEngine(opts.db, opts.audit, {
       ...(opts.autonomyLevel ? { maxLevel: opts.autonomyLevel } : {}),
       allowMainActions: opts.allowMainActions ?? false,
+      allowSelfPatch: opts.allowSelfPatch ?? false,
     });
     this.worktrees = new GitWorktreeManager({ repoRoot: this.repoRoot, ...(opts.worktreeRoot ? { worktreeRoot: opts.worktreeRoot } : {}) });
     this.sandbox = new SandboxRunner(this.worktrees.worktreeRoot);

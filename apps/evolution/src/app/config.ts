@@ -166,17 +166,16 @@ const EvolutionSchema = z.object({
       max_merges_per_day: z.number().default(5),
       max_tokens_per_day: z.number().default(300_000),
       require_green_tests: z.boolean().default(true),
+      /** Self-patch (the agent editing its own code) is opt-in; `false` → human approval. */
+      allow_self_patch: z.boolean().default(false),
       self_patch_interval_minutes: z.number().default(60),
       paused: z.boolean().default(false),
       auto_merge_paths: z
         .array(z.string())
         .default([
           "apps/evolution/src/codegen/",
-          "apps/evolution/skills/",
-          "apps/evolution/prompts/",
           "apps/evolution/tests/",
           "apps/agent/.pi/extensions/evolution/",
-          "packages/skills/",
           "packages/tool-catalog/",
           "docs/",
         ]),

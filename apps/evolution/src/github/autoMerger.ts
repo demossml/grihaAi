@@ -69,8 +69,14 @@ export class AutoMerger {
     if (jobs.todayDoneCount("auto_merge") >= autonomy.max_merges_per_day) {
       return { merged: false, outcome: "limit_reached", reason: "daily_merge_limit" };
     }
-    if (autonomy.max_tokens_per_day > 0 && jobs.todaySum("auto_merge", "tokensUsed") + input.tokensUsed > autonomy.max_tokens_per_day) {
-      return { merged: false, outcome: "limit_reached", reason: "daily_token_limit" };
+    if (autonomy.max_tokens_per_day > 0) {
+      // codegen tokens are recorded on "patch" jobs; "auto_merge" jobs carry the merged subset (+ the current patch).
+      const patchTokens = jobs.todaySum("patch", "tokensUsed");
+      const mergeTokens = jobs.todaySum("auto_merge", "tokensUsed") + input.tokensUsed;
+      const usedToday = Math.max(patchTokens, mergeTokens);
+      if (usedToday > autonomy.max_tokens_per_day) {
+        return { merged: false, outcome: "limit_reached", reason: "daily_token_limit" };
+      }
     }
 
     // 3. policy gate

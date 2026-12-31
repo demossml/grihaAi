@@ -12,6 +12,7 @@ const cfg: AutonomyConfig = {
   max_merges_per_day: 5,
   max_tokens_per_day: 300_000,
   require_green_tests: true,
+  allow_self_patch: false,
   self_patch_interval_minutes: 60,
   paused: false,
   auto_merge_paths: ["apps/evolution/src/codegen/", "apps/evolution/tests/", "docs/"],
