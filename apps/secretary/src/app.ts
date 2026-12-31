@@ -3917,12 +3917,13 @@ function canUse(capability?: string | string[]): boolean {
 }
 
 const NAV: Array<{ screen: Screen; label: string; icon: string; capability?: string | string[] }> = [
+  // Порядок как в прототипе v9: Чат · Календарь · Задачи · Память, дальше Комнаты и служебные.
   // Личный чат: полный "chat" или узкая personal_chat (выдаётся галочкой «Дать доступ к личному чату»).
   { screen: "chat", label: "Чат", icon: "chat", capability: ["chat", "personal_chat"] },
-  { screen: "rooms", label: "Комнаты", icon: "chat", capability: "rooms" },
-  { screen: "calendar", label: "Календарь", icon: "tasks", capability: ["tasks", "rooms"] },
+  { screen: "calendar", label: "Календарь", icon: "calendar", capability: ["tasks", "rooms"] },
   { screen: "tasks", label: "Задачи", icon: "tasks", capability: "tasks" },
   { screen: "memory", label: "Память", icon: "memory", capability: "memory.read" },
+  { screen: "rooms", label: "Комнаты", icon: "users", capability: "rooms" },
   { screen: "more", label: "Ещё", icon: "more" },
   { screen: "settings", label: "Настройки", icon: "settings" },
 ];
@@ -4000,6 +4001,18 @@ function inspectorHtml(): string {
 }
 
 function sidebarHtml(): string {
+  if (isFlagEnabled("design2027")) {
+    const user = state.me?.user;
+    const roleLabel = user?.role === "owner" ? "owner" : user?.role === "admin" ? "admin" : user?.role ?? "member";
+    const initials = (user?.displayName ?? "Г").trim().slice(0, 1).toUpperCase() || "Г";
+    return `<aside class="app-sidebar" aria-label="Навигация">
+    <div class="ws-head"><span class="ws-icon" aria-hidden="true">✦</span><div><b>Principal · Гриша</b><small>${esc(state.meta?.name ?? "griha-secretary")}</small></div></div>
+    <div class="sidebar-section-label">Рабочее пространство</div>
+    <nav class="side-nav">${navButtonsHtml("sidebar")}</nav>
+    <div class="sidebar-spacer"></div>
+    <div class="profile"><span class="ava" aria-hidden="true">${esc(initials)}</span><div><b>${esc(user?.displayName ?? "Профиль")}</b><small>${esc(roleLabel)}</small></div></div>
+  </aside>`;
+  }
   return `<aside class="app-sidebar" aria-label="Навигация">
     <div class="sidebar-brand"><span class="sidebar-mark">✦</span><div><b>Гриша</b><small>${esc(state.meta?.version ?? "secretary")} · workspace</small></div></div>
     <div class="sidebar-section-label">Рабочее пространство</div>

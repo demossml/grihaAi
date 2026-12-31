@@ -234,3 +234,13 @@ export function formatCalendarPeriod(from: string, to: string): string {
   const right = `${MONTHS_NOM[Number(b[2]) - 1] ?? b[2]} ${b[1]}`.toLowerCase();
   return left === right ? left : `${left} – ${right}`;
 }
+
+/** Q-1:1: заголовок дня как в прототипе — «Сегодня, 31 декабря». */
+export function calendarDayTitle(date: string, today: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m) return date;
+  const [, , monthStr, dayStr] = m;
+  const months = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+  const label = `${Number(dayStr)} ${months[Number(monthStr) - 1] ?? monthStr}`;
+  return date === today ? `Сегодня, ${label}` : label;
+}

@@ -18,9 +18,10 @@ export function roomPanelHtml(input: RoomPanelInput): string {
   const tasks = input.tasks.length === 0
     ? `<div class="insp-empty">Задач в комнате нет</div>`
     : input.tasks.slice(0, 6).map((t) => `<div class="insp-row"><span>${esc(t.title)}</span><time>${esc(STATUS_LABEL[t.status] ?? t.status)}${t.dueDate ? ` · ${esc(t.dueDate)}` : ""}</time></div>`).join("");
+  const grishaRow = `<div class="insp-row"><span class="rav">Г</span><span>Гриша</span><time>+</time></div>`;
   return `<div class="room-panel">
-    <div class="inspector-section"><div class="section-title">Участники</div>${members}</div>
-    <div class="inspector-section"><div class="section-title">Галки</div>${ticks}</div>
+    <div class="inspector-section"><div class="section-title">Участники</div>${members}${grishaRow}</div>
+    <div class="inspector-section"><div class="section-title">Какие галочки</div>${ticks}</div>
     <div class="inspector-section"><div class="section-title">Задачи комнаты</div>${tasks}</div>
   </div>`;
 }

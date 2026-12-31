@@ -304,3 +304,96 @@
 [data-design="2027"] .task-detail-tabs button { background: none; border: 0; padding: 8px 10px; font-size: 13px; cursor: pointer; color: var(--g-muted); border-bottom: 2px solid transparent; }
 [data-design="2027"] .task-detail-tabs button.active { color: var(--g-fg); border-bottom-color: var(--g-accent); font-weight: 600; }
 [data-design="2027"] .room-panel .rav { display: inline-flex; width: 20px; height: 20px; align-items: center; justify-content: center; border-radius: 50%; background: var(--g-accent-soft); font-size: 11px; font-weight: 600; }
+
+/* ============================================================
+ * Q-1:1 — каркас и поверхности строго по прототипу v9
+ * (page: bg-deep; .app: карточка 24px; сетка 220 / 250 / 1fr / 300)
+ * ============================================================ */
+:root[data-design="2027"] body { background: var(--g-bg-deep); }
+:root[data-design="2027"] body:has(.mini-shell.app-shell) { background: var(--g-bg-deep); padding: 12px; }
+[data-design="2027"] .mini-shell.app-shell.ph-nav {
+  background: var(--g-bg);
+  border: 1px solid var(--g-hairline);
+  border-radius: 24px;
+  overflow: hidden;
+  box-shadow: var(--g-shadow-lg);
+  height: calc(100dvh - 24px);
+}
+@media (min-width: 1100px) {
+  [data-design="2027"] .mini-shell.app-shell.ph-nav { grid-template-columns: 220px 250px minmax(0, 1fr) 300px; }
+}
+@media (min-width: 1400px) {
+  [data-design="2027"] .mini-shell.app-shell.ph-nav { grid-template-columns: 220px 250px minmax(0, 1fr) 300px; }
+}
+[data-design="2027"] .app-sidebar {
+  background: var(--g-bg-deep);
+  border-right: 1px solid var(--g-hairline);
+  padding: 14px 12px;
+  gap: 6px;
+}
+[data-design="2027"] .app-sidebar .sidebar-brand { padding: 6px 6px 16px; gap: 10px; }
+[data-design="2027"] .app-sidebar .sidebar-brand b { font-size: 13.5px; font-weight: 600; letter-spacing: -.01em; line-height: 1.2; }
+[data-design="2027"] .app-sidebar .sidebar-brand small { font-size: 11px; color: var(--g-muted); margin-top: 1px; }
+[data-design="2027"] .app-sidebar .sidebar-section-label { font-size: 10.5px; letter-spacing: .09em; text-transform: uppercase; color: var(--g-muted); padding: 14px 8px 6px; }
+[data-design="2027"] .app-sidebar .side-nav { display: flex; flex-direction: column; gap: 2px; }
+[data-design="2027"] .app-sidebar .side-nav button { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 12px; color: var(--g-ink-2); font-size: 13px; font-weight: 500; background: transparent; border: 0; text-align: left; }
+[data-design="2027"] .app-sidebar .side-nav button svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.75; opacity: .75; }
+[data-design="2027"] .app-sidebar .side-nav button:hover { background: color-mix(in oklab, var(--g-ink) 5%, transparent); }
+[data-design="2027"] .app-sidebar .side-nav button.active { background: var(--g-accent-soft); color: var(--g-ink); }
+[data-design="2027"] .app-sidebar .side-nav button.active svg { opacity: 1; color: var(--g-accent); }
+[data-design="2027"] .thread-appbar {
+  height: 56px;
+  padding: 0 18px;
+  gap: 10px;
+  border-bottom: 1px solid var(--g-hairline);
+  background: color-mix(in oklab, var(--g-bg) 92%, transparent);
+}
+[data-design="2027"] .thread-scroll { padding: 22px 24px 8px; }
+[data-design="2027"] .msg { gap: 12px; align-items: flex-start; }
+[data-design="2027"] .msg-content, [data-design="2027"] .bub {
+  background: var(--g-surface);
+  border: 1px solid var(--g-hairline);
+  border-radius: 12px 12px 12px 5px;
+  padding: 8px 11px 6px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  box-shadow: var(--g-shadow-sm);
+}
+[data-design="2027"] .msg.user .msg-content { background: var(--g-accent-soft); border-color: transparent; border-radius: 14px 14px 5px 14px; }
+[data-design="2027"] .msg-meta { font-size: 10.5px; color: var(--g-muted); font-variant-numeric: tabular-nums; }
+[data-design="2027"] .composer-dock { padding: 10px 24px 18px; }
+[data-design="2027"] .composer-card { border-radius: 20px; }
+[data-design="2027"] #composer-input { font-size: 14px; line-height: 1.5; }
+[data-design="2027"] .app-inspector { background: var(--g-bg-deep); border-left: 1px solid var(--g-hairline); padding: 16px 14px; gap: 16px; }
+[data-design="2027"] .app-inspector .section-title { font-size: 10.5px; letter-spacing: .07em; text-transform: uppercase; color: var(--g-muted); }
+[data-design="2027"] .orb, [data-design="2027"] .orb-sm {
+  background: radial-gradient(120% 120% at 28% 22%, var(--g-accent-2) 0%, var(--g-accent-2) 30%, var(--g-accent) 68%, var(--g-accent-deep) 100%);
+  box-shadow: inset -4px -6px 12px color-mix(in oklab, var(--g-accent-deep) 35%, transparent);
+}
+[data-design="2027"] .gcard { border-radius: var(--g-r-md); padding: 11px 13px; max-width: 420px; box-shadow: var(--g-shadow-sm); }
+[data-design="2027"] .sysline, [data-design="2027"] .daypill { border-radius: var(--g-r-pill); background: var(--g-surface); border: 1px solid var(--g-hairline); }
+[data-design="2027"] .tool { border-radius: var(--g-r-md); padding: 12px 14px; }
+[data-design="2027"] .code-wrap { border: 1px solid var(--g-hairline); border-radius: var(--g-r-md); background: var(--g-surface); box-shadow: var(--g-shadow-sm); overflow: hidden; }
+[data-design="2027"] .code-block { margin: 0; padding: 12px 14px; font-size: 12.5px; line-height: 1.6; }
+@media (max-width: 767px) {
+  :root[data-design="2027"] body:has(.mini-shell.app-shell) { padding: 0; }
+  [data-design="2027"] .mini-shell.app-shell.ph-nav { border-radius: 0; border: 0; height: 100dvh; box-shadow: none; }
+  [data-design="2027"] .thread-scroll { padding: 14px 14px 6px; }
+  [data-design="2027"] .composer-dock { padding: 8px 12px 14px; }
+}
+
+/* Q-1:1: шапка рабочего пространства и профиль в сайдбаре (прототип v9) */
+[data-design="2027"] .app-sidebar .ws-head { display: flex; align-items: center; gap: 10px; padding: 6px 6px 16px; }
+[data-design="2027"] .app-sidebar .ws-icon { width: 36px; height: 36px; border-radius: 11px; background: var(--g-ink); color: var(--g-bg); display: grid; place-items: center; flex: 0 0 auto; font-size: 15px; }
+[data-design="2027"] .app-sidebar .ws-head b { font-size: 13.5px; font-weight: 600; letter-spacing: -.01em; display: block; line-height: 1.2; }
+[data-design="2027"] .app-sidebar .ws-head small { font-size: 11px; color: var(--g-muted); display: block; margin-top: 1px; }
+[data-design="2027"] .app-sidebar .sidebar-spacer { flex: 1; }
+[data-design="2027"] .app-sidebar .profile { display: flex; align-items: center; gap: 10px; padding: 10px 8px 2px; border-top: 1px solid var(--g-hairline); margin-top: 10px; }
+[data-design="2027"] .app-sidebar .profile .ava { width: 30px; height: 30px; border-radius: 50%; background: var(--g-accent-soft); color: var(--g-accent-deep); display: grid; place-items: center; font-size: 12px; font-weight: 700; flex: 0 0 auto; }
+[data-design="2027"] .app-sidebar .profile b { font-size: 12.5px; display: block; line-height: 1.2; }
+[data-design="2027"] .app-sidebar .profile small { font-size: 11px; color: var(--g-muted); }
+
+/* Q-1:1: код-блок с меткой языка (прототип v9) */
+[data-design="2027"] .code-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--g-hairline); }
+[data-design="2027"] .code-head .lang-chip { font-size: 10.5px; letter-spacing: .07em; text-transform: uppercase; color: var(--g-muted); }
+[data-design="2027"] .code-head .code-copy { margin-left: auto; border: 1px solid var(--g-hairline); background: var(--g-bg); border-radius: 8px; padding: 3px 9px; font-size: 11px; color: var(--g-ink-2); cursor: pointer; }

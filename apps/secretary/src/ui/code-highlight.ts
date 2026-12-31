@@ -61,7 +61,8 @@ export function highlightCode(code: string, lang: string): CodeHighlightResult {
 /** W-P3: оборачивает результат в `<pre><code>` с классом языка и кнопкой «Копировать». */
 export function highlightedCodeBlock(code: string, lang: string): string {
   const result = highlightCode(code, lang);
-  return `<div class="code-wrap"><button class="code-copy" type="button" data-action="code-copy" aria-label="Копировать код">Копировать</button><pre class="code-block"><code class="lang-${result.lang}">${result.html}</code></pre></div>`;
+  const langChip = isFlagEnabled("design2027") ? `<span class="lang-chip">${esc(result.lang)}</span>` : "";
+  return `<div class="code-wrap"><div class="code-head">${langChip}<button class="code-copy" type="button" data-action="code-copy" aria-label="Копировать код">Копировать</button></div><pre class="code-block"><code class="lang-${result.lang}">${result.html}</code></pre></div>`;
 }
 
 /**
