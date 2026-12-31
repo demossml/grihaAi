@@ -1,6 +1,6 @@
 /** Thread mode: app bar, composer, timeline, room panels and thread panel (pure renderers). */
 import { messageTextHtml } from "../ui/code-highlight.js";
-import { esc, fmtDate, icon, safeUrl } from "../lib/html.js";
+import { esc, fmtDate, fmtSmartDate, icon, safeUrl } from "../lib/html.js";
 import { citationsHtml, normalizeTranscriptParts, progressCardHtml, transcriptPartsHtml } from "../ui/transcript-parts.js";
 import type { LiveVoiceStatus, RoomAgentExample } from "../types.js";
 
@@ -548,9 +548,9 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
       const shareButton = !isDeleted
         ? `<button type="button" data-action="share-message" data-index="${idx}" aria-label="Поделиться" title="Поделиться">${icon("share")}</button>`
         : "";
-      const metaHtml = `<div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span><span class="msg-actions">${selectButton}${replyButton}${threadButton}${forkButton}${shareButton}${feedbackButtons}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === input.messages.length - 1 && !input.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">${icon("retry")}</button>` : ""}` : ""}</span></div>`;
+      const metaHtml = `<div class="msg-meta"><span>${esc(fmtSmartDate(m.createdAt))}</span><span class="msg-actions">${selectButton}${replyButton}${threadButton}${forkButton}${shareButton}${feedbackButtons}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === input.messages.length - 1 && !input.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">${icon("retry")}</button>` : ""}` : ""}</span></div>`;
       if (isDeleted) {
-        return `<div class="msg ${role} deleted" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content"><span class="deleted-label">Сообщение удалено</span></div><div class="msg-meta"><span>${esc(fmtDate(m.createdAt))}</span></div></div>`;
+        return `<div class="msg ${role} deleted" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content"><span class="deleted-label">Сообщение удалено</span></div><div class="msg-meta"><span>${esc(fmtSmartDate(m.createdAt))}</span></div></div>`;
       }
       const contentHtml = `${authorLabel}${quote}${partsHtml}${!partsHtml && m.content ? `<span class="msg-text">${messageTextHtml(m.content)}</span>` : ""}${widget}${m.progressCard ? progressCardHtml(m.progressCard) : ""}${citationsHtml(m.citations)}`;
       const photoCaptionHtml = partsHtml
