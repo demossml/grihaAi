@@ -1,0 +1,78 @@
+{
+  "generatedAt": "2026-12-31T14:51:49.216Z",
+  "environment": {
+    "node": "v22.22.2",
+    "platform": "linux",
+    "cpus": 4
+  },
+  "dataset": {
+    "messages": 1000,
+    "memories": 1000,
+    "tasks": 100,
+    "reminders": 100
+  },
+  "benchmarks": [
+    {
+      "name": "appendMessage",
+      "iterations": 200,
+      "p50Ms": 0.86,
+      "p95Ms": 1.61,
+      "maxMs": 135.84
+    },
+    {
+      "name": "listMessages(limit 60)",
+      "iterations": 200,
+      "p50Ms": 0.4,
+      "p95Ms": 0.85,
+      "maxMs": 6.24
+    },
+    {
+      "name": "appendEvent",
+      "iterations": 300,
+      "p50Ms": 0.21,
+      "p95Ms": 0.33,
+      "maxMs": 2.16
+    },
+    {
+      "name": "listEvents(afterSeq)",
+      "iterations": 300,
+      "p50Ms": 0.16,
+      "p95Ms": 0.26,
+      "maxMs": 1.38
+    },
+    {
+      "name": "buildDialogueContext (1000 memories)",
+      "iterations": 50,
+      "p50Ms": 46.36,
+      "p95Ms": 58.89,
+      "maxMs": 182.9
+    },
+    {
+      "name": "turn pipeline (mock provider)",
+      "iterations": 20,
+      "p50Ms": 129.26,
+      "p95Ms": 241.46,
+      "maxMs": 450.74
+    },
+    {
+      "name": "SSE fan-out to 50 subscribers",
+      "iterations": 50,
+      "p50Ms": 31.47,
+      "p95Ms": 31.47,
+      "maxMs": 31.47
+    }
+  ],
+  "sseFanout": {
+    "subscribers": 50,
+    "received": 50,
+    "latencyMs": 31.47
+  },
+  "chaos": {
+    "providerFailureTurnStatus": "failed",
+    "recoveredTurnStatus": "completed",
+    "durationMs": 1235.29
+  },
+  "restore": {
+    "drill": "see scripts/restore-drill.ts (npx tsx scripts/restore-drill.ts)"
+  }
+}

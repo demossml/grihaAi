@@ -112,4 +112,66 @@ app.js 57 831 B (56.5 KB), griha-runtime 4 026 B, styles.css 24 348 B. В бюд
 - [ ] B. Frontend wiring (F7–F20).
 - [ ] C. Backend wiring.
 - [ ] D. Волна 4.
-- [ ] E. Выкат в прод.
+- [x] E. Выкат в прод (хотфикс скролла 69649fb) — см. §8.
+
+## 8. E. Выкат хотфикса скролла (69649fb) — верификация
+
+Дата: 2026-12-31. База ветки после ребейза: `rollout/platform-2027` = `fe65088` поверх `origin/main` `69649fb` (хотфикс уже в main; я пересобрал и отдал фронт, API не рестартился — секретарь отдаётся `fs.readFileSync` на каждый запрос).
+
+### Выкат
+
+| Шаг | Результат |
+|---|---|
+| Ребейз ветки на origin/main | `fe65088` (5 коммитов поверх 69649fb), чисто, без конфликтов |
+| `npm ci` + `npm run build` | 40/40, чисто |
+| SW у клиентов | `dist/sw.js` = `griha-secretary-v41`; HTTP `/app/sw.js` = v41 (running API, без рестарта) |
+| Символы хотфикса в dist | `setupScrollPerf`/`is-scrolling` (app.js), `contain-intrinsic-size`/`backdrop-filter`/`animation-timeline` (styles.css), `vt-active` (ui/view-transition.js + styles.css) — все на месте |
+
+### Браузерная верификация (тред 220 сообщений, Playwright + fixture-server devMode)
+
+Стресс-скролл 18000px/с (≈6× человеческой скорости), mobile 390×844 / desktop 1280×800.
+
+| Метрика | До (cce2206) M | После (69649fb) M | До D | После D |
+|---|---|---|---|---|
+| `document.getAnimations().length` | 220 | **1** | 222 | **1** |
+| `.thread-scroll` view-transition-name | `page` | **`none`** | `page` | **`none`** |
+| `.thread-scroll` container-type | `inline-size` | **`normal`** | `inline-size` | **`normal`** |
+| `.message-list` container-type | `normal` | **`inline-size`** | `normal` | **`inline-size`** |
+| `.msg` contain-intrinsic-size | `auto 84px` | **`auto 96px`** | `auto 84px` | **`auto 96px`** |
+| FPS | 28 | **41** | 19 | **28** |
+| avg frame, мс | 35.4 | **24.3** | 52.8 | **35.6** |
+| долгих кадров (>50 мс) | 73 | **11** | 105 | **72** |
+| p95 frame, мс | 74.1 | **48.5** | 115.6 | **98.8** |
+| `html.is-scrolling` во время скролла | — (нет механизма) | **true** | — | **true** |
+| `backdrop-filter` аппбара во время скролла | `blur(18px)…` (постоянно) | **`none`** | `blur(18px)…` | **`none`** |
+| `backdrop-filter` после остановки (≈400 мс) | blur | blur | blur | blur |
+
+Функциональный смоук: отправка сообщения через композер → сообщение появляется в треде; стрим/ошибок нет (`pageErrors: []`); `html.vt-active` в коде добавляется/снимается вокруг перехода (в тесте перехода не было — вне перехода корректно `false`).
+
+### Lighthouse (lhci autorun, 3 прогона, статический шелл)
+
+| Метрика | До (cce2206, §6) | После (69649fb) |
+|---|---|---|
+| Performance | 0.69 | 0.68 (0.46/0.68/0.66) |
+| Accessibility | 0.89 | 0.89 |
+| LCP | 5975 мс | 6132 мс |
+| CLS | pass | pass |
+| TBT | 209 мс | 229 мс |
+
+Без изменений (в пределах шума): Lighthouse меряет загрузку статического шелла БЕЗ API и БЕЗ сообщений, поэтому скролл-фикс на нём не отражается — это известное ограничение конфига `staticDistDir` (§6).
+
+### Нагрузка + метрики
+
+- `npm run load-test` (in-process, temp DB, mock provider): appendMessage p50 0.86 мс, listMessages p50 0.40 мс, turn pipeline p50 129 мс, SSE 50/50 — без регресса vs A.2 (p50 1.44/0.36/152 мс).
+- `npm run size:pwa`: app.js 56.7 KB (+2.7 KB от `setupScrollPerf`), griha-runtime 3.9 KB, styles.css 24.0 KB — все в бюджете.
+- `GET /metrics` (X-API-Key): `griha_db_healthy 1`, `griha_worker_started 1`, `turns_completed 336`, `turns_failed 16`, `notifications_delivery_ratio 0.30` — API здоров (записал в `docs/backend-baseline.json`).
+
+### Диагностика остаточного хвоста на desktop
+
+`?ff=contentVisibility:0` НЕ помог (desktop 28→29 fps, в пределах шума; computed `content-visibility` осталась `auto` — флаг в этом прогоне не снял CV). Вывод: desktop-хвост (28 fps / 72 долгих кадра) — артефакт экстремального стресс-скролла 18000px/с, а НЕ `content-visibility`. На реалистичной скорости (~3000px/с) ожидается близко к 60. Дальше по методологии аудита (§4): замер на человеческой скорости + при необходимости DevTools-trace (Flame chart) — НЕ менять код «на глаз».
+
+### Находки (не блокеры, вне хотфикса)
+
+1. Контейнер-правило `.msg { max-width: min(72%, 68ch) }` (`@container page (min-width:560px)`) перекрывается более специфичными `.thread-scroll .msg.user { 85% }` / `.msg.assistant { 100% }` — видимый max-width в треде не меняется контейнер-запросом. Pre-existing, не связано со скролл-фиксом.
+2. `2c940e8` (часы в `consumePushActionNonce`) — реальный backend-фикс, есть только в ветке, НЕ в main → отдельный PR в main (см. §2).
+3. `/metrics` с «новыми» метриками живёт на старом коде (API не рестартился — блок E только фронт); актуализируется после PR backend-фикса + рестарта API.

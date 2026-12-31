@@ -1,19 +1,32 @@
 {
-  "generatedAt": "2026-12-31T11:03:05.427Z",
-  "commit": "cc014c1",
+  "generatedAt": "2026-12-31T14:40:00Z",
+  "commit": "69649fb",
+  "branch": "rollout/platform-2027 (fe65088, rebased on 69649fb)",
   "bundles": {
-    "apps/secretary/dist/app.js": {
-      "gzipBytes": 57831
-    },
-    "apps/secretary/dist/griha-runtime.js": {
-      "gzipBytes": 4026
-    },
-    "apps/secretary/dist/styles.css": {
-      "gzipBytes": 24348
-    }
+    "apps/secretary/dist/app.js": { "gzipBytes": 56700, "limitBytes": 70000, "note": "+2.7 KB vs baseline 54.0 KB (setupScrollPerf)" },
+    "apps/secretary/dist/griha-runtime.js": { "gzipBytes": 3900, "limitBytes": 8000 },
+    "apps/secretary/dist/styles.css": { "gzipBytes": 24000, "limitBytes": 35000, "note": "+720 B vs baseline 23.3 KB" }
   },
-  "zod": {
-    "error": "SyntaxError: Unexpected end of JSON input"
+  "loadTest": {
+    "appendMessage": { "p50ms": 0.86, "p95ms": 1.61 },
+    "listMessages": { "p50ms": 0.40, "p95ms": 0.85 },
+    "appendEvent": { "p50ms": 0.21, "p95ms": 0.33 },
+    "listEvents": { "p50ms": 0.16, "p95ms": 0.26 },
+    "buildDialogueContext": { "p50ms": 46.36, "p95ms": 58.89 },
+    "turnPipeline": { "p50ms": 129.26, "p95ms": 241.46 },
+    "sseFanout50": { "deliveredMs": 31.47, "delivered": "50/50" },
+    "report": "docs/audit/load-report-platform2027-hotfix.json"
   },
-  "metrics": null
+  "metrics": {
+    "source": "GET http://127.0.0.1:8787/metrics (X-API-Key)",
+    "griha_db_healthy": 1,
+    "griha_worker_started": 1,
+    "griha_worker_last_tick_ok": 1,
+    "griha_turns_completed": 336,
+    "griha_turns_failed": 16,
+    "griha_turns_queued": 0,
+    "griha_notifications_delivery_ratio": 0.2972,
+    "griha_uptime_seconds": 21994,
+    "note": "metrics on pre-restart API code (block E = frontend only)"
+  }
 }
