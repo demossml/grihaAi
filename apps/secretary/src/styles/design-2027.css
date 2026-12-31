@@ -227,3 +227,19 @@
 /* W-P6: поиск по комнатам и шапка комнаты */
 [data-design="2027"] .rooms-search-wrap { padding: 8px 0 4px; }
 [data-design="2027"] .rooms-search { margin-bottom: 4px; }
+
+/* W-P7: прогрессивные приёмы с фолбэками */
+@supports (anchor-name: --a) {
+  [data-design="2027"] .caldock-pop { position-anchor: --caldock-anchor; top: anchor(bottom); left: anchor(left); bottom: auto; transform: none; }
+}
+@supports (animation-timeline: scroll()) {
+  [data-design="2027"] .scroll-progress i { animation: g-scroll-progress linear both; animation-timeline: scroll(nearest block); transform: none; }
+  @keyframes g-scroll-progress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+}
+@supports (field-sizing: content) {
+  [data-design="2027"] #composer-input { field-sizing: content; }
+}
+@starting-style {
+  [data-design="2027"] .caldock-pop { opacity: 0; }
+  [data-design="2027"] .new-pill { opacity: 0; transform: translateY(6px); }
+}

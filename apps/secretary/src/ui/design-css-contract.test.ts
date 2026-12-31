@@ -23,3 +23,14 @@ test("design-2027.css: reduced-motion и нижний бар/док (W10.7)", ()
   assert.match(css, /nav\.ph-nav \{ display: grid/);
   assert.match(css, /\.caldock-pop \{/);
 });
+
+test("design-2027.css: прогрессивные приёмы с фолбэками (W-P7)", () => {
+  assert.match(css, /@supports \(anchor-name: --a\)/);
+  assert.match(css, /@supports \(animation-timeline: scroll\(\)\)/);
+  assert.match(css, /@supports \(field-sizing: content\)/);
+  assert.match(css, /@starting-style/);
+  // W-P1/P2/P5/P6 селекторы
+  for (const sel of [".chats-search", ".chats-foot", ".cal-stats", ".month-grid", ".confirm-dialog", ".tabs", "[data-tip]", ".ph-fab", ".rooms-search-wrap"]) {
+    assert.ok(css.includes(sel), `нет селектора ${sel}`);
+  }
+});
