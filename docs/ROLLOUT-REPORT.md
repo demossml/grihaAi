@@ -45,10 +45,48 @@
 
 Выключены (off): `popoverAnchor`, `navigationApi`, `customHighlights`, `containerStyleQueries`, `virtualTranscript`, `shikiCode`/`streamingMarkdown`, `speculationRules`, `shortcutsExt`, `densityCompact`, `iconTooltips`, `swipeReply`/`longPressMenu`/`sheetDrag`, `fileDrop`, `tableSort`, `sidebarResize`, `contextMenu`, `i18n`.
 
+## 6. A.2 baseline-замеры
+
+### load-test (`scripts/load-test.ts`, in-process, temp DB, mock provider)
+
+| Путь | p50 | p95 | max |
+|---|---|---|---|
+| appendMessage | 1.44ms | 2.87ms | 208.79ms |
+| listMessages(limit 60) | 0.36ms | 0.61ms | 4.23ms |
+| appendEvent | 0.16ms | 0.20ms | 0.49ms |
+| listEvents(afterSeq) | 0.24ms | 0.35ms | 1.35ms |
+| buildDialogueContext (1000 memories) | 52.08ms | 55.65ms | 159.07ms |
+| turn pipeline (mock provider) | 152.74ms | 274.92ms | 431.7ms |
+| SSE fan-out → 50 subscribers | 27.54ms (50/50 доставлено) | — | — |
+| chaos (provider 503) | failing turn=failed, recovered=completed | — | — |
+
+Отчёт: `docs/audit/load-report-platform2027.json`.
+
+### Бандлы (gzip)
+
+app.js 57 831 B (56.5 KB), griha-runtime 4 026 B, styles.css 24 348 B. В бюджете (`npm run size:pwa`).
+
+### Lighthouse (`lhci autorun`, static dist, 3 прогона; `--no-sandbox` для CI)
+
+| Метрика | Значение | Бюджет | Статус |
+|---|---|---|---|
+| Performance | 0.69 (0.65/0.68/0.69) | ≥ 0.95 | ✘ |
+| Accessibility | 0.89 | ≥ 0.95 | ✘ |
+| Best-practices | pass (≥ 0.95) | ≥ 0.95 | ✓ |
+| LCP | 5975ms | ≤ 2500ms | ✘ |
+| CLS | pass | ≤ 0.05 | ✓ |
+| TBT | 209ms | ≤ 200ms | ✘ |
+
+Оговорка: это «сырая» статика (`staticDistDir`), приложение грузится БЕЗ API (нет `/api/app/meta`), поэтому замер отражает загрузку шелла, а не рабочего приложения. Реальный прод-замер — после выката (блок E) на API-backed `/app/`.
+
+### Не снято в этом блоке
+- Web Vitals 50+ (INP/LCP/CLS на треде с 50+ сообщениями) — нужен живой инстанс с seed'ом 50 сообщений; `pwa/perf.ts` собирает, но нужен браузерный прогон. Переношу на блок E (после выката) или отдельный seed+measure Playwright-скрипт.
+- GET `/metrics` (Prometheus) — `/metrics` с новыми метриками живой только после рестарта API на новый код (блок E); `GRIHA_METRICS_URL` в `bench-baseline` не задан.
+
 ## 5. Блоки (статус)
 
 - [x] Синхронизация с main (ребейз на cce2206, push).
-- [ ] A.2 baseline-замеры (Lighthouse, Web Vitals, load-test + /metrics) → `docs/backend-baseline.json`.
+- [x] A.2 baseline-замеры (load-test + бандлы + Lighthouse; Web Vitals 50+ и /metrics → блок E).
 - [ ] A.4 актуальность технологий (webstatus.dev/caniuse).
 - [ ] B. Frontend wiring (F7–F20).
 - [ ] C. Backend wiring.

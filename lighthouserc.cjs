@@ -1,6 +1,6 @@
 module.exports = {
   ci: {
-    collect: { staticDistDir: "apps/secretary/dist", numberOfRuns: 3, url: ["http://localhost/index.html"] },
+    collect: { staticDistDir: "apps/secretary/dist", numberOfRuns: 3, url: ["http://localhost/index.html"], settings: { chromeFlags: "--no-sandbox" } },
     assert: {
       assertions: {
         "categories:performance": ["error", { minScore: 0.95 }],
