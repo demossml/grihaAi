@@ -95,8 +95,10 @@ h1, h2, h3, .topbar .title, .people-sheet-name, .card-title, .section-title {
 }
 
 /* ---------- 5. Container queries: компонент подстраивается под свою ширину ---------- */
+/* PERF (scroll jank): контейнером делаем список сообщений, а НЕ сам скроллер —
+   container-type на скроллящемся элементе заставляет пересчитывать контейнмент на каждый кадр. */
 .content,
-.thread-scroll {
+.message-list {
   container-type: inline-size;
   container-name: page;
 }
@@ -115,7 +117,10 @@ h1, h2, h3, .topbar .title, .people-sheet-name, .card-title, .section-title {
   to { opacity: 1; transform: none; }
 }
 @supports (animation-timeline: view()) {
-  .thread-scroll .msg:not(.selected) {
+  /* PERF (scroll jank): view-timeline только на последнем сообщении (1 анимация на тред,
+     а не сотни). Раньше анимация висела на каждом .msg и вместе с content-visibility
+     заставляла компоновщик пересчитывать таймлайны всех сообщений на каждом кадре. */
+  .thread-scroll .msg:last-child:not(.selected) {
     animation: griha-msg-in linear both;
     animation-timeline: view();
     animation-range: entry 0% entry 26%;
@@ -126,7 +131,8 @@ h1, h2, h3, .topbar .title, .people-sheet-name, .card-title, .section-title {
   to { opacity: 1; transform: none; }
 }
 @supports (animation-timeline: view()) {
-  .content .card {
+  /* PERF: одна карточка-«витрина» на экран, а не все карточки списка. */
+  .content .card:first-of-type {
     animation: griha-card-in linear both;
     animation-timeline: view();
     animation-range: entry 0% entry 12%;
@@ -134,10 +140,12 @@ h1, h2, h3, .topbar .title, .people-sheet-name, .card-title, .section-title {
 }
 
 /* ---------- 7. View Transitions: имена, кривые, типы (forward/back) ---------- */
-.topbar, .thread-appbar { view-transition-name: appbar; }
-.composer-dock { view-transition-name: composer; }
-.thread-scroll { view-transition-name: page; }
-.content { view-transition-name: page; }
+/* PERF (scroll jank): имена view-transition вешаем только на время перехода (html.vt-active),
+   иначе скроллер/аппбар постоянно держат VT-слои и backdrop-корни. */
+html.vt-active .topbar, html.vt-active .thread-appbar { view-transition-name: appbar; }
+html.vt-active .composer-dock { view-transition-name: composer; }
+html.vt-active .thread-scroll { view-transition-name: page; }
+html.vt-active .content { view-transition-name: page; }
 
 @keyframes griha-vt-out { to { opacity: 0; transform: translateY(-4px) scale(0.995); } }
 @keyframes griha-vt-in { from { opacity: 0; transform: translateY(8px) scale(0.995); } }

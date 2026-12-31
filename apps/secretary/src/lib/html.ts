@@ -20,6 +20,12 @@ export function safeUrl(value: unknown): string {
   return /^https?:\/\//i.test(raw) ? raw : "#";
 }
 
+let rtfRu: Intl.RelativeTimeFormat | null = null;
+function relativeTimeFormat(): Intl.RelativeTimeFormat {
+  if (!rtfRu) rtfRu = new Intl.RelativeTimeFormat("ru", { numeric: "auto" });
+  return rtfRu;
+}
+
 /** F14: относительное время для свежих дат (Intl.RelativeTimeFormat), иначе — дата. */
 export function fmtRelative(iso?: string, now: number = Date.now()): string {
   if (!iso) return "";
@@ -28,7 +34,7 @@ export function fmtRelative(iso?: string, now: number = Date.now()): string {
   const diffMs = now - d.getTime();
   const future = diffMs < 0;
   const abs = Math.abs(diffMs);
-  const rtf = new Intl.RelativeTimeFormat("ru", { numeric: "auto" });
+  const rtf = relativeTimeFormat();
   const minute = 60_000;
   const hour = 60 * minute;
   const day = 24 * hour;

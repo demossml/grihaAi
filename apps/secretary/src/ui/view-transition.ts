@@ -52,6 +52,8 @@ export async function withViewTransition(
     return;
   }
   let applied = false;
+  // PERF: имена view-transition включаем только на время перехода (см. styles/platform.css §7).
+  document.documentElement.classList.add("vt-active");
   try {
     const transition = opts.types?.length && typedTransitionsSupported()
       ? (start as TypedTransitionStarter)({
@@ -68,6 +70,8 @@ export async function withViewTransition(
     await transition.finished;
   } catch {
     // A skipped/cancelled transition still must render the new screen.
+  } finally {
+    document.documentElement.classList.remove("vt-active");
   }
   if (!applied) await update();
 }

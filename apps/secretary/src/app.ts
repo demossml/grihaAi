@@ -543,6 +543,26 @@ function setupHistoryRouting(): void {
   });
 }
 
+let scrollIdleTimer: number | null = null;
+
+/** PERF (scroll jank): на время скролла отключаем backdrop-filter у плавающих слоёв — blur пересчитывается каждый кадр. */
+function setupScrollPerf(): void {
+  if (typeof window === "undefined") return;
+  window.addEventListener(
+    "scroll",
+    () => {
+      const root = document.documentElement;
+      if (!root.classList.contains("is-scrolling")) root.classList.add("is-scrolling");
+      if (scrollIdleTimer !== null) window.clearTimeout(scrollIdleTimer);
+      scrollIdleTimer = window.setTimeout(() => {
+        scrollIdleTimer = null;
+        root.classList.remove("is-scrolling");
+      }, 140);
+    },
+    { passive: true, capture: true },
+  );
+}
+
 /** F16: компактная плотность на широких экранах (≥1280) за флагом. */
 function setupDensity(): void {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -596,6 +616,7 @@ function openShortcutsHelp(): void {
 async function boot(): Promise<void> {
   installTrustedTypesPolicy();
   setupHistoryRouting();
+  setupScrollPerf();
   setupDensity();
   setupShortcuts();
   if (navigationApiEnabled(navigationAdapter)) {

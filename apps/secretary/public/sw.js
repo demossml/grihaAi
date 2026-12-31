@@ -1,4 +1,4 @@
-const CACHE = "griha-secretary-v40";
+const CACHE = "griha-secretary-v41";
 const SHELL = [
   "./",
   "./index.html",

@@ -891,7 +891,7 @@ html { scrollbar-gutter: stable; }
 .btn { min-height: 44px; }
 .btn.small { min-height: 36px; }
 .msg { scroll-margin-block: 80px; }
-.message-list .msg:nth-last-child(n+25) { content-visibility: auto; contain-intrinsic-size: 84px; }
+.message-list .msg:nth-last-child(n+25) { content-visibility: auto; contain-intrinsic-size: auto 96px; }
 .trace-step, .provider-item, .card, .widget-doc { contain: layout style paint; }
 .composer-card textarea { field-sizing: content; }
 h1, h2, h3, .card-title, .thread-empty .big { text-wrap: balance; }
@@ -1451,3 +1451,13 @@ body.sidebar-collapsed .app-sidebar { display: none; }
 .ui-empty-text, .ui-error-text { margin: 0; font-size: 13px; color: var(--muted-foreground); max-width: 46ch; }
 .ui-empty-icon { font-size: 22px; opacity: .7; }
 .ui-error { border-color: var(--destructive, #dc2626); }
+
+/* PERF (scroll jank): пока идёт скролл, у плавающих слоёв выключен backdrop-filter (blur не пересчитывается каждый кадр) */
+html.is-scrolling .topbar,
+html.is-scrolling .thread-appbar,
+html.is-scrolling .composer-card,
+html.is-scrolling .bottomnav,
+html.is-scrolling .toast {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
