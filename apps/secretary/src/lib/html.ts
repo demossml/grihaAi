@@ -19,6 +19,25 @@ export function safeUrl(value: unknown): string {
   return /^https?:\/\//i.test(raw) ? raw : "#";
 }
 
+/** F14: относительное время для свежих дат (Intl.RelativeTimeFormat), иначе — дата. */
+export function fmtRelative(iso?: string, now: number = Date.now()): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return iso;
+  const diffMs = now - d.getTime();
+  const future = diffMs < 0;
+  const abs = Math.abs(diffMs);
+  const rtf = new Intl.RelativeTimeFormat("ru", { numeric: "auto" });
+  const minute = 60_000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  if (abs < minute) return future ? "через минуту" : "только что";
+  if (abs < hour) return rtf.format(future ? Math.ceil(abs / minute) : -Math.floor(abs / minute), "minute");
+  if (abs < day) return rtf.format(future ? Math.ceil(abs / hour) : -Math.floor(abs / hour), "hour");
+  if (abs < 7 * day) return rtf.format(future ? Math.ceil(abs / day) : -Math.floor(abs / day), "day");
+  return fmtDate(iso);
+}
+
 export function fmtDate(iso?: string): string {
   if (!iso) return "";
   const d = new Date(iso);

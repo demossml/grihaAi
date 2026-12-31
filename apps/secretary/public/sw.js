@@ -1,4 +1,4 @@
-const CACHE = "griha-secretary-v38";
+const CACHE = "griha-secretary-v40";
 const SHELL = [
   "./",
   "./index.html",
@@ -12,6 +12,7 @@ const SHELL = [
   "./lib/html.js",
   "./lib/login-link.js",
   "./lib/qr.js",
+  "./lib/i18n.js",
   "./lib/room-stream.js",
   "./lib/run-stream.js",
   "./lib/thread-scroll.js",
@@ -54,6 +55,8 @@ const SHELL = [
   "./lib/router.js",
   "./pwa/background-sync.js",
   "./ui/webmcp.js",
+  "./ui/states.js",
+  "./ui/table.js",
   "./state.js",
   "./types.js",
   "./events/admin.js",

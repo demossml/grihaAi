@@ -543,9 +543,61 @@ function setupHistoryRouting(): void {
   });
 }
 
+/** F16: компактная плотность на широких экранах (≥1280) за флагом. */
+function setupDensity(): void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+  const mq = window.matchMedia("(min-width: 1280px)");
+  const apply = (): void => {
+    if (isFlagEnabled("densityCompact") && mq.matches) document.documentElement.dataset.density = "compact";
+    else delete document.documentElement.dataset.density;
+  };
+  apply();
+  mq.addEventListener("change", apply);
+}
+
+/** F12: расширенные горячие клавиши (?, ⌘\\, e). */
+function setupShortcuts(): void {
+  if (typeof window === "undefined") return;
+  window.addEventListener("keydown", (event) => {
+    if (!isFlagEnabled("shortcutsExt")) return;
+    const target = event.target as HTMLElement | null;
+    const typing = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable === true);
+    const mod = event.metaKey || event.ctrlKey;
+    if (event.key === "?" && !typing && !mod && !event.altKey) {
+      event.preventDefault();
+      openShortcutsHelp();
+      return;
+    }
+    if (mod && (event.key === "\\" || event.code === "Backslash")) {
+      event.preventDefault();
+      document.body.classList.toggle("sidebar-collapsed");
+      return;
+    }
+    if (event.key === "e" && !typing && !mod && !event.altKey && state.screen === "chat" && state.me) {
+      focusComposer();
+    }
+  });
+}
+
+function openShortcutsHelp(): void {
+  const rows: Array<[string, string]> = [
+    ["⌘K / Ctrl+K", "Палитра команд и поиск"],
+    ["?", "Эта справка"],
+    ["e", "Ответить в чат (фокус в поле ввода)"],
+    ["⌘\\ / Ctrl+\\", "Скрыть или показать боковую панель"],
+    ["↑ ↓ / Enter", "Навигация в палитре команд"],
+    ["Esc", "Закрыть окно или панель"],
+    ["Tab / Shift+Tab", "Переход по элементам; первая ссылка — «Перейти к содержимому»"],
+  ];
+  const content = `<dl class="shortcuts-list">${rows.map(([keys, label]) => `<div class="shortcuts-row"><dt><kbd>${esc(keys)}</kbd></dt><dd>${esc(label)}</dd></div>`).join("")}</dl>`;
+  openOverlay({ id: "shortcuts-help", title: "Клавиатура", kind: "dialog", content });
+}
+
 async function boot(): Promise<void> {
   installTrustedTypesPolicy();
   setupHistoryRouting();
+  setupDensity();
+  setupShortcuts();
   if (navigationApiEnabled(navigationAdapter)) {
     navigationAdapter.onIntercept(async (entry) => {
       if (routeNavigationDepth > 0) return;

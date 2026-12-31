@@ -112,7 +112,7 @@ const DEFAULTS: Readonly<Record<FeatureFlag, boolean>> = {
   densityCompact: false,
   sidebarResize: false,
   contextMenu: false,
-  relativeTime: false,
+  relativeTime: true,
   shortcutsExt: false,
   i18n: false,
 };

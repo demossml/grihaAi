@@ -1425,3 +1425,29 @@ button, a, [role="button"] { touch-action: manipulation; }
 
 /* F6: активная строка палитры команд */
 .ui-palette-item.active { background: var(--accent); color: var(--accent-foreground); outline: none; }
+
+/* F12: справка по клавиатуре */
+.shortcuts-list { display: flex; flex-direction: column; gap: 10px; margin: 0; }
+.shortcuts-row { display: flex; align-items: center; gap: 12px; }
+.shortcuts-row dt { flex: 0 0 auto; min-width: 130px; margin: 0; }
+.shortcuts-row dd { margin: 0; font-size: 13px; color: var(--muted-foreground); }
+
+/* F12/F17: свёрнутый сайдбар */
+body.sidebar-collapsed .app-shell { grid-template-columns: minmax(0, 1fr) !important; }
+body.sidebar-collapsed .app-sidebar { display: none; }
+
+/* F16: компактная плотность для широких экранов */
+@media (min-width: 1280px) {
+  html[data-density="compact"] .app-shell .content { max-width: 1120px; padding-top: 12px; padding-bottom: 24px; }
+  html[data-density="compact"] .card { padding: 12px 14px; }
+  html[data-density="compact"] .screen-section { margin-top: 14px; }
+  html[data-density="compact"] .ui-list { gap: 6px; }
+}
+
+/* F11: единые состояния экранов */
+.ui-skeleton { display: flex; flex-direction: column; gap: 8px; }
+.ui-empty, .ui-error { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 28px 16px; text-align: center; border: 1px dashed var(--border); border-radius: var(--radius-xl, 16px); }
+.ui-empty-title, .ui-error-title { margin: 0; font-size: 15px; font-weight: 600; }
+.ui-empty-text, .ui-error-text { margin: 0; font-size: 13px; color: var(--muted-foreground); max-width: 46ch; }
+.ui-empty-icon { font-size: 22px; opacity: .7; }
+.ui-error { border-color: var(--destructive, #dc2626); }
