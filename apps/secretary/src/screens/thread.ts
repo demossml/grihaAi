@@ -805,12 +805,12 @@ export function roomThreadScreenHtml(input: RoomThreadModel): string {
   const replies = thread.replies.length
     ? thread.replies.map((m) => renderMessage(m, false)).join("")
     : `<div class="tiny" style="padding:12px 0">Ответов пока нет. Напишите первый ответ ниже.</div>`;
-  return `<section class="room-thread-panel" aria-label="Ветка обсуждения">
-    <header class="room-thread-head">
+  return `<section class="room-thread-panel room" aria-label="Ветка обсуждения">
+    <header class="room-thread-head room-head">
       <div><b>Ветка</b><div class="tiny">${thread.replies.length} ${thread.replies.length === 1 ? "ответ" : "ответов"}</div></div>
       <button class="icon-btn" type="button" data-action="close-thread" aria-label="Закрыть ветку">${icon("close")}</button>
     </header>
-    <div class="room-thread-body">
+    <div class="room-thread-body rmessages">
       ${thread.root ? renderMessage(thread.root, true) : ""}
       <div class="thread-replies">${replies}</div>
     </div>

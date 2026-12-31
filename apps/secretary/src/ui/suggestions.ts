@@ -32,5 +32,5 @@ export function suggestionsMessageHtml(raw: unknown): string {
   const items = payload.items
     .map((item, idx) => `<li><button type="button" class="sugg-item" data-action="composer-set" data-text="${esc(item.prompt)}"><span class="sugg-num">${idx + 1}</span><span>${esc(item.label)}</span></button></li>`)
     .join("");
-  return `<div class="suggestions" role="group" aria-label="${esc(payload.title)}"><div class="sugg-title">${esc(payload.title)}</div><ol>${items}</ol></div>`;
+  return `<div class="suggestions suggest" role="group" aria-label="${esc(payload.title)}"><div class="sugg-title">${esc(payload.title)}</div><ol>${items}</ol></div>`;
 }
