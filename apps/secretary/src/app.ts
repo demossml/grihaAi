@@ -71,6 +71,7 @@ import { handleWorkspaceAction } from "./events/workspace.js";
 import { handleChangeElement, handleInputElement, handleKeydownEvent } from "./events/input.js";
 import { tracesScreenHtml } from "./screens/traces.js";
 import { calendarScreenHtml } from "./screens/calendar.js";
+import { filterRooms, roomsListHtml } from "./screens/rooms.js";
 import { parseCalendarSources } from "./ui/calendar-sources.js";
 import { inspectorHtml as inspectorViewHtml } from "./ui/inspector.js";
 import { confirmDialogHtml } from "./ui/confirm-dialog.js";
@@ -4623,6 +4624,7 @@ function renderThread(app: HTMLElement): void {
         modelLabel: activeModelLabel(),
         permissionMode: (activeConversation() as { permissionMode?: string } | undefined)?.permissionMode ?? "ask",
         canFullPermission: state.me?.user.role === "owner" || state.me?.user.role === "admin",
+        roomMembersCount: state.roomMembers?.length ?? 0,
       })}
       ${offlineBannerHtml()}
       ${bulkUndoBanner}
@@ -5451,6 +5453,7 @@ function screenBodyHtml(): string {
         canManage: state.me?.user.role === "owner" || state.me?.user.role === "admin",
         activeTab: state.roomsTab,
         people: peopleModel(),
+        query: state.roomsQuery,
       });
     case "calendar":
       return calendarScreenHtml(state.calendar as never, { dock: isFlagEnabled("calendarDock"), view: state.calendarView, sources: state.calendarSources ?? undefined, sourcesForm: state.calendarSourcesForm });
@@ -6246,9 +6249,18 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
   }
 }
 
+/** W-P6: перерисовка только списка комнат при поиске. */
+function refreshRoomsList(): void {
+  const list = document.getElementById("rooms-list-2027");
+  if (!list) return;
+  const filtered = filterRooms([...state.rooms].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)), state.roomsQuery);
+  setInnerHtml(list, filtered.length ? roomsListHtml(filtered) : `<div class="empty"><div class="tiny">Ничего не найдено</div></div>`);
+}
+
 function inputEventContext() {
   return {
     refreshChatColumn,
+    refreshRoomsList,
     apiFetch,
     updatePersonRooms: async (userId: string, roomIds: string[]) => {
       const spaceId = state.peopleData?.space.id ?? state.activeSpaceId;

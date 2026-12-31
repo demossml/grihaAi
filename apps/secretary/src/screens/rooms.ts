@@ -42,6 +42,29 @@ export interface RoomsScreenModel {
   canManage: boolean;
   activeTab?: "rooms" | "people";
   people?: PeopleScreenModel | null;
+  /** W-P6: поиск по комнатам. */
+  query?: string;
+}
+
+/** W-P6: строки комнат (вынесено, чтобы фильтр перерисовывал только список). */
+export function roomsListHtml(rooms: readonly RoomsRoomRow[]): string {
+  return rooms
+    .map((room) => `<button class="room-card" type="button" data-action="open-room" data-id="${esc(room.id)}">
+      <span class="room-card-icon">${room.persona?.avatar ? `<img src="${esc(room.persona.avatar)}" alt="" width="24" height="24" style="border-radius:50%;object-fit:cover" />` : esc(room.persona?.icon || room.icon || "💬")}${room.persona?.color ? `<span class="room-persona-dot" data-color="${esc(room.persona.color)}" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${esc(room.persona.color)};margin-left:3px" aria-hidden="true"></span>` : ""}</span>
+      <span class="room-card-body">
+        <span class="room-card-title">${room.persona?.name ? `${esc(room.persona.name)} · ` : ""}${esc(room.title)}${room.type === "direct" ? ` <span class="chip">личная</span>` : ""}${room.postingMode === "owners_only" ? ` <span class="chip">объявления</span>` : ""}${room.unreadCount ? ` <span class="chip warn">${esc(room.unreadCount)}</span>` : ""}${room.role ? ` <span class="chip">${esc(room.role)}</span>` : ""}</span>
+        <span class="room-card-desc">${esc(room.lastMessage?.preview || room.description || "Рабочая комната")}</span>
+        <span class="room-card-meta">${esc(fmtDate(room.updatedAt))}</span>
+      </span>
+    </button>`)
+    .join("");
+}
+
+/** W-P6: фильтр комнат по запросу (без учёта регистра, ё = е). */
+export function filterRooms(rooms: readonly RoomsRoomRow[], query: string): RoomsRoomRow[] {
+  const q = query.trim().toLowerCase().replace(/ё/g, "е");
+  if (!q) return [...rooms];
+  return rooms.filter((room) => `${room.title} ${room.description ?? ""} ${room.lastMessage?.preview ?? ""} ${room.persona?.name ?? ""}`.toLowerCase().replace(/ё/g, "е").includes(q));
 }
 
 export function roomsScreenHtml(input: RoomsScreenModel): string {
@@ -52,18 +75,11 @@ export function roomsScreenHtml(input: RoomsScreenModel): string {
   const spaceOptions = spaces
     .map((space) => `<option value="${esc(space.id)}" ${space.id === input.activeSpaceId ? "selected" : ""}>${esc(space.icon || "🏠")} ${esc(space.name)}${space.role === "guest" ? " (гость)" : ""}</option>`)
     .join("");
-  const cards = rooms.length
-    ? rooms
-        .map((room) => `<button class="room-card" type="button" data-action="open-room" data-id="${esc(room.id)}">
-          <span class="room-card-icon">${room.persona?.avatar ? `<img src="${esc(room.persona.avatar)}" alt="" width="24" height="24" style="border-radius:50%;object-fit:cover" />` : esc(room.persona?.icon || room.icon || "💬")}${room.persona?.color ? `<span class="room-persona-dot" data-color="${esc(room.persona.color)}" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${esc(room.persona.color)};margin-left:3px" aria-hidden="true"></span>` : ""}</span>
-          <span class="room-card-body">
-            <span class="room-card-title">${room.persona?.name ? `${esc(room.persona.name)} · ` : ""}${esc(room.title)}${room.type === "direct" ? ` <span class="chip">личная</span>` : ""}${room.postingMode === "owners_only" ? ` <span class="chip">объявления</span>` : ""}${room.unreadCount ? ` <span class="chip warn">${room.unreadCount}</span>` : ""}${room.role ? ` <span class="chip">${esc(room.role)}</span>` : ""}</span>
-            <span class="room-card-desc">${esc(room.lastMessage?.preview || room.description || "Рабочая комната")}</span>
-            <span class="room-card-meta">${esc(fmtDate(room.updatedAt))}</span>
-          </span>
-        </button>`)
-        .join("")
-    : `<div class="empty"><div class="tiny">Комнат пока нет</div></div>`;
+  const filteredRooms = filterRooms(rooms, input.query ?? "");
+  const cards = filteredRooms.length
+    ? roomsListHtml(filteredRooms)
+    : `<div class="empty"><div class="tiny">${rooms.length ? "Ничего не найдено" : "Комнат пока нет"}</div></div>`;
+  const roomsSearch = `<div class="rooms-search-wrap"><input class="chats-search rooms-search" type="search" data-input="rooms-query" value="${esc(input.query ?? "")}" placeholder="Поиск по комнатам" aria-label="Поиск по комнатам" autocomplete="off"></div>`;
   const memberOptions = input.canManage
     ? input.spaceMembers
       .filter((member) => member.userId !== input.currentUserId && member.role !== "guest")
@@ -136,6 +152,6 @@ export function roomsScreenHtml(input: RoomsScreenModel): string {
       <button class="${isPeopleTab ? "active" : ""}" type="button" role="tab" aria-selected="${isPeopleTab}" data-action="switch-rooms-tab" data-tab="people">Люди</button>
     </div>` : ""}
     ${input.spacesLoading ? `<div class="skeleton short"></div>` : ""}
-    ${isPeopleTab && input.people ? peopleContentHtml(input.people) : `<div class="rooms-grid">${cards}</div>${createSheet}`}
+    ${isPeopleTab && input.people ? peopleContentHtml(input.people) : `${roomsSearch}${rooms.length ? `<div class="section-title">Недавние</div>` : ""}<div class="rooms-grid" id="rooms-list-2027">${cards}</div>${createSheet}`}
   </div>`;
 }

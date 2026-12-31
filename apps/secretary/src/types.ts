@@ -293,6 +293,7 @@ export interface AppState {
   tasks: TaskItem[];
   taskFocusId: string | null;
   chatQuery: string;
+  roomsQuery: string;
   recentActions: Array<{ text: string; at: string }>;
   confirm: { title: string; text: string; confirmLabel: string; cancelLabel?: string; action: string; payload?: Record<string, string>; tone?: "danger" | "normal" } | null;
   calendarView: "week" | "day" | "month";

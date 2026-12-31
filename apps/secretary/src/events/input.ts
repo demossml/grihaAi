@@ -18,6 +18,7 @@ export interface InputEventContext {
   autoGrowComposer: (el: HTMLTextAreaElement) => void;
   updateComposerControlsDOM: () => void;
   refreshChatColumn: () => void;
+  refreshRoomsList: () => void;
   sendMessage: () => Promise<unknown>;
   loadMemory: () => Promise<void>;
   loadSearch: () => Promise<void>;
@@ -173,7 +174,7 @@ export function handleChangeElement(
 
 export function handleInputElement(
   el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement,
-  ctx: Pick<InputEventContext, "autoGrowComposer" | "updateComposerControlsDOM" | "refreshChatColumn">,
+  ctx: Pick<InputEventContext, "autoGrowComposer" | "updateComposerControlsDOM" | "refreshChatColumn" | "refreshRoomsList">,
 ): void {
   const kind = el.dataset.input;
   if (kind === "composer") {
@@ -185,6 +186,9 @@ export function handleInputElement(
     state.calendarSourcesForm = { ...state.calendarSourcesForm, url: el.value, error: "" };
   } else if (kind === "calendar-ics-name") {
     state.calendarSourcesForm = { ...state.calendarSourcesForm, name: el.value };
+  } else if (kind === "rooms-query") {
+    state.roomsQuery = el.value;
+    ctx.refreshRoomsList();
   } else if (kind === "chat-query") {
     state.chatQuery = el.value;
     ctx.refreshChatColumn();

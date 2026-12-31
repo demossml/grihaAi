@@ -223,3 +223,7 @@
 [data-design="2027"] [data-tip]:hover::after, [data-design="2027"] [data-tip]:focus-visible::after { opacity: 1; }
 [data-design="2027"] .msg .tags, [data-design="2027"] .agenda .tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 [data-design="2027"] .chip { border-radius: var(--g-r-pill); background: var(--g-hairline-soft); color: var(--g-ink-2); font-size: 11px; padding: 2px 8px; border: 1px solid var(--g-hairline); }
+
+/* W-P6: поиск по комнатам и шапка комнаты */
+[data-design="2027"] .rooms-search-wrap { padding: 8px 0 4px; }
+[data-design="2027"] .rooms-search { margin-bottom: 4px; }
