@@ -36,7 +36,14 @@ export type FeatureFlag =
   | "contextMenu"
   | "relativeTime"
   | "shortcutsExt"
-  | "i18n";
+  | "i18n"
+  | "design2027"
+  | "chatHub"
+  | "roomsMobileTab"
+  | "calendarScreen"
+  | "calendarDock"
+  | "roomTasks"
+  | "smoothScroll2027";
 
 export const FLAG_NAMES: readonly FeatureFlag[] = [
   "popoverAnchor",
@@ -71,6 +78,13 @@ export const FLAG_NAMES: readonly FeatureFlag[] = [
   "relativeTime",
   "shortcutsExt",
   "i18n",
+  "design2027",
+  "chatHub",
+  "roomsMobileTab",
+  "calendarScreen",
+  "calendarDock",
+  "roomTasks",
+  "smoothScroll2027",
 ];
 
 export const FLAGS_STORAGE_KEY = "griha_ff_v1";
@@ -115,6 +129,13 @@ const DEFAULTS: Readonly<Record<FeatureFlag, boolean>> = {
   relativeTime: true,
   shortcutsExt: false,
   i18n: false,
+  design2027: false,
+  chatHub: false,
+  roomsMobileTab: false,
+  calendarScreen: false,
+  calendarDock: false,
+  roomTasks: false,
+  smoothScroll2027: false,
 };
 
 let overrides: Partial<Record<FeatureFlag, boolean>> = {};

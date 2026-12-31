@@ -43,7 +43,7 @@ export interface NavigationAdapter {
 }
 
 const KNOWN_ROUTES: readonly string[] = [
-  "chat", "rooms", "tasks", "memory", "providers", "widgets", "approvals", "inbox", "jobs", "connectors",
+  "chat", "rooms", "calendar", "tasks", "memory", "providers", "widgets", "approvals", "inbox", "jobs", "connectors",
   "environments", "skills", "finance", "members", "assignments", "search", "digest", "host", "devices",
   "workflows", "traces", "automations", "plans", "governance", "workspace-ops", "action-center", "run-detail",
   "artifacts", "more", "settings", "room", "thread", "login", "invite",

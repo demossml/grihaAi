@@ -1,4 +1,5 @@
 /** Thread mode: app bar, composer, timeline, room panels and thread panel (pure renderers). */
+import { taskCardMessageHtml } from "../ui/task-card.js";
 import { messageTextHtml } from "../ui/code-highlight.js";
 import { esc, fmtDate, fmtSmartDate, icon, safeUrl } from "../lib/html.js";
 import { citationsHtml, normalizeTranscriptParts, progressCardHtml, transcriptPartsHtml } from "../ui/transcript-parts.js";
@@ -522,7 +523,8 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
       const quote = role !== "assistant" && m.replyToMessageId
         ? `<div class="reply-quote">${icon("reply")}<span>${esc(quoted ? quoted.content.slice(0, 120) : "сообщение")}</span></div>`
         : "";
-      const widget = m.ui ? `<div class="griha-ui-mount" data-griha-ui="${esc(JSON.stringify(m.ui))}"></div>` : "";
+      const taskCard = m.ui ? taskCardMessageHtml(m.ui) : "";
+      const widget = taskCard || (m.ui ? `<div class="griha-ui-mount" data-griha-ui="${esc(JSON.stringify(m.ui))}"></div>` : "");
       const parts = normalizeTranscriptParts(m.parts);
       const partsHtml = parts.length > 0 ? transcriptPartsHtml(parts) : "";
       const replyButton = !isDeleted && (isRoom || role === "user")

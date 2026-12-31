@@ -1,8 +1,12 @@
 import { Hono } from "hono";
+import type { Context } from "hono";
 import { z } from "zod";
 import type { SecretaryStore } from "@griha/secretary-data";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
+import { applyTaskAction, taskPermissions, type TaskAction } from "@griha/secretary-core";
+import { createRoomTask } from "../../app/room-tasks.js";
+import { notifyTaskEvent } from "../../app/task-notify.js";
 
 const TaskCreate = z.object({
   title: z.string().trim().min(1).max(300),
@@ -18,6 +22,14 @@ const TaskPatch = z.object({
   status: z.enum(["open", "in_progress", "done", "cancelled"]).optional(),
   priority: z.enum(["low", "normal", "high"]).optional(),
   dueAt: z.string().datetime().optional(),
+});
+const RoomTaskCreate = z.object({
+  title: z.string().trim().min(1).max(300),
+  details: z.string().max(4000).optional(),
+  assigneeId: z.string().min(1),
+  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  dueAt: z.string().datetime().optional(),
+  sourceMessageId: z.string().min(1).optional(),
 });
 const ReminderScheduleInput = z.union([
   z.object({ kind: z.literal("once"), at: z.string().datetime() }),
@@ -175,5 +187,132 @@ export function createTaskRoutes(store: SecretaryStore): Hono {
     }
   });
 
+  app.post("/tasks/:id/accept", (c) => runTaskAction(store, c, "accept"));
+  app.post("/tasks/:id/decline", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { reason?: string };
+    return runTaskAction(store, c, "decline", body.reason);
+  });
+  app.post("/tasks/:id/status", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { status?: string };
+    const map: Record<string, TaskAction> = { in_progress: "start", done: "complete", open: "reopen", cancelled: "cancel" };
+    const action = body.status ? map[body.status] : undefined;
+    if (!action) return appErrorResponse(new AppError(400, "validation_error"));
+    return runTaskAction(store, c, action);
+  });
+
+  app.post("/tasks/:id/comments", async (c) => {
+    try {
+      const user = appUser(c);
+      const parsed = z.object({ text: z.string().trim().min(1).max(2000) }).safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const task = store.getTask(c.req.param("id"));
+      if (!task || task.tenantId !== user.tenantId) throw new AppError(404, "task_not_found");
+      const roomRole = task.roomId ? store.getConversationRole(task.roomId, user.id) : null;
+      if (!taskPermissions(task, { userId: user.id, roomRole }).canComment) throw new AppError(403, "forbidden");
+      const event = store.addTaskEvent({ taskId: task.id, tenantId: user.tenantId, actorId: user.id, type: "commented", payload: { text: parsed.data.text } });
+      return c.json({ ok: true, event });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/rooms/:id/tasks", (c) => {
+    try {
+      const user = appUser(c);
+      const roomId = c.req.param("id");
+      const conv = store.getConversation(roomId);
+      if (!conv || conv.tenantId !== user.tenantId) throw new AppError(404, "room_not_found");
+      if (store.getConversationRole(roomId, user.id) === null) throw new AppError(403, "room_forbidden");
+      const tasks = store.listTasks(user.tenantId, user.id, c.req.query("status") ?? undefined).filter((t) => (t.roomId ?? t.conversationId) === roomId && t.visibility === "room");
+      return c.json({ ok: true, tasks });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/rooms/:id/tasks", async (c) => {
+    try {
+      const user = appUser(c);
+      const roomId = c.req.param("id") ?? "";
+      const parsed = RoomTaskCreate.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const result = createRoomTask(
+        store,
+        { tenantId: user.tenantId, userId: user.id, timezone: user.timezone ?? "Europe/Moscow" },
+        {
+          roomId,
+          assigneeId: parsed.data.assigneeId,
+          title: parsed.data.title,
+          ...(parsed.data.details ? { details: parsed.data.details } : {}),
+          ...(parsed.data.dueDate ? { dueDate: parsed.data.dueDate } : {}),
+          ...(parsed.data.dueAt ? { dueAt: parsed.data.dueAt } : {}),
+          ...(parsed.data.sourceMessageId ? { sourceMessageId: parsed.data.sourceMessageId } : {}),
+        },
+      );
+      if (!result.ok) {
+        if (result.error === "room_not_found") throw new AppError(404, "room_not_found");
+        if (result.error === "forbidden") throw new AppError(403, "room_forbidden");
+        if (result.error === "assignee_not_in_room") throw new AppError(409, "assignee_not_in_room");
+        throw new AppError(400, result.error);
+      }
+      if (result.deduplicated) return c.json({ ok: true, task: result.task, deduplicated: true });
+      return c.json({ ok: true, task: result.task }, 201);
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/messages/:id/read", (c) => {
+    try {
+      const user = appUser(c);
+      const msg = store.getMessage(c.req.param("id"));
+      if (!msg) throw new AppError(404, "message_not_found");
+      const conv = store.getConversation(msg.conversationId);
+      if (!conv || conv.tenantId !== user.tenantId) throw new AppError(404, "message_not_found");
+      if (!store.canAccessConversation(msg.conversationId, user.tenantId, user.id)) throw new AppError(403, "forbidden");
+      const readAt = store.markMessageRead(msg.id, user.id);
+      return c.json({ ok: true, readAt });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.get("/conversations/:id/receipts", (c) => {
+    try {
+      const user = appUser(c);
+      const conv = store.getConversation(c.req.param("id"));
+      if (!conv || conv.tenantId !== user.tenantId) throw new AppError(404, "conversation_not_found");
+      if (!store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(403, "forbidden");
+      return c.json({ ok: true, receipts: store.listMessageReceipts(user.tenantId, conv.id, 50) });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
   return app;
+}
+
+async function runTaskAction(store: SecretaryStore, c: Context, action: TaskAction, reason?: string): Promise<Response> {
+  try {
+    const user = appUser(c);
+    const task = store.getTask(c.req.param("id") ?? "");
+    if (!task || task.tenantId !== user.tenantId) throw new AppError(404, "task_not_found");
+    const roomId = task.roomId ?? task.conversationId ?? null;
+    const roomRole = roomId ? store.getConversationRole(roomId, user.id) : null;
+    const result = applyTaskAction(task, action, { userId: user.id, roomRole }, new Date().toISOString(), reason);
+    if (!result.ok) {
+      if (result.code === "forbidden") throw new AppError(403, "forbidden");
+      if (result.code === "reason_required") throw new AppError(400, "decline_reason_required");
+      throw new AppError(409, "invalid_transition");
+    }
+    const updated = store.updateTaskFields(task.id, user.tenantId, user.id, result.patch);
+    if (!updated) throw new AppError(404, "task_not_found");
+    store.addTaskEvent({ taskId: task.id, tenantId: user.tenantId, actorId: user.id, type: action === "accept" ? "accepted" : action === "decline" ? "declined" : action === "complete" ? "completed" : action === "reopen" ? "reopened" : action === "cancel" ? "cancelled" : "status_changed", payload: { from: task.status, to: result.next } });
+    store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: `task.${action}`, targetType: "task", targetId: task.id });
+    const notifyEvent = action === "accept" ? "accepted" : action === "decline" ? "declined" : action === "complete" ? "done" : null;
+    if (notifyEvent) notifyTaskEvent(store, updated, notifyEvent, { actorId: user.id, ...(reason ? { comment: reason } : {}) });
+    return c.json({ ok: true, task: updated });
+  } catch (error) {
+    return appErrorResponse(error);
+  }
 }

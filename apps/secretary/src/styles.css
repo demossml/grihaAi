@@ -1,7 +1,9 @@
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities);
+@import "./styles/tokens.css";
 @import "./styles/components.css";
 @import "./styles/platform.css";
+@import "./styles/design-2027.css";
 
 @source "./**/*.ts";
 @source "../index.html";

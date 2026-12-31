@@ -56,6 +56,7 @@ import { createAppSettingsRoutes } from "../routes/app/settings.js";
 import { createSearchRoutes } from "../routes/app/search.js";
 import { createDigestRoutes } from "../routes/app/digest.js";
 import { createTaskRoutes } from "../routes/app/tasks.js";
+import { createCalendarRoutes } from "../routes/app/calendar.js";
 import { createFinanceRoutes } from "../routes/app/finance.js";
 import { createAppWidgetRoutes } from "../routes/app/widgets.js";
 import { createPushRoutes } from "../routes/app/push.js";
@@ -441,6 +442,7 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     }
   });
   routes.route("/", createTaskRoutes(store));
+  routes.route("/", createCalendarRoutes(store));
   routes.route("/widgets", createAppWidgetRoutes(store, widgetRepo));
   routes.route("/push", createPushRoutes(store, { notifications }));
   routes.route("/approvals", createApprovalRoutes(store, repositories, kernel, approvalActionSecret, () => now().getTime()));
