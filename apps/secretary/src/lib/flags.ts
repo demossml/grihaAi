@@ -95,7 +95,7 @@ const DEFAULTS: Readonly<Record<FeatureFlag, boolean>> = {
   interpolateSize: true,
   containerStyleQueries: false,
   virtualTranscript: false,
-  shikiCode: false,
+  shikiCode: true,
   streamingMarkdown: false,
   backgroundSync: true,
   softNavMetrics: true,
@@ -109,11 +109,11 @@ const DEFAULTS: Readonly<Record<FeatureFlag, boolean>> = {
   sheetDrag: false,
   fileDrop: false,
   tableSort: false,
-  densityCompact: false,
+  densityCompact: true,
   sidebarResize: false,
   contextMenu: false,
   relativeTime: true,
-  shortcutsExt: false,
+  shortcutsExt: true,
   i18n: false,
 };
 
