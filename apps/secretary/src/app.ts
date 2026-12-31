@@ -116,10 +116,10 @@ import { transitionDirection, withViewTransition } from "./ui/view-transition.js
 import { isFlagEnabled } from "./lib/flags.js";
 import { installTrustedTypesPolicy } from "./lib/trusted-types.js";
 import { yieldToMain } from "./lib/scheduler.js";
-import { createNavigationAdapter, navigationApiEnabled, routeToUrl } from "./lib/router.js";
+import { createNavigationAdapter, navigationApiEnabled, routeToUrl, screenFromUrl } from "./lib/router.js";
 import { applyTheme as applyDocumentTheme, readThemePreference, THEME_STORAGE_KEY, watchSystemTheme, type ThemePreference } from "./ui/theme.js";
 import { openOverlay, closeOverlay } from "./ui/overlay.js";
-import { filterPaletteCommands, navigationPaletteCommands, paletteContentHtml, paletteRowsHtml, type PaletteCommand } from "./ui/command-palette.js";
+import { filterPaletteCommands, movePaletteIndex, navigationPaletteCommands, paletteContentHtml, paletteRowsHtml, type PaletteCommand } from "./ui/command-palette.js";
 import { setupServiceWorkerUpdates, type ServiceWorkerUpdateHandle } from "./pwa/update.js";
 import { installViewportLock } from "./pwa/viewport-lock.js";
 import { parseShareTarget, protocolTextFromSearch, sharePayloadToText, shortcutFromSearch } from "./pwa/share-target.js";
@@ -179,27 +179,65 @@ function isTenantAdminUser(): boolean {
   return state.me?.user.role === "owner" || state.me?.user.role === "admin";
 }
 
+let paletteActiveIndex = -1;
+
+function paletteRowsFor(query: string): PaletteCommand[] {
+  const needle = query.trim();
+  return needle
+    ? [{ id: "ai:ask", label: `Спросить Гришу: ${needle}`, hint: "Отправить в чат", group: "ai" as const }, ...filterPaletteCommands(paletteCommands, needle)]
+    : filterPaletteCommands(paletteCommands, "");
+}
+
+function renderPaletteRows(): void {
+  const list = document.querySelector<HTMLElement>(".ui-palette-list");
+  const input = document.getElementById("command-palette-input") as HTMLInputElement | null;
+  const rows = paletteRowsFor(paletteQuery);
+  if (list) setInnerHtml(list, paletteRowsHtml(rows, paletteActiveIndex));
+  if (input) input.setAttribute("aria-activedescendant", paletteActiveIndex >= 0 && rows.length > 0 ? `palette-opt-${paletteActiveIndex}` : "");
+  list?.querySelector<HTMLElement>(".ui-palette-item.active")?.scrollIntoView({ block: "nearest" });
+}
+
 function openCommandPalette(): void {
   paletteCommands = navigationPaletteCommands(canUse, { people: isTenantAdminUser() });
   paletteQuery = "";
-  openOverlay({ id: "command-palette", title: "Команды и поиск", kind: "dialog", content: paletteContentHtml(filterPaletteCommands(paletteCommands, ""), "") });
+  paletteActiveIndex = 0;
+  openOverlay({ id: "command-palette", title: "Команды и поиск", kind: "dialog", content: paletteContentHtml(filterPaletteCommands(paletteCommands, ""), "", 0) });
   const input = document.getElementById("command-palette-input") as HTMLInputElement | null;
   input?.addEventListener("input", () => {
     paletteQuery = input.value;
-    const list = document.querySelector<HTMLElement>(".ui-palette-list");
-    if (!list) return;
-    const rows = paletteQuery.trim()
-      ? [{ id: "ai:ask", label: `Спросить Гришу: ${paletteQuery.trim()}`, hint: "Отправить в чат", group: "ai" as const }, ...filterPaletteCommands(paletteCommands, paletteQuery)]
-      : filterPaletteCommands(paletteCommands, "");
-    setInnerHtml(list, paletteRowsHtml(rows));
+    paletteActiveIndex = 0;
+    renderPaletteRows();
   });
   input?.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      const total = paletteRowsFor(paletteQuery).length;
+      paletteActiveIndex = movePaletteIndex(paletteActiveIndex, event.key, total);
+      renderPaletteRows();
+      return;
+    }
     if (event.key !== "Enter") return;
     event.preventDefault();
     const query = paletteQuery.trim();
+    const rows = paletteRowsFor(query);
+    if (rows.length === 0) return;
+    const chosen = rows[paletteActiveIndex] ?? rows[0];
+    if (chosen && chosen.id !== "ai:ask") {
+      closeOverlay("command-palette");
+      if (chosen.id === "nav:people") {
+        state.roomsTab = "people";
+        void openScreen("rooms").then(() => {
+          if (!isTenantAdminUser()) toast("Недоступно для вашей роли", "error");
+        });
+      } else if (chosen.id === "nav:rooms") {
+        state.roomsTab = "rooms";
+        void openScreen("rooms");
+      } else if (chosen.screen) void openScreen(chosen.screen);
+      return;
+    }
+    closeOverlay("command-palette");
     if (!query) return;
     const first = filterPaletteCommands(paletteCommands, query)[0];
-    closeOverlay("command-palette");
     if (first?.id === "nav:people") {
       state.roomsTab = "people";
       void openScreen("rooms").then(() => {
@@ -471,7 +509,16 @@ function handleError(error: unknown): void {
 const navigationAdapter = createNavigationAdapter();
 let routeNavigationDepth = 0;
 
-function syncRouteForScreen(screen: Screen): void {
+function syncRouteForScreen(screen: Screen, opts: { fromHistory?: boolean } = {}): void {
+  if (isFlagEnabled("historyRouting")) {
+    const url = routeToUrl({ name: screen, params: {} });
+    if (typeof history !== "undefined") {
+      const entry = { screen, scrollY: 0 };
+      if (opts.fromHistory) history.replaceState(entry, "", url);
+      else history.pushState(entry, "", url);
+    }
+    return;
+  }
   if (!navigationApiEnabled(navigationAdapter) || routeNavigationDepth > 0) return;
   const url = routeToUrl({ name: screen, params: {} });
   routeNavigationDepth += 1;
@@ -482,8 +529,23 @@ function syncRouteForScreen(screen: Screen): void {
     });
 }
 
+/** F1: аппаратная/жестовая «Назад» возвращает на предыдущий экран, а не выходит из PWA. */
+function setupHistoryRouting(): void {
+  if (!isFlagEnabled("historyRouting")) return;
+  if (typeof window === "undefined") return;
+  window.addEventListener("popstate", (event) => {
+    const target = screenFromUrl(`${location.pathname}${location.search}`, location.origin);
+    if (!target || target === state.screen) return;
+    void openScreen(target, { fromHistory: true }).then(() => {
+      const saved = (event.state as { scrollY?: number } | null)?.scrollY;
+      if (typeof saved === "number" && saved > 0) window.scrollTo(0, saved);
+    });
+  });
+}
+
 async function boot(): Promise<void> {
   installTrustedTypesPolicy();
+  setupHistoryRouting();
   if (navigationApiEnabled(navigationAdapter)) {
     navigationAdapter.onIntercept(async (entry) => {
       if (routeNavigationDepth > 0) return;
@@ -732,7 +794,10 @@ function syncActionCenterSubscription(): void {
   actionCenterUnsub = null;
 }
 
-async function openScreen(screen: Screen): Promise<void> {
+async function openScreen(screen: Screen, opts: { fromHistory?: boolean } = {}): Promise<void> {
+  if (!opts.fromHistory && isFlagEnabled("historyRouting") && typeof history !== "undefined" && history.state && typeof history.state.scrollY === "number" && state.screen) {
+    history.replaceState({ ...history.state, scrollY: window.scrollY }, "", location.href);
+  }
   const navItem = NAV.find((item) => item.screen === screen);
   if (navItem && !canUse(navItem.capability)) {
     toast("Недоступно для вашей роли", "error");
@@ -791,8 +856,12 @@ async function openScreen(screen: Screen): Promise<void> {
   if (screen === "chat" || screen === "more") render();
   await loadCurrent();
   if (isFlagEnabled("schedulerYield")) await yieldToMain("render-list");
-  syncRouteForScreen(screen);
+  syncRouteForScreen(screen, opts);
   await withViewTransition(() => render(), { types: [direction] });
+  if (!opts.fromHistory) {
+    const main = document.getElementById("content") ?? document.getElementById("thread-scroll");
+    main?.focus({ preventScroll: true });
+  }
 }
 
 async function loadCurrent(): Promise<void> {
@@ -4241,7 +4310,8 @@ function renderThread(app: HTMLElement): void {
       : null,
     state.chatPinnedToBottom,
   );
-  setInnerHtml(app, `<div class="mini-shell app-shell thread-mode" id="app-shell">
+  if (typeof document !== "undefined") document.title = "Гриша-Секретарь";
+  setInnerHtml(app, `<a class="skip-link" href="#thread-scroll">Перейти к сообщениям</a><div class="mini-shell app-shell thread-mode" id="app-shell">
     ${sidebarHtml()}
     <div class="app-main thread-main">
       ${threadAppBarScreenHtml({
@@ -4262,11 +4332,11 @@ function renderThread(app: HTMLElement): void {
       ${offlineBannerHtml()}
       ${bulkUndoBanner}
       <div data-popover="room-panel">${roomPanelScreenHtml(roomPanelModel())}</div>
-      <main id="thread-scroll" class="thread-scroll${isFlagEnabled("contentVisibility") ? " cv-on" : ""}">${body}</main>
+      <main id="thread-scroll" tabindex="-1" class="thread-scroll${isFlagEnabled("contentVisibility") ? " cv-on" : ""}">${body}</main>
       ${roomThreadScreenHtml(roomThreadModel())}
       <button class="scroll-bottom-btn" id="scroll-bottom" type="button" data-action="scroll-bottom" hidden aria-label="Вниз">↓</button>
       ${state.booting ? "" : threadComposerScreenHtml(threadComposerModel())}
-      ${state.toast ? `<div class="toast ${state.toast.kind === "error" ? "error" : ""}"><span>${esc(state.toast.text)}</span></div>` : ""}
+      ${state.toast ? `<div class="toast ${state.toast.kind === "error" ? "error" : ""}" role="${state.toast.kind === "error" ? "alert" : "status"}" aria-live="${state.toast.kind === "error" ? "assertive" : "polite"}"><span>${esc(state.toast.text)}</span></div>` : ""}
     </div>
     ${inspectorHtml()}
   </div>
@@ -4277,6 +4347,22 @@ function renderThread(app: HTMLElement): void {
   ${chatBulkModal}`);
   afterThreadRender();
   syncNativeDialogs();
+  syncLightboxInert(app);
+}
+
+/** F5: самодельные оверлеи (лайтбокс/PDF) — фон inert, фокус внутрь диалога. */
+function syncLightboxInert(app: HTMLElement): void {
+  const shell = app.querySelector<HTMLElement>("#app-shell");
+  if (!shell) return;
+  const dialog = app.querySelector<HTMLElement>(".image-lightbox, .pdf-viewer");
+  if (!dialog) {
+    shell.removeAttribute("inert");
+    return;
+  }
+  shell.setAttribute("inert", "");
+  if (typeof document !== "undefined" && !dialog.contains(document.activeElement)) {
+    dialog.querySelector<HTMLElement>("button, a")?.focus({ preventScroll: true });
+  }
 }
 
 async function loadJobs(): Promise<void> {
@@ -5232,10 +5318,18 @@ function scheduleDevicePairRefresh(): void {
   }, delay);
 }
 
+/** F2: заголовок документа и вкладки/истории — по текущему экрану. */
+function documentTitle(): string {
+  if (!state.me) return "Гриша-Секретарь";
+  const title = screenTitle();
+  return title === "Гриша-Секретарь" ? title : `${title} — Гриша`;
+}
+
 function render(): void {
   const app = document.getElementById("app");
   if (!app) return;
   document.body.classList.remove("lightbox-open");
+  if (typeof document !== "undefined") document.title = documentTitle();
   if (!state.me) {
     setInnerHtml(app, loginHtml());
     return;
@@ -5245,20 +5339,20 @@ function render(): void {
     return;
   }
   const nav = navButtonsHtml();
-  setInnerHtml(app, `<div class="mini-shell app-shell">
+  setInnerHtml(app, `<a class="skip-link" href="#content">Перейти к содержимому</a><div class="mini-shell app-shell">
     ${sidebarHtml()}
     <div class="app-main">
       <header class="topbar">
-        <div class="title">${esc(screenTitle())}<small>${esc(screenSubtitle())}</small></div>
+        <h1 class="title">${esc(screenTitle())}<small>${esc(screenSubtitle())}</small></h1>
         <button class="ov-command-trigger" type="button" data-action="open-command-palette" aria-label="Команды и поиск">${icon("search")}<span class="ov-command-trigger-label">Поиск и команды</span><kbd>⌘K</kbd></button>
         ${installPrompt?.isAvailable() ? `<button class="icon-btn" type="button" data-action="install-pwa" aria-label="Установить приложение" title="Установить приложение">⤓</button>` : ""}
         ${swUpdateAvailable ? `<button class="icon-btn" type="button" data-action="apply-update" aria-label="Обновить приложение" title="Доступна новая версия">⟳</button>` : ""}
         <button class="icon-btn" data-action="toggle-theme" aria-label="Тема">${state.theme === "dark" ? icon("sun") : icon("moon")}</button>
       </header>
       ${offlineBannerHtml()}
-      <main class="content" id="content">
+      <main class="content" id="content" tabindex="-1">
         ${state.booting ? `<div class="skeleton"></div><div class="skeleton short"></div>` : screenHtml()}
-        ${state.toast ? `<div class="toast ${state.toast.kind === "error" ? "error" : ""}"><span>${esc(state.toast.text)}</span></div>` : ""}
+        ${state.toast ? `<div class="toast ${state.toast.kind === "error" ? "error" : ""}" role="${state.toast.kind === "error" ? "alert" : "status"}" aria-live="${state.toast.kind === "error" ? "assertive" : "polite"}"><span>${esc(state.toast.text)}</span></div>` : ""}
       </main>
       <nav class="bottomnav">${nav}</nav>
     </div>

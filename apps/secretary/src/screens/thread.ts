@@ -707,7 +707,7 @@ export function roomPanelScreenHtml(input: RoomPanelModel): string {
       .map((member) => `<option value="${esc(member.userId)}">${esc(member.displayName || member.userId)}</option>`)
       .join("");
     return `<section class="card" style="margin:8px 12px">
-      <div class="row between"><b>Участники комнаты</b><button class="icon-btn" type="button" data-action="room-panel-close">${icon("close")}</button></div>
+      <div class="row between"><b>Участники комнаты</b><button class="icon-btn" type="button" data-action="room-panel-close" aria-label="Закрыть панель" title="Закрыть">${icon("close")}</button></div>
       ${input.roomMembers.map((member) => `<div class="kv-line"><span>${esc(member.displayName || member.userId)}</span><span>${esc(member.role)}${canManage && member.role !== "owner" ? ` <button class="btn small sec" data-action="room-member-remove" data-id="${esc(member.userId)}">Удалить</button>` : ""}</span></div>`).join("")}
       ${canManage && options ? `<div class="room-create-row" style="margin-top:8px"><select id="room-member-select">${options}</select><select id="room-member-role"><option value="editor">editor</option><option value="viewer">viewer</option></select><button class="btn small" type="button" data-action="room-member-add">Добавить</button></div>` : ""}
     </section>`;
@@ -717,13 +717,13 @@ export function roomPanelScreenHtml(input: RoomPanelModel): string {
     const telegram = input.telegram;
     if (!telegram?.enabled) {
       return `<section class="card" style="margin:8px 12px">
-        <div class="row between"><b>Telegram</b><button class="icon-btn" type="button" data-action="room-panel-close">${icon("close")}</button></div>
+        <div class="row between"><b>Telegram</b><button class="icon-btn" type="button" data-action="room-panel-close" aria-label="Закрыть панель" title="Закрыть">${icon("close")}</button></div>
         <div class="muted" style="margin-top:8px">Интеграция с Telegram выключена на сервере (нужен GRIHA_ROOM_TELEGRAM_SYNC=1).</div>
       </section>`;
     }
     const binding = telegram.binding;
     return `<section class="card" style="margin:8px 12px">
-      <div class="row between"><b>Telegram</b><button class="icon-btn" type="button" data-action="room-panel-close">${icon("close")}</button></div>
+      <div class="row between"><b>Telegram</b><button class="icon-btn" type="button" data-action="room-panel-close" aria-label="Закрыть панель" title="Закрыть">${icon("close")}</button></div>
       ${binding ? `<div class="tiny" style="margin-top:6px">Привязан чат: ${esc(binding.chatId)} · режим: ${esc(binding.mode)}</div>` : `<div class="tiny" style="margin-top:6px">Комната пока не привязана к Telegram-чату.</div>`}
       ${canManage ? `<div class="room-create-row" style="margin-top:8px">
         <input id="room-telegram-chat" type="text" placeholder="-100123 или @group" value="${binding ? esc(binding.chatId) : ""}" aria-label="Telegram chat" />
@@ -741,7 +741,7 @@ export function roomPanelScreenHtml(input: RoomPanelModel): string {
   const canInvite = input.canManageInvites === true;
   if (!canInvite) return "";
   return `<section class="card" style="margin:8px 12px">
-    <div class="row between"><b>Приглашения</b><button class="icon-btn" type="button" data-action="room-panel-close">${icon("close")}</button></div>
+    <div class="row between"><b>Приглашения</b><button class="icon-btn" type="button" data-action="room-panel-close" aria-label="Закрыть панель" title="Закрыть">${icon("close")}</button></div>
     ${canInvite ? `<div class="room-create-row" style="margin-top:8px"><select id="room-invite-role"><option value="editor">editor</option><option value="viewer">viewer</option></select><input id="room-invite-max" type="number" min="1" value="1" style="max-width:90px" /><button class="btn small" type="button" data-action="room-invite-create">Создать ссылку</button></div>` : ""}
     ${input.invites.map((invite) => `<div class="kv-line"><span>${esc(invite.role)} · ${invite.usedCount}/${invite.maxUses} · до ${esc(fmtDate(invite.expiresAt))}${invite.revokedAt ? " · отозвано" : ""}</span><span>${invite.url ? `<code>${esc(invite.url)}</code>` : ""}${!invite.revokedAt ? ` <button class="btn small sec" data-action="room-invite-revoke" data-id="${esc(invite.id)}">Отозвать</button>` : ""}</span></div>`).join("")}
   </section>`;

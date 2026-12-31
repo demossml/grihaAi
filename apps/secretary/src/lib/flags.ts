@@ -22,7 +22,21 @@ export type FeatureFlag =
   | "backgroundSync"
   | "softNavMetrics"
   | "speculationRules"
-  | "fetchPriority";
+  | "fetchPriority"
+  | "historyRouting"
+  | "paletteKeyboard"
+  | "iconTooltips"
+  | "swipeReply"
+  | "longPressMenu"
+  | "sheetDrag"
+  | "fileDrop"
+  | "tableSort"
+  | "densityCompact"
+  | "sidebarResize"
+  | "contextMenu"
+  | "relativeTime"
+  | "shortcutsExt"
+  | "i18n";
 
 export const FLAG_NAMES: readonly FeatureFlag[] = [
   "popoverAnchor",
@@ -43,6 +57,20 @@ export const FLAG_NAMES: readonly FeatureFlag[] = [
   "softNavMetrics",
   "speculationRules",
   "fetchPriority",
+  "historyRouting",
+  "paletteKeyboard",
+  "iconTooltips",
+  "swipeReply",
+  "longPressMenu",
+  "sheetDrag",
+  "fileDrop",
+  "tableSort",
+  "densityCompact",
+  "sidebarResize",
+  "contextMenu",
+  "relativeTime",
+  "shortcutsExt",
+  "i18n",
 ];
 
 export const FLAGS_STORAGE_KEY = "griha_ff_v1";
@@ -73,6 +101,20 @@ const DEFAULTS: Readonly<Record<FeatureFlag, boolean>> = {
   softNavMetrics: true,
   speculationRules: false,
   fetchPriority: true,
+  historyRouting: true,
+  paletteKeyboard: false,
+  iconTooltips: false,
+  swipeReply: false,
+  longPressMenu: false,
+  sheetDrag: false,
+  fileDrop: false,
+  tableSort: false,
+  densityCompact: false,
+  sidebarResize: false,
+  contextMenu: false,
+  relativeTime: false,
+  shortcutsExt: false,
+  i18n: false,
 };
 
 let overrides: Partial<Record<FeatureFlag, boolean>> = {};

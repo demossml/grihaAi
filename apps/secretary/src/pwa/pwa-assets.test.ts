@@ -34,8 +34,10 @@ describe("PWA installable contract", () => {
   it("locks page zoom and fits the whole screen in installed mode", () => {
     const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
     assert.match(html, /name="viewport"[^>]*width=device-width/);
-    assert.match(html, /maximum-scale=1/);
-    assert.match(html, /user-scalable=no/);
+    // UX-2027 F3: масштабирование не блокируем (WCAG 1.4.4) — запрет снят намеренно.
+    assert.doesNotMatch(html, /maximum-scale=1/);
+    assert.doesNotMatch(html, /user-scalable=no/);
+    assert.match(html, /viewport-fit=cover/);
     const css = fs.readFileSync(path.join(root, "src/styles.css"), "utf8");
     assert.match(css, /touch-action:\s*manipulation/);
     assert.match(css, /display-mode:\s*standalone/);

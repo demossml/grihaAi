@@ -49,6 +49,21 @@ const KNOWN_ROUTES: readonly string[] = [
   "artifacts", "more", "settings", "room", "thread", "login", "invite",
 ];
 
+const SCREEN_NAMES: readonly string[] = KNOWN_ROUTES.filter((name) => !["room", "thread", "login", "invite"].includes(name));
+
+/** Возвращает Screen из URL (только экраны приложения, не room/thread/login/invite); null — иначе. */
+export function screenFromUrl(input: string, base: string = "http://local"): Screen | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(input, base);
+  } catch {
+    return null;
+  }
+  const screen = parsed.searchParams.get("screen");
+  if (!screen || !SCREEN_NAMES.includes(screen)) return null;
+  return screen as Screen;
+}
+
 export function isRouteName(value: string): value is RouteName {
   return KNOWN_ROUTES.includes(value);
 }

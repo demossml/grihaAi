@@ -1406,3 +1406,22 @@ html, body, #app { touch-action: manipulation; -webkit-text-size-adjust: 100%; t
     padding-right: max(10px, env(titlebar-area-x, 0px));
   }
 }
+
+/* F2: skip-link (a11y) */
+.skip-link { position: fixed; top: 8px; left: 8px; z-index: 1000; padding: 10px 14px; border-radius: 10px; background: var(--primary); color: var(--primary-foreground); font-size: 13px; font-weight: 600; text-decoration: none; transform: translateY(-200%); transition: transform .15s ease; }
+.skip-link:focus-visible { transform: translateY(0); outline: 2px solid var(--ring, var(--primary)); outline-offset: 2px; }
+main:focus { outline: none; }
+
+/* F4: тач-цели действий сообщения ≥ 44px на coarse */
+@media (pointer: coarse) {
+  .msg-actions { gap: 2px; }
+  .msg-actions button { width: 44px; height: 44px; padding: 0; }
+  .msg-actions button svg { width: 18px; height: 18px; }
+  .msg-actions { flex-wrap: wrap; }
+}
+
+/* F3: зум разрешён — убираем задержку double-tap на интерактивных элементах */
+button, a, [role="button"] { touch-action: manipulation; }
+
+/* F6: активная строка палитры команд */
+.ui-palette-item.active { background: var(--accent); color: var(--accent-foreground); outline: none; }

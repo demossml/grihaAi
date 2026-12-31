@@ -48,19 +48,32 @@ export function filterPaletteCommands(commands: PaletteCommand[], query: string)
   return commands.filter((item) => `${item.label} ${item.hint ?? ""} ${(item.keywords ?? []).join(" ")}`.toLowerCase().includes(needle));
 }
 
-export function paletteRowsHtml(commands: PaletteCommand[]): string {
-  if (commands.length === 0) return `<div class="tiny" style="padding:8px">Ничего не найдено. Нажмите Enter, чтобы спросить Гришу.</div>`;
-  return commands.map((item) => `<button class="ui-palette-item" type="button" data-action="palette-run" data-id="${esc(item.id)}" ${item.screen ? `data-screen="${esc(item.screen)}"` : ""}>
-    <span>${esc(item.label)}</span>
-    ${item.hint ? `<span class="tiny">${esc(item.hint)}</span>` : ""}
-  </button>`).join("");
+/** F6: перемещение активной строки палитры по кругу (ArrowUp/ArrowDown/Home/End). */
+export function movePaletteIndex(current: number, key: "ArrowDown" | "ArrowUp" | "Home" | "End", total: number): number {
+  if (total <= 0) return -1;
+  if (key === "Home") return 0;
+  if (key === "End") return total - 1;
+  if (current < 0) return key === "ArrowDown" ? 0 : total - 1;
+  const delta = key === "ArrowDown" ? 1 : -1;
+  return (current + delta + total) % total;
 }
 
-export function paletteContentHtml(commands: PaletteCommand[], query: string): string {
+export function paletteRowsHtml(commands: PaletteCommand[], activeIndex = -1): string {
+  if (commands.length === 0) return `<div class="tiny" style="padding:8px">Ничего не найдено. Нажмите Enter, чтобы спросить Гришу.</div>`;
+  return commands.map((item, index) => {
+    const active = index === activeIndex;
+    return `<button class="ui-palette-item${active ? " active" : ""}" id="palette-opt-${index}" role="option" aria-selected="${active}" type="button" data-action="palette-run" data-id="${esc(item.id)}" ${item.screen ? `data-screen="${esc(item.screen)}"` : ""}>
+    <span>${esc(item.label)}</span>
+    ${item.hint ? `<span class="tiny">${esc(item.hint)}</span>` : ""}
+  </button>`;
+  }).join("");
+}
+
+export function paletteContentHtml(commands: PaletteCommand[], query: string, activeIndex = 0): string {
   return `<div class="ui-palette">
     <label class="sr-only" for="command-palette-input">Команда или запрос</label>
-    <input id="command-palette-input" class="ui-field" type="text" value="${esc(query)}" placeholder="Команда, раздел или вопрос…" autocomplete="off" spellcheck="false" />
-    <div class="ui-palette-list" role="listbox" aria-label="Команды">${paletteRowsHtml(commands)}</div>
-    <div class="tiny ui-palette-foot">Enter — выполнить / спросить · Esc — закрыть</div>
+    <input id="command-palette-input" class="ui-field" type="text" value="${esc(query)}" placeholder="Команда, раздел или вопрос…" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-activedescendant="${activeIndex >= 0 && commands.length > 0 ? `palette-opt-${activeIndex}` : ""}" />
+    <div class="ui-palette-list" id="palette-list" role="listbox" aria-label="Команды">${paletteRowsHtml(commands, activeIndex)}</div>
+    <div class="tiny ui-palette-foot">↑↓ — выбрать · Enter — выполнить / спросить · Esc — закрыть</div>
   </div>`;
 }
