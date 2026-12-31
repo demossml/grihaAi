@@ -109,7 +109,7 @@ app.js 57 831 B (56.5 KB), griha-runtime 4 026 B, styles.css 24 348 B. В бюд
 - [x] Синхронизация с main (ребейз на cce2206, push).
 - [x] A.2 baseline-замеры (load-test + бандлы + Lighthouse; Web Vitals 50+ и /metrics → блок E).
 - [x] A.4 актуальность технологий (webstatus.dev/caniuse) — см. §7.
-- [ ] B. Frontend wiring (F7–F20).
+- [~] B. Frontend wiring (F7–F20) — F12/F16/shikiCode включены (см. §9); F7/F9/F10/F11/F13(vt/highlights) — фича-дев, не начато.
 - [ ] C. Backend wiring.
 - [ ] D. Волна 4.
 - [x] E. Выкат в прод (хотфикс скролла 69649fb) — см. §8.
@@ -175,3 +175,29 @@ app.js 57 831 B (56.5 KB), griha-runtime 4 026 B, styles.css 24 348 B. В бюд
 1. Контейнер-правило `.msg { max-width: min(72%, 68ch) }` (`@container page (min-width:560px)`) перекрывается более специфичными `.thread-scroll .msg.user { 85% }` / `.msg.assistant { 100% }` — видимый max-width в треде не меняется контейнер-запросом. Pre-existing, не связано со скролл-фиксом.
 2. `2c940e8` (часы в `consumePushActionNonce`) — реальный backend-фикс, есть только в ветке, НЕ в main → отдельный PR в main (см. §2).
 3. `/metrics` с «новыми» метриками живёт на старом коде (API не рестартился — блок E только фронт); актуализируется после PR backend-фикса + рестарта API.
+
+## 9. B. Frontend wiring — флип дефолтов (F12/F16/shikiCode)
+
+Дата: 2026-12-31. Коммит `391a3f7`. Проверено через `?ff=` до флипа (без правки дефолтов), затем флип + rebuild + тесты + e2e + perf.
+
+### Проверка через `?ff=` (до флипа)
+
+| Флаг | Результат |
+|---|---|
+| `densityCompact` (F16) | ✓ `data-density="compact"` на ≥1280; `null` на <1280 и без флага |
+| `shikiCode` (F13) | ✓ код-блок `\`\`\`` рендерится с флагом, без — plain text |
+| `shortcutsExt` (F12) | ✓ `?` открывает справку, `e` фокусирует композер; `⌘\` — см. находку ниже |
+
+### Флип дефолтов (`lib/flags.ts`)
+
+`shortcutsExt: false→true`, `densityCompact: false→true`, `shikiCode: false→true`.
+
+- `npm test -w @griha/secretary`: 196/196 (правка `code-highlight.test.ts` — тест «flag off (default)» явно выставляет `setFlagOverride("shikiCode", false)` вместо опоры на дефолт; добавлен тест «flag on (default)»).
+- e2e (`mobile.spec` + `a11y.spec`): 4 passed / 1 failed — падение это известный дефект навигации rooms (§3), НЕ от флипа.
+- perf-скролл (220 сообщений, дефолты on): mobile 43 fps / 3 долгих кадра, desktop 26 fps — не хуже базовых 41/28 (§8). `getAnimations()=1` (не выросло).
+
+### Находки (блок B)
+
+1. **`⌘\` double-toggle в devMode** — dev-login повторно вызывает `boot()`, из-за чего `setupShortcuts` вешается на `window` дважды (подтверждено счётчиком: `beforeLogin=1, afterLogin=2`). В проде `boot()` вызывается один раз → `⌘\` корректно. Латентный баг: `boot()` не идемпотентен (дублирует слушателей при повторном вызове) — стоит поправить в upstream (не блокер для флипа).
+2. **F13 неполный**: реально заведён только `shikiCode` (`messageTextHtml`). `virtualTranscript` (ui/virtual-transcript.ts) и `customHighlights` (ui/highlights.ts) — модули есть, но `isFlagEnabled` в рендер-путь НЕ подключён → это фича-дев, а не флип.
+3. **Не начато (фича-дев)**: F7 iconTooltips, F9 fileDrop, F10 tableSort (миграция экранов), F11 states (23 экрана) — требуют правки кода + e2e/визуал, вне рамок «флип флагов».
