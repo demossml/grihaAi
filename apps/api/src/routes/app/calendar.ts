@@ -10,6 +10,7 @@ import {
 } from "@griha/secretary-core";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
+import { IcsUrlError, assertSafeIcsUrl, importIcsEvents, parseIcs } from "../../app/calendar-ics.js";
 
 const DateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const RangeQuery = z.object({
@@ -101,15 +102,91 @@ export function createCalendarRoutes(store: SecretaryStore): Hono {
 
   app.get("/calendar/sources", (c) => {
     try {
-      appUser(c);
+      const user = appUser(c);
+      const connections = store.listCalendarConnections(user.tenantId, user.id);
       return c.json({
         ok: true,
         sources: [
           { id: "grisha", connected: true },
-          { id: "google", connected: false },
+          { id: "ics", connected: connections.length > 0, connections: connections.map((conn) => ({ id: conn.id, name: conn.name, status: conn.status, lastSyncAt: conn.lastSyncAt, error: conn.error })) },
+          { id: "google", connected: false, configured: Boolean(process.env.GOOGLE_CLIENT_ID) },
           { id: "caldav", connected: false },
         ],
       });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  const ConnectionCreate = z.object({ url: z.string().min(8).max(2000), name: z.string().trim().min(1).max(120).optional() });
+
+  app.post("/calendar/connections", async (c) => {
+    try {
+      const user = appUser(c);
+      const parsed = ConnectionCreate.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      let url: URL;
+      try {
+        url = assertSafeIcsUrl(parsed.data.url.trim());
+      } catch (error) {
+        const code = error instanceof IcsUrlError ? error.code : "invalid_url";
+        throw new AppError(code === "insecure_scheme" ? 400 : 422, code);
+      }
+      const connection = store.createCalendarConnection({
+        tenantId: user.tenantId,
+        userId: user.id,
+        provider: "ics",
+        name: parsed.data.name ?? url.hostname,
+        url: url.toString(),
+      });
+      store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "calendar.connection.create", targetType: "calendar_connection", targetId: connection.id });
+      return c.json({ ok: true, connection }, 201);
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.delete("/calendar/connections/:id", (c) => {
+    try {
+      const user = appUser(c);
+      const deleted = store.deleteCalendarConnection(c.req.param("id") ?? "", user.tenantId, user.id);
+      if (!deleted) throw new AppError(404, "connection_not_found");
+      return c.json({ ok: true });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  app.post("/calendar/connections/:id/sync", async (c) => {
+    try {
+      const user = appUser(c);
+      const connection = store.listCalendarConnections(user.tenantId, user.id).find((item) => item.id === (c.req.param("id") ?? ""));
+      if (!connection) throw new AppError(404, "connection_not_found");
+      let url: URL;
+      try {
+        url = assertSafeIcsUrl(connection.url);
+      } catch (error) {
+        throw new AppError(422, error instanceof IcsUrlError ? error.code : "invalid_url");
+      }
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10_000);
+      try {
+        const response = await fetch(url, { signal: controller.signal, headers: { Accept: "text/calendar" } });
+        if (!response.ok) throw new AppError(502, "ics_fetch_failed");
+        const text = (await response.text()).slice(0, 1_000_000);
+        const events = parseIcs(text);
+        const result = importIcsEvents(store, { tenantId: user.tenantId, ownerId: user.id, connectionId: connection.id, events, timezone: user.timezone ?? "Europe/Moscow" });
+        store.touchCalendarConnection(connection.id, { status: "active", error: null, lastSyncAt: new Date().toISOString() });
+        store.logCalendarSync({ connectionId: connection.id, direction: "in", ok: true, entityRef: `${result.imported}/${events.length}` });
+        return c.json({ ok: true, ...result });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "sync_failed";
+        store.touchCalendarConnection(connection.id, { status: "error", error: message.slice(0, 200) });
+        store.logCalendarSync({ connectionId: connection.id, direction: "in", ok: false, error: message.slice(0, 200) });
+        throw error instanceof AppError ? error : new AppError(502, "ics_fetch_failed");
+      } finally {
+        clearTimeout(timeout);
+      }
     } catch (error) {
       return appErrorResponse(error);
     }
@@ -194,7 +271,7 @@ export function createCalendarRoutes(store: SecretaryStore): Hono {
       const from = dateInTimeZone(new Date().toISOString(), tz);
       const to = addDays(from, 90);
       const range = rangeFor(user, from, to, tz);
-      const lines: string[] = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Griha//Calendar 2027//RU", "CALSCALE:GREGORIAN"];
+      const lines: string[] = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Griha//Calendar 2027//RU", "CALSCALE:GREGORIAN", "X-WR-CALNAME:Гриша"];
       for (const day of range.days) {
         for (const item of day.items) {
           if (item.allDay) {
@@ -203,7 +280,7 @@ export function createCalendarRoutes(store: SecretaryStore): Hono {
           } else if (item.startsAt) {
             const endsAt = item.endsAt ?? new Date(new Date(item.startsAt).getTime() + 30 * 60_000).toISOString();
             lines.push("BEGIN:VEVENT", `UID:${item.id}@griha`, `DTSTART:${icsDateTime(item.startsAt)}`,
-              `DTEND:${icsDateTime(endsAt)}`, `SUMMARY:${icsEscape(item.title)}`, "END:VEVENT");
+              `DTEND:${icsDateTime(endsAt)}`, `SUMMARY:${icsEscape(item.title)}`, "BEGIN:VALARM", "TRIGGER:-PT15M", "ACTION:DISPLAY", "DESCRIPTION:Напоминание", "END:VALARM", "END:VEVENT");
           }
         }
       }

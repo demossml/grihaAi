@@ -7945,13 +7945,14 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     meetLink?: string;
     attendeeIds?: string[];
     source?: CalendarEventRecord["source"];
+    sourceRef?: string;
   }): CalendarEventRecord {
     const id = shortId("cevt");
     const ts = this.nowIso;
     this.db
       .prepare(
-        `INSERT INTO calendar_events (id, tenant_id, owner_id, room_id, title, notes, starts_at, ends_at, all_day, timezone, location, meet_link, status, source, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?)`,
+        `INSERT INTO calendar_events (id, tenant_id, owner_id, room_id, title, notes, starts_at, ends_at, all_day, timezone, location, meet_link, status, source, source_ref, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -7967,6 +7968,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         input.location ?? null,
         input.meetLink ?? null,
         input.source ?? "grisha",
+        input.sourceRef ?? null,
         ts,
         ts,
       );
@@ -7976,6 +7978,61 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         .run(id, userId, userId === input.ownerId ? "accepted" : "needs_action");
     }
     return this.getCalendarEvent(id)!;
+  }
+
+  /** W13: внешние календари — подключения и дедуп событий по source_ref. */
+  findCalendarEventBySourceRef(tenantId: string, sourceRef: string): CalendarEventRecord | null {
+    const row = this.db.prepare(`SELECT * FROM calendar_events WHERE tenant_id = ? AND source_ref = ? LIMIT 1`).get(tenantId, sourceRef) as Record<string, unknown> | undefined;
+    return row ? rowToCalendarEvent(row) : null;
+  }
+
+  createCalendarConnection(input: { tenantId: string; userId: string; provider: string; name: string; url: string }): { id: string; name: string; url: string; status: string; lastSyncAt: string | null } {
+    const id = shortId("ccal");
+    const config = JSON.stringify({ name: input.name, url: input.url });
+    this.db
+      .prepare(`INSERT INTO calendar_connections (id, tenant_id, user_id, provider, config_encrypted, status, created_at) VALUES (?, ?, ?, ?, ?, 'active', ?)`)
+      .run(id, input.tenantId, input.userId, input.provider, config, this.nowIso);
+    return { id, name: input.name, url: input.url, status: "active", lastSyncAt: null };
+  }
+
+  listCalendarConnections(tenantId: string, userId: string): Array<{ id: string; provider: string; name: string; url: string; status: string; lastSyncAt: string | null; error: string | null }> {
+    const rows = this.db
+      .prepare(`SELECT * FROM calendar_connections WHERE tenant_id = ? AND user_id = ? ORDER BY created_at ASC`)
+      .all(tenantId, userId) as Array<Record<string, unknown>>;
+    return rows.map((row) => {
+      let config: { name?: string; url?: string } = {};
+      try {
+        config = JSON.parse(String(row.config_encrypted ?? "{}")) as { name?: string; url?: string };
+      } catch {
+        config = {};
+      }
+      return {
+        id: String(row.id),
+        provider: String(row.provider),
+        name: config.name ?? "Календарь",
+        url: config.url ?? "",
+        status: String(row.status ?? "active"),
+        lastSyncAt: row.last_sync_at ? String(row.last_sync_at) : null,
+        error: row.error ? String(row.error) : null,
+      };
+    });
+  }
+
+  deleteCalendarConnection(id: string, tenantId: string, userId: string): boolean {
+    const result = this.db.prepare(`DELETE FROM calendar_connections WHERE id = ? AND tenant_id = ? AND user_id = ?`).run(id, tenantId, userId);
+    return Number(result.changes ?? 0) > 0;
+  }
+
+  touchCalendarConnection(id: string, patch: { status?: string; error?: string | null; lastSyncAt?: string }): void {
+    this.db
+      .prepare(`UPDATE calendar_connections SET status = COALESCE(?, status), error = ?, last_sync_at = COALESCE(?, last_sync_at) WHERE id = ?`)
+      .run(patch.status ?? null, patch.error ?? null, patch.lastSyncAt ?? null, id);
+  }
+
+  logCalendarSync(input: { connectionId: string; direction: string; ok: boolean; entityRef?: string; error?: string }): void {
+    this.db
+      .prepare(`INSERT INTO calendar_sync_log (id, connection_id, direction, entity_ref, ok, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(shortId("csync"), input.connectionId, input.direction, input.entityRef ?? null, input.ok ? 1 : 0, input.error ?? null, this.nowIso);
   }
 
   getCalendarEvent(id: string): CalendarEventRecord | null {
