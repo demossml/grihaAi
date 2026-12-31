@@ -362,10 +362,10 @@ export interface ThreadComposerModel {
 export function threadComposerScreenHtml(input: ThreadComposerModel): string {
   // R-33: tenant viewer is read-only — no composer, just a notice.
   if (input.viewer) {
-    return `<div class="composer-dock" id="composer-dock"><div class="card flat"><div class="muted">Режим «только чтение»: вы можете просматривать чат, но не писать сообщения. Писать могут участники с ролью editor и выше.</div></div></div>`;
+    return `<div class="composer-dock composer-wrap" id="composer-dock"><div class="card flat"><div class="muted">Режим «только чтение»: вы можете просматривать чат, но не писать сообщения. Писать могут участники с ролью editor и выше.</div></div></div>`;
   }
   if (input.activeRoomId && !input.roomCanReply) {
-    return `<div class="composer-dock" id="composer-dock"><div class="card flat"><div class="muted">${input.roomArchived ? "Комната архивирована. Можно просматривать историю." : "В этой комнате вы можете только читать сообщения."}</div></div></div>`;
+    return `<div class="composer-dock composer-wrap" id="composer-dock"><div class="card flat"><div class="muted">${input.roomArchived ? "Комната архивирована. Можно просматривать историю." : "В этой комнате вы можете только читать сообщения."}</div></div></div>`;
   }
   const noteKind = input.noteRecordingKind ?? null;
   if (input.noteCameraOpen || noteKind) {
@@ -440,12 +440,12 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
         : "";
   const isGroup = input.isGroup;
   const isRoom = input.isRoom;
-  return `<div class="composer-dock" id="composer-dock">
+  return `<div class="composer-dock composer-wrap" id="composer-dock">
     ${input.outboxCount ? `<div class="outbox-strip"><span>Без сети в очереди: ${input.outboxCount}</span><button class="btn small" type="button" data-action="flush-outbox" ${input.online ? "" : "disabled"}>Отправить</button></div>` : ""}
     ${streaming && (input.queuedCount ?? 0) > 0 ? `<div class="outbox-strip queue-strip"><span>В очереди: ${input.queuedCount}</span><button class="btn small" type="button" data-action="queue-send-now">Отправить сейчас</button></div>` : ""}
     ${input.queueMode && input.queueMode !== "normal" ? `<div class="tiny">Режим очереди: ${input.queueMode === "collect" ? "собирать" : "по одному"}</div>` : ""}
     ${input.shareInviteUrl ? `<div class="share-banner"><span>Приглашение:</span><code>${esc(input.shareInviteUrl)}</code>${input.shareTelegramUrl ? `<a class="btn small sec" href="${esc(safeUrl(input.shareTelegramUrl))}" target="_blank" rel="noopener">Telegram</a>` : ""}<button type="button" class="btn small" data-action="copy-share">Копировать</button><button type="button" class="icon-btn" data-action="dismiss-share" aria-label="Закрыть">${icon("close")}</button></div>` : ""}
-    <form id="composer-form" class="composer-card" autocomplete="off" data-form="composer">
+    <form id="composer-form" class="composer-card composer" autocomplete="off" data-form="composer">
       ${input.replyToPreview !== null ? `<div class="reply-banner"><span>${input.roomThread ? "Ответ в ветке" : "Ответ"}: «${esc(input.replyToPreview)}»</span><button type="button" class="icon-btn" data-action="cancel-reply" aria-label="Отменить ответ">${icon("close")}</button></div>` : ""}
       ${input.pendingAttachments.length ? `<div class="attachment-chips">${input.pendingAttachments.map((a) => {
         const preview = isInlineImageMime(a.mime) && a.url
@@ -576,11 +576,11 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
       if (hasPhoto) {
         return `${divider}<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""} media${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><div class="msg-content msg-content-media">${attachments}<div class="photo-overlay">${photoCaptionHtml ? `<div class="photo-caption">${photoCaptionHtml}</div>` : ""}${metaHtml}${actionBar}</div></div></div>`;
       }
-      return `${divider}<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><div class="msg-content">${contentHtml}${attachments}</div>${metaHtml}${actionBar}</div>`;
+      return `${divider}<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><div class="msg-content${role === "user" ? " usermsg" : " text"}">${contentHtml}${attachments}</div>${metaHtml}${actionBar}</div>`;
     })
     .join("");
   const streaming = input.sending || input.streamingText
-    ? `<div class="msg assistant streaming" id="streaming-bubble"><div class="msg-content"><span id="streaming-text">${esc(input.streamingText)}</span></div><div id="streaming-activity" class="thread-activity">${esc(input.activity ?? "")}</div><div class="msg-meta"><span>${input.streamingText ? "Гриша печатает…" : "Гриша думает…"}</span></div></div>`
+    ? `<div class="msg assistant streaming" id="streaming-bubble"><div class="msg-content text"><span id="streaming-text">${esc(input.streamingText)}</span></div><div id="streaming-activity" class="thread-activity">${esc(input.activity ?? "")}</div><div class="msg-meta"><span>${input.streamingText ? "Гриша печатает…" : "Гриша думает…"}</span></div></div>`
     : "";
   const approvals = input.approvals
     .filter((a) => a.status === "pending")
