@@ -51,6 +51,50 @@ export function weekdayRu(date: string): string {
   return WEEKDAYS[d.getUTCDay()] ?? "";
 }
 
+export type CalendarViewMode = "week" | "day" | "month";
+
+const VIEW_LABELS: Array<{ mode: CalendarViewMode; label: string }> = [
+  { mode: "week", label: "Неделя" },
+  { mode: "day", label: "День" },
+  { mode: "month", label: "Месяц" },
+];
+
+/** W-P2: сегмент «Неделя / День / Месяц». */
+export function calendarViewToggleHtml(view: CalendarViewMode): string {
+  const buttons = VIEW_LABELS
+    .map((item) => `<button class="seg-btn${item.mode === view ? " on" : ""}" type="button" role="tab" aria-selected="${item.mode === view}" data-action="calendar-view" data-view="${item.mode}">${item.label}</button>`)
+    .join("");
+  return `<div class="seg cal-seg" role="tablist" aria-label="Вид календаря">${buttons}</div>`;
+}
+
+/** Прибавление дней к YYYY-MM-DD (UTC-арифметика без DST-сюрпризов). */
+export function shiftDate(date: string, days: number): string {
+  const base = Date.parse(`${date}T00:00:00Z`);
+  if (!Number.isFinite(base)) return date;
+  return new Date(base + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+/** W-P2: сетка месяца (6 недель с понедельника), точки на днях с событиями. */
+export function monthGridHtml(days: readonly CalendarDayView[], selected: string, today: string, anchor: string): string {
+  const safeAnchor = /^\d{4}-\d{2}-\d{2}$/.test(anchor) ? anchor : selected;
+  const [year, month] = safeAnchor.split("-").map(Number) as [number, number];
+  const first = `${safeAnchor.slice(0, 7)}-01`;
+  const firstWeekday = (new Date(`${first}T00:00:00Z`).getUTCDay() + 6) % 7; // Пн = 0
+  const start = shiftDate(first, -firstWeekday);
+  const byDate = new Map(days.map((day) => [day.date, day]));
+  const cells: string[] = [];
+  for (let i = 0; i < 42; i += 1) {
+    const date = shiftDate(start, i);
+    const day = byDate.get(date);
+    const count = day?.items.length ?? 0;
+    const dots = count > 0 ? `<span class="dots">${"<i></i>".repeat(Math.min(count, 3))}</span>` : "";
+    const cls = ["md", date === selected ? "on" : "", date === today ? "today" : "", Number(date.slice(5, 7)) !== month ? "other" : "", count > 0 ? "has" : ""].filter(Boolean).join(" ");
+    cells.push(`<button class="${cls}" type="button" data-action="calendar-day" data-date="${esc(date)}" aria-label="${esc(date)}"${date === selected ? ' aria-pressed="true"' : ""}><span>${Number(date.slice(8, 10))}</span>${dots}</button>`);
+  }
+  const weekdays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((d) => `<div class="md-head" aria-hidden="true">${d}</div>`).join("");
+  return `<div class="month-grid" role="grid" aria-label="${esc(`${year}-${String(month).padStart(2, "0")}`)}">${weekdays}${cells.join("")}</div>`;
+}
+
 /** Десктопный календарь-док над композером. */
 export function calendarDockHtml(day: CalendarDayView, days: CalendarDayView[], today: string): string {
   const total = day.items.length;

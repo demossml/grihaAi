@@ -181,6 +181,10 @@ export function handleInputElement(
     writeDraft(draftKey(state.conversationId, state.activeRoomId), el.value);
     if (el instanceof HTMLTextAreaElement) ctx.autoGrowComposer(el);
     ctx.updateComposerControlsDOM();
+  } else if (kind === "calendar-ics-url") {
+    state.calendarSourcesForm = { ...state.calendarSourcesForm, url: el.value, error: "" };
+  } else if (kind === "calendar-ics-name") {
+    state.calendarSourcesForm = { ...state.calendarSourcesForm, name: el.value };
   } else if (kind === "chat-query") {
     state.chatQuery = el.value;
     ctx.refreshChatColumn();

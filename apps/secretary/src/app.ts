@@ -71,6 +71,8 @@ import { handleWorkspaceAction } from "./events/workspace.js";
 import { handleChangeElement, handleInputElement, handleKeydownEvent } from "./events/input.js";
 import { tracesScreenHtml } from "./screens/traces.js";
 import { calendarScreenHtml } from "./screens/calendar.js";
+import { parseCalendarSources } from "./ui/calendar-sources.js";
+import { shiftDate } from "./ui/calendar-view.js";
 import { shellClasses } from "./ui/shell.js";
 import { chatRowsHtml, chatsColumnHtml } from "./ui/chats-column.js";
 import { buildChatListEntries } from "./lib/chat-list.js";
@@ -991,7 +993,7 @@ async function loadCurrent(): Promise<void> {
     if (state.screen === "chat") await loadChat();
     else if (state.screen === "rooms") await loadRooms();
     else if (state.screen === "tasks") await Promise.all([loadTasks(), loadPrograms()]);
-    else if (state.screen === "calendar") await loadCalendar();
+    else if (state.screen === "calendar") await Promise.all([loadCalendar(), loadCalendarSources()]);
     else if (state.screen === "memory") await loadMemory();
     else if (state.screen === "providers") await loadProviders();
     else if (state.screen === "widgets") await loadWidgets();
@@ -5370,6 +5372,27 @@ async function loadCalendar(): Promise<void> {
   }
 }
 
+/** W-P2: источники календаря (Google-коннектор + .ics-подписки). */
+async function loadCalendarSources(): Promise<void> {
+  try {
+    const res = await apiFetch<unknown>("/calendar/sources");
+    state.calendarSources = parseCalendarSources(res);
+  } catch {
+    state.calendarSources = null;
+  }
+}
+
+/** W-P2: догрузка произвольного диапазона (вид «Месяц» — 42 дня). */
+async function loadCalendarRange(from: string, to: string): Promise<void> {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Moscow";
+  try {
+    const res = await apiFetch<{ from: string; to: string; tz: string; days: Array<{ date: string; items: Array<Record<string, unknown>>; counts: Record<string, number> }> }>(`/calendar?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&tz=${encodeURIComponent(tz)}`);
+    state.calendar = { from: res.from, to: res.to, tz: res.tz, days: res.days as never, selected: state.calendar?.selected ?? state.calendar?.today ?? new Date().toISOString().slice(0, 10), today: state.calendar?.today ?? new Date().toISOString().slice(0, 10) };
+  } catch {
+    // тихо: остаётся прежний диапазон
+  }
+}
+
 async function loadMembers(): Promise<void> {
   const res = await apiFetch<{ members: MemberSummary[] }>("/members");
   state.members = res.members;
@@ -5409,7 +5432,7 @@ function screenBodyHtml(): string {
         people: peopleModel(),
       });
     case "calendar":
-      return calendarScreenHtml(state.calendar as never, { dock: isFlagEnabled("calendarDock") });
+      return calendarScreenHtml(state.calendar as never, { dock: isFlagEnabled("calendarDock"), view: state.calendarView, sources: state.calendarSources ?? undefined, sourcesForm: state.calendarSourcesForm });
     case "tasks":
       return tasksScreenHtml({
         tasks: state.tasks,
@@ -5842,7 +5865,76 @@ async function handleDesign2027Action(action: string, el: HTMLElement): Promise<
     return true;
   }
   if (action === "calendar-reload") {
-    await loadCalendar();
+    await Promise.all([loadCalendar(), loadCalendarSources()]);
+    render();
+    return true;
+  }
+  if (action === "calendar-view") {
+    const view = el.dataset.view === "month" ? "month" : el.dataset.view === "day" ? "day" : "week";
+    state.calendarView = view;
+    if (view === "month") {
+      const anchor = state.calendar?.selected ?? state.calendar?.today ?? new Date().toISOString().slice(0, 10);
+      const first = `${anchor.slice(0, 7)}-01`;
+      const lead = (new Date(`${first}T00:00:00Z`).getUTCDay() + 6) % 7;
+      await loadCalendarRange(shiftDate(first, -lead), shiftDate(first, -lead + 41));
+    }
+    render();
+    return true;
+  }
+  if (action === "calendar-ics-add") {
+    state.calendarSourcesForm = { adding: true, url: "", name: "", busy: false, error: "" };
+    render();
+    return true;
+  }
+  if (action === "calendar-ics-cancel") {
+    state.calendarSourcesForm = { adding: false, url: "", name: "", busy: false, error: "" };
+    render();
+    return true;
+  }
+  if (action === "calendar-ics-save") {
+    const form = state.calendarSourcesForm;
+    if (!form.url.trim()) {
+      state.calendarSourcesForm = { ...form, error: "Укажите ссылку на .ics" };
+      render();
+      return true;
+    }
+    state.calendarSourcesForm = { ...form, busy: true, error: "" };
+    render();
+    try {
+      const created = await apiFetch<{ connection: { id: string } }>("/calendar/connections", { method: "POST", body: JSON.stringify({ url: form.url.trim(), ...(form.name.trim() ? { name: form.name.trim() } : {}) }) });
+      await apiFetch(`/calendar/connections/${encodeURIComponent(created.connection.id)}/sync`, { method: "POST", body: JSON.stringify({}) }).catch(() => undefined);
+      state.calendarSourcesForm = { adding: false, url: "", name: "", busy: false, error: "" };
+      await Promise.all([loadCalendarSources(), loadCalendar()]);
+      toast("Календарь подключён");
+    } catch (error) {
+      state.calendarSourcesForm = { ...state.calendarSourcesForm, busy: false, error: errorText(error) };
+    }
+    render();
+    return true;
+  }
+  if (action === "calendar-ics-sync") {
+    const id = el.dataset.id ?? "";
+    if (!id) return true;
+    try {
+      const res = await apiFetch<{ imported: number; skipped: number }>(`/calendar/connections/${encodeURIComponent(id)}/sync`, { method: "POST", body: JSON.stringify({}) });
+      toast(`Синхронизировано: ${res.imported} новых, ${res.skipped} уже было`);
+      await Promise.all([loadCalendarSources(), loadCalendar()]);
+    } catch (error) {
+      toast(errorText(error), "error");
+    }
+    render();
+    return true;
+  }
+  if (action === "calendar-ics-delete") {
+    const id = el.dataset.id ?? "";
+    if (!id) return true;
+    try {
+      await apiFetch(`/calendar/connections/${encodeURIComponent(id)}`, { method: "DELETE" });
+      toast("Подписка удалена");
+      await loadCalendarSources();
+    } catch (error) {
+      toast(errorText(error), "error");
+    }
     render();
     return true;
   }

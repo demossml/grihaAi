@@ -64,6 +64,8 @@ const SHELL = [
   "./ui/caldock-pop.js",
   "./ui/shell.js",
   "./ui/chats-column.js",
+  "./ui/calendar-stats.js",
+  "./ui/calendar-sources.js",
   "./ui/thread-shell.js",
   "./ui/thread-diff.js",
   "./ui/task-card.js",
