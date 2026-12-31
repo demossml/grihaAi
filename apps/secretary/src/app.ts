@@ -3,7 +3,7 @@
  * Chat, voice input, tasks/reminders, memory, BYOK providers, widgets, settings.
  */
 import type { ConversationSnapshot, GrihaSyncClient, JoinEvent, SyncTransport } from "@griha/client-runtime";
-import { esc, icon } from "./lib/html.js";
+import { esc, icon, setInnerHtml } from "./lib/html.js";
 import type {
   AppNotification,
   AppState,
@@ -113,6 +113,10 @@ import {
   type InstallPromptController,
 } from "./pwa/lifecycle.js";
 import { transitionDirection, withViewTransition } from "./ui/view-transition.js";
+import { isFlagEnabled } from "./lib/flags.js";
+import { installTrustedTypesPolicy } from "./lib/trusted-types.js";
+import { yieldToMain } from "./lib/scheduler.js";
+import { createNavigationAdapter, navigationApiEnabled, routeToUrl } from "./lib/router.js";
 import { applyTheme as applyDocumentTheme, readThemePreference, THEME_STORAGE_KEY, watchSystemTheme, type ThemePreference } from "./ui/theme.js";
 import { openOverlay, closeOverlay } from "./ui/overlay.js";
 import { filterPaletteCommands, navigationPaletteCommands, paletteContentHtml, paletteRowsHtml, type PaletteCommand } from "./ui/command-palette.js";
@@ -187,7 +191,7 @@ function openCommandPalette(): void {
     const rows = paletteQuery.trim()
       ? [{ id: "ai:ask", label: `Спросить Гришу: ${paletteQuery.trim()}`, hint: "Отправить в чат", group: "ai" as const }, ...filterPaletteCommands(paletteCommands, paletteQuery)]
       : filterPaletteCommands(paletteCommands, "");
-    list.innerHTML = paletteRowsHtml(rows);
+    setInnerHtml(list, paletteRowsHtml(rows));
   });
   input?.addEventListener("keydown", (event) => {
     if (event.key !== "Enter") return;
@@ -464,7 +468,29 @@ function handleError(error: unknown): void {
 }
 
 // ---------- boot/auth ----------
+const navigationAdapter = createNavigationAdapter();
+let routeNavigationDepth = 0;
+
+function syncRouteForScreen(screen: Screen): void {
+  if (!navigationApiEnabled(navigationAdapter) || routeNavigationDepth > 0) return;
+  const url = routeToUrl({ name: screen, params: {} });
+  routeNavigationDepth += 1;
+  void navigationAdapter
+    .navigate({ name: screen, params: {}, url }, { replace: true })
+    .finally(() => {
+      routeNavigationDepth -= 1;
+    });
+}
+
 async function boot(): Promise<void> {
+  installTrustedTypesPolicy();
+  if (navigationApiEnabled(navigationAdapter)) {
+    navigationAdapter.onIntercept(async (entry) => {
+      if (routeNavigationDepth > 0) return;
+      if (entry.name === "room" || entry.name === "thread" || entry.name === "login" || entry.name === "invite") return;
+      if (entry.name !== state.screen) await openScreen(entry.name);
+    });
+  }
   // AUTH-06 / FU-A-01: прочитать токен и синхронно вычистить URL до первого await —
   // токен живёт только в локальной переменной, не в адресной строке и истории.
   const reentryToken = readLoginToken("reentry").value ?? "";
@@ -764,6 +790,8 @@ async function openScreen(screen: Screen): Promise<void> {
   // screens render once after load to avoid wiping user input.
   if (screen === "chat" || screen === "more") render();
   await loadCurrent();
+  if (isFlagEnabled("schedulerYield")) await yieldToMain("render-list");
+  syncRouteForScreen(screen);
   await withViewTransition(() => render(), { types: [direction] });
 }
 
@@ -4068,7 +4096,7 @@ function updateComposerControlsDOM(): void {
   const mode = streaming ? "stop" : "send";
   if (send.dataset.mode !== mode) {
     send.dataset.mode = mode;
-    send.innerHTML = mode === "stop" ? icon("stop") : icon("send");
+    setInnerHtml(send, mode === "stop" ? icon("stop") : icon("send"));
   }
   send.classList.toggle("stop", mode === "stop");
   send.classList.remove("voice");
@@ -4081,7 +4109,7 @@ function updateComposerControlsDOM(): void {
   if (voiceChip) {
     voiceChip.classList.toggle("recording", state.recording);
     voiceChip.disabled = state.voiceTranscribing;
-    voiceChip.innerHTML = state.recording ? icon("stop") : icon("mic");
+    setInnerHtml(voiceChip, state.recording ? icon("stop") : icon("mic"));
     voiceChip.setAttribute("aria-label", state.recording ? "Остановить голосовой ввод" : "Голосовой ввод в текст");
     voiceChip.title = state.recording ? "Остановить голосовой ввод" : "Голосовой ввод в текст";
   }
@@ -4213,7 +4241,7 @@ function renderThread(app: HTMLElement): void {
       : null,
     state.chatPinnedToBottom,
   );
-  app.innerHTML = `<div class="mini-shell app-shell thread-mode" id="app-shell">
+  setInnerHtml(app, `<div class="mini-shell app-shell thread-mode" id="app-shell">
     ${sidebarHtml()}
     <div class="app-main thread-main">
       ${threadAppBarScreenHtml({
@@ -4234,7 +4262,7 @@ function renderThread(app: HTMLElement): void {
       ${offlineBannerHtml()}
       ${bulkUndoBanner}
       <div data-popover="room-panel">${roomPanelScreenHtml(roomPanelModel())}</div>
-      <main id="thread-scroll" class="thread-scroll">${body}</main>
+      <main id="thread-scroll" class="thread-scroll${isFlagEnabled("contentVisibility") ? " cv-on" : ""}">${body}</main>
       ${roomThreadScreenHtml(roomThreadModel())}
       <button class="scroll-bottom-btn" id="scroll-bottom" type="button" data-action="scroll-bottom" hidden aria-label="Вниз">↓</button>
       ${state.booting ? "" : threadComposerScreenHtml(threadComposerModel())}
@@ -4246,7 +4274,7 @@ function renderThread(app: HTMLElement): void {
   ${pdfModal}
   ${roomAgentModal}
   ${intentsModal}
-  ${chatBulkModal}`;
+  ${chatBulkModal}`);
   afterThreadRender();
   syncNativeDialogs();
 }
@@ -4557,7 +4585,7 @@ function updateNotePlayButton(media: HTMLMediaElement, playing: boolean): void {
   const id = media.id.replace(/^note-media-/, "");
   for (const button of document.querySelectorAll<HTMLButtonElement>('[data-action="note-toggle"]')) {
     if (button.dataset.id !== id) continue;
-    button.innerHTML = icon(playing ? "pause" : "play");
+    setInnerHtml(button, icon(playing ? "pause" : "play"));
     button.setAttribute("aria-label", playing ? "Пауза" : "Воспроизвести");
   }
 }
@@ -4643,7 +4671,7 @@ function toggleNoteMute(id: string): void {
   media.muted = !media.muted;
   for (const button of document.querySelectorAll<HTMLButtonElement>('[data-action="note-mute"]')) {
     if (button.dataset.id !== id) continue;
-    button.innerHTML = icon(media.muted ? "volumeMute" : "volume");
+    setInnerHtml(button, icon(media.muted ? "volumeMute" : "volume"));
     button.setAttribute("aria-label", media.muted ? "Включить звук" : "Выключить звук");
   }
 }
@@ -5209,7 +5237,7 @@ function render(): void {
   if (!app) return;
   document.body.classList.remove("lightbox-open");
   if (!state.me) {
-    app.innerHTML = loginHtml();
+    setInnerHtml(app, loginHtml());
     return;
   }
   if (state.screen === "chat") {
@@ -5217,7 +5245,7 @@ function render(): void {
     return;
   }
   const nav = navButtonsHtml();
-  app.innerHTML = `<div class="mini-shell app-shell">
+  setInnerHtml(app, `<div class="mini-shell app-shell">
     ${sidebarHtml()}
     <div class="app-main">
       <header class="topbar">
@@ -5234,7 +5262,7 @@ function render(): void {
       </main>
       <nav class="bottomnav">${nav}</nav>
     </div>
-  </div>`;
+  </div>`);
   syncNativeDialogs();
   scheduleDevicePairRefresh();
   const input = document.getElementById("composer-input") as HTMLTextAreaElement | null;

@@ -1,4 +1,4 @@
-import { esc } from "../lib/html.js";
+import { esc, setInnerHtml } from "../lib/html.js";
 import { focusFirst, prefersReducedMotion, restoreFocus } from "./a11y.js";
 
 export type OverlayKind = "dialog" | "sheet";
@@ -59,13 +59,13 @@ export function openOverlay(options: OverlayOptions): HTMLDialogElement {
   dialog.dataset.uiOverlay = options.id;
   dialog.setAttribute("aria-labelledby", `ui-overlay-title-${options.id}`);
   dialog.setAttribute("closedby", "any");
-  dialog.innerHTML = `
+  setInnerHtml(dialog, `
     <div class="ui-overlay-head">
       <h2 id="ui-overlay-title-${esc(options.id)}" class="ui-overlay-title">${esc(options.title)}</h2>
       <button class="ui-btn ui-btn-ghost ui-btn-icon" type="button" data-ui-overlay-close aria-label="Закрыть">✕</button>
     </div>
     <div class="ui-overlay-body">${options.content}</div>
-  `;
+  `);
   const native = typeof dialog.showModal === "function";
   const trigger = options.trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
   const entry: OverlayEntry = { dialog, trigger, ...(options.onClose ? { onClose: options.onClose } : {}), native };

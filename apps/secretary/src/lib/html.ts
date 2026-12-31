@@ -1,4 +1,5 @@
 /** Shared HTML/formatting helpers for the Secretary PWA. */
+import { toTrustedHtml } from "./trusted-types.js";
 
 export function esc(value: unknown): string {
   return String(value ?? "")
@@ -74,4 +75,12 @@ const ICON_PATHS: Record<string, string> = {
 
 export function icon(name: string): string {
   return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICON_PATHS[name] ?? ""}</svg>`;
+}
+
+/**
+ * Единственная точка записи HTML в DOM (Trusted Types choke-point).
+ * Значение проходит через политику `griha-secretary`, если она установлена.
+ */
+export function setInnerHtml(el: Element, html: string): void {
+  el.innerHTML = toTrustedHtml(html);
 }

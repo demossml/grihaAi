@@ -291,3 +291,56 @@ dialog[open] > * {
     transition: none !important;
   }
 }
+
+/* ============================================================
+   13. Platform 2027 (волна 1–2): content-visibility, типографика,
+       Custom Highlights, scoped view transitions
+   ============================================================ */
+
+/* 13.1 Длинные списки/тред: меньше paint. Включается классом .cv-on (флаг contentVisibility). */
+.cv-on .msg {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+.thread-scroll.cv-on .msg:last-child { content-visibility: visible; }
+
+/* 13.2 Плотная типографика кнопок/чипов/табов */
+@supports (text-box: trim-both cap alphabetic) {
+  .btn, .chip, .tab, .icon-btn { text-box: trim-both cap alphabetic; }
+  .topbar .title { text-box: trim-both cap alphabetic; }
+}
+
+/* 13.3 Автоконтраст бейджей и плавная высота */
+@supports (color: contrast-color(red)) {
+  .badge, .pill { color: contrast-color(var(--badge-bg, var(--primary))); }
+}
+@supports (interpolate-size: allow-keywords) {
+  :root { interpolate-size: allow-keywords; }
+  .chat-menu, .room-panel, .sheet-body { transition: height 180ms var(--griha-ease-out, ease); }
+}
+
+/* 13.4 Контейнерные style queries для панелей */
+@supports (container-type: style) {
+  .room-panel, .stat-grid { container-type: style; }
+  @container style(--stat-columns: 4) {
+    .stat-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+}
+
+/* 13.5 Custom Highlights: поиск в треде */
+::highlight(griha-find) {
+  background-color: color-mix(in oklab, var(--primary) 35%, transparent);
+  color: var(--foreground);
+}
+@media (forced-colors: active) {
+  ::highlight(griha-find) { background-color: Highlight; color: HighlightText; }
+}
+
+/* 13.6 Scoped view transitions для треда (флаг scopedViewTransition) */
+::view-transition-group(thread) {
+  animation-duration: 160ms;
+}
+.view-transition-thread { view-transition-name: thread; }
+
+/* 13.7 Состояние фолбэка popover (когда Popover API не поддерживается) */
+.ui-popover.is-open, [data-popover].is-open { display: block; }

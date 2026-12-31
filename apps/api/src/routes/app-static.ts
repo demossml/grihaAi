@@ -41,6 +41,8 @@ export const CONTENT_SECURITY_POLICY = [
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",
+  "require-trusted-types-for 'script'",
+  "trusted-types griha-secretary",
 ].join("; ");
 
 /** Static PWA assets mounted at /app. */

@@ -39,7 +39,9 @@
     "eval:quality": "tsx scripts/eval-quality.ts",
     "test:all-on": "tsx --test apps/api/src/all-on-acceptance.test.ts apps/api/src/app/voice/live/turn/turn.test.ts packages/live-protocol/src/index.test.ts packages/agent-kernel/src/kernel.test.ts packages/agent-kernel/src/regressions.test.ts packages/browser-worker/src/browser-worker.test.ts",
     "remote-executor": "tsx scripts/remote-executor.ts",
-    "smoke": "npm run smoke -w @griha/evolution"
+    "smoke": "npm run smoke -w @griha/evolution",
+    "size:pwa": "node scripts/size-budget.mjs",
+    "a11y:e2e": "playwright test e2e/a11y.spec.ts"
   },
   "overrides": {
     "exceljs": {
@@ -54,13 +56,17 @@
     "brace-expansion": "5.1.6"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@babel/core": "^8.0.5",
     "@babel/eslint-parser": "^8.0.5",
     "@babel/plugin-syntax-jsx": "^8.1.5",
     "@babel/preset-typescript": "^8.0.1",
+    "@biomejs/biome": "^2.6.12",
+    "@lhci/cli": "^0.18.0",
     "@playwright/test": "^1.66.1",
     "@types/node": "^26.4.1",
     "eslint": "^10.10.0",
+    "size-limit": "^14.3.0",
     "turbo": "^2.5.0",
     "typescript": "^7.0.2"
   },
