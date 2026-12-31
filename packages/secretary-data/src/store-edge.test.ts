@@ -465,6 +465,20 @@ describe("SecretaryStore extended behavior", () => {
       assert.ok(store.effectiveCapabilities(employee).includes("reports.read"));
       assert.deepEqual(store.effectiveCapabilities(owner), ["*"]);
 
+      // setCapabilityOverride меняет только одну запись и не трогает остальные
+      store.setCapabilityOverride(employee.id, "personal_chat", "allow");
+      assert.equal(store.hasUserCapability(employee, "personal_chat"), true);
+      assert.equal(store.hasUserCapability(employee, "chat"), false);
+      assert.equal(store.hasUserCapability(employee, "reports.read"), true);
+      assert.equal(store.listCapabilityOverrides(employee.id).length, 3);
+      store.setCapabilityOverride(employee.id, "personal_chat", "deny");
+      assert.equal(store.hasUserCapability(employee, "personal_chat"), false);
+      assert.equal(store.listCapabilityOverrides(employee.id).filter((o) => o.capability === "personal_chat").length, 1);
+      store.setCapabilityOverride(employee.id, "personal_chat", null);
+      assert.equal(store.listCapabilityOverrides(employee.id).some((o) => o.capability === "personal_chat"), false);
+      assert.equal(store.listCapabilityOverrides(employee.id).length, 2);
+      assert.equal(store.hasUserCapability(employee, "reports.read"), true);
+
       const assignment = store.createAssignment({
         tenantId: owner.tenantId,
         createdBy: owner.id,

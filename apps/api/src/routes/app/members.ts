@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import type { SecretaryStore } from "@griha/secretary-data";
-import { canGrantRole } from "@griha/secretary-core";
+import { canGrantRole, PERSONAL_CHAT_CAPABILITY } from "@griha/secretary-core";
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 
@@ -27,6 +27,8 @@ export function createMemberRoutes(store: SecretaryStore): Hono {
             telegramId: m.telegramId,
             role: m.role,
             timezone: m.timezone,
+            chatAccess: store.hasUserCapability(m, "chat") || store.hasUserCapability(m, PERSONAL_CHAT_CAPABILITY),
+            chatAccessEditable: m.role === "member",
             capabilities: store.listCapabilityOverrides(m.id),
             effectiveCapabilities: store.effectiveCapabilities(m),
             dailyTokenBudget: store.getDailyTokenBudget(m.id),
@@ -36,6 +38,38 @@ export function createMemberRoutes(store: SecretaryStore): Hono {
           };
         }),
       });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+  // Галочка «Дать доступ к личному чату»: узкая capability personal_chat (только /chat и /sync).
+  app.patch("/:id/chat-access", async (c) => {
+    try {
+      const user = appUser(c);
+      if (user.role !== "owner" && user.role !== "admin") throw new AppError(403, "member_manage_forbidden");
+      const parsed = z.object({ enabled: z.boolean() }).safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new AppError(400, "validation_error");
+      const target = store.getUser(c.req.param("id"));
+      if (!target || target.tenantId !== user.tenantId) throw new AppError(404, "user_not_found");
+      if (target.role === "owner") throw new AppError(403, "owner_role_immutable");
+      if (target.role === "viewer") throw new AppError(400, "viewer_has_no_chat");
+      if (target.role === "admin" || target.role === "employee") throw new AppError(400, "member_already_has_chat");
+      store.setCapabilityOverride(target.id, PERSONAL_CHAT_CAPABILITY, parsed.data.enabled ? "allow" : "deny");
+      // Выключение галочки = «личного чата нет»: снимаем и явный оверрайд полного "chat",
+      // иначе член с owner-выданным allow("chat") остался бы с чатом при снятой галочке.
+      if (!parsed.data.enabled) {
+        const overrides = store.listCapabilityOverrides(target.id);
+        if (overrides.some((o) => o.capability === "chat" && o.effect === "allow")) store.setCapabilityOverride(target.id, "chat", null);
+      }
+      store.appendAudit({
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: "member.chat_access_changed",
+        targetType: "user",
+        targetId: target.id,
+        meta: { enabled: parsed.data.enabled },
+      });
+      return c.json({ ok: true, chatAccess: parsed.data.enabled, capabilities: store.listCapabilityOverrides(target.id) });
     } catch (error) {
       return appErrorResponse(error);
     }

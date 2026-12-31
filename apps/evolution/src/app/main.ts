@@ -169,7 +169,9 @@ export class EvolutionApp {
       maintenanceIntervalMs: storageCfg.maintenance_interval_seconds * 1000,
     });
     this.logQuery = new LogQueryService(this.db, this.eventRepo);
-    const llmApiKey = evo.llm.enabled ? (process.env.EVOLUTION_LLM_API_KEY ?? process.env.DEEPSEEK_API_KEY ?? "") : "";
+    // Один ключ на весь Griha: берём DEEPSEEK_API_KEY из общего .env (тот же, что у API),
+    // EVOLUTION_LLM_API_KEY — только устаревший алиас для старых конфигов.
+    const llmApiKey = evo.llm.enabled ? (process.env.DEEPSEEK_API_KEY ?? process.env.EVOLUTION_LLM_API_KEY ?? "") : "";
     const llmBaseUrl = process.env.EVOLUTION_LLM_BASE_URL ?? evo.llm.base_url;
     const llmModel = process.env.EVOLUTION_LLM_MODEL ?? evo.llm.model;
     const llmTimeoutSeconds = Number(

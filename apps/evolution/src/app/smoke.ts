@@ -10,12 +10,12 @@ import { logger } from "./logger.js";
 async function main(): Promise<void> {
   const evo = getSettings().evolution;
   const token = process.env[evo.github.token_env] ?? "";
-  const llmKey = process.env.EVOLUTION_LLM_API_KEY ?? process.env.DEEPSEEK_API_KEY ?? "";
+  const llmKey = process.env.DEEPSEEK_API_KEY ?? process.env.EVOLUTION_LLM_API_KEY ?? "";
   const rows: Array<[string, boolean, string]> = [
     ["github.enabled", evo.github.enabled, "config github.enabled"],
     ["github.repository", Boolean(evo.github.repository), evo.github.repository || "не задан"],
     [`env ${evo.github.token_env}`, token.length > 0, token ? "присутствует" : "не задан в окружении"],
-    ["llm key", Boolean(llmKey), llmKey ? "присутствует" : "не задан (EVOLUTION_LLM_API_KEY / DEEPSEEK_API_KEY)"],
+    ["llm key", Boolean(llmKey), llmKey ? "присутствует" : "не задан (DEEPSEEK_API_KEY в общем .env Griha)"],
     ["development.code_generation", evo.development.code_generation, "config"],
     ["github.self_update.enabled", evo.github.self_update.enabled, "config"],
   ];

@@ -834,7 +834,7 @@ systemctl --user is-active griha-api.service griha-ai.service grisha-evolution.s
 | `GRIHA_SKILLS_IMPORT`, `GRIHA_SKILLS_ALLOW_UNREVIEWED`, `GRIHA_SKILLS_INDEX_PUBLIC_KEY` | Скиллы и доверие |
 | `GRIHA_BOUNDARY_MODE`, `GRIHA_BOUNDARY_BLOCK_SINKS`, `GRIHA_DATA_BOUNDARY` | Исходящая граница секретов/PII, диагностика и аудит |
 | `GRIHA_TRUSTED_PROXY_HOPS`, `GRIHA_RATE_LIMIT_*`, `GRIHA_LIVE_ALLOWED_ORIGINS` | Сетевые ограничения |
-| `EVOLUTION_LLM_API_KEY` / `DEEPSEEK_API_KEY` | LLM для Evolution (в `evolution.env`, не в общем `.env`) |
+| `DEEPSEEK_API_KEY` | LLM для Evolution и API — один общий ключ из `.env` grihaAi (отдельный `EVOLUTION_LLM_API_KEY` не нужен, остаётся лишь устаревшим алиасом) |
 
 Секреты не коммитятся; для контейнерных клиентов используйте `/etc/griha/<client>.env` (`chmod 600`) или `.env`. `GRIHA_OPEN_REGISTRATION` больше не поддерживается: вход только по коду владельца.
 

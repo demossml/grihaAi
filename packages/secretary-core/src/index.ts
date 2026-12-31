@@ -826,6 +826,17 @@ export const ROLE_CAPABILITIES: Record<Role, string[]> = {
   viewer: ["chat", "rooms", "files", "memory.read", "voice.read", "notifications.read", "notifications.manage", "finance.read"],
 };
 
+/**
+ * Узкая capability «личный чат с Гришей» для не-админов. Ни одной роли по умолчанию
+ * не назначается — выдаётся только персональным оверрайдом (галочка «Дать доступ к
+ * личному чату»). Открывает маршруты /chat и /sync, но НЕ открывает поиск, inbox,
+ * skills, secrets, workflows, url-context и прочее, что требует полной "chat".
+ */
+export const PERSONAL_CHAT_CAPABILITY = "personal_chat";
+
+/** Capabilities, каждая из которых даёт доступ к личному чату (полный "chat" или узкий personal_chat). */
+export const CHAT_ACCESS_CAPABILITIES: readonly string[] = ["chat", PERSONAL_CHAT_CAPABILITY];
+
 const ROLE_RANK: Record<Role, number> = { owner: 4, admin: 3, employee: 2, member: 2, viewer: 1 };
 
 /**

@@ -3675,14 +3675,17 @@ async function openWidget(id: string): Promise<void> {
 // ---------- rendering ----------
 
 /** R-33: role-UI — a screen is shown only when the user's effective capabilities allow it. */
-function canUse(capability?: string): boolean {
+function canUse(capability?: string | string[]): boolean {
   if (!capability) return true;
   const caps = state.me?.capabilities ?? [];
-  return caps.includes("*") || caps.includes(capability);
+  if (caps.includes("*")) return true;
+  const list = Array.isArray(capability) ? capability : [capability];
+  return list.some((cap) => caps.includes(cap));
 }
 
-const NAV: Array<{ screen: Screen; label: string; icon: string; capability?: string }> = [
-  { screen: "chat", label: "Чат", icon: "chat", capability: "chat" },
+const NAV: Array<{ screen: Screen; label: string; icon: string; capability?: string | string[] }> = [
+  // Личный чат: полный "chat" или узкая personal_chat (выдаётся галочкой «Дать доступ к личному чату»).
+  { screen: "chat", label: "Чат", icon: "chat", capability: ["chat", "personal_chat"] },
   { screen: "rooms", label: "Комнаты", icon: "chat", capability: "rooms" },
   { screen: "tasks", label: "Задачи", icon: "tasks", capability: "tasks" },
   { screen: "memory", label: "Память", icon: "memory", capability: "memory.read" },
@@ -5604,6 +5607,15 @@ function inputEventContext() {
       await loadPeople();
       render();
       toast("Комнаты обновлены");
+    },
+    setPersonChatAccess: async (userId: string, enabled: boolean) => {
+      await apiFetch(`/members/${encodeURIComponent(userId)}/chat-access`, {
+        method: "PATCH",
+        body: JSON.stringify({ enabled }),
+      });
+      await loadPeople();
+      render();
+      toast(enabled ? "Доступ к личному чату выдан" : "Доступ к личному чату отозван");
     },
     render,
     handleError,

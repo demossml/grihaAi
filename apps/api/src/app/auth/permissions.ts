@@ -12,6 +12,8 @@ interface CapabilityRule {
   method: string;
   pattern: RegExp;
   capability?: string;
+  /** Альтернативные capabilities: запрос пропускается, если есть ЛЮБАЯ из [capability, ...anyOf]. */
+  anyOf?: string[];
 }
 
 const RULES: CapabilityRule[] = [
@@ -35,6 +37,7 @@ const RULES: CapabilityRule[] = [
   { method: "POST", pattern: /^\/assignments$/, capability: "assignments.manage" },
   { method: "PATCH", pattern: /^\/assignments\/[^/]+$/, capability: "assignments.manage" },
   { method: "GET", pattern: /^\/members(?:\/|$)/, capability: "remote.control" },
+  { method: "PATCH", pattern: /^\/members\/[^/]+\/chat-access$/, capability: "remote.control" },
   { method: "PATCH", pattern: /^\/members\/[^/]+$/, capability: "remote.control" },
   { method: "GET", pattern: /^\/invites(?:\/|$)/, capability: "remote.control" },
   { method: "POST", pattern: /^\/invites$/, capability: "invites.manage" },
@@ -58,11 +61,12 @@ const RULES: CapabilityRule[] = [
   { method: "PATCH", pattern: /^\/providers\/[^/]+$/, capability: "providers.manage" },
   { method: "DELETE", pattern: /^\/providers\/[^/]+$/, capability: "providers.manage" },
   { method: "POST", pattern: /^\/providers\/[^/]+\/(?:test|activate)$/, capability: "providers.manage" },
-  { method: "*", pattern: /^\/chat(?:\/|$)/, capability: "chat" },
+  // Личный чат: полный "chat" ИЛИ узкая personal_chat (выдаётся персональным оверрайдом не-админам).
+  { method: "*", pattern: /^\/chat(?:\/|$)/, capability: "chat", anyOf: ["personal_chat"] },
   { method: "*", pattern: /^\/spaces(?:\/|$)/, capability: "rooms" },
   { method: "*", pattern: /^\/rooms(?:\/|$)/, capability: "rooms" },
   { method: "*", pattern: /^\/room-invites(?:\/|$)/, capability: "rooms" },
-  { method: "*", pattern: /^\/sync(?:\/|$)/, capability: "chat" },
+  { method: "*", pattern: /^\/sync(?:\/|$)/, capability: "chat", anyOf: ["personal_chat"] },
   { method: "GET", pattern: /^\/knowledge(?:\/|$)/, capability: "memory.read" },
   { method: "*", pattern: /^\/knowledge(?:\/|$)/, capability: "memory.write" },
   { method: "*", pattern: /^\/devices(?:\/|$)/, capability: "remote.control" },
@@ -136,13 +140,27 @@ export function normalizeAppPath(path: string): string {
   return path;
 }
 
-export function requiredCapabilityForRequest(method: string, fullPath: string): string | null {
+function matchRule(method: string, fullPath: string): CapabilityRule | null {
   const path = normalizeAppPath(fullPath);
   for (const rule of RULES) {
     if (rule.method !== "*" && rule.method !== method) continue;
-    if (rule.pattern.test(path)) return rule.capability ?? null;
+    if (rule.pattern.test(path)) return rule;
   }
   return null;
+}
+
+export function requiredCapabilityForRequest(method: string, fullPath: string): string | null {
+  return matchRule(method, fullPath)?.capability ?? null;
+}
+
+/**
+ * Список допустимых capabilities для маршрута: запрос разрешён, если у пользователя есть
+ * ЛЮБАЯ из них. Для обычных маршрутов это одна capability; для /chat и /sync — ["chat", "personal_chat"].
+ */
+export function requiredCapabilitiesForRequest(method: string, fullPath: string): string[] {
+  const rule = matchRule(method, fullPath);
+  if (!rule?.capability) return [];
+  return [rule.capability, ...(rule.anyOf ?? [])];
 }
 
 const READ_ONLY_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
@@ -238,10 +256,11 @@ export function requireAppCapability(store: SecretaryStore): MiddlewareHandler {
       });
       return c.json({ ok: false, error: "scope_denied", details: { scopes: session.scopes } }, 403);
     }
-    const capability = requiredCapabilityForRequest(c.req.method, c.req.path);
-    if (capability && !store.hasUserCapability(user, capability)) {
+    const capabilities = requiredCapabilitiesForRequest(c.req.method, c.req.path);
+    if (capabilities.length > 0 && !capabilities.some((capability) => store.hasUserCapability(user, capability))) {
+      const capability = capabilities[0];
       capabilityDenied(store, user, capability, normalizeAppPath(c.req.path));
-      return c.json({ ok: false, error: "capability_denied", details: { capability } }, 403);
+      return c.json({ ok: false, error: "capability_denied", details: { capability, ...(capabilities.length > 1 ? { anyOf: capabilities } : {}) } }, 403);
     }
     if (user.role === "viewer" && viewerWriteBlocked(c.req.method, c.req.path)) {
       store.appendAudit({

@@ -5,6 +5,9 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=%h/grihaAi/apps/evolution
+# Один ключ на весь Griha: DEEPSEEK_API_KEY берём из общего .env grihaAi (тот же, что у API).
+# Поздний EnvironmentFile перекрывает ранний — локальные настройки evolution.env имеют приоритет.
+EnvironmentFile=-%h/grihaAi/.env
 EnvironmentFile=%h/.config/grisha-evolution/evolution.env
 Environment=PATH=%h/.local/bin:%h/.hermes/node/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/usr/bin/env node dist/app/main.js

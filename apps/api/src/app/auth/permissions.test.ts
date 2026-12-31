@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   capabilityDenied,
   normalizeAppPath,
+  requiredCapabilitiesForRequest,
   requiredCapabilityForRequest,
   sessionScopeAllowsRequest,
   viewerWriteBlocked,
@@ -17,6 +18,22 @@ describe("app route capabilities", () => {
     assert.equal(normalizeAppPath("/pult/api/app/me"), "/me");
     assert.equal(normalizeAppPath("/pult/api/app"), "/");
     assert.equal(normalizeAppPath("/other"), "/other");
+  });
+
+  it("allows personal_chat for chat routes only, and guards the chat-access toggle", () => {
+    assert.deepEqual(requiredCapabilitiesForRequest("GET", "/api/app/chat"), ["chat", "personal_chat"]);
+    assert.deepEqual(requiredCapabilitiesForRequest("POST", "/api/app/chat/c1/messages"), ["chat", "personal_chat"]);
+    assert.deepEqual(requiredCapabilitiesForRequest("GET", "/api/app/sync/snapshot/c1"), ["chat", "personal_chat"]);
+    // всё остальное, что раньше требовало "chat", personal_chat НЕ открывает
+    assert.deepEqual(requiredCapabilitiesForRequest("GET", "/api/app/search"), ["chat"]);
+    assert.deepEqual(requiredCapabilitiesForRequest("GET", "/api/app/inbox"), ["chat"]);
+    assert.deepEqual(requiredCapabilitiesForRequest("GET", "/api/app/skills"), ["chat"]);
+    assert.deepEqual(requiredCapabilitiesForRequest("GET", "/api/app/secrets"), ["chat"]);
+    assert.deepEqual(requiredCapabilitiesForRequest("GET", "/api/app/workflows"), ["chat"]);
+    // тумблер доступа к личному чату — только admin/owner (remote.control)
+    assert.deepEqual(requiredCapabilitiesForRequest("PATCH", "/api/app/members/u1/chat-access"), ["remote.control"]);
+    // viewer остаётся read-only на маршрутах чата (по любой из допустимых capability)
+    assert.equal(viewerWriteBlocked("POST", "/api/app/chat"), true);
   });
 
   it("maps methods/routes to capabilities", () => {

@@ -163,6 +163,10 @@ export function createSpaceRoutes(
           displayName: member.displayName ?? tenantUser?.displayName ?? "Пользователь",
           role: member.role,
           tenantRole: tenantUser?.role ?? "member",
+          chatAccess: tenantUser
+            ? store.hasUserCapability(tenantUser, "chat") || store.hasUserCapability(tenantUser, "personal_chat")
+            : false,
+          chatAccessEditable: tenantUser?.role === "member",
           joinedAt: member.createdAt,
           hasTelegram: Boolean(member.telegramId ?? tenantUser?.telegramId),
           rooms: memberRooms,

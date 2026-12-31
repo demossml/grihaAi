@@ -6,6 +6,8 @@ export interface MemberSummary {
   displayName?: string;
   telegramId?: string;
   role: string;
+  chatAccess?: boolean;
+  chatAccessEditable?: boolean;
   dailyTokenBudget?: number;
   usageToday?: { totalTokens: number; costUsd: number; calls: number };
   usageMonth?: { totalTokens: number; costUsd: number; calls: number };
@@ -53,7 +55,11 @@ export function membersScreenHtml(input: { members: MemberSummary[] }): string {
       </select>
       <input id="member-budget-${esc(m.id)}" class="search" style="margin:0;flex:1" type="number" min="0" step="1000" placeholder="дневной лимит" value="${esc(m.dailyTokenBudget && m.dailyTokenBudget > 0 ? m.dailyTokenBudget : 0)}" />
       <button class="btn small" data-action="member-save" data-id="${esc(m.id)}">Сохранить</button>
-    </div>` : ""}
+    </div>
+    ${m.chatAccessEditable ? `<label class="person-room-row" style="margin-top:8px">
+      <input type="checkbox" data-change="member-chat-access" data-id="${esc(m.id)}" ${m.chatAccess ? "checked" : ""} />
+      <span class="person-room-name">Личный чат с Гришей</span>
+    </label>` : ""}` : ""}
   </div>`).join("");
   return `<div class="card"><div class="card-title">Участники</div><div class="tiny">Суперадмин (owner) — всё, включая коды приглашения. Администратор — всё, кроме создания кодов. Пользователь — только комнаты.</div></div>${rows || `<div class="empty">Участников пока нет</div>`}`;
 }

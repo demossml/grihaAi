@@ -160,6 +160,25 @@ function roomsTogglesHtml(person: PersonItem, data: PeopleData): string {
     .join("");
 }
 
+function chatAccessHtml(person: PersonItem): string {
+  if (person.tenantRole === "viewer") {
+    return `<div class="people-sheet-section"><div class="people-section-title">Личный чат</div><div class="tiny">Наблюдателю личный чат недоступен — только чтение.</div></div>`;
+  }
+  if (person.tenantRole !== "member") {
+    const available = person.chatAccess ?? ["owner", "admin", "employee"].includes(person.tenantRole);
+    return `<div class="people-sheet-section"><div class="people-section-title">Личный чат</div><div class="tiny">${available ? "Доступен по роли." : "Недоступен."}</div></div>`;
+  }
+  const editable = person.chatAccessEditable === true;
+  return `<div class="people-sheet-section">
+      <div class="people-section-title">Личный чат</div>
+      <label class="person-room-row">
+        <input type="checkbox" data-change="person-chat-access" data-user-id="${esc(person.userId)}" ${person.chatAccess ? "checked" : ""} ${editable ? "" : "disabled"} />
+        <span class="person-room-name">Дать доступ к личному чату</span>
+      </label>
+      <div class="tiny">Появится вкладка «Чат» — личная переписка с Гришей. Комнаты и остальные права не меняются.</div>
+    </div>`;
+}
+
 function personSheetHtml(person: PersonItem, input: PeopleScreenModel): string {
   const data = input.data!;
   const editableRole = person.role === "member" || person.role === "viewer" || person.role === "guest";
@@ -193,6 +212,7 @@ function personSheetHtml(person: PersonItem, input: PeopleScreenModel): string {
     <div class="people-sheet-section">
       ${roleControl}
     </div>
+    ${chatAccessHtml(person)}
     <div class="people-sheet-section">
       <div class="people-section-title">Комнаты в пространстве</div>
       <div class="person-rooms">${roomsTogglesHtml(person, data)}</div>

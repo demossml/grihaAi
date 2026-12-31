@@ -90,6 +90,49 @@ describe("space people screen", () => {
     assert.match(html, /data-action="person-remove" data-id="u1"/);
   });
 
+  it("shows the personal-chat toggle for a tenant member in the person sheet", () => {
+    const base = model();
+    const withChat = {
+      ...base,
+      modal: "person" as const,
+      selectedPersonId: "u1",
+      data: {
+        ...base.data!,
+        members: base.data!.members.map((m) => (m.userId === "u1" ? { ...m, chatAccess: false, chatAccessEditable: true } : m)),
+      },
+    };
+    const off = peopleContentHtml(withChat);
+    assert.match(off, /data-change="person-chat-access" data-user-id="u1"/);
+    assert.match(off, /Дать доступ к личному чату/);
+    assert.equal(/data-change="person-chat-access" data-user-id="u1" checked/.test(off), false);
+
+    const onModel = {
+      ...withChat,
+      data: { ...withChat.data, members: withChat.data.members.map((m) => (m.userId === "u1" ? { ...m, chatAccess: true } : m)) },
+    };
+    const on = peopleContentHtml(onModel);
+    assert.match(on, /data-change="person-chat-access" data-user-id="u1" checked/);
+
+    // админ — статичная подпись, без тумблера
+    const adminHtml = peopleContentHtml(model({ modal: "person", selectedPersonId: "u2" }));
+    assert.equal(adminHtml.includes('data-change="person-chat-access"'), false);
+    assert.match(adminHtml, /Доступен по роли/);
+
+    // viewer — без тумблера и без возможности выдать
+    const viewerBase = model();
+    const viewerHtml = peopleContentHtml({
+      ...viewerBase,
+      modal: "person",
+      selectedPersonId: "u1",
+      data: {
+        ...viewerBase.data!,
+        members: viewerBase.data!.members.map((m) => (m.userId === "u1" ? { ...m, tenantRole: "viewer", chatAccess: false, chatAccessEditable: false } : m)),
+      },
+    });
+    assert.equal(viewerHtml.includes('data-change="person-chat-access"'), false);
+    assert.match(viewerHtml, /Наблюдателю личный чат недоступен/);
+  });
+
   it("renders the direct-login link result modal for an existing person", () => {
     const html = peopleContentHtml(model({
       modal: "reentry-result",

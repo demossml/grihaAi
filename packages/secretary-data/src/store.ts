@@ -9495,6 +9495,22 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   tx();
  }
 
+ /**
+  * Точечно меняет один персональный оверрайд capability, не трогая остальные.
+  * effect === null — удаляет оверрайд (capability возвращается к ролевому дефолту).
+  */
+ setCapabilityOverride(userId: string, capability: string, effect: "allow" | "deny" | null): void {
+  const tx = this.db.transaction(() => {
+   if (effect === null) {
+    this.db.prepare(`DELETE FROM user_capabilities WHERE user_id = ? AND capability = ?`).run(userId, capability);
+    return;
+   }
+   this.db.prepare(`DELETE FROM user_capabilities WHERE user_id = ? AND capability = ?`).run(userId, capability);
+   this.db.prepare(`INSERT INTO user_capabilities (user_id, capability, effect, created_at) VALUES (?, ?, ?, ?)`).run(userId, capability, effect, this.nowIso);
+  });
+  tx();
+ }
+
  /** R-32: effective capabilities = role capabilities + per-user allow/deny overrides. */
  effectiveCapabilities(user: User): string[] {
    if (user.role === "owner") return ["*"];

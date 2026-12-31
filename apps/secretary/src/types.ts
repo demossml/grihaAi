@@ -125,6 +125,8 @@ export interface PersonItem {
   tenantRole: string;
   joinedAt: string;
   hasTelegram: boolean;
+  chatAccess?: boolean;
+  chatAccessEditable?: boolean;
   rooms: PersonRoomItem[];
 }
 export interface PendingInviteItem {

@@ -22,6 +22,7 @@ export interface InputEventContext {
   loadSearch: () => Promise<void>;
   openScreen: (screen: Screen) => Promise<void>;
   updatePersonRooms: (userId: string, roomIds: string[]) => Promise<void>;
+  setPersonChatAccess: (userId: string, enabled: boolean) => Promise<void>;
 }
 
 export function handleChangeElement(
@@ -43,6 +44,29 @@ export function handleChangeElement(
         .filter(Boolean)
       : [];
     if (userId) void ctx.updatePersonRooms(userId, roomIds).catch(ctx.handleError);
+    return;
+  }
+  if (kind === "person-chat-access" && el instanceof HTMLInputElement) {
+    const userId = el.dataset.userId ?? "";
+    if (!userId) return;
+    const input = el;
+    void ctx.setPersonChatAccess(userId, input.checked).catch((error) => {
+      input.checked = !input.checked;
+      ctx.handleError(error);
+    });
+    return;
+  }
+  if (kind === "member-chat-access" && el instanceof HTMLInputElement) {
+    const id = el.dataset.id ?? "";
+    if (!id) return;
+    const input = el;
+    void ctx.apiFetch(`/members/${encodeURIComponent(id)}/chat-access`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled: input.checked }),
+    }).then(() => ctx.openScreen("members")).catch((error) => {
+      input.checked = !input.checked;
+      ctx.handleError(error);
+    });
     return;
   }
   if (el instanceof HTMLInputElement && el.name === "people-candidate") {
