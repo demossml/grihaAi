@@ -9,10 +9,10 @@ const srcDir = import.meta.dirname;
 const appSource = fs.readFileSync(path.join(srcDir, "app.ts"), "utf8");
 const cssSource = fs.readFileSync(path.join(srcDir, "styles", "design-2027.css"), "utf8");
 
-test("design flags: объявлены, по умолчанию выключены и откатываются выключением", () => {
+test("design flags: объявлены, включены по умолчанию после W-P8 и откатываются выключением", () => {
   for (const flag of DESIGN_FLAGS) {
     assert.ok((FLAG_NAMES as readonly string[]).includes(flag), `${flag} должен быть в FLAG_NAMES`);
-    assert.equal(isFlagEnabled(flag), false, `${flag} по умолчанию выключен`);
+    assert.equal(isFlagEnabled(flag), true, `${flag} включён по умолчанию (W-P8)`);
   }
 });
 
@@ -37,6 +37,6 @@ test("design-2027.css: каждый селектор привязан к data-de
     .flatMap((head) => head.split(","))
     .map((sel) => sel.trim())
     .filter((sel) => sel.length > 0 && !sel.startsWith("/*"));
-  const unscoped = selectors.filter((sel) => sel !== ":root" && !sel.includes('[data-design="2027"]'));
+  const unscoped = selectors.filter((sel) => sel !== ":root" && !sel.startsWith("@") && !sel.includes('[data-design="2027"]'));
   assert.deepEqual(unscoped, [], `селекторы без data-design=2027: ${unscoped.slice(0, 5).join(" | ")}`);
 });

@@ -10,6 +10,17 @@
 - W14: e2e-спеки `design-2027-shell`, `calendar`, `room-tasks`, `scroll-stability`, `design-2027-visual`, `design-2027-a11y` (локально не запускались — нет браузера; `playwright test --list` ок).
 - W15: `app-flags-parity.test.ts`, `docs/FEATURE-FLAGS.md`, обновлённые docs; SW v45.
 
+## W-P1–W-P8 (паритет с визуальным концептом v9, 2026-12-31)
+
+- W-P1: колонка «Чаты» — поиск `data-input="chat-query"` с фильтром по названию/превью (`ui/chats-column.ts`), пустой результат, подвал «+ Новая комната» (`open-create-room`).
+- W-P2: календарь — сегмент `Неделя/День/Месяц` (`calendar-view.ts: calendarViewToggleHtml`, `monthGridHtml`), плитки статистики (`ui/calendar-stats.ts`), рабочая карточка источников (`ui/calendar-sources.ts`: `.ics` подключение/синхронизация/удаление через API W13, Google OAuth-коннектор), подпись под агендой, мобильная FAB.
+- W-P3: кнопка «Копировать» в код-блоках (`code-copy`), полоса прогресса прокрутки (`#scroll-progress-bar`, JS + scroll-driven фолбэк), стили таблиц, `.typing-dots`, `field-sizing: content`.
+- W-P4: инспектор — «Сводка дня / Последние действия / Контекст» (`ui/inspector.ts`), `state.recentActions` из toast.
+- W-P5: диалог подтверждения (`ui/confirm-dialog.ts`, применён к удалению .ics), CSS-табы «Обзор/Активность/Файлы» (`ui/tabs.ts` в run-detail), тултипы `[data-tip]`, чипы.
+- W-P6: поиск по комнатам (`data-input="rooms-query"`, `filterRooms`, `refreshRoomsList`), шапка комнаты с числом участников.
+- W-P7: прогрессивные приёмы с фолбэками — `@supports (anchor-name)`, `@supports (animation-timeline: scroll())`, `@supports (field-sizing)`, `@starting-style`.
+- W-P8: e2e `e2e/design-2027-concepts.spec.ts` (5 экранов × 2 темы + 2 мобильных, допуск 0.5%); флип дефолтов 7 флагов в `true`; SW v46.
+
 ## Current
 
 - Design 2027 + Rooms/Calendar/Tasks (2026-12-31): дизайн-токены `styles/tokens.css` + `styles/design-2027.css` (`data-design="2027"`, флаг `design2027`); календарь как проекция `tasks ∪ calendar_events ∪ reminders` (`GET /api/app/calendar`, `/calendar/day`, события CRUD + rsvp, `/calendar/export.ics`, `/calendar/sources`); поручения в комнатах (`tasks.kind='order'`, `POST /api/app/rooms/:id/tasks`, accept/decline/status/comments), `task_events`, `message_receipts` (`POST /api/app/messages/:id/read`, `/conversations/:id/receipts`); UI-рендеры `ui/calendar-view.ts`, экран `screens/calendar.ts`, маршрут `calendar`; плавность — `planScrollAfterMutation`/`isPinnedToBottom`/`createStreamBuffer` в `lib/thread-scroll.ts`; инструменты `room_task_create`, `task_update`, `event_create` в tool-catalog. Доки: `docs/CALENDAR-AND-TASKS.md`, `docs/ROOMS-TASKS.md`.

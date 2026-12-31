@@ -129,13 +129,13 @@ const DEFAULTS: Readonly<Record<FeatureFlag, boolean>> = {
   relativeTime: true,
   shortcutsExt: false,
   i18n: false,
-  design2027: false,
-  chatHub: false,
-  roomsMobileTab: false,
-  calendarScreen: false,
-  calendarDock: false,
-  roomTasks: false,
-  smoothScroll2027: false,
+  design2027: true,
+  chatHub: true,
+  roomsMobileTab: true,
+  calendarScreen: true,
+  calendarDock: true,
+  roomTasks: true,
+  smoothScroll2027: true,
 };
 
 let overrides: Partial<Record<FeatureFlag, boolean>> = {};
