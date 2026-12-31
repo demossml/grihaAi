@@ -8004,7 +8004,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   ): CalendarEventRecord | null {
     const cur = this.getCalendarEvent(id);
     if (!cur || cur.tenantId !== tenantId) return null;
-    if (cur.ownerId !== userId && this.getConversationRole(cur.roomId ?? "", userId) === null && cur.roomId) return null;
+    if (cur.ownerId !== userId) {
+      const roomRole = cur.roomId ? this.getConversationRole(cur.roomId, userId) : null;
+      if (roomRole !== "owner" && roomRole !== "editor") return null;
+    }
     const ts = this.nowIso;
     this.db
       .prepare(

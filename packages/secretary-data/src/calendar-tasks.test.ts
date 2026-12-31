@@ -121,3 +121,18 @@ describe("calendar & room tasks data", () => {
     }
   });
 });
+
+describe("calendar event permissions", () => {
+  it("does not let a stranger patch or cancel someone else's personal event", () => {
+    const store = openSecretaryStore(":memory:");
+    try {
+      const owner = store.ensureOwner("777000111", "Owner");
+      const stranger = store.createUser({ tenantId: owner.tenantId, displayName: "Чужой", role: "employee" });
+      const ev = store.createCalendarEvent({ tenantId: owner.tenantId, ownerId: owner.id, title: "Личное", startsAt: "2027-01-01T10:00:00.000Z", endsAt: "2027-01-01T11:00:00.000Z" });
+      assert.equal(store.updateCalendarEvent(ev.id, owner.tenantId, stranger.id, { title: "Взлом" }), null);
+      assert.equal(store.updateCalendarEvent(ev.id, owner.tenantId, owner.id, { title: "Ок" })?.title, "Ок");
+    } finally {
+      store.close();
+    }
+  });
+});

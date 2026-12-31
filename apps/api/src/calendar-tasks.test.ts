@@ -85,3 +85,18 @@ describe("calendar & tasks API", () => {
     assert.equal(missing.status, 404);
   });
 });
+
+describe("calendar events validation", () => {
+  it("rejects unknown attendees and bad ranges", async () => {
+    const badAttendee = await authed("/api/app/calendar/events", {
+      method: "POST",
+      body: JSON.stringify({ title: "X", startsAt: "2027-01-06T11:00:00.000Z", endsAt: "2027-01-06T11:30:00.000Z", attendeeIds: ["ghost"] }),
+    });
+    assert.equal(badAttendee.status, 404);
+    const badRange = await authed("/api/app/calendar/events", {
+      method: "POST",
+      body: JSON.stringify({ title: "X", startsAt: "2027-01-06T12:00:00.000Z", endsAt: "2027-01-06T11:00:00.000Z" }),
+    });
+    assert.equal(badRange.status, 400);
+  });
+});

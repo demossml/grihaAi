@@ -126,6 +126,10 @@ export function createCalendarRoutes(store: SecretaryStore): Hono {
         if (!conv || conv.tenantId !== user.tenantId) throw new AppError(404, "room_not_found");
         if (store.getConversationRole(conv.id, user.id) === null) throw new AppError(403, "room_forbidden");
       }
+      for (const attendeeId of parsed.data.attendeeIds ?? []) {
+        const attendee = store.getUser(attendeeId);
+        if (!attendee || attendee.tenantId !== user.tenantId) throw new AppError(404, "attendee_not_found");
+      }
       const event = store.createCalendarEvent({
         tenantId: user.tenantId,
         ownerId: user.id,
