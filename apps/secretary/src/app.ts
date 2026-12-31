@@ -70,6 +70,7 @@ import { handleRoomsAction } from "./events/rooms.js";
 import { handleWorkspaceAction } from "./events/workspace.js";
 import { handleChangeElement, handleInputElement, handleKeydownEvent } from "./events/input.js";
 import { tracesScreenHtml } from "./screens/traces.js";
+import { calendarScreenHtml } from "./screens/calendar.js";
 import { skillsScreenHtml } from "./screens/skills.js";
 import { tasksScreenHtml } from "./screens/tasks.js";
 import { financeScreenHtml } from "./screens/finance.js";
@@ -944,6 +945,7 @@ async function loadCurrent(): Promise<void> {
     if (state.screen === "chat") await loadChat();
     else if (state.screen === "rooms") await loadRooms();
     else if (state.screen === "tasks") await Promise.all([loadTasks(), loadPrograms()]);
+    else if (state.screen === "calendar") await loadCalendar();
     else if (state.screen === "memory") await loadMemory();
     else if (state.screen === "providers") await loadProviders();
     else if (state.screen === "widgets") await loadWidgets();
@@ -3860,6 +3862,7 @@ const NAV: Array<{ screen: Screen; label: string; icon: string; capability?: str
   // Личный чат: полный "chat" или узкая personal_chat (выдаётся галочкой «Дать доступ к личному чату»).
   { screen: "chat", label: "Чат", icon: "chat", capability: ["chat", "personal_chat"] },
   { screen: "rooms", label: "Комнаты", icon: "chat", capability: "rooms" },
+  { screen: "calendar", label: "Календарь", icon: "tasks", capability: ["tasks", "rooms"] },
   { screen: "tasks", label: "Задачи", icon: "tasks", capability: "tasks" },
   { screen: "memory", label: "Память", icon: "memory", capability: "memory.read" },
   { screen: "more", label: "Ещё", icon: "more" },
@@ -3947,6 +3950,7 @@ function screenTitle(): string {
   const map: Record<Screen, string> = {
     chat: "Гриша-Секретарь",
     rooms: "Комнаты",
+    calendar: "Календарь",
     tasks: "Задачи и напоминания",
     memory: "Память",
     providers: "Провайдеры",
@@ -5153,6 +5157,19 @@ async function disablePush(): Promise<void> {
   }
 }
 
+async function loadCalendar(): Promise<void> {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Moscow";
+  const today = new Date().toISOString().slice(0, 10);
+  const from = state.calendar?.from ?? today;
+  const to = state.calendar?.to ?? new Date(Date.now() + 6 * 86_400_000).toISOString().slice(0, 10);
+  try {
+    const res = await apiFetch<{ from: string; to: string; tz: string; days: Array<{ date: string; items: Array<Record<string, unknown>>; counts: Record<string, number> }> }>(`/calendar?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&tz=${encodeURIComponent(tz)}`);
+    state.calendar = { from: res.from, to: res.to, tz: res.tz, days: res.days as never, selected: state.calendar?.selected ?? today, today };
+  } catch (error) {
+    state.calendar = { from, to, tz, days: [], selected: today, today, error: error instanceof Error ? error.message : "Не удалось загрузить календарь" };
+  }
+}
+
 async function loadMembers(): Promise<void> {
   const res = await apiFetch<{ members: MemberSummary[] }>("/members");
   state.members = res.members;
@@ -5191,6 +5208,8 @@ function screenBodyHtml(): string {
         activeTab: state.roomsTab,
         people: peopleModel(),
       });
+    case "calendar":
+      return calendarScreenHtml(state.calendar as never, { dock: isFlagEnabled("calendarDock") });
     case "tasks":
       return tasksScreenHtml({
         tasks: state.tasks,

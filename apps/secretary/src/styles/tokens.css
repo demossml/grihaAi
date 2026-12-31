@@ -1,0 +1,75 @@
+/*
+ * Дизайн-система 2027 «Тёплый графит + редакционная типографика» (v9).
+ * Активируется атрибутом data-design="2027" на <html> (флаг design2027).
+ * Единственный источник цветов: вне этого файла hex-значений в styles/ нет (scripts/tokens.test.mjs).
+ */
+:root[data-design="2027"] {
+  color-scheme: light;
+  --g-bg: #f6f4ee;
+  --g-bg-deep: #efece4;
+  --g-surface: #fffdf8;
+  --g-ink: #24221d;
+  --g-ink-2: #4a463d;
+  --g-muted: #817a6d;
+  --g-faint: #a49c8e;
+  --g-hairline: #e5e0d4;
+  --g-hairline-soft: #efeade;
+  --g-hover: #f1ede3;
+  --g-bubble: #efeaff;
+  --g-accent: #6d5efc;
+  --g-accent-2: #a296ff;
+  --g-accent-deep: #4a3ce0;
+  --g-accent-ink: #ffffff;
+  --g-accent-soft: #efeaff;
+  --g-ok: #3f8a5c;
+  --g-warn: #b07a1f;
+  --g-err: #c0503f;
+  --g-ok-soft: #e4f2e9;
+  --g-warn-soft: #f7efdc;
+  --g-err-soft: #f6e5e2;
+  --g-shadow-sm: 0 1px 2px rgb(60 48 20 / .06), 0 1px 0 rgb(255 255 255 / .6) inset;
+  --g-shadow-lg: 0 2px 6px rgb(60 48 20 / .06), 0 18px 48px rgb(60 48 20 / .14);
+  --g-r-sm: 10px;
+  --g-r-md: 14px;
+  --g-r-lg: 20px;
+  --g-r-pill: 999px;
+  --g-ease: cubic-bezier(.2, 0, 0, 1);
+  --g-icon-violet: #8b5cf6;
+  --g-icon-amber: #d99a1f;
+  --g-icon-blue: #4f8ff7;
+  --g-icon-teal: #2fb3a2;
+  --g-icon-orange: #e07a3f;
+}
+
+:root[data-design="2027"].dark {
+  color-scheme: dark;
+  --g-bg: #171614;
+  --g-bg-deep: #131210;
+  --g-surface: #23211d;
+  --g-ink: #f0ece2;
+  --g-ink-2: #c9c2b4;
+  --g-muted: #aaa296;
+  --g-faint: #80796d;
+  --g-hairline: #35312b;
+  --g-hairline-soft: #2b2823;
+  --g-hover: #2d2a24;
+  --g-bubble: #302b4d;
+  --g-accent: #a296ff;
+  --g-accent-2: #c6c0ff;
+  --g-accent-deep: #6d5efc;
+  --g-accent-ink: #171614;
+  --g-accent-soft: #302b4d;
+  --g-ok: #7cc096;
+  --g-warn: #d9a441;
+  --g-err: #e06b4f;
+  --g-ok-soft: #1e3227;
+  --g-warn-soft: #332a17;
+  --g-err-soft: #3a211c;
+  --g-shadow-sm: 0 1px 2px rgb(0 0 0 / .4), 0 1px 0 rgb(255 255 255 / .04) inset;
+  --g-shadow-lg: 0 2px 8px rgb(0 0 0 / .4), 0 24px 60px rgb(0 0 0 / .5);
+  --g-icon-violet: #b39bff;
+  --g-icon-amber: #e9b24a;
+  --g-icon-blue: #7aa9ff;
+  --g-icon-teal: #4fd0bd;
+  --g-icon-orange: #f0925c;
+}

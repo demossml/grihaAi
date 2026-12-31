@@ -1,3 +1,5 @@
+import { isFlagEnabled } from "../lib/flags.js";
+
 export type ThemePreference = "light" | "dark" | "system";
 
 export const THEME_STORAGE_KEY = "griha_secretary_theme";
@@ -17,6 +19,11 @@ export function applyTheme(preference: ThemePreference = readThemePreference()):
   const theme = resolveTheme(preference, systemDark);
   if (typeof document !== "undefined") {
     document.body.classList.toggle("dark", theme === "dark");
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    document.documentElement.dataset.theme = theme;
+    // Дизайн 2027: токены --g-* и палитра «Тёплый графит» включаются флагом design2027.
+    if (isFlagEnabled("design2027")) document.documentElement.dataset.design = "2027";
+    else delete document.documentElement.dataset.design;
     document.documentElement.style.colorScheme = theme;
   }
   return theme;

@@ -14,7 +14,7 @@ import type { ActionCenterArtifact, ActionCenterSnapshot, RunDetail } from "./li
 
 export type { OutboxItem, TraceStepRecord, WorkingChatSummary, WorkingTrace, SkillImportPreview, SkillPack, SkillSummary, TaskItem, ReminderItem, FinanceCurrencySummary, FinanceExpenseItem, FinanceInvoiceItem, MemoryItem, ProviderPublic, WidgetDetail, WidgetSummary, ConnectorResult, ConnectorSummary, EnvironmentSummary, McpToolSummary, AssignmentEvent, AssignmentSummary, MemberSummary, AssistantStyle, NotificationPreferences, UsageSummary, ControlState };
 
-export type Screen = "chat" | "rooms" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "inbox" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "host" | "devices" | "workflows" | "traces" | "automations" | "plans" | "governance" | "workspace-ops" | "action-center" | "run-detail" | "artifacts" | "more" | "settings";
+export type Screen = "chat" | "rooms" | "calendar" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "inbox" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "host" | "devices" | "workflows" | "traces" | "automations" | "plans" | "governance" | "workspace-ops" | "action-center" | "run-detail" | "artifacts" | "more" | "settings";
 export type LiveVoiceStatus = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "waiting_approval" | "reconnecting" | "error";
 export interface RoomAgentExample {
   when: string;
@@ -291,6 +291,7 @@ export interface AppState {
   conversationEvents: EventSource | null;
   replyTo: { id: string; preview: string } | null;
   tasks: TaskItem[];
+  calendar: { from: string; to: string; tz: string; days: Array<{ date: string; items: Array<Record<string, unknown>>; counts: Record<string, number> }>; selected: string; today: string; loading?: boolean; error?: string } | null;
   reminders: ReminderItem[];
   memory: MemoryItem[];
   memoryQuery: string;

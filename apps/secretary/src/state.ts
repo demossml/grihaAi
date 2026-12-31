@@ -36,6 +36,7 @@ export const state: AppState = {
   conversationEvents: null,
   replyTo: null,
   tasks: [],
+  calendar: null,
   reminders: [],
   memory: [],
   memoryQuery: "",
