@@ -758,6 +758,8 @@ export class EvolutionApp {
     // an interrupted merge is never replayed automatically — leaves a trace for a human
     const queuedMerges = this.jobs.listByStatus("auto_merge", "queued");
     for (const job of queuedMerges) this.jobs.fail(job.job_id, "interrupted_merge_requires_review", false);
+    // codegen runs cannot be resumed — their findings are re-proposed by the trigger above
+    for (const job of this.jobs.listByStatus("patch", "queued")) this.jobs.fail(job.job_id, "interrupted_by_restart", false);
     let outbox = 0;
     if (this.outbox && this.orchestrator && this.githubClient) {
       try {
