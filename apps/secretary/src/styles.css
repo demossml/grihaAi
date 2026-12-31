@@ -4,6 +4,7 @@
 @import "./styles/components.css";
 @import "./styles/platform.css";
 @import "./styles/design-2027.css";
+@import "./styles/proto-2027.css";
 
 @source "./**/*.ts";
 @source "../index.html";

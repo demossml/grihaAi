@@ -4005,10 +4005,10 @@ function sidebarHtml(): string {
     const user = state.me?.user;
     const roleLabel = user?.role === "owner" ? "owner" : user?.role === "admin" ? "admin" : user?.role ?? "member";
     const initials = (user?.displayName ?? "Г").trim().slice(0, 1).toUpperCase() || "Г";
-    return `<aside class="app-sidebar" aria-label="Навигация">
+    return `<aside class="app-sidebar side" aria-label="Навигация">
     <div class="ws-head"><span class="ws-icon" aria-hidden="true">✦</span><div><b>Principal · Гриша</b><small>${esc(state.meta?.name ?? "griha-secretary")}</small></div></div>
     <div class="sidebar-section-label">Рабочее пространство</div>
-    <nav class="side-nav">${navButtonsHtml("sidebar")}</nav>
+    <nav class="side-nav navi">${navButtonsHtml("sidebar")}</nav>
     <div class="sidebar-spacer"></div>
     <div class="profile"><span class="ava" aria-hidden="true">${esc(initials)}</span><div><b>${esc(user?.displayName ?? "Профиль")}</b><small>${esc(roleLabel)}</small></div></div>
   </aside>`;
@@ -4647,9 +4647,9 @@ function renderThread(app: HTMLElement): void {
   if (typeof document !== "undefined") document.title = "Гриша-Секретарь";
   const design2027 = isFlagEnabled("design2027");
   const hubColumn = design2027 && isFlagEnabled("chatHub") ? chatColumnHtml() : "";
-  setInnerHtml(app, `<a class="skip-link" href="#thread-scroll">Перейти к сообщениям</a><div class="${shellClasses({ design2027, threadMode: true })}" id="app-shell">
+  setInnerHtml(app, `<a class="skip-link" href="#thread-scroll">Перейти к сообщениям</a><div class="${shellClasses({ design2027, threadMode: true, withChats: Boolean(hubColumn) })}" id="app-shell">
     ${sidebarHtml()}${hubColumn}
-    <div class="app-main thread-main">
+    <div class="app-main thread-main main">
       ${threadAppBarScreenHtml({
         conv: activeConversation(),
         conversations: state.conversations,
@@ -4670,7 +4670,7 @@ function renderThread(app: HTMLElement): void {
       ${bulkUndoBanner}
       <div data-popover="room-panel">${roomPanelScreenHtml(roomPanelModel())}</div>
       <div class="scroll-progress" aria-hidden="true"><i id="scroll-progress-bar"></i></div>
-      <main id="thread-scroll" tabindex="-1" class="thread-scroll${isFlagEnabled("contentVisibility") ? " cv-on" : ""}">${body}</main>
+      <main id="thread-scroll" tabindex="-1" class="thread-scroll thread${isFlagEnabled("contentVisibility") ? " cv-on" : ""}">${body}</main>
       ${roomThreadScreenHtml(roomThreadModel())}
       <button class="scroll-bottom-btn" id="scroll-bottom" type="button" data-action="scroll-bottom" hidden aria-label="Вниз">↓</button>
       ${newMessagesPillSlotHtml()}

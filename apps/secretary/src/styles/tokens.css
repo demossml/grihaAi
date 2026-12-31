@@ -75,3 +75,41 @@
   --g-icon-teal: #4fd0bd;
   --g-icon-orange: #f0925c;
 }
+
+
+/*
+ * Q-1:1: алиасы переменных прототипа v9 (--bg, --surface, --hairline…)
+ * на наши токены --g-*. CSS прототипа (proto-2027.css) использует эти имена дословно.
+ */
+:root[data-design="2027"] {
+  --bg: var(--g-bg);
+  --bg-deep: var(--g-bg-deep);
+  --surface: var(--g-surface);
+  --ink: var(--g-ink);
+  --ink-2: var(--g-ink-2);
+  --muted: var(--g-muted);
+  --faint: var(--g-faint);
+  --hairline: var(--g-hairline);
+  --hairline-soft: var(--g-hairline-soft);
+  --hover: var(--g-hover);
+  --bubble: var(--g-bubble);
+  --accent: var(--g-accent);
+  --accent-2: var(--g-accent-2);
+  --accent-deep: var(--g-accent-deep);
+  --accent-ink: var(--g-accent-ink);
+  --accent-soft: var(--g-accent-soft);
+  --ok: var(--g-ok);
+  --warn: var(--g-warn);
+  --err: var(--g-err);
+  --ok-soft: var(--g-ok-soft);
+  --warn-soft: var(--g-warn-soft);
+  --err-soft: var(--g-err-soft);
+  --shadow-sm: var(--g-shadow-sm);
+  --shadow-lg: var(--g-shadow-lg);
+  --r-sm: var(--g-r-sm);
+  --r-md: var(--g-r-md);
+  --r-lg: var(--g-r-lg);
+  --r-pill: var(--g-r-pill);
+  --ease: var(--g-ease);
+  --scrim: var(--g-scrim);
+}

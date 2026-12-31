@@ -30,7 +30,7 @@ export function inspectorHtml(input: InspectorInput): string {
       .map((action) => `<div class="insp-row"><span>${esc(action.text)}</span><time>${esc(action.at)}</time></div>`)
       .join("");
   const ctx = input.context;
-  return `<aside class="app-inspector" aria-label="Инспектор">
+  return `<aside class="app-inspector insp" aria-label="Инспектор">
     <div class="inspector-section"><div class="section-title">Сводка дня</div>${inspectorSummaryHtml(input.day)}</div>
     <div class="inspector-section"><div class="section-title">Последние действия</div>${actions}</div>
     <div class="inspector-section"><div class="section-title">Контекст</div>
