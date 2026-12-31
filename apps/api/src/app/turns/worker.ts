@@ -2157,7 +2157,7 @@ export class TurnWorker {
           rows: tasks.slice(0, 20).map((task) => [
             { text: String(task.title ?? "") },
             { text: labelOf(String(task.status ?? "open")), pill: pillOf(String(task.status ?? "open")) },
-            { text: task.dueDate ? String(task.dueDate) : "—" },
+            { text: task.dueDate ? String(task.dueDate) : task.dueAt ? String(task.dueAt).slice(0, 10) : "—" },
           ]),
         });
       }

@@ -1,4 +1,5 @@
 /** Q1: разделитель дня в ленте («Сегодня» / «Вчера» / «31 декабря»). */
+import { esc } from "../lib/html.js";
 
 const MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
 
@@ -27,5 +28,5 @@ export function dayDividerLabel(iso: string, todayIso: string): string {
 }
 
 export function dayDividerHtml(label: string): string {
-  return `<div class="daypill" role="separator">${label.replace(/[<>&"]/g, "")}</div>`;
+  return `<div class="daypill" role="separator">${esc(label)}</div>`;
 }
