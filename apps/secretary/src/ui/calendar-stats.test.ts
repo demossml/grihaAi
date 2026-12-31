@@ -34,6 +34,6 @@ test("monthGridHtml: 42 ячейки, понедельник первым, от�
   assert.equal((html.match(/data-action="calendar-day"/g) ?? []).length, 42);
   assert.match(html, /class="md on today has"[^>]*data-date="2026-12-31"/);
   assert.match(html, /class="md other has"[^>]*data-date="2027-01-01"/);
-  assert.match(html, /<span class="dots"><i><\/i><i><\/i><\/span>/);
+  assert.match(html, /<span class="dots"><i class="k-[a-z]+"><\/i>/);
   assert.match(html, /md-head[^>]*>Пн</);
 });

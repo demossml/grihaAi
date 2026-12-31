@@ -397,3 +397,11 @@
 [data-design="2027"] .code-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--g-hairline); }
 [data-design="2027"] .code-head .lang-chip { font-size: 10.5px; letter-spacing: .07em; text-transform: uppercase; color: var(--g-muted); }
 [data-design="2027"] .code-head .code-copy { margin-left: auto; border: 1px solid var(--g-hairline); background: var(--g-bg); border-radius: 8px; padding: 3px 9px; font-size: 11px; color: var(--g-ink-2); cursor: pointer; }
+
+/* Q4: точки типов в сетке месяца + легенда */
+[data-design="2027"] .month-grid .dots i.k-meeting { background: var(--g-accent); }
+[data-design="2027"] .month-grid .dots i.k-task { background: var(--g-warn); }
+[data-design="2027"] .month-grid .dots i.k-reminder { background: var(--g-ok); }
+[data-design="2027"] .month-grid .dots i.k-order { background: var(--g-warn); }
+[data-design="2027"] .month-legend { display: flex; gap: 14px; font-size: 11px; color: var(--g-muted); padding: 8px 2px; }
+[data-design="2027"] .month-legend i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; }

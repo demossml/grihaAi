@@ -6074,7 +6074,7 @@ async function handleDesign2027Action(action: string, el: HTMLElement): Promise<
     if (!id) return true;
     state.confirm = {
       title: "Удалить подписку?",
-      text: "События из этого .ics останутся в календаре, синхронизация остановится.",
+      text: "События из этого источника останутся в календаре, синхронизация остановится.",
       confirmLabel: "Удалить",
       action: "calendar-ics-delete-confirm",
       payload: { id },

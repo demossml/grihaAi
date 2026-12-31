@@ -88,12 +88,14 @@ export function monthGridHtml(days: readonly CalendarDayView[], selected: string
     const date = shiftDate(start, i);
     const day = byDate.get(date);
     const count = day?.items.length ?? 0;
-    const dots = count > 0 ? `<span class="dots">${"<i></i>".repeat(Math.min(count, 3))}</span>` : "";
+    const dotKinds = (day?.items ?? []).slice(0, 3).map((item) => `<i class="k-${esc(item.kind)}"></i>`).join("");
+    const dots = count > 0 ? `<span class="dots">${isFlagEnabled("design2027") ? dotKinds : "<i></i>".repeat(Math.min(count, 3))}</span>` : "";
     const cls = ["md", date === selected ? "on" : "", date === today ? "today" : "", Number(date.slice(5, 7)) !== month ? "other" : "", count > 0 ? "has" : ""].filter(Boolean).join(" ");
     cells.push(`<button class="${cls}" type="button" data-action="calendar-day" data-date="${esc(date)}" aria-label="${esc(date)}"${date === selected ? ' aria-pressed="true"' : ""}><span>${Number(date.slice(8, 10))}</span>${dots}</button>`);
   }
   const weekdays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((d) => `<div class="md-head" aria-hidden="true">${d}</div>`).join("");
-  return `<div class="month-grid" role="grid" aria-label="${esc(`${year}-${String(month).padStart(2, "0")}`)}">${weekdays}${cells.join("")}</div>`;
+  const legend = isFlagEnabled("design2027") ? `<div class="month-legend"><span><i class="k-meeting"></i>встреча</span><span><i class="k-task"></i>задача</span><span><i class="k-reminder"></i>напоминание</span></div>` : "";
+  return `<div class="month-grid" role="grid" aria-label="${esc(`${year}-${String(month).padStart(2, "0")}`)}">${weekdays}${cells.join("")}</div>${legend}`;
 }
 
 /** Десктопный календарь-док над композером. */
