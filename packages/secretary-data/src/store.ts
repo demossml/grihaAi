@@ -8187,7 +8187,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }
 
   consumePushActionNonce(nonce: string, expiresAtMs: number): boolean {
-    this.db.prepare("DELETE FROM push_action_nonces WHERE expires_at <= ?").run(Date.now());
+    this.db.prepare("DELETE FROM push_action_nonces WHERE expires_at <= ?").run(this.now().getTime());
     const res = this.db.prepare("INSERT OR IGNORE INTO push_action_nonces (nonce, expires_at, created_at) VALUES (?, ?, ?)").run(nonce, expiresAtMs, this.nowIso);
     return res.changes > 0;
   }

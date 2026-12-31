@@ -81,7 +81,7 @@ describe("W7-45 approval push payload and signed action token", () => {
   });
 
   it("consumes push action nonces once and ignores expired nonces", () => {
-    const store = openSecretaryStore(":memory:");
+    const store = openSecretaryStore(":memory:", () => new Date(NOW_MS));
     try {
       assert.equal(store.consumePushActionNonce("nonce-1", NOW_MS + 60_000), true);
       assert.equal(store.consumePushActionNonce("nonce-1", NOW_MS + 60_000), false);
