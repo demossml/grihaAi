@@ -23,9 +23,11 @@ describe("code highlight", () => {
     assert.equal(highlightCode("x", "unknown-lang").lang, "text");
   });
 
-  it("wraps in a code block", () => {
+  it("wraps in a code block with a copy button", () => {
     const block = highlightedCodeBlock("def f(): pass", "python");
-    assert.match(block, /^<pre class="code-block"><code class="lang-python">/);
+    assert.match(block, /^<div class="code-wrap">/);
+    assert.match(block, /data-action="code-copy"/);
+    assert.match(block, /<pre class="code-block"><code class="lang-python">/);
     assert.match(block, /hl-keyword">def</);
   });
 

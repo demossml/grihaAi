@@ -292,6 +292,13 @@ export interface AppState {
   replyTo: { id: string; preview: string } | null;
   tasks: TaskItem[];
   taskFocusId: string | null;
+  chatQuery: string;
+  roomsQuery: string;
+  recentActions: Array<{ text: string; at: string }>;
+  confirm: { title: string; text: string; confirmLabel: string; cancelLabel?: string; action: string; payload?: Record<string, string>; tone?: "danger" | "normal" } | null;
+  calendarView: "week" | "day" | "month";
+  calendarSources: { ics: Array<{ id: string; name: string; status: string; lastSyncAt?: string | null; error?: string | null }>; google: { configured: boolean; connected: boolean } } | null;
+  calendarSourcesForm: { adding: boolean; url: string; name: string; busy: boolean; error: string };
   caldockPop: { open: boolean; date: string } | null;
   keyboardOpen: boolean;
   newMessagesCount: number;

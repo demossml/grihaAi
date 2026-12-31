@@ -1,5 +1,7 @@
 import { esc } from "../lib/html.js";
-import { agendaHtml, calendarDockHtml, dayStripHtml, type CalendarDayView } from "../ui/calendar-view.js";
+import { agendaHtml, calendarDockHtml, calendarViewToggleHtml, dayStripHtml, monthGridHtml, type CalendarDayView, type CalendarViewMode } from "../ui/calendar-view.js";
+import { calendarStats, calendarStatsHtml } from "../ui/calendar-stats.js";
+import { EMPTY_CALENDAR_SOURCES, calendarSourcesHtml, type CalendarSourcesForm, type CalendarSourcesView } from "../ui/calendar-sources.js";
 import { emptyStateHtml, errorStateHtml, skeletonHtml } from "../ui/states.js";
 
 export interface CalendarScreenModel {
@@ -13,23 +15,35 @@ export interface CalendarScreenModel {
   error?: string;
 }
 
-/** Десктопный экран «Календарь» (W6). */
-export function calendarScreenHtml(model: CalendarScreenModel | null | undefined, options: { dock?: boolean } = {}): string {
+export interface CalendarScreenOptions {
+  dock?: boolean;
+  view?: CalendarViewMode;
+  sources?: CalendarSourcesView;
+  sourcesForm?: CalendarSourcesForm;
+}
+
+const AGENDA_NOTE = "Гриша сам ставит сюда задачи и напоминания из чатов и комнат — и присылает в чат утром сводку на день.";
+
+/** Десктопный экран «Календарь» (W6 + W-P2: вид, статистика, источники). */
+export function calendarScreenHtml(model: CalendarScreenModel | null | undefined, options: CalendarScreenOptions = {}): string {
   if (!model || model.loading) return `<div class="screen calendar-screen">${skeletonHtml("list", 5)}</div>`;
   if (model.error) return `<div class="screen calendar-screen">${errorStateHtml({ text: model.error, retryAction: "calendar-reload" })}</div>`;
   const selectedDay = model.days.find((d) => d.date === model.selected) ?? model.days[0];
   if (!selectedDay) return `<div class="screen calendar-screen">${emptyStateHtml({ title: "Календарь пуст", text: "Задач, встреч и напоминаний на эту неделю нет.", actionLabel: "Новое событие", action: "calendar-new" })}</div>`;
-  const strip = dayStripHtml(model.days, selectedDay.date);
+  const view: CalendarViewMode = options.view ?? "week";
   const header = `<header class="screen-head"><h1>Календарь<small>${esc(model.from)} — ${esc(model.to)} · ${esc(model.tz)}</small></h1>
     <div class="grow"></div>
+    ${calendarViewToggleHtml(view)}
     <button class="btn sec" type="button" data-action="calendar-today">Сегодня · ${esc(selectedDay.items.length)}</button>
     <button class="btn pri" type="button" data-action="calendar-new">+ Событие</button></header>`;
   const dock = options.dock ? calendarDockHtml(selectedDay, model.days, model.today) : "";
-  const sources = `<div class="card calendar-sources"><div class="lbl">Источники календаря</div>
-    <div class="kv"><span>Гриша · задачи и напоминания</span><span class="pill ok">вкл</span></div>
-    <div class="kv"><span>Google Calendar</span><span class="pill neu">не подключён</span></div>
-    <div class="kv"><span>CalDAV / .ics</span><span class="pill neu">не подключён</span></div></div>`;
-  return `<div class="screen calendar-screen">${header}<div class="calwrap">${strip}<div class="agenda-title">${esc(selectedDay.date)}</div>${agendaHtml(selectedDay)}${dock}${sources}</div></div>`;
+  const strip = view === "week" ? dayStripHtml(model.days, selectedDay.date) : "";
+  const grid = view === "month" ? monthGridHtml(model.days, selectedDay.date, model.today, selectedDay.date) : "";
+  const agendaTitle = `<div class="agenda-title">${esc(selectedDay.date)}</div>`;
+  const stats = calendarStatsHtml(calendarStats(model.days));
+  const sources = calendarSourcesHtml(options.sources ?? EMPTY_CALENDAR_SOURCES, options.sourcesForm ?? {});
+  const fab = `<button class="ph-fab btn pri" type="button" data-action="calendar-new" aria-label="Новое событие">+</button>`;
+  return `<div class="screen calendar-screen" data-view="${view}">${header}<div class="calwrap">${strip}${grid}${agendaTitle}${agendaHtml(selectedDay)}<div class="cal-note tiny muted">${esc(AGENDA_NOTE)}</div>${stats}${dock}${sources}</div>${fab}</div>`;
 }
 
 export type { CalendarDayView };

@@ -88,6 +88,7 @@ export interface ThreadAppBarModel {
   modelLabel: string;
   permissionMode?: string;
   canFullPermission?: boolean;
+  roomMembersCount?: number;
 }
 
 export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
@@ -102,7 +103,7 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
   const titleBlock = isRoom && conv
     ? `<div class="thread-title-wrap">
         <div class="room-title-line">${conv.persona?.avatar ? `<img class="room-persona-avatar" src="${esc(safeUrl(conv.persona.avatar))}" alt="" width="22" height="22" style="border-radius:50%;object-fit:cover" />` : `<span class="room-title-icon">${esc(conv.persona?.icon || conv.roomIcon || "💬")}</span>`}${conv.persona?.color ? `<span class="room-persona-dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${esc(conv.persona.color)}" aria-hidden="true"></span>` : ""}<b>${esc(conv.persona?.name || conv.title || "Комната")}</b>${conv.announcementsOnly ? `<span class="chip">объявления</span>` : ""}</div>
-        <div class="thread-subtitle">${esc(conv.roomDescription || input.modelLabel)}${group ? ` · ${esc(modeLabel)}` : ""}</div>
+        <div class="thread-subtitle">${esc(conv.roomDescription || input.modelLabel)}${group ? ` · ${esc(modeLabel)}` : ""}${input.roomMembersCount ? ` · ${esc(input.roomMembersCount)} участников · Гриша следит за задачами` : ""}</div>
       </div>`
     : `<div class="thread-title-wrap">
         <select id="conv-select" class="thread-conv-select" data-change="select-conversation" aria-label="Диалог">
