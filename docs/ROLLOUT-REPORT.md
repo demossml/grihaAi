@@ -83,11 +83,32 @@ app.js 57 831 B (56.5 KB), griha-runtime 4 026 B, styles.css 24 348 B. В бюд
 - Web Vitals 50+ (INP/LCP/CLS на треде с 50+ сообщениями) — нужен живой инстанс с seed'ом 50 сообщений; `pwa/perf.ts` собирает, но нужен браузерный прогон. Переношу на блок E (после выката) или отдельный seed+measure Playwright-скрипт.
 - GET `/metrics` (Prometheus) — `/metrics` с новыми метриками живой только после рестарта API на новый код (блок E); `GRIHA_METRICS_URL` в `bench-baseline` не задан.
 
+## 7. A.4 актуальность технологий (webstatus/caniuse/MDN, конец 2026)
+
+Вывод: большинство UI-технологий уже Baseline → можно включать агрессивнее. Исключения требуют фолбэка.
+
+| Технология | Статус | Что делать |
+|---|---|---|
+| Popover API | Baseline 2024 (Chrome 114, Safari 17, Firefox 125) | включать смело |
+| content-visibility | Baseline 2024 (Chrome 85, FF 125, Safari 18) | уже on |
+| View Transitions / @starting-style | Baseline 2024–2025 (Chrome 111, FF 144, Safari 18/26) | включать |
+| Custom Highlights (::highlight) | Baseline 2025 (Chrome 105, Safari 17.2, FF 146) | включать (фолбэк `<mark>`) |
+| Navigation API | Baseline 2025 (Chrome 102, FF 134, Safari 26) | включать после e2e |
+| Trusted Types | **Baseline фев 2026** (Chrome 83, FF 148, Safari 26) — теперь кросс-браузерно | уже on; важно: `TrustedScriptURL`-нарушение в навигации rooms — реальный баг во всех браузерах, а не только Chrome (см. §3) |
+| field-sizing | Baseline июнь 2026 | включать |
+| contrast-color() | Baseline апрель 2026 | включать (осторожно: бинарный ч/б, mid-tone может падать по WCAG AA) |
+| text-box-trim | Baseline авг 2026 | включать (фолбэк — обычный leading) |
+| CSS Anchor Positioning | **Baseline 8 дек 2026** (Chrome 157, Edge 157, Safari 27, FF 162) — только-только | включать с фолбэком `data-popover` (уже есть) для старых FF/Safari |
+| scheduler.yield() | Limited: Chrome 129, FF 142, **Safari НЕ поддержан** | нужен `setTimeout`-фолбэк (уже в `lib/scheduler.ts`) |
+| interpolate-size / calc-size() | Limited/experimental, НЕ Baseline | только progressive enhancement (`@supports`) |
+| LoAF (Long Animation Frames) | Chrome 123, FF 143; Safari отстаёт | нужен фолбэк (PerformanceObserver по `longtask`/`event`) |
+| soft navigation | Chromium-only | флаг off по умолчанию; мягкая навигация — прогрессивно |
+
 ## 5. Блоки (статус)
 
 - [x] Синхронизация с main (ребейз на cce2206, push).
 - [x] A.2 baseline-замеры (load-test + бандлы + Lighthouse; Web Vitals 50+ и /metrics → блок E).
-- [ ] A.4 актуальность технологий (webstatus.dev/caniuse).
+- [x] A.4 актуальность технологий (webstatus.dev/caniuse) — см. §7.
 - [ ] B. Frontend wiring (F7–F20).
 - [ ] C. Backend wiring.
 - [ ] D. Волна 4.
