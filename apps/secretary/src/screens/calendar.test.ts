@@ -18,7 +18,7 @@ test("calendarScreenHtml: скелетон, ошибка и пустое сос�
 
 test("calendarScreenHtml: шапка, лента дней, агенда, источники и экранирование", () => {
   const html = calendarScreenHtml(model, { dock: true });
-  assert.match(html, /<h1>Календарь<small>2026-12-28 — 2027-01-03 · Europe\/Moscow<\/small><\/h1>/);
+  assert.match(html, /<h1>Календарь<small>Декабрь 2026 – январь 2027 · Europe\/Moscow<\/small><\/h1>/);
   assert.match(html, /data-action="calendar-new"/);
   assert.match(html, /Бюджет &lt;Q1&gt;/);
   assert.match(html, /class="ph-days"/);

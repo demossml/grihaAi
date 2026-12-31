@@ -139,7 +139,7 @@ export function roomsScreenHtml(input: RoomsScreenModel): string {
   const headerSubtitle = activeSpace
     ? `${esc(activeSpace.icon || "🏠")} ${esc(activeSpace.name)}`
     : "Пространство";
-  return `<div class="rooms-page">
+  return `<div class="rooms-page rooms-full">
     <div class="rooms-header">
       <div class="rooms-header-title">${isPeopleTab ? "Люди" : "Комнаты"}<small>${headerSubtitle}</small></div>
       <div class="rooms-header-actions">

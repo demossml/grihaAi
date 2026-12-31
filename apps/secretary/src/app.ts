@@ -74,7 +74,9 @@ import { calendarScreenHtml } from "./screens/calendar.js";
 import { filterRooms, roomsListHtml } from "./screens/rooms.js";
 import { parseCalendarSources } from "./ui/calendar-sources.js";
 import { inspectorHtml as inspectorViewHtml } from "./ui/inspector.js";
+import { roomPanelHtml } from "./ui/room-panel.js";
 import { confirmDialogHtml } from "./ui/confirm-dialog.js";
+import { taskDetailHtml } from "./ui/task-detail.js";
 import { shiftDate } from "./ui/calendar-view.js";
 import { shellClasses } from "./ui/shell.js";
 import { chatRowsHtml, chatsColumnHtml } from "./ui/chats-column.js";
@@ -88,6 +90,7 @@ import { tasksScreenHtml } from "./screens/tasks.js";
 import { financeScreenHtml } from "./screens/finance.js";
 import { hostScreenHtml, workflowsScreenHtml } from "./screens/host.js";
 import { moreScreenHtml } from "./screens/more.js";
+import { designGalleryScreenHtml } from "./screens/design.js";
 import { inboxScreenHtml } from "./screens/inbox.js";
 import { memoryScreenHtml } from "./screens/memory.js";
 import { approvalsScreenHtml, devicesScreenHtml, jobsScreenHtml } from "./screens/ops.js";
@@ -3951,6 +3954,20 @@ function navButtonsHtml(placement: "bottom" | "sidebar" = "bottom"): string {
   return buttons.map((button) => button.html).join("");
 }
 
+function taskDetailOverlayHtml(): string {
+  if (!state.taskDetailId || !isFlagEnabled("design2027")) return "";
+  const task = state.tasks.find((item) => item.id === state.taskDetailId);
+  if (!task) return "";
+  return taskDetailHtml({
+    id: task.id,
+    title: task.title,
+    status: task.status,
+    ...(task.details ? { details: task.details } : {}),
+    ...(task.dueAt ? { dueDate: task.dueAt.slice(0, 10) } : {}),
+    tab: state.taskDetailTab,
+  });
+}
+
 function inspectorHtml(): string {
   const conversation = state.conversations.find((item) => item.id === state.conversationId);
   const approvalCount = state.approvals.filter((item) => item.status === "pending").length;
@@ -3971,6 +3988,14 @@ function inspectorHtml(): string {
       ...(state.roomMembers?.length ? { participants: state.roomMembers.length } : {}),
     },
     quickActions,
+    ...(state.activeRoomId && isFlagEnabled("design2027")
+      ? {
+          roomPanel: roomPanelHtml({
+            members: (state.roomMembers ?? []).map((member) => ({ name: member.displayName || "Без имени", ...(member.role ? { role: member.role } : {}) })),
+            tasks: state.tasks.slice(0, 6).map((task) => ({ id: task.id, title: task.title, status: task.status, ...(task.dueAt ? { dueDate: task.dueAt.slice(0, 10) } : {}) })),
+          }),
+        }
+      : {}),
   });
 }
 
@@ -3998,6 +4023,7 @@ function screenSubtitle(): string {
     plans: "Планы, утверждения и профили агентов",
     governance: "Hooks, plugins, права и runtime",
     "workspace-ops": "Kanban, watch и QA",
+    design: "Дизайн-система 2027",
   };
   return map[state.screen] ?? "Рабочее пространство Гриши";
 }
@@ -4005,6 +4031,7 @@ function screenSubtitle(): string {
 function screenTitle(): string {
   if (state.screen === "rooms" && state.roomsTab === "people" && isTenantAdminUser()) return "Люди";
   const map: Record<Screen, string> = {
+    design: "Дизайн-система 2027",
     chat: "Гриша-Секретарь",
     rooms: "Комнаты",
     calendar: "Календарь",
@@ -4646,6 +4673,7 @@ function renderThread(app: HTMLElement): void {
   ${roomAgentModal}
   ${intentsModal}
   ${chatBulkModal}
+  ${taskDetailOverlayHtml()}
   ${confirmDialogHtml(state.confirm)}`);
   afterThreadRender();
   syncNativeDialogs();
@@ -5601,6 +5629,8 @@ function screenBodyHtml(): string {
         design2027: isFlagEnabled("design2027"),
       });
     }
+    case "design":
+      return designGalleryScreenHtml();
     case "more":
       return moreScreenHtml({
         canUse,
@@ -5865,6 +5895,52 @@ async function handleDesign2027Action(action: string, el: HTMLElement): Promise<
     await openScreen("calendar");
     return true;
   }
+  if (action === "composer-set") {
+    const text = el.dataset.text ?? "";
+    const field = document.getElementById("composer-input") as HTMLTextAreaElement | null;
+    if (field) {
+      field.value = text;
+      field.focus();
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    return true;
+  }
+  if (action === "calendar-item-open") {
+    const id = el.dataset.id ?? "";
+    const item = state.calendar?.days.flatMap((day) => day.items).find((candidate) => candidate.id === id) as { title?: string; roomId?: string | null } | undefined;
+    if (!item) {
+      toast("Событие не найдено", "error");
+      return true;
+    }
+    if (item.roomId) {
+      state.conversationId = item.roomId;
+      state.screen = "chat";
+      await loadChat().catch(() => undefined);
+      render();
+    } else {
+      toast(String(item.title ?? "Событие"));
+    }
+    return true;
+  }
+  if (action === "task-open") {
+    const taskId = el.dataset.taskId ?? "";
+    if (!taskId) return true;
+    state.taskDetailId = taskId;
+    state.taskDetailTab = "overview";
+    if (!state.tasks.some((task) => task.id === taskId)) await loadTasks().catch(() => undefined);
+    render();
+    return true;
+  }
+  if (action === "task-detail-tab") {
+    state.taskDetailTab = el.dataset.tab === "activity" || el.dataset.tab === "files" ? el.dataset.tab : "overview";
+    render();
+    return true;
+  }
+  if (action === "task-detail-close") {
+    state.taskDetailId = null;
+    render();
+    return true;
+  }
   if (action === "design-toggle") {
     const next = !isFlagEnabled("design2027");
     setFlagOverride("design2027", next);
@@ -5919,7 +5995,12 @@ async function handleDesign2027Action(action: string, el: HTMLElement): Promise<
     return true;
   }
   if (action === "calendar-ics-add") {
-    state.calendarSourcesForm = { adding: true, url: "", name: "", busy: false, error: "" };
+    state.calendarSourcesForm = { adding: true, provider: "ics", url: "", name: "", username: "", password: "", busy: false, error: "" };
+    render();
+    return true;
+  }
+  if (action === "calendar-caldav-add") {
+    state.calendarSourcesForm = { adding: true, provider: "caldav", url: "", name: "", username: "", password: "", busy: false, error: "" };
     render();
     return true;
   }
@@ -5930,15 +6011,28 @@ async function handleDesign2027Action(action: string, el: HTMLElement): Promise<
   }
   if (action === "calendar-ics-save") {
     const form = state.calendarSourcesForm;
-    if (!form.url.trim()) {
+    if (!(form.url ?? "").trim()) {
       state.calendarSourcesForm = { ...form, error: "Укажите ссылку на .ics" };
+      render();
+      return true;
+    }
+    const caldav = form.provider === "caldav";
+    if (caldav && (!form.username?.trim() || !form.password)) {
+      state.calendarSourcesForm = { ...form, error: "Укажите логин и пароль CalDAV" };
       render();
       return true;
     }
     state.calendarSourcesForm = { ...form, busy: true, error: "" };
     render();
     try {
-      const created = await apiFetch<{ connection: { id: string } }>("/calendar/connections", { method: "POST", body: JSON.stringify({ url: form.url.trim(), ...(form.name.trim() ? { name: form.name.trim() } : {}) }) });
+      const created = await apiFetch<{ connection: { id: string } }>("/calendar/connections", {
+        method: "POST",
+        body: JSON.stringify({
+          url: (form.url ?? "").trim(),
+          ...((form.name ?? "").trim() ? { name: (form.name ?? "").trim() } : {}),
+          ...(caldav ? { provider: "caldav", username: form.username?.trim() ?? "", password: form.password ?? "" } : {}),
+        }),
+      });
       await apiFetch(`/calendar/connections/${encodeURIComponent(created.connection.id)}/sync`, { method: "POST", body: JSON.stringify({}) }).catch(() => undefined);
       state.calendarSourcesForm = { adding: false, url: "", name: "", busy: false, error: "" };
       await Promise.all([loadCalendarSources(), loadCalendar()]);

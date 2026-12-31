@@ -3,6 +3,7 @@
  * «Подключить» (Google OAuth-коннектор) и «Добавить» (.ics через API W13).
  */
 import { esc } from "../lib/html.js";
+import { isFlagEnabled } from "../lib/flags.js";
 
 export interface CalendarSourceIcs {
   id: string;
@@ -14,6 +15,7 @@ export interface CalendarSourceIcs {
 
 export interface CalendarSourcesView {
   ics: CalendarSourceIcs[];
+  caldav?: CalendarSourceIcs[];
   google: { configured: boolean; connected: boolean };
 }
 
@@ -24,6 +26,15 @@ export function parseCalendarSources(raw: unknown): CalendarSourcesView {
   const list = Array.isArray((raw as { sources?: unknown })?.sources) ? ((raw as { sources: unknown[] }).sources) : [];
   const out: CalendarSourcesView = { ics: [], google: { configured: false, connected: false } };
   for (const entry of list as Array<Record<string, unknown>>) {
+    if (entry?.id === "caldav" && Array.isArray(entry.connections)) {
+      out.caldav = (entry.connections as Array<Record<string, unknown>>).map((conn) => ({
+        id: String(conn.id ?? ""),
+        name: String(conn.name ?? "CalDAV"),
+        status: String(conn.status ?? "active"),
+        lastSyncAt: conn.lastSyncAt ? String(conn.lastSyncAt) : null,
+        error: conn.error ? String(conn.error) : null,
+      }));
+    }
     if (entry?.id === "ics" && Array.isArray(entry.connections)) {
       out.ics = (entry.connections as Array<Record<string, unknown>>).map((conn) => ({
         id: String(conn.id ?? ""),
@@ -42,8 +53,11 @@ export function parseCalendarSources(raw: unknown): CalendarSourcesView {
 
 export interface CalendarSourcesForm {
   adding?: boolean;
+  provider?: "ics" | "caldav";
   url?: string;
   name?: string;
+  username?: string;
+  password?: string;
   busy?: boolean;
   error?: string;
 }
@@ -58,9 +72,18 @@ export function calendarSourcesHtml(sources: CalendarSourcesView, form: Calendar
   const icsRows = sources.ics
     .map((conn) => `<div class="kv ics-row"><span>${esc(conn.name)}${conn.error ? ` <span class="pill err">ошибка</span>` : ""}</span><span class="row-actions"><button class="btn small sec" type="button" data-action="calendar-ics-sync" data-id="${esc(conn.id)}">Синхронизировать</button><button class="btn small sec" type="button" data-action="calendar-ics-delete" data-id="${esc(conn.id)}" aria-label="Удалить ${esc(conn.name)}">✕</button></span></div>`)
     .join("");
+  const caldavRows = (sources.caldav ?? [])
+    .map((conn) => `<div class="kv ics-row"><span>${esc(conn.name)}${conn.error ? ` <span class="pill err">ошибка</span>` : ""}</span><span class="row-actions"><button class="btn small sec" type="button" data-action="calendar-ics-sync" data-id="${esc(conn.id)}">Синхронизировать</button><button class="btn small sec" type="button" data-action="calendar-ics-delete" data-id="${esc(conn.id)}" aria-label="Удалить ${esc(conn.name)}">✕</button></span></div>`)
+    .join("");
+  const isCaldav = form.provider === "caldav";
+  const providerSwitch = isFlagEnabled("design2027")
+    ? `<div class="ics-provider-switch row-actions"><button class="btn small ${isCaldav ? "sec" : "pri"}" type="button" data-action="calendar-ics-add">.ics по ссылке</button><button class="btn small ${isCaldav ? "pri" : "sec"}" type="button" data-action="calendar-caldav-add">CalDAV (логин+пароль)</button></div>`
+    : "";
   const formHtml = form.adding
     ? `<div class="ics-form">
-        <input class="ics-url" type="url" inputmode="url" data-input="calendar-ics-url" value="${esc(form.url ?? "")}" placeholder="https://calendar.example.com/team.ics" aria-label="Ссылка на .ics" autocomplete="off">
+        ${providerSwitch}
+        <input class="ics-url" type="url" inputmode="url" data-input="calendar-ics-url" value="${esc(form.url ?? "")}" placeholder="${isCaldav ? "https://dav.example.com/" : "https://calendar.example.com/team.ics"}" aria-label="${isCaldav ? "Адрес CalDAV-сервера" : "Ссылка на .ics"}" autocomplete="off">
+        ${isCaldav ? `<input class="ics-username" type="text" data-input="calendar-caldav-username" value="${esc(form.username ?? "")}" placeholder="Логин CalDAV" aria-label="Логин CalDAV" autocomplete="username"><input class="ics-password" type="password" data-input="calendar-caldav-password" value="${esc(form.password ?? "")}" placeholder="Пароль CalDAV" aria-label="Пароль CalDAV" autocomplete="current-password">` : ""}
         <input class="ics-name" type="text" data-input="calendar-ics-name" value="${esc(form.name ?? "")}" placeholder="Название (необязательно)" aria-label="Название подписки" autocomplete="off">
         ${form.error ? `<div class="ics-error" role="alert">${esc(form.error)}</div>` : ""}
         <div class="row-actions"><button class="btn small pri" type="button" data-action="calendar-ics-save"${form.busy ? " disabled" : ""}>${form.busy ? "Сохраняю…" : "Сохранить"}</button><button class="btn small sec" type="button" data-action="calendar-ics-cancel">Отмена</button></div>
@@ -71,6 +94,6 @@ export function calendarSourcesHtml(sources: CalendarSourcesView, form: Calendar
     <div class="kv"><span>Гриша · задачи и напоминания<br><small>Встроено · источник правды</small></span><span class="pill ok">вкл</span></div>
     <div class="kv"><span>Google Calendar<br><small>Двусторонняя синхронизация</small></span><span class="row-actions">${googlePill}${googleAction}</span></div>
     <div class="kv"><span>CalDAV / .ics<br><small>Любой календарь по ссылке</small></span>${addButton}</div>
-    ${icsRows}${formHtml}
+    ${caldavRows}${icsRows}${formHtml}
   </div>`;
 }

@@ -186,6 +186,10 @@ export function handleInputElement(
     state.calendarSourcesForm = { ...state.calendarSourcesForm, url: el.value, error: "" };
   } else if (kind === "calendar-ics-name") {
     state.calendarSourcesForm = { ...state.calendarSourcesForm, name: el.value };
+  } else if (kind === "calendar-caldav-username") {
+    state.calendarSourcesForm = { ...state.calendarSourcesForm, username: el.value, error: "" };
+  } else if (kind === "calendar-caldav-password") {
+    state.calendarSourcesForm = { ...state.calendarSourcesForm, password: el.value, error: "" };
   } else if (kind === "rooms-query") {
     state.roomsQuery = el.value;
     ctx.refreshRoomsList();

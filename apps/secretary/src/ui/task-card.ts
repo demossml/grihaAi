@@ -74,12 +74,19 @@ export function taskCardMessageHtml(raw: unknown): string {
   const payload = sanitizeTaskCard(raw);
   if (!payload) return "";
   const done = payload.status === "done";
-  const head = `<div class="task-card-head"><b>${done ? "<s>" : ""}${esc(payload.title)}${done ? "</s>" : ""}</b><span class="pill ${payload.status === "open" ? "neu" : payload.status === "declined" || payload.status === "cancelled" ? "err" : "ok"}">${esc(STATUS_LABEL[payload.status])}</span></div>`;
-  const meta = `<small>${payload.assigneeName ? `Исполнитель: ${esc(payload.assigneeName)}` : ""}${payload.assigneeName && payload.dueDate ? " · " : ""}${payload.dueDate ? `до ${esc(payload.dueDate)}` : ""}</small>`;
+  const label = STATUS_LABEL[payload.status];
+  const head = `<div class="gcard-head"><span class="orb orb-sm" aria-hidden="true"></span><b>Гриша · задача обновлена</b></div>`;
+  const title = `<div class="gcard-title">${done ? "<s>" : ""}${esc(payload.title)}${done ? "</s>" : ""}</div>`;
+  const status = `<div class="gcard-status"><span aria-hidden="true">→</span> ${esc(label)}</div>`;
+  const meta = payload.assigneeName || payload.dueDate
+    ? `<small class="gcard-meta">${payload.assigneeName ? `Исполнитель: ${esc(payload.assigneeName)}` : ""}${payload.assigneeName && payload.dueDate ? " · " : ""}${payload.dueDate ? `срок ${esc(payload.dueDate)}` : ""}</small>`
+    : "";
+  const pills = `<div class="gcard-pills"><span class="pill ${payload.status === "open" ? "neu" : payload.status === "declined" || payload.status === "cancelled" ? "err" : "ok"}">${esc(label)}</span><span class="pill neu">задача</span></div>`;
   const actions: string[] = [];
   if (payload.permission.accept && payload.status === "open") actions.push(`<button class="btn small" type="button" data-action="task-accept" data-task-id="${esc(payload.taskId)}">Принять</button>`);
   if (payload.permission.decline && payload.status === "open") actions.push(`<button class="btn small sec" type="button" data-action="task-decline" data-task-id="${esc(payload.taskId)}">Отклонить</button>`);
   if (payload.permission.complete && !done && payload.status !== "declined" && payload.status !== "cancelled") actions.push(`<button class="btn small" type="button" data-action="task-complete" data-task-id="${esc(payload.taskId)}">Готово</button>`);
-  const actionsHtml = actions.length ? `<div class="task-card-actions">${actions.join("")}</div>` : "";
-  return `<div class="task-card" role="group" aria-label="Поручение ${esc(payload.taskId)}">${head}${meta}${actionsHtml}</div>`;
+  actions.push(`<button class="btn small ghost" type="button" data-action="task-open" data-task-id="${esc(payload.taskId)}">Открыть</button>`);
+  const actionsHtml = `<div class="task-card-actions">${actions.join("")}</div>`;
+  return `<div class="gcard task-card" role="group" aria-label="Поручение ${esc(payload.taskId)}">${head}${title}${status}${meta}${pills}${actionsHtml}</div>`;
 }

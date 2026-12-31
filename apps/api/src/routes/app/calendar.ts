@@ -11,6 +11,7 @@ import {
 import { AppError, appErrorResponse } from "../../app/errors.js";
 import { appUser } from "../../app/auth/middleware.js";
 import { IcsUrlError, assertSafeIcsUrl, importIcsEvents, parseIcs } from "../../app/calendar-ics.js";
+import { CaldavError, caldavSync } from "../../app/caldav.js";
 
 const DateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const RangeQuery = z.object({
@@ -110,7 +111,7 @@ export function createCalendarRoutes(store: SecretaryStore): Hono {
           { id: "grisha", connected: true },
           { id: "ics", connected: connections.length > 0, connections: connections.map((conn) => ({ id: conn.id, name: conn.name, status: conn.status, lastSyncAt: conn.lastSyncAt, error: conn.error })) },
           { id: "google", connected: false, configured: Boolean(process.env.GOOGLE_CLIENT_ID) },
-          { id: "caldav", connected: false },
+          { id: "caldav", connected: connections.some((conn) => conn.provider === "caldav"), connections: connections.filter((conn) => conn.provider === "caldav").map((conn) => ({ id: conn.id, name: conn.name, url: conn.url, status: conn.status, lastSyncAt: conn.lastSyncAt, error: conn.error })) },
         ],
       });
     } catch (error) {
@@ -118,7 +119,13 @@ export function createCalendarRoutes(store: SecretaryStore): Hono {
     }
   });
 
-  const ConnectionCreate = z.object({ url: z.string().min(8).max(2000), name: z.string().trim().min(1).max(120).optional() });
+  const ConnectionCreate = z.object({
+    provider: z.enum(["ics", "caldav"]).optional(),
+    url: z.string().min(8).max(2000),
+    name: z.string().trim().min(1).max(120).optional(),
+    username: z.string().min(1).max(200).optional(),
+    password: z.string().min(1).max(400).optional(),
+  });
 
   app.post("/calendar/connections", async (c) => {
     try {
@@ -132,12 +139,15 @@ export function createCalendarRoutes(store: SecretaryStore): Hono {
         const code = error instanceof IcsUrlError ? error.code : "invalid_url";
         throw new AppError(code === "insecure_scheme" ? 400 : 422, code);
       }
+      const isCaldav = parsed.data.provider === "caldav";
+      if (isCaldav && (!parsed.data.username || !parsed.data.password)) throw new AppError(400, "caldav_credentials_required");
       const connection = store.createCalendarConnection({
         tenantId: user.tenantId,
         userId: user.id,
-        provider: "ics",
+        provider: isCaldav ? "caldav" : "ics",
         name: parsed.data.name ?? url.hostname,
         url: url.toString(),
+        ...(isCaldav && parsed.data.username && parsed.data.password ? { auth: { username: parsed.data.username, password: parsed.data.password } } : {}),
       });
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "calendar.connection.create", targetType: "calendar_connection", targetId: connection.id });
       return c.json({ ok: true, connection }, 201);
@@ -167,6 +177,26 @@ export function createCalendarRoutes(store: SecretaryStore): Hono {
         url = assertSafeIcsUrl(connection.url);
       } catch (error) {
         throw new AppError(422, error instanceof IcsUrlError ? error.code : "invalid_url");
+      }
+      if (connection.provider === "caldav") {
+        const auth = store.getCalendarConnectionAuth(connection.id, user.tenantId, user.id);
+        if (!auth) throw new AppError(422, "caldav_credentials_required");
+        const now = Date.now();
+        const fromIso = new Date(now - 30 * 86_400_000).toISOString();
+        const toIso = new Date(now + 90 * 86_400_000).toISOString();
+        try {
+          const icsList = await caldavSync(url, auth, fromIso, toIso, (input, init) => fetch(input, init));
+          const events = icsList.flatMap((ics) => parseIcs(ics));
+          const result = importIcsEvents(store, { tenantId: user.tenantId, ownerId: user.id, connectionId: connection.id, events, timezone: user.timezone ?? "Europe/Moscow" });
+          store.touchCalendarConnection(connection.id, { status: "active", error: null, lastSyncAt: new Date().toISOString() });
+          store.logCalendarSync({ connectionId: connection.id, direction: "in", ok: true, entityRef: `${result.imported}/${events.length}` });
+          return c.json({ ok: true, ...result });
+        } catch (error) {
+          const message = error instanceof CaldavError ? error.code : error instanceof Error ? error.message : "caldav_sync_failed";
+          store.touchCalendarConnection(connection.id, { status: "error", error: message.slice(0, 200) });
+          store.logCalendarSync({ connectionId: connection.id, direction: "in", ok: false, error: message.slice(0, 200) });
+          throw error instanceof AppError ? error : new AppError(502, error instanceof CaldavError ? error.code : "caldav_sync_failed");
+        }
       }
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 10_000);

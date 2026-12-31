@@ -1,5 +1,6 @@
+import { isFlagEnabled } from "../lib/flags.js";
 import { esc } from "../lib/html.js";
-import { agendaHtml, calendarDockHtml, calendarViewToggleHtml, dayStripHtml, monthGridHtml, type CalendarDayView, type CalendarViewMode } from "../ui/calendar-view.js";
+import { agendaHtml, calendarDockHtml, formatCalendarPeriod, calendarViewToggleHtml, dayStripHtml, monthGridHtml, type CalendarDayView, type CalendarViewMode } from "../ui/calendar-view.js";
 import { calendarStats, calendarStatsHtml } from "../ui/calendar-stats.js";
 import { EMPTY_CALENDAR_SOURCES, calendarSourcesHtml, type CalendarSourcesForm, type CalendarSourcesView } from "../ui/calendar-sources.js";
 import { emptyStateHtml, errorStateHtml, skeletonHtml } from "../ui/states.js";
@@ -31,7 +32,7 @@ export function calendarScreenHtml(model: CalendarScreenModel | null | undefined
   const selectedDay = model.days.find((d) => d.date === model.selected) ?? model.days[0];
   if (!selectedDay) return `<div class="screen calendar-screen">${emptyStateHtml({ title: "Календарь пуст", text: "Задач, встреч и напоминаний на эту неделю нет.", actionLabel: "Новое событие", action: "calendar-new" })}</div>`;
   const view: CalendarViewMode = options.view ?? "week";
-  const header = `<header class="screen-head"><h1>Календарь<small>${esc(model.from)} — ${esc(model.to)} · ${esc(model.tz)}</small></h1>
+  const header = `<header class="screen-head"><h1>Календарь<small>${esc(isFlagEnabled("design2027") ? formatCalendarPeriod(model.from, model.to) : `${model.from} — ${model.to}`)} · ${esc(model.tz)}</small></h1>
     <div class="grow"></div>
     ${calendarViewToggleHtml(view)}
     <button class="btn sec" type="button" data-action="calendar-today">Сегодня · ${esc(selectedDay.items.length)}</button>

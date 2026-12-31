@@ -243,3 +243,64 @@
   [data-design="2027"] .caldock-pop { opacity: 0; }
   [data-design="2027"] .new-pill { opacity: 0; transform: translateY(6px); }
 }
+
+/* Q2: примитивы концепта 2027 — ink/ghost кнопки */
+[data-design="2027"] .btn.ink { background: var(--g-ink); border-color: var(--g-ink); color: var(--g-surface); font-weight: 600; }
+[data-design="2027"] .btn.ghost { background: transparent; border-color: transparent; color: var(--g-muted); }
+[data-design="2027"] .btn.ghost:hover { color: var(--g-fg); }
+
+/* Q1: markdown-lite, разделитель дня, системные строки */
+[data-design="2027"] .md-line { display: block; }
+[data-design="2027"] .msg-text ul, [data-design="2027"] .msg-text ol { margin: 6px 0; padding-left: 20px; }
+[data-design="2027"] .md-table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 13px; }
+[data-design="2027"] .md-table th, [data-design="2027"] .md-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--g-hairline); }
+[data-design="2027"] .md-table th { color: var(--g-muted); font-weight: 600; }
+[data-design="2027"] .daypill { display: flex; justify-content: center; margin: 14px 0 6px; }
+[data-design="2027"] .daypill { font-size: 12px; color: var(--g-muted); }
+[data-design="2027"] .sysline { text-align: center; font-size: 12px; color: var(--g-muted); margin: 8px 0; }
+
+/* Q1: .tool — карточка таблицы инструмента */
+[data-design="2027"] .tool { border: 1px solid var(--g-hairline); border-radius: 12px; background: var(--g-surface); overflow: hidden; margin-top: 8px; }
+[data-design="2027"] .tool .thead { display: flex; align-items: center; gap: 8px; padding: 10px 12px; font-size: 12px; font-weight: 600; color: var(--g-muted); border-bottom: 1px solid var(--g-hairline); }
+[data-design="2027"] .tool .thead svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; }
+[data-design="2027"] .tool-table-wrap { overflow-x: auto; }
+[data-design="2027"] .tool table { width: 100%; border-collapse: collapse; font-size: 13px; }
+[data-design="2027"] .tool th { text-align: left; padding: 8px 12px; font-weight: 500; color: var(--g-muted); border-bottom: 1px solid var(--g-hairline); }
+[data-design="2027"] .tool td { padding: 8px 12px; border-bottom: 1px solid var(--g-hairline); }
+[data-design="2027"] .tool tr:last-child td { border-bottom: 0; }
+
+/* Q1: suggestions — «Что предлагаю сделать сегодня» */
+[data-design="2027"] .suggestions { margin-top: 8px; }
+[data-design="2027"] .sugg-title { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+[data-design="2027"] .suggestions ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+[data-design="2027"] .sugg-item { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: var(--g-surface); border: 1px solid var(--g-hairline); border-radius: 10px; padding: 8px 10px; font-size: 13px; cursor: pointer; }
+[data-design="2027"] .sugg-item:hover { border-color: var(--g-accent); }
+[data-design="2027"] .sugg-num { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; background: var(--g-accent-soft); color: var(--g-accent); font-size: 11px; font-weight: 600; }
+
+/* Q1/Q2: .gcard — карточка «Гриша · задача обновлена» */
+[data-design="2027"] .gcard { border: 1px solid var(--g-hairline); border-radius: 14px; background: var(--g-surface); padding: 12px; display: grid; gap: 6px; margin-top: 8px; }
+[data-design="2027"] .gcard-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--g-muted); }
+[data-design="2027"] .gcard-title { font-size: 14px; font-weight: 600; }
+[data-design="2027"] .gcard-status { font-size: 13px; }
+[data-design="2027"] .gcard-meta { font-size: 12px; color: var(--g-muted); }
+[data-design="2027"] .gcard-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+[data-design="2027"] .orb-sm { width: 18px; height: 18px; border-radius: 50%; background: var(--g-accent); display: inline-block; }
+
+/* Q2: подзаголовок топбара и kbd */
+[data-design="2027"] .topbar-sub { font-size: 12px; color: var(--g-muted); }
+[data-design="2027"] kbd { font-family: inherit; font-size: 11px; border: 1px solid var(--g-hairline); border-radius: 4px; padding: 1px 5px; background: var(--g-surface); }
+[data-design="2027"] .composer-hint { font-size: 11px; color: var(--g-muted); }
+
+/* Q6: мобильный экран «Комнаты» */
+@media (max-width: 767px) {
+  [data-design="2027"] .rooms-full .rooms-grid { grid-template-columns: 1fr; }
+  [data-design="2027"] .rooms-full .rooms-search { display: block; }
+  [data-design="2027"] .rooms-full .rooms-recent-title { display: block; }
+}
+/* Q7: панель задачи с табами */
+[data-design="2027"] .task-detail { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: var(--g-scrim); padding: 16px; }
+[data-design="2027"] .task-detail-card { width: min(560px, 100%); max-height: 80vh; overflow: auto; background: var(--g-surface); border-radius: 16px; padding: 16px; display: grid; gap: 10px; }
+[data-design="2027"] .task-detail-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--g-hairline); }
+[data-design="2027"] .task-detail-tabs button { background: none; border: 0; padding: 8px 10px; font-size: 13px; cursor: pointer; color: var(--g-muted); border-bottom: 2px solid transparent; }
+[data-design="2027"] .task-detail-tabs button.active { color: var(--g-fg); border-bottom-color: var(--g-accent); font-weight: 600; }
+[data-design="2027"] .room-panel .rav { display: inline-flex; width: 20px; height: 20px; align-items: center; justify-content: center; border-radius: 50%; background: var(--g-accent-soft); font-size: 11px; font-weight: 600; }

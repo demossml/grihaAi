@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { highlightCode, highlightedCodeBlock, messageTextHtml } from "./code-highlight.js";
-import { resetFlagsForTests } from "../lib/flags.js";
+import { resetFlagsForTests, setFlagOverride } from "../lib/flags.js";
 
 describe("code highlight", () => {
   it("highlights keywords, strings and numbers", () => {
@@ -37,8 +37,19 @@ describe("code highlight", () => {
 });
 
 describe("message text with code fences", () => {
-  it("returns escaped text when flag is off (default)", () => {
+  it("returns escaped text when flags are off", () => {
     resetFlagsForTests();
+    setFlagOverride("design2027", false);
+    setFlagOverride("shikiCode", false);
     assert.equal(messageTextHtml("hi <b>```ts\nconst x = 1\n```"), "hi &lt;b&gt;```ts\nconst x = 1\n```");
+    setFlagOverride("design2027", null);
+    setFlagOverride("shikiCode", null);
+  });
+
+  it("q1: markdown-lite и подсветка кода при включённых флагах", () => {
+    resetFlagsForTests();
+    const html = messageTextHtml("**Готово**\n```ts\nconst x = 1\n```");
+    assert.match(html, /<strong>Готово<\/strong>/);
+    assert.match(html, /<pre class="code-block"><code class="lang-ts">/);
   });
 });

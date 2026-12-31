@@ -3,6 +3,7 @@
  * Чистые рендер-функции (строка HTML) — покрыты unit-тестами, вставляются через setInnerHtml.
  */
 import { esc, safeUrl } from "../lib/html.js";
+import { isFlagEnabled } from "../lib/flags.js";
 
 export type CalendarItemKind = "meeting" | "task" | "order" | "reminder";
 
@@ -138,7 +139,8 @@ export function agendaHtml(day: CalendarDayView): string {
         : item.kind === "task" && item.status !== "done"
           ? `<button class="btn pri" type="button" data-action="task-complete" data-task-id="${esc(item.id.replace(/^task:/, ""))}">Готово</button>`
           : "";
-      return `<div class="ev ${KIND_CLASS[item.kind]}${item.status === "done" ? " is-done" : ""}"><div class="tm">${esc(tm)}</div><div class="info"><b>${esc(item.title)}</b><small>${esc(KIND_LABEL[item.kind])}${item.roomId ? ` · ${esc(item.roomId)}` : ""}</small><div class="tags"><span class="pill neu">${esc(KIND_LABEL[item.kind])}</span></div></div>${badge}</div>`;
+      const open = isFlagEnabled("design2027") && item.kind !== "task" ? `<button class="btn small ghost" type="button" data-action="calendar-item-open" data-id="${esc(item.id)}">Открыть</button>` : "";
+      return `<div class="ev ${KIND_CLASS[item.kind]}${item.status === "done" ? " is-done" : ""}"><div class="tm">${esc(tm)}</div><div class="info"><b>${esc(item.title)}</b><small>${esc(KIND_LABEL[item.kind])}${item.roomId ? ` · ${esc(item.roomId)}` : ""}</small><div class="tags"><span class="pill neu">${esc(KIND_LABEL[item.kind])}</span></div></div>${badge}${open}</div>`;
     })
     .join("");
   return `<div class="agenda">${items}</div>`;
@@ -219,4 +221,16 @@ export function taskCardHtml(task: TaskCardView): string {
 export function newMessagesPillHtml(count: number): string {
   if (count <= 0) return "";
   return `<button class="new-pill" type="button" data-action="scroll-bottom">Новые сообщения ↓ <span class="n">${esc(count)}</span></button>`;
+}
+
+const MONTHS_NOM = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
+
+/** Q4: человекочитаемый период «Декабрь 2026 – январь 2027». */
+export function formatCalendarPeriod(from: string, to: string): string {
+  const a = /^(\d{4})-(\d{2})/.exec(from);
+  const b = /^(\d{4})-(\d{2})/.exec(to);
+  if (!a || !b) return `${from} — ${to}`;
+  const left = `${MONTHS_NOM[Number(a[2]) - 1] ?? a[2]} ${a[1]}`;
+  const right = `${MONTHS_NOM[Number(b[2]) - 1] ?? b[2]} ${b[1]}`.toLowerCase();
+  return left === right ? left : `${left} – ${right}`;
 }

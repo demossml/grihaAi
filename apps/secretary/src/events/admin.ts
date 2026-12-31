@@ -150,6 +150,22 @@ export async function handleAdminAction(action: string, el: HTMLElement, ctx: Ad
     }
     case "connector-disconnect": {
       const provider = el.dataset.provider ?? "";
+      if (!provider) return true;
+      state.confirm = {
+        title: "Отключить коннектор?",
+        text: "Синхронизация по этому коннектору остановится, пока вы не подключите его снова.",
+        confirmLabel: "Отключить",
+        action: "connector-disconnect-confirm",
+        payload: { provider },
+        tone: "danger",
+      };
+      render();
+      return true;
+    }
+    case "connector-disconnect-confirm": {
+      const provider = el.dataset.provider ?? "";
+      state.confirm = null;
+      if (!provider) return true;
       await apiFetch(`/connectors/${encodeURIComponent(provider)}/disconnect`, { method: "POST", body: "{}" });
       await loadConnectors();
       render();
