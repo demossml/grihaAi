@@ -36,9 +36,12 @@ test("DOM v9: десктоп-комнаты и мобильные комнаты
   const desktop = roomsScreenHtml(room);
   assert.match(desktop, /class="screen rooms-screen rooms-page rooms-full"/);
   assert.match(desktop, /class="chats-search rooms-search-wrap"><svg/);
+  // AUD-14: тулбар комнат не оборачивается в .rooms-toolbar дважды
+  assert.doesNotMatch(desktop, /class="rooms-toolbar"><div class="rooms-toolbar"/);
   assert.match(desktop, /class="chat-item room-card"/);
   const mobile = roomsMobileHtml({ ...room, mobile: true });
   assert.match(mobile, /class="ph-listhead"/);
+  assert.match(mobile, /<h1 class="ph-title">Комнаты<\/h1>/);
   assert.match(mobile, /class="ph-search"><svg/);
   assert.match(mobile, /class="ph-chats" id="rooms-list-2027"/);
   assert.match(mobile, /class="ph-sec">Недавние/);

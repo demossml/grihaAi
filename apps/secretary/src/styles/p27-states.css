@@ -1667,6 +1667,26 @@
   }
 }
 
+/* ---------- Заголовок экрана: <h1 class="ph-title"> в мобильных шапках и витрине (AUD-08/13/18) ---------- */
+:root[data-design="2027"] .ph-title { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.2; letter-spacing: normal; }
+:root[data-design="2027"] .ph-calhead .ph-title { font-size: 15px; }
+:root[data-design="2027"] .ph-listhead .ph-title { font-size: 17px; letter-spacing: -.01em; flex: 1; }
+:root[data-design="2027"] .design-title { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
+:root[data-design="2027"] .design-page .design-screen > .design-title { margin-bottom: 16px; }
+:root[data-design="2027"] .skip { display: inline-flex; align-items: center; min-height: 44px; }
+
+/* ---------- Тач-цели >= 44px на мобильном (AUD-10) ---------- */
+@media (pointer: coarse) {
+  :root[data-design="2027"] summary { min-height: 44px; padding-block: 14px; }
+  :root[data-design="2027"] summary.sr-only { min-width: 44px; }
+  :root[data-design="2027"] .more-item,
+  :root[data-design="2027"] .side-menu button { min-height: 44px; }
+  :root[data-design="2027"] .tabs a { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
+  :root[data-design="2027"] input[type="checkbox"] { -webkit-appearance: none; appearance: none; width: 44px; height: 44px; margin: 0; padding: 0; border: 0; background: none; flex: 0 0 auto; display: grid; place-items: center; font-size: 16px; }
+  :root[data-design="2027"] input[type="checkbox"]::before { content: ""; box-sizing: border-box; width: 22px; height: 22px; border: 1.6px solid var(--muted); border-radius: 6px; }
+  :root[data-design="2027"] input[type="checkbox"]:checked::before { content: "\2713"; display: grid; place-items: center; border-color: var(--accent); background: var(--accent); color: var(--accent-ink); font-size: 13px; line-height: 1; }
+}
+
 /* ---------- iOS standalone PWA: скролл только в ленте, высота от visualViewport, safe-area ---------- */
 @media (max-width: 760px), (max-height: 500px) and (max-width: 1000px) {
   :root[data-design="2027"],
