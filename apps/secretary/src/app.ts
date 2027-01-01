@@ -134,7 +134,7 @@ import { transitionDirection, withViewTransition } from "./ui/view-transition.js
 import { isFlagEnabled, setFlagOverride } from "./lib/flags.js";
 import { installTrustedTypesPolicy, toTrustedScriptUrl } from "./lib/trusted-types.js";
 import { yieldToMain } from "./lib/scheduler.js";
-import { createNavigationAdapter, navigationApiEnabled, routeToUrl, screenFromUrl } from "./lib/router.js";
+import { createNavigationAdapter, navigationApiEnabled, resolveBootScreen, routeToUrl, screenFromUrl } from "./lib/router.js";
 import { applyDesignAttr, applyTheme as applyDocumentTheme, readThemePreference, THEME_STORAGE_KEY, watchSystemTheme, type ThemePreference } from "./ui/theme.js";
 import { openOverlay, closeOverlay } from "./ui/overlay.js";
 import { filterPaletteCommands, movePaletteIndex, navigationPaletteCommands, paletteContentHtml, paletteRowsHtml, resolvePaletteSelection, type PaletteCommand } from "./ui/command-palette.js";
@@ -703,6 +703,10 @@ async function boot(): Promise<void> {
     }
     void refreshNotificationBadge();
     setupNotificationSync();
+    // AUD-01/02: deep-link `?screen=<name>` и `/app/<name>` при загрузке (F5, «Поделиться ссылкой»).
+    // Неизвестный/недоступный экран → остаётся дефолт, ensureAllowedScreen даёт fallback.
+    const bootScreen = resolveBootScreen(location.pathname, location.search, location.hash);
+    if (bootScreen) state.screen = bootScreen;
     ensureAllowedScreen();
     if (state.inviteCode) {
       try {
