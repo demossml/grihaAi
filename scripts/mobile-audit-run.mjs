@@ -4,7 +4,8 @@
  * Делает скриншоты и собирает метрики: перелив, нижний бар, скролл, отправка сообщения.
  * Запуск: node scripts/mobile-audit-run.mjs [outDir]
  */
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
+const ENGINE = process.env.AUDIT_BROWSER === "webkit" ? webkit : chromium;
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -13,9 +14,9 @@ mkdirSync(out, { recursive: true });
 const BASE = "http://127.0.0.1:8795";
 const metrics = { shots: [], screens: [], nav: {}, scroll: {}, composer: {}, errors: [] };
 
-const browser = await chromium.launch({ args: ["--disable-dev-shm-usage"] });
+const browser = await ENGINE.launch(process.env.AUDIT_BROWSER === "webkit" ? {} : { args: ["--disable-dev-shm-usage"] });
 const ctx = await browser.newContext({
-  viewport: { width: 390, height: 844 },
+  viewport: (() => { const [w, h] = (process.env.AUDIT_VIEWPORT ?? "390x844").split("x").map(Number); return { width: w, height: h }; })(),
   deviceScaleFactor: 2,
   isMobile: true,
   hasTouch: true,
@@ -39,7 +40,16 @@ async function overflow() {
       if (!r.width || !r.height) continue;
       const s = getComputedStyle(el);
       if (s.display === "none" || s.visibility === "hidden") continue;
-      if (r.right > vw + 1) bad.push({ sel: el.tagName.toLowerCase() + (typeof el.className === "string" && el.className ? "." + el.className.trim().split(/\s+/).slice(0, 2).join(".") : ""), right: Math.round(r.right) });
+      if (r.right > vw + 1) {
+        // Дети горизонтально прокручиваемых контейнеров (например, ленты дней в календаре) — не перелив.
+        let inScroller = false;
+        for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+          const ox = getComputedStyle(p).overflowX;
+          if (ox === "auto" || ox === "scroll") { inScroller = true; break; }
+        }
+        if (inScroller) continue;
+        bad.push({ sel: el.tagName.toLowerCase() + (typeof el.className === "string" && el.className ? "." + el.className.trim().split(/\s+/).slice(0, 2).join(".") : ""), right: Math.round(r.right) });
+      }
     }
     return { vw, sw: document.documentElement.scrollWidth, bad: bad.slice(0, 6) };
   });

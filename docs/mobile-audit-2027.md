@@ -89,3 +89,22 @@ touch, mock-воркер). Сценарий: загрузка → вход → �
 
 Проверка после фиксов: `mobile.spec.ts` + `mobile-sweep.spec.ts` + `design-2027-parity.spec.ts` — **15/15**,
 юнит-тесты secretary **297/297**, в консоли нет ни TrustedScriptURL, ни падений.
+
+## 13. План исправлений: «было → стало» (2027-01-01)
+
+| Область | Было | Стало |
+|---|---|---|
+| Deep links `/rooms`, `/calendar`, `/more`, `/settings`, `/app/<экран>` | `404 Not found` | 200 + приложение (`<base href="/app/">`) |
+| Trusted Types: service worker и audio worklet | `TrustedScriptURL` ошибки, SW и живой голос не запускались | политика `createScriptURL`, `toTrustedScriptUrl()` |
+| Регистрация SW | падение вкладки (`BadgeService` в SW) | SW шлёт `griha-badge` окнам, `CACHE` v48 |
+| Стартовый экран | форма входа мелькала у вошедших, пока грузилось `/me` | нейтральный экран загрузки `loginBootHtml()`, форма — только после 401 |
+| Бюджет CSS | `styles.css` 35.2 KB gzip > лимита 35 KB | `tokens.css` не дублируется в 2027-слое → 34.4 KB |
+| Альбомная ориентация (844×390) | десктопный каркас `min-height:760px`, композер под экраном | мобильный каркас (`isMobileViewport(width,height)`), композер видим |
+| Поля ввода на мобильном | композер 14px, поиск комнат 12px → iOS приближает экран | 16px на ≤760px и в альбомной ориентации |
+| Тёмная тема, reduced-motion, офлайн, пустые состояния, 320px, safe-area | не проверялись | проверяются скриптом `scripts/mobile-audit-systems.mjs` — все OK |
+| WebKit (эмуляция iOS) | не запускался | `AUDIT_BROWSER=webkit` у `mobile-audit-run.mjs` / `mobile-audit-systems.mjs` — все проверки OK |
+| Регрессии | — | `e2e/mobile-regressions.spec.ts` (10 тестов): deep links, Trusted Types, SW, альбомная ориентация, 16px-поля |
+| Десктоп 1280×900 | не проверялся | `scripts/desktop-audit-run.mjs` — перелива нет, 5 экранов OK |
+
+Скриншоты: `reports/shots/` (390), `reports/shots-320x568/`, `reports/shots-430x932/`, `reports/webkit-shots/`,
+`reports/systems/`, `reports/desktop-shots/` (в архиве `mobile-audit-final-shots.zip`).
