@@ -1711,3 +1711,33 @@
     right: max(16px, env(safe-area-inset-right, 0px));
   }
 }
+
+/* ---------- Десктоп: аппбар не ломается в узкой колонке, каркас не растёт от длины ленты ---------- */
+@media (min-width: 761px) and (min-height: 501px) {
+  :root[data-design="2027"] .page .app {
+    height: max(760px, calc(100dvh - 92px));
+    grid-template-rows: minmax(0, 1fr);
+  }
+}
+:root[data-design="2027"] .appbar {
+  container-type: inline-size;
+}
+:root[data-design="2027"] .appbar h1 {
+  min-width: 0;
+  overflow: hidden;
+}
+:root[data-design="2027"] .appbar h1,
+:root[data-design="2027"] .appbar h1 small {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+:root[data-design="2027"] .appbar .cmdk {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+@container (max-width: 560px) {
+  :root[data-design="2027"] .appbar .cmdk span {
+    display: none;
+  }
+}

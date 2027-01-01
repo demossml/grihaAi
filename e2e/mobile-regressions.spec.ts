@@ -174,3 +174,33 @@ test("кнопка «вниз» не перекрывает композер и 
   expect(geo.intersectsComposer).toBe(false);
   expect(geo.intersectsSend).toBe(false);
 });
+
+test("десктоп: длинная лента не выталкивает композер, шапка в одну строку", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/app/");
+  await page.locator('[data-action="dev-login"]').click();
+  await expect(page.locator(".thread-scroll")).toBeVisible();
+  await page.locator("#composer-input").fill("Длинная лента:\n\n1. Первый пункт\n2. Второй пункт\n\n" + "Текст для длины. ".repeat(60));
+  await page.locator('[data-action="send"], #send-btn').first().click();
+  await expect(page.locator(".thread-scroll")).toContainText("Mock-ответ");
+  const geo = await page.evaluate(() => {
+    const app = document.querySelector(".app")!.getBoundingClientRect();
+    const composer = document.querySelector("#composer-form, .composer")!.getBoundingClientRect();
+    const appbar = document.querySelector(".appbar") as HTMLElement;
+    const h1 = document.querySelector(".appbar h1") as HTMLElement;
+    return {
+      vh: window.innerHeight,
+      appBottom: Math.round(app.bottom),
+      composerBottom: Math.round(composer.bottom),
+      composerTop: Math.round(composer.top),
+      appbarOverflow: appbar.scrollHeight > appbar.clientHeight + 1,
+      h1Height: Math.round(h1.getBoundingClientRect().height),
+      docScroll: document.documentElement.scrollHeight > window.innerHeight + 1,
+    };
+  });
+  expect(geo.composerBottom, "композер в пределах экрана").toBeLessThanOrEqual(geo.vh);
+  expect(geo.composerTop).toBeGreaterThanOrEqual(0);
+  expect(geo.appbarOverflow).toBe(false);
+  expect(geo.h1Height, "заголовок без переноса в три строки").toBeLessThanOrEqual(40);
+  expect(geo.docScroll, "страница не получает лишний скролл").toBe(false);
+});
