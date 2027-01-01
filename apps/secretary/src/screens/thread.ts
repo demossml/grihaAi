@@ -576,7 +576,7 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
       if (hasPhoto) {
         return `${divider}<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""} media${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><div class="msg-content msg-content-media">${attachments}<div class="photo-overlay">${photoCaptionHtml ? `<div class="photo-caption">${photoCaptionHtml}</div>` : ""}${metaHtml}${actionBar}</div></div></div>`;
       }
-      return `${divider}<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><div class="msg-content${role === "user" ? " usermsg" : " text"}">${contentHtml}${attachments}</div>${metaHtml}${actionBar}</div>`;
+      return `${divider}<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}">${role === "user" ? "" : `<span class="orb orb-sm msg-orb" aria-hidden="true"></span>`}<div class="msg-content${role === "user" ? " usermsg" : " text body"}">${contentHtml}${attachments}</div>${metaHtml}${actionBar}</div>`;
     })
     .join("");
   const streaming = input.sending || input.streamingText
