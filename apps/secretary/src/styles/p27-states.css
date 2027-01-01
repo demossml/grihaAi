@@ -1565,3 +1565,17 @@
   max-width: 100%;
   overflow-x: auto;
 }
+
+/* Аудит 2027-01-01, итерация 2: прогресс-бар не выходит за экран, тач-цели ≥ 44px. */
+:root[data-design="2027"] .scroll-progress {
+  margin-inline: 0;
+  max-width: 100%;
+}
+@media (max-width: 760px) {
+  :root[data-design="2027"] .appbar button[aria-label]:not(.cmdk),
+  :root[data-design="2027"] .thread button[aria-label],
+  :root[data-design="2027"] .composer button[aria-label] {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
