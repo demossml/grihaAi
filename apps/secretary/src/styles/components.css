@@ -83,7 +83,7 @@
   .ui-dialog[open],
   .ui-sheet[open] { display: flex; flex-direction: column; }
   .ui-sheet {
-    width: min(100vw, 32rem);
+    width: min(100%, 32rem);
     margin: auto auto 0;
     max-height: 86dvh;
     border-bottom-left-radius: 0;

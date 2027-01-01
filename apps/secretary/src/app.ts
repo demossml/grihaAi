@@ -4176,14 +4176,16 @@ function loginHtml(): string {
         <div class="card">
           <div class="card-title">Вход по приглашению</div>
           <label class="field-label" for="invite-code">Код приглашения</label>
-          <input id="invite-code" type="text" value="${esc(state.inviteCode)}" placeholder="Например, ABCD2345" autocomplete="off" />
+          <input id="invite-code" type="text" value="${esc(state.inviteCode)}" placeholder="Например, ABCD2345" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="next" />
           <label class="field-label" for="invite-name" style="margin-top:8px">Как вас зовут <span aria-hidden="true">*</span></label>
-          <input id="invite-name" type="text" placeholder="Имя (обязательно)" maxlength="80" autocomplete="given-name" required />
+          <input id="invite-name" type="text" placeholder="Имя (обязательно)" maxlength="80" autocomplete="given-name" enterkeyhint="done" required />
           <div class="tiny" style="margin-top:6px">Имя увидят участники в комнатах.</div>
           <button class="btn" style="margin-top:8px" data-action="claim-invite">Присоединиться</button>
         </div>
         <label class="field-label" for="pair-code" style="margin-top:12px">Код из Telegram</label>
-        <input id="pair-code" type="text" placeholder="ABCD-EFGH" autocomplete="one-time-code" />
+        <input id="pair-code" type="text" placeholder="ABCD-EFGH" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="done" aria-describedby="pair-code-hint" />
+        <div class="tiny" id="pair-code-hint" style="margin-top:6px">Код можно вставить кнопкой ниже — с телефона буфер обмена в поле часто не вставляется.</div>
+        <button class="btn sec" type="button" data-action="paste-pair-code" style="margin-top:8px">Вставить код из буфера</button>
         <button class="btn sec" data-action="pair-claim">Войти по коду из Telegram</button>
 ${meta?.devLogin ? `<button class="btn sec" data-action="dev-login">Войти локально (dev)</button>
         <button class="btn sec" data-action="pair-request">Сгенерировать код (dev)</button>` : ""}
@@ -4583,11 +4585,17 @@ function calendarDockSlotHtml(): string {
 }
 
 let viewportResizeBound = false;
+/** Клавиатура не считается открытой в первые 1.2 с после старта: visualViewport ещё не стабилизирована. */
+const KEYBOARD_BOOT_GRACE_MS = 1200;
+function keyboardOpenNow(): boolean {
+  if (typeof performance !== "undefined" && performance.now() < KEYBOARD_BOOT_GRACE_MS) return false;
+  return isKeyboardOpen(window.innerHeight, window.visualViewport?.height);
+}
 
 function syncMobileNavVisibility(): void {
   const bar = document.getElementById("mobile-nav-2027");
   if (!bar) return;
-  const keyboardOpen = isKeyboardOpen(window.innerHeight, window.visualViewport?.height);
+  const keyboardOpen = keyboardOpenNow();
   state.keyboardOpen = keyboardOpen;
   bar.hidden = !mobileNavVisibility({
     flag: isFlagEnabled("roomsMobileTab"),
@@ -4610,14 +4618,13 @@ function bindViewportTracking(): void {
 function mobileNavSlotHtml(): string {
   if (!isFlagEnabled("design2027") || !isFlagEnabled("roomsMobileTab")) return "";
   if (typeof window === "undefined") return "";
-  if (state.booting) return "";
   const active: "chat" | "rooms" | "calendar" | "more" = state.screen === "chat" ? "chat" : state.screen === "rooms" ? "rooms" : state.screen === "calendar" ? "calendar" : "more";
   const unreadRooms = state.rooms.reduce((sum, room) => sum + (room.unreadCount ?? 0), 0);
   const visible = mobileNavVisibility({
     flag: true,
     design: true,
     width: window.innerWidth,
-    keyboardOpen: state.keyboardOpen ?? isKeyboardOpen(window.innerHeight, window.visualViewport?.height),
+    keyboardOpen: state.keyboardOpen ?? keyboardOpenNow(),
     lightboxOpen: document.body.classList.contains("lightbox-open"),
   });
   return `<div id="mobile-nav-2027"${visible ? "" : " hidden"}>${mobileNavHtml(active, unreadRooms)}</div>`;
