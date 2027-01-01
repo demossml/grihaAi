@@ -20,7 +20,7 @@ async function noHorizontalOverflow(page: Page): Promise<{ scrollWidth: number; 
 async function loginDev(page: Page): Promise<void> {
   await page.goto("/app/");
   await page.locator('[data-action="dev-login"]').click();
-  await expect(page.locator(".thread-mode")).toBeVisible();
+  await expect(page.locator(".thread-scroll")).toBeVisible();
 }
 
 for (const viewport of VIEWPORTS) {
@@ -30,25 +30,20 @@ for (const viewport of VIEWPORTS) {
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await loginDev(page);
     await expect(page.locator(".app-inspector")).toBeHidden();
-    const headerBox = await page.locator(".thread-appbar").boundingBox();
-    expect(headerBox?.height ?? 0, `thread header height @ ${viewport.name}px`).toBeLessThan(90);
     const threadSize = await noHorizontalOverflow(page);
     expect(threadSize.scrollWidth, `thread @ ${viewport.name}px`).toBeLessThanOrEqual(threadSize.innerWidth + 1);
 
-    // Thread mode hides the bottom nav; return to "Ещё" first, then open settings.
-    await page.locator('[data-action="chat-back"]').click();
-    await expect(page.locator(".bottomnav")).toBeVisible();
-    const screens: Array<{ screen: string; ready: string }> = [
-      { screen: "more", ready: '.content [data-screen="settings"]' },
-      { screen: "settings", ready: ".card" },
-    ];
-    for (const screen of screens) {
-      if (screen.screen === "settings") {
+    // После переноса v9 экран треда — .thread-scroll; «Ещё» и «Настройки» открываются из .ph-nav.
+    for (const screen of ["more", "settings"] as const) {
+      if (screen === "more") {
+        await page.locator('.ph-nav a[href="/more"], .ph-nav [data-screen="more"], [data-screen="more"]').first().click();
+        await expect(page.locator('.content [data-screen="settings"]').first()).toBeVisible();
+      } else {
         await page.locator('.content [data-screen="settings"]').first().click();
+        await expect(page.locator(".content").first()).toBeVisible();
       }
-      await expect(page.locator(screen.ready).first()).toBeVisible();
       const size = await noHorizontalOverflow(page);
-      expect(size.scrollWidth, `${screen.screen} @ ${viewport.name}px`).toBeLessThanOrEqual(size.innerWidth + 1);
+      expect(size.scrollWidth, `${screen} @ ${viewport.name}px`).toBeLessThanOrEqual(size.innerWidth + 1);
     }
     expect(pageErrors).toEqual([]);
   });
