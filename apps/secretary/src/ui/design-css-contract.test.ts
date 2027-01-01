@@ -68,3 +68,11 @@ test("2027: reduced-motion и современные приёмы присутс
   assert.match(proto, /field-sizing:content/);
   assert.match(proto, /@starting-style/);
 });
+
+test("2027: мобильный каркас для iOS standalone — высота от --app-height, safe-area, скролл только в ленте", () => {
+  assert.match(p27, /height: var\(--app-height, 100dvh\)/, "высота каркаса берётся из visualViewport-переменной");
+  assert.match(p27, /padding-top: env\(safe-area-inset-top/, "шапка не уходит под статус-бар в standalone PWA");
+  assert.match(p27, /overscroll-behavior: contain/, "лента не тянет за собой документ");
+  assert.match(p27, /-webkit-overflow-scrolling: touch/, "инерционный скролл ленты в iOS");
+  assert.match(p27, /:root\[data-design="2027"\] \.scroll-bottom-btn/, "кнопка «вниз» позиционируется над доком");
+});

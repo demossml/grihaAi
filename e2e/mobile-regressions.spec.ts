@@ -85,3 +85,72 @@ test("на мобильном текстовые поля не меньше 16px
   );
   expect(small).toEqual([]);
 });
+
+test("iOS standalone: документ не скроллится, каркас по высоте окна, скролл только в ленте", async ({ page }) => {
+  await loginDev(page);
+  // Длинное сообщение, чтобы лента точно переполнилась.
+  const long = "Что я могу сделать:\n\n- Пункт раз\n- Пункт два\n\n1. `ui_spec_invalid` — битые виджеты.\n2. `web_search_not_configured` — поиск не настроен.\n3. `provider_http_402` — провайдер вернул 402.\n\n" + "Текст для длины. ".repeat(30);
+  await page.locator("#composer-input").fill(long);
+  await page.locator('[data-action="send"], #send-btn').first().click();
+  await expect.poll(async () => page.evaluate(() => document.querySelector(".thread-scroll")!.scrollHeight > document.querySelector(".thread-scroll")!.clientHeight + 20)).toBe(true);
+  const metrics = await page.evaluate(() => {
+    const shell = document.getElementById("app-shell")!;
+    const thread = document.getElementById("thread-scroll")!;
+    window.scrollTo(0, 200);
+    const before = thread.scrollTop;
+    thread.scrollTop = 0;
+    thread.dispatchEvent(new Event("scroll"));
+    return {
+      scrollY: window.scrollY,
+      docScrollable: document.documentElement.scrollHeight > window.innerHeight + 1,
+      htmlOverflow: getComputedStyle(document.documentElement).overflowY,
+      bodyOverflow: getComputedStyle(document.body).overflowY,
+      shellHeight: Math.round(shell.getBoundingClientRect().height),
+      innerHeight: window.innerHeight,
+      docScrollHeight: document.documentElement.scrollHeight,
+      threadScrollable: thread.scrollHeight > thread.clientHeight + 20,
+      before,
+    };
+  });
+  expect(metrics.scrollY, "окно не скроллится").toBe(0);
+  expect(metrics.docScrollable, "документ не переполняется").toBe(false);
+  expect(metrics.htmlOverflow).toBe("hidden");
+  expect(metrics.bodyOverflow).toBe("hidden");
+  expect(Math.abs(metrics.shellHeight - metrics.innerHeight), "каркас = высота окна").toBeLessThanOrEqual(1);
+  expect(metrics.threadScrollable).toBe(true);
+  // лента скроллится до самого низа
+  const end = await page.evaluate(() => {
+    const thread = document.getElementById("thread-scroll")!;
+    thread.scrollTop = thread.scrollHeight;
+    return { st: thread.scrollTop, max: thread.scrollHeight - thread.clientHeight };
+  });
+  expect(Math.abs(end.st - end.max)).toBeLessThanOrEqual(2);
+});
+
+test("кнопка «вниз» не перекрывает композер и отправку", async ({ page }) => {
+  await loginDev(page);
+  await page.locator("#composer-input").fill("Длинное сообщение для скролла.\n\n" + "Строка текста. ".repeat(60));
+  await page.locator('[data-action="send"], #send-btn').first().click();
+  await expect(page.locator(".thread-scroll")).toContainText("Mock-ответ");
+  // Ждём завершения ответа: финальный рендер сам прижимает ленту к низу и прячет кнопку.
+  await expect(page.locator("#composer-input")).toBeEnabled();
+  await page.waitForTimeout(2500);
+  await expect.poll(async () => page.evaluate(() => document.querySelector(".thread-scroll")!.scrollHeight > document.querySelector(".thread-scroll")!.clientHeight + 20)).toBe(true);
+  await page.evaluate(() => {
+    const thread = document.getElementById("thread-scroll")!;
+    thread.scrollTop = 0;
+    thread.dispatchEvent(new Event("scroll"));
+  });
+  await page.waitForTimeout(300);
+  const btn = page.locator("#scroll-bottom");
+  await expect(btn).toBeVisible();
+  const geo = await page.evaluate(() => {
+    const br = document.getElementById("scroll-bottom")!.getBoundingClientRect();
+    const composer = document.querySelector("#composer-form, .composer")!.getBoundingClientRect();
+    const send = document.querySelector("#send-btn, .composer .send")!.getBoundingClientRect();
+    const intersects = (a: DOMRect, b: DOMRect) => !(a.right < b.left || a.left > b.right || a.bottom < b.top || a.top > b.bottom);
+    return { btn: br.toJSON(), intersectsComposer: intersects(br, composer), intersectsSend: intersects(br, send) };
+  });
+  expect(geo.intersectsComposer).toBe(false);
+  expect(geo.intersectsSend).toBe(false);
+});

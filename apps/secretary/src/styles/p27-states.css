@@ -57,7 +57,10 @@
 
 /* ---------- Мобильный каркас: .scr без витринного .phone ---------- */
 :root[data-design="2027"] .scr {
+  /* --app-height ставит JS из visualViewport: надёжнее 100dvh в iOS standalone PWA */
+  height: 100vh;
   height: 100dvh;
+  height: var(--app-height, 100dvh);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1664,5 +1667,50 @@
   :root[data-design="2027"] textarea,
   :root[data-design="2027"] select {
     font-size: 16px;
+  }
+}
+
+/* ---------- iOS standalone PWA: скролл только в ленте, высота от visualViewport, safe-area ---------- */
+@media (max-width: 760px), (max-height: 500px) and (max-width: 1000px) {
+  :root[data-design="2027"],
+  :root[data-design="2027"] body {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  :root[data-design="2027"] body {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    min-height: 0;
+  }
+  :root[data-design="2027"] #app {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+  :root[data-design="2027"] .scr {
+    height: 100vh;
+    height: 100dvh;
+    height: var(--app-height, 100dvh);
+    min-height: 0;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+  :root[data-design="2027"] .thread-scroll {
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    scroll-padding-bottom: 96px;
+  }
+  /* Каркас уже сжимается по --app-height, поэтому legacy-подъём композера на --keyboard-inset не нужен */
+  :root[data-design="2027"] .composer-dock {
+    transform: none;
+  }
+  /* Кнопка «вниз» над доком (календарь + композер + навигация), а не поверх отправки */
+  :root[data-design="2027"] .scroll-bottom-btn {
+    bottom: var(--dock-h, 200px);
+    right: max(16px, env(safe-area-inset-right, 0px));
   }
 }

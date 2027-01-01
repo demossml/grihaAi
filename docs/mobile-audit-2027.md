@@ -108,3 +108,24 @@ touch, mock-воркер). Сценарий: загрузка → вход → �
 
 Скриншоты: `reports/shots/` (390), `reports/shots-320x568/`, `reports/shots-430x932/`, `reports/webkit-shots/`,
 `reports/systems/`, `reports/desktop-shots/` (в архиве `mobile-audit-final-shots.zip`).
+
+## 14. iOS standalone PWA: скролл, съехавший экран, кнопка «вниз» (2027-01-01)
+
+Симптомы на реальном iPhone (приложение с домашнего экрана, `viewport-fit=cover`, `black-translucent`, тёмная тема):
+экран съехал вверх — шапка под статус-баром, под нижней навигацией чёрная полоса; лента не скроллится;
+круглая кнопка «вниз» налезает на кнопку отправки.
+
+Причины и исправления:
+
+| Причина | Фикс |
+|---|---|
+| В standalone PWA контент начинается под статус-баром, а `env(safe-area-inset-top)` в 2027-каркасе не использовался | `.scr` в мобильном медиа-запросе получил `padding-top/left/right: env(safe-area-inset-*)` |
+| Каркас `.scr` был `height: 100dvh` без фолбэка — в старых iOS и при открытой клавиатуре высота не совпадала с видимой областью, документ получал скролл и iOS сдвигал страницу | `height: 100vh; height: 100dvh; height: var(--app-height, 100dvh)` — JS уже пишет `--app-height` из `visualViewport`; документ зафиксирован: `html/body { overflow: hidden; overscroll-behavior: none }`, `body { position: fixed; inset: 0 }`, `#app { overflow: hidden }` (только мобильный медиа-запрос) |
+| Лента не была изолированным скроллером | `.thread-scroll { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y }` |
+| Legacy-правило поднимало `.composer-dock` на `--keyboard-inset`, хотя каркас уже сжимается по `--app-height` (двойной подъём композера) | для 2027 в мобильном режиме `transform: none`, `scroll-padding-bottom: 96px` |
+| Кнопка `#scroll-bottom` стояла на `bottom: calc(100px + safe-area)` и попадала на отправку | `bottom: var(--dock-h, 200px)`; `--dock-h` считается в JS как расстояние от низа каркаса до низа ленты + 12px (`syncScrollBottomOffset()`), пересчитывается при ресайзе |
+
+Проверка: WebKit и Chromium, 320×568 / 390×844 / 844×390 — документ не скроллится (`scrollHeight == innerHeight`),
+каркас равен высоте окна, лента скроллится до конца, кнопка «вниз» не пересекает композер и отправку, кнопка видна только
+при отскролленной вверх ленте. Регрессии: `e2e/mobile-regressions.spec.ts` (+2 теста), юнит-контракт CSS (+1, всего 298).
+Аудит-скрипты (Chromium + WebKit, 20 системных проверок) — все OK.
