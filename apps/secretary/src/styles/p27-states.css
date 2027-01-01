@@ -1503,3 +1503,65 @@
     margin: 0;
   }
 }
+
+
+/* ==== Аудит 2027-01-01: мобильные дефекты (вход, скролл, перелив) ==== */
+/* Поля входа: 16px — иначе iOS зумит страницу и перекрывает поле клавиатурой. */
+:root[data-design="2027"] .login-shell input,
+:root[data-design="2027"] .login-shell textarea,
+:root[data-design="2027"] .login-shell select {
+  font-size: 16px;
+}
+:root[data-design="2027"] #pair-code {
+  font-size: 16px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+@media (max-width: 760px) {
+  /* Скролл треда: без content-visibility и scroll-timeline — они дают скачки высот на мобильном. */
+  :root[data-design="2027"] .thread-scroll.cv-on .msg,
+  :root[data-design="2027"] .thread-scroll .msg {
+    content-visibility: visible;
+    contain-intrinsic-size: auto;
+  }
+  :root[data-design="2027"] .thread,
+  :root[data-design="2027"] .thread-scroll,
+  :root[data-design="2027"] .rmessages {
+    scroll-timeline: none;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  :root[data-design="2027"] .scroll-progress i {
+    animation: none;
+    transform: scaleX(0);
+  }
+}
+/* Перелив по горизонтали: сообщения, код, таблицы. */
+:root[data-design="2027"] .msg,
+:root[data-design="2027"] .msg-content,
+:root[data-design="2027"] .thread-msg-content,
+:root[data-design="2027"] .msg .body {
+  min-width: 0;
+  max-width: 100%;
+}
+:root[data-design="2027"] .msg .text p,
+:root[data-design="2027"] .msg-content p {
+  max-width: min(62ch, 100%);
+  overflow-wrap: anywhere;
+}
+:root[data-design="2027"] .msg .text,
+:root[data-design="2027"] .msg-content,
+:root[data-design="2027"] .usermsg {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+:root[data-design="2027"] .msg pre,
+:root[data-design="2027"] .msg table,
+:root[data-design="2027"] .code,
+:root[data-design="2027"] .code pre,
+:root[data-design="2027"] .tool,
+:root[data-design="2027"] .tool-table-wrap,
+:root[data-design="2027"] .md-table {
+  max-width: 100%;
+  overflow-x: auto;
+}

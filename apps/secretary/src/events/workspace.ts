@@ -114,6 +114,21 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
       render();
       return true;
     }
+    case "paste-pair-code": {
+      try {
+        const text = (await navigator.clipboard.readText()).trim();
+        const input = document.getElementById("pair-code") as HTMLInputElement | null;
+        if (input && text) {
+          input.value = text;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          input.focus();
+        }
+      } catch {
+        const input = document.getElementById("pair-code") as HTMLInputElement | null;
+        input?.focus();
+      }
+      return true;
+    }
     case "pair-claim": {
       const code = readValue("pair-code");
       if (!code) return true;
