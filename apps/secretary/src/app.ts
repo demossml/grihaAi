@@ -4642,8 +4642,7 @@ function bindViewportTracking(): void {
 function mobileNavSlotHtml(): string {
   if (!isFlagEnabled("design2027") || !isFlagEnabled("roomsMobileTab")) return "";
   if (typeof window === "undefined") return "";
-  const active: "chat" | "rooms" | "calendar" | "more" = state.screen === "chat" ? "chat" : state.screen === "rooms" ? "rooms" : state.screen === "calendar" ? "calendar" : "more";
-  const unreadRooms = state.rooms.reduce((sum, room) => sum + (room.unreadCount ?? 0), 0);
+  const active = state.screen === "chat" || state.screen === "calendar" || state.screen === "tasks" || state.screen === "memory" ? state.screen : "";
   const visible = mobileNavVisibility({
     flag: true,
     design: true,
@@ -4652,7 +4651,7 @@ function mobileNavSlotHtml(): string {
     keyboardOpen: state.keyboardOpen ?? keyboardOpenNow(),
     lightboxOpen: document.body.classList.contains("lightbox-open"),
   });
-  return `<div id="mobile-nav-2027"${visible ? "" : " hidden"}>${mobileNavHtml(active, unreadRooms)}</div>`;
+  return `<div id="mobile-nav-2027"${visible ? "" : " hidden"}>${mobileNavHtml(active)}</div>`;
 }
 
 /** 2027: мобильный каркас прототипа (max-width: 760px, как в CSS эталона). */
@@ -5945,7 +5944,8 @@ function render(): void {
     const rawBody = state.booting ? `<div class="skeleton sk"></div><div class="skeleton sk short"></div>` : screenHtml();
     const body = rawBody.includes('class="screen') ? rawBody : `<div class="screen">${rawBody}</div>`;
     if (mobile) {
-      const mobileHead = /<h1[\s>]/.test(body) ? "" : `<header class="ph-top"><div><h1 class="ph-title">${esc(screenTitle())}</h1><small>${esc(screenSubtitle())}</small></div></header>`;
+      const mobileActions = `<div class="grow"></div><button class="iconb" type="button" data-action="open-command-palette" aria-label="Поиск и команды" data-tip="Поиск и команды">${icon("search")}</button><button class="iconb" type="button" data-action="go-screen" data-screen="more" aria-label="Ещё" data-tip="Ещё">${icon("more")}</button>`;
+      const mobileHead = /<h1[\s>]/.test(body) ? "" : `<header class="ph-top"><div><h1 class="ph-title">${esc(screenTitle())}</h1><small>${esc(screenSubtitle())}</small></div>${mobileActions}</header>`;
       setInnerHtml(app, `<a class="skip" href="#content">Перейти к содержимому</a><div class="scr app-shell">
         ${offlineBannerHtml()}
         ${mobileHead}

@@ -227,16 +227,16 @@ export function chatListHtml(entries: ChatListEntry[], activeId?: string, varian
   return `<div class="${cls}" data-variant="${variant}"><div class="chats-head"><b>${variant === "full" ? "Комнаты" : "Чаты"}</b></div><div class="chats-list">${rows}</div></div>`;
 }
 
-/** Нижний бар мобайла: Чат · Комнаты · Календарь · Ещё. */
-export function mobileNavHtml(active: "chat" | "rooms" | "calendar" | "more", unreadRooms = 0): string {
-  const items: Array<{ key: typeof active; label: string; href: string; d: string; badge?: number }> = [
+/** Нижний бар мобайла: Чат · Календарь · Задачи · Память (как сайдбар 2027); «Ещё» и «Комнаты» — из шапки экрана. */
+export function mobileNavHtml(active: "chat" | "calendar" | "tasks" | "memory" | ""): string {
+  const items: Array<{ key: "chat" | "calendar" | "tasks" | "memory"; label: string; href: string; d: string }> = [
     { key: "chat", label: "Чат", href: "/chat", d: "M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z" },
-    { key: "rooms", label: "Комнаты", href: "/rooms", d: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z", badge: unreadRooms },
     { key: "calendar", label: "Календарь", href: "/calendar", d: "M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z" },
-    { key: "more", label: "Ещё", href: "/more", d: "M5 12h.01M12 12h.01M19 12h.01" },
+    { key: "tasks", label: "Задачи", href: "/tasks", d: "M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" },
+    { key: "memory", label: "Память", href: "/memory", d: "M12 3a6 6 0 0 0-6 6c0 2 1 3 2 4v4h8v-4c1-1 2-2 2-4a6 6 0 0 0-6-6zM9 21h6" },
   ];
   return `<nav class="ph-nav" aria-label="Основная навигация">${items
-    .map((i) => `<a href="${safeUrl(i.href)}"${i.key === active ? ' class="on" aria-current="page"' : ""} data-action="nav" data-screen="${i.key}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${i.d}"/></svg>${esc(i.label)}${i.badge ? `<span class="badge unread">${esc(i.badge)}</span>` : ""}</a>`)
+    .map((i) => `<a href="${safeUrl(i.href)}"${i.key === active ? ' class="on" aria-current="page"' : ""} data-action="nav" data-screen="${i.key}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${i.d}"/></svg>${esc(i.label)}</a>`)
     .join("")}</nav>`;
 }
 

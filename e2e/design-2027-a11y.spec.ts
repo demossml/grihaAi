@@ -72,7 +72,11 @@ test.describe("Design 2027 axe matrix", () => {
       await page.reload();
       await page.locator('[data-action="dev-login"]').click();
       await expect(page.locator(".app-shell")).toBeVisible();
-      for (const [href, marker] of [["/rooms", ".ph-search"], ["/calendar", ".ph-calhead"], ["/chat", ".ph-thread"]] as const) {
+      // «Комнаты» в 2027 — из «Ещё» (плитка), нижний бар = Чат · Календарь · Задачи · Память.
+      await page.locator('.ph-top [data-screen="more"]').first().click();
+      await page.locator('.content [data-screen="rooms"]').first().click();
+      await expect(page.locator(".ph-search")).toBeVisible();
+      for (const [href, marker] of [["/tasks", ".tasks-screen"], ["/calendar", ".ph-calhead"], ["/memory", ".content"], ["/chat", ".ph-thread"]] as const) {
         await page.locator(`nav.ph-nav a[href="${href}"]`).click();
         await expect(page.locator(marker)).toBeVisible();
         const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();

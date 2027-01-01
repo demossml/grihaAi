@@ -158,6 +158,8 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
         ${isRoom ? `<span class="rav">${esc(mobileTitle.trim().slice(0, 1).toUpperCase() || "К")}</span>` : `<div class="orb" aria-hidden="true"></div>`}
         <div><h1 class="ph-title">${esc(mobileTitle)}</h1><small>${esc(mobileSubtitle)}</small></div>
         <div class="grow"></div>
+        <button class="iconb" type="button" data-action="open-command-palette" aria-label="Поиск и команды" data-tip="Поиск и команды">${icon("search")}</button>
+        <button class="iconb" type="button" data-action="go-screen" data-screen="more" aria-label="Ещё" data-tip="Ещё">${icon("chevronRight")}</button>
         <button class="iconb" type="button" data-action="chat-menu" aria-label="Меню" data-tip="Меню" aria-haspopup="menu" aria-expanded="${input.chatMenuOpen}">${icon("more")}</button>
         ${menuHtml}
       </header>`;
