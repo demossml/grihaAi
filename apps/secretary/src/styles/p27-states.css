@@ -6,9 +6,6 @@
  */
 
 /* ---------- Каркас страницы как в прототипе (page chrome → .app) ---------- */
-:root[data-design="2027"] {
-  --p27-g-typing: var(--g-ease);
-}
 :root[data-design="2027"] body {
   background: var(--g-bg-deep);
   padding: 12px;
@@ -56,10 +53,6 @@
   position: fixed;
 }
 :root[data-design="2027"] #confirm-dialog-root,
-:root[data-design="2027"] .task-detail-root {
-  position: relative;
-  z-index: 70;
-}
 
 /* ---------- Мобильный каркас: .scr без витринного .phone ---------- */
 :root[data-design="2027"] .scr {
@@ -475,30 +468,6 @@
   align-items: center;
   gap: 5px;
 }
-:root[data-design="2027"] .cal-note {
-  font-size: 11px;
-  color: var(--muted);
-}
-:root[data-design="2027"] .cal-stats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-:root[data-design="2027"] .cal-stat {
-  border: 1px solid var(--hairline);
-  background: var(--surface);
-  border-radius: var(--r-md);
-  padding: 10px 12px;
-}
-:root[data-design="2027"] .cal-stat b {
-  display: block;
-  font-size: 18px;
-  font-variant-numeric: tabular-nums;
-}
-:root[data-design="2027"] .cal-stat small {
-  font-size: 11px;
-  color: var(--muted);
-}
 :root[data-design="2027"] .calendar-sources .src .act {
   margin-left: auto;
   display: inline-flex;
@@ -518,26 +487,6 @@
 :root[data-design="2027"] .src .ic.act {
   border: 1px solid var(--hairline);
   background: var(--surface);
-}
-:root[data-design="2027"] .ph-fab {
-  display: none;
-}
-@media (max-width: 760px) {
-  :root[data-design="2027"] .ph-fab {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    position: fixed;
-    right: 16px;
-    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
-    width: 48px;
-    height: 48px;
-    padding: 0;
-    border-radius: 50%;
-    font-size: 22px;
-    z-index: 25;
-    box-shadow: var(--shadow-lg);
-  }
 }
 
 /* ---------- Календарь-док: поповер/скелетон/обёртка ---------- */
@@ -774,227 +723,6 @@
   padding: 2px 6px;
 }
 :root[data-design="2027"] .room .typing-dots i,
-:root[data-design="2027"] .typing-dots i {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--muted);
-  display: inline-block;
-  animation: p27-tb 1.1s infinite ease-in-out;
-}
-:root[data-design="2027"] .typing-dots i:nth-child(2) { animation-delay: .15s; }
-:root[data-design="2027"] .typing-dots i:nth-child(3) { animation-delay: .3s; }
-
-/* ---------- Комнаты: мобильный список (прототип .ph-*) ---------- */
-:root[data-design="2027"] .ph-listhead {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 14px 16px 8px;
-}
-:root[data-design="2027"] .ph-listhead b {
-  font-size: 17px;
-  flex: 1;
-  letter-spacing: -.01em;
-}
-:root[data-design="2027"] .ph-listhead .iconb {
-  width: 30px;
-  height: 30px;
-}
-:root[data-design="2027"] .ph-search {
-  margin: 0 16px 10px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  border: 1px solid var(--hairline);
-  background: var(--surface);
-  border-radius: 10px;
-  padding: 8px 10px;
-  font-size: 12px;
-  color: var(--muted);
-  box-shadow: var(--shadow-sm);
-}
-:root[data-design="2027"] .ph-search svg {
-  width: 14px;
-  height: 14px;
-  stroke: currentColor;
-  fill: none;
-  stroke-width: 1.75;
-  flex: 0 0 auto;
-}
-:root[data-design="2027"] .ph-chats {
-  display: flex;
-  flex-direction: column;
-  overflow: auto;
-  padding: 0 6px;
-  gap: 1px;
-  flex: 1;
-  min-height: 0;
-}
-:root[data-design="2027"] .ph-sec {
-  font-size: 10.5px;
-  letter-spacing: .08em;
-  text-transform: uppercase;
-  color: var(--muted);
-  padding: 10px 8px 6px;
-}
-:root[data-design="2027"] .ph-chat {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 9px 8px;
-  border-radius: 11px;
-  text-decoration: none;
-  color: var(--ink-2);
-  min-width: 0;
-}
-:root[data-design="2027"] .ph-chat:hover {
-  background: var(--hover);
-}
-:root[data-design="2027"] .ph-chat.active,
-:root[data-design="2027"] .ph-chat[aria-current="page"] {
-  background: var(--accent-soft);
-  color: var(--ink);
-}
-:root[data-design="2027"] .ph-chat .ci {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  display: grid;
-  place-items: center;
-  flex: 0 0 auto;
-  background: var(--surface);
-  border: 1px solid var(--hairline);
-  color: var(--muted);
-}
-:root[data-design="2027"] .ph-chat .ci svg {
-  width: 15px;
-  height: 15px;
-  stroke: currentColor;
-  fill: none;
-  stroke-width: 1.75;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-:root[data-design="2027"] .ph-chat .ci.v { color: var(--g-icon-violet); }
-:root[data-design="2027"] .ph-chat .ci.a { color: var(--g-icon-amber); }
-:root[data-design="2027"] .ph-chat .ci.b { color: var(--g-icon-blue); }
-:root[data-design="2027"] .ph-chat .ci.t { color: var(--g-icon-teal); }
-:root[data-design="2027"] .ph-chat .ci.o { color: var(--g-icon-orange); }
-:root[data-design="2027"] .ph-chat .tx {
-  min-width: 0;
-  flex: 1;
-}
-:root[data-design="2027"] .ph-chat .tx b {
-  display: block;
-  font-size: 12.5px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-:root[data-design="2027"] .ph-chat .tx small {
-  display: block;
-  font-size: 11.5px;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-top: 1px;
-}
-:root[data-design="2027"] .ph-chat .mt {
-  font-size: 10.5px;
-  color: var(--faint);
-  flex: 0 0 auto;
-}
-:root[data-design="2027"] .ph-chat .unread {
-  min-width: 17px;
-  height: 17px;
-  padding: 0 5px;
-  border-radius: 9px;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-size: 10.5px;
-  font-weight: 700;
-  display: grid;
-  place-items: center;
-}
-:root[data-design="2027"] .ph-calhead {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 14px 16px 8px;
-}
-:root[data-design="2027"] .ph-calhead b {
-  font-size: 16px;
-  letter-spacing: -.01em;
-}
-:root[data-design="2027"] .ph-calhead small {
-  display: block;
-  font-size: 11px;
-  color: var(--muted);
-}
-:root[data-design="2027"] .ph-days {
-  display: flex;
-  gap: 6px;
-  overflow-x: auto;
-  padding: 4px 16px 10px;
-  border-bottom: 1px solid var(--hairline);
-  scrollbar-width: none;
-}
-:root[data-design="2027"] .ph-days::-webkit-scrollbar {
-  display: none;
-}
-:root[data-design="2027"] .ph-days .d {
-  flex: 0 0 auto;
-  width: 44px;
-  padding: 7px 0 6px;
-  border-radius: 13px;
-  border: 1px solid var(--hairline);
-  background: var(--surface);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  cursor: pointer;
-  color: var(--ink-2);
-  font: inherit;
-}
-:root[data-design="2027"] .ph-days .d small {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: .05em;
-  color: var(--muted);
-}
-:root[data-design="2027"] .ph-days .d b {
-  font-size: 14px;
-  font-variant-numeric: tabular-nums;
-}
-:root[data-design="2027"] .ph-days .d i {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--accent);
-  opacity: 0;
-}
-:root[data-design="2027"] .ph-days .d.has i {
-  opacity: 1;
-}
-:root[data-design="2027"] .ph-days .d.on {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-}
-:root[data-design="2027"] .ph-days .d.on b {
-  color: var(--accent);
-}
-:root[data-design="2027"] .ph-calbody {
-  flex: 1;
-  overflow: auto;
-  padding: 12px 16px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
 
 /* ---------- График/табы в мобильном списке комнат ---------- */
 :root[data-design="2027"] .screen-tabs,
@@ -1183,13 +911,6 @@
   margin-top: 6px;
 }
 :root[data-design="2027"] .provider-item,
-:root[data-design="2027"] .task-row {
-  padding: 8px 0;
-  border-bottom: 1px solid var(--hairline-soft);
-}
-:root[data-design="2027"] .provider-item:last-child {
-  border-bottom: 0;
-}
 :root[data-design="2027"] .row.between {
   display: flex;
   align-items: center;
@@ -1331,15 +1052,6 @@
 }
 :root[data-design="2027"] .room-card {
   cursor: pointer;
-}
-:root[data-design="2027"] .ph-search > svg,
-:root[data-design="2027"] .chats-search > svg {
-  width: 14px;
-  height: 14px;
-  stroke: currentColor;
-  fill: none;
-  stroke-width: 1.75;
-  flex: 0 0 auto;
 }
 :root[data-design="2027"] .sheet-card label.row {
   font-size: 12px;
@@ -1627,4 +1339,222 @@
 }
 :root[data-design="2027"] .section-title {
   color: var(--ink-2);
+}
+
+/* ===== Паритет v9, этап 1: критическая геометрия ===== */
+:root[data-design="2027"] .app-shell .thread-main .appbar {
+  height: 56px;
+  min-height: 56px;
+  padding: 0 18px;
+}
+:root[data-design="2027"] .thread-main .thread-scroll {
+  max-width: none;
+  width: 100%;
+}
+:root[data-design="2027"] .thread > #message-list.col,
+:root[data-design="2027"] .thread.rmessages > #message-list.col {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  flex: 0 0 auto;
+}
+:root[data-design="2027"] .scr > .main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+:root[data-design="2027"] .scr .side,
+:root[data-design="2027"] .scr .chats,
+:root[data-design="2027"] .scr .insp {
+  display: none;
+}
+:root[data-design="2027"] .scr {
+  position: relative;
+}
+:root[data-design="2027"] .scr .thread.ph-thread {
+  flex: 1;
+  overflow: auto;
+}
+:root[data-design="2027"] .composer-tools > summary {
+  list-style: none;
+}
+:root[data-design="2027"] .composer-tools > summary::-webkit-details-marker {
+  display: none;
+}
+:root[data-design="2027"] .composer-tools[open] {
+  position: relative;
+}
+:root[data-design="2027"] .composer-tools .composer-toolbar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 35;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  width: min(360px, 90vw);
+}
+
+/* ===== Паритет v9, этап 1b ===== */
+:root[data-design="2027"] .composer {
+  flex-direction: row;
+  flex-wrap: nowrap;
+}
+:root[data-design="2027"] .composer textarea {
+  width: auto;
+}
+:root[data-design="2027"] .ph-caldock .bar {
+  height: auto;
+  min-height: 44px;
+}
+:root[data-design="2027"] .ph-caldock .bar .ar {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+/* ===== Паритет v9, этап 2: page chrome как в прототипе (desktop) ===== */
+:root[data-design="2027"] body {
+  padding: 0;
+}
+:root[data-design="2027"] .page {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 28px 24px 64px;
+}
+:root[data-design="2027"] .page .app {
+  width: 100%;
+  height: auto;
+  min-height: 760px;
+}
+:root[data-design="2027"] .design-page .screen {
+  overflow: visible;
+}
+:root[data-design="2027"] .composer-card textarea {
+  min-height: 38px;
+  height: 38px;
+}
+:root[data-design="2027"] .room .rcomposer,
+:root[data-design="2027"] .rcomposer {
+  padding: 10px 14px 14px;
+}
+:root[data-design="2027"] .room .rcomposer .composer,
+:root[data-design="2027"] .rcomposer .composer {
+  border-radius: 18px;
+}
+:root[data-design="2027"] .ph-calhead .iconb {
+  width: 30px;
+  height: 30px;
+}
+@media (max-width: 760px) {
+  :root[data-design="2027"] body {
+    padding: 0;
+  }
+}
+:root[data-design="2027"] .kv span:first-child {
+  color: var(--ink-2);
+}
+:root[data-design="2027"] .page .brand small,
+:root[data-design="2027"] .page .themer button,
+:root[data-design="2027"] .page .caption {
+  color: var(--ink-2);
+}
+:root[data-design="2027"] .page .themer button.on {
+  color: var(--bg);
+  background: var(--ink);
+  font-weight: 600;
+}
+
+:root[data-design="2027"] body {
+  display: block;
+  padding: 0;
+}
+:root[data-design="2027"] #app {
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  min-height: 100dvh;
+}
+:root[data-design="2027"] .composer-card textarea {
+  min-height: 38px;
+  height: 38px;
+  max-height: 140px;
+}
+:root[data-design="2027"] .ph-composer .composer {
+  min-height: 56px;
+}
+:root[data-design="2027"] .ph-composer .composer textarea {
+  min-height: 38px;
+  height: 38px;
+}
+
+/* ===== Паритет v9, этап 3: контент main без легаси-паддингов; галерея без лишних отступов ===== */
+:root[data-design="2027"] .main > .content {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+:root[data-design="2027"] .design-page .screen.design-screen {
+  padding: 0;
+  gap: 0;
+  overflow: visible;
+}
+:root[data-design="2027"] .design-page .design-screen > .board {
+  width: 100%;
+}
+
+/* Меню дополнительных разделов доступно по клику на профиль (визуально профиль как в v9). */
+:root[data-design="2027"] .side {
+  position: relative;
+}
+:root[data-design="2027"] .side-profile {
+  margin-top: 0;
+}
+:root[data-design="2027"] .side-profile > summary {
+  list-style: none;
+  cursor: pointer;
+}
+:root[data-design="2027"] .side-profile > summary::-webkit-details-marker {
+  display: none;
+}
+:root[data-design="2027"] .side-menu {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 64px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+}
+:root[data-design="2027"] .tabs a {
+  color: var(--ink-2);
+}
+:root[data-design="2027"] .tabs a.on {
+  color: var(--ink);
+}
+:root[data-design="2027"] .thread.rmessages > #message-list.col {
+  max-width: none;
+  width: 100%;
+}
+:root[data-design="2027"] .rm .meta,
+:root[data-design="2027"] .rm .msg-action-bar {
+  display: none;
 }

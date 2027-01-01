@@ -8,6 +8,7 @@ import {
   dayStripHtml,
   desktopDayStripHtml,
   formatCalendarPeriod,
+  mobileAgendaHtml,
   monthGridHtml,
   type CalendarDayView,
   type CalendarViewMode,
@@ -66,11 +67,11 @@ function calendarBodyHtml(
   options: CalendarScreenOptions,
 ): string {
   const design = isFlagEnabled("design2027");
-  const dock = options.dock ? calendarDockHtml(selectedDay, model.days, model.today) : "";
+  const dock = options.dock && !design ? calendarDockHtml(selectedDay, model.days, model.today) : "";
   const strip = view === "week" ? (design ? desktopDayStripHtml(model.days, selectedDay.date) : dayStripHtml(model.days, selectedDay.date)) : "";
   const grid = view === "month" ? monthGridHtml(model.days, selectedDay.date, model.today, selectedDay.date) : "";
   const agendaTitle = `<div class="agenda-title">${esc(design ? calendarDayTitle(selectedDay.date, model.today) : selectedDay.date)}</div>`;
-  const stats = calendarStatsHtml(calendarStats(model.days));
+  const stats = design ? "" : calendarStatsHtml(calendarStats(model.days));
   const sources = options.inlineSources || !design
     ? calendarSourcesHtml(options.sources ?? EMPTY_CALENDAR_SOURCES, options.sourcesForm ?? {})
     : "";
@@ -85,21 +86,21 @@ export function calendarScreenHtml(model: CalendarScreenModel | null | undefined
   const selectedDay = model?.days?.find((d) => d.date === model.selected) ?? model?.days?.[0];
 
   if (mobile) {
-    const head = `<div class="ph-calhead"><div><b>Календарь</b><small>${esc(model?.from && model?.to ? formatCalendarPeriod(model.from, model.to) : "задачи, встречи и напоминания")}</small></div><div class="grow"></div><button class="iconb" type="button" data-action="calendar-today" aria-label="Сегодня" data-tip="Сегодня">${icon("calendar")}</button><button class="iconb" type="button" data-action="calendar-new" aria-label="Новое событие" data-tip="Новое событие">${icon("plus")}</button></div>`;
+    const period = model?.from && model?.to ? formatCalendarPeriod(model.from, model.to) : "Задачи, встречи и напоминания";
+    const head = `<div class="ph-calhead"><div class="row1"><b>Календарь</b><div class="grow"></div><button class="iconb" type="button" data-action="calendar-today" aria-label="Сегодня" data-tip="Сегодня"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></button><button class="iconb" type="button" data-action="calendar-new" aria-label="Новое событие" data-tip="Новое событие"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div><small>${esc(period)}</small></div>`;
     if (!model || model.loading) return `<div class="screen calendar-screen calendar-mobile-screen">${head}<div class="ph-calbody">${skeletonHtml("list", 5)}</div></div>`;
     if (model.error) return `<div class="screen calendar-screen calendar-mobile-screen">${head}<div class="ph-calbody">${errorStateHtml({ text: model.error, retryAction: "calendar-reload" })}</div></div>`;
     if (!selectedDay) return `<div class="screen calendar-screen calendar-mobile-screen">${head}<div class="ph-calbody">${emptyStateHtml({ title: "Календарь пуст", text: "Задач, встреч и напоминаний на эту неделю нет.", actionLabel: "Новое событие", action: "calendar-new" })}</div></div>`;
     const strip = view === "month" ? monthGridHtml(model.days, selectedDay.date, model.today, selectedDay.date) : dayStripHtml(model.days, selectedDay.date);
-    const fab = `<button class="ph-fab btn pri" type="button" data-action="calendar-new" aria-label="Новое событие">${icon("plus")}</button>`;
-    return `<div class="screen calendar-screen calendar-mobile-screen" data-view="${view}">${head}${strip}<div class="ph-calbody"><div class="agenda-title">${esc(calendarDayTitle(selectedDay.date, model.today))}</div>${agendaHtml(selectedDay)}</div>${fab}</div>`;
+    const fab = `<button class="ph-fab" type="button" data-action="calendar-new" aria-label="Новое событие">${icon("plus")}</button>`;
+    return `<div class="screen calendar-screen calendar-mobile-screen" data-view="${view}">${head}${strip}<div class="ph-calbody"><div class="lbl agenda-title">${esc(calendarDayTitle(selectedDay.date, model.today))}</div>${mobileAgendaHtml(selectedDay)}</div>${fab}</div>`;
   }
 
   const header = calendarHeaderHtml(model, selectedDay, view);
   if (!model || model.loading) return `<div class="screen calendar-screen" data-view="${view}">${header}<div class="calwrap">${skeletonHtml("list", 5)}</div></div>`;
   if (model.error) return `<div class="screen calendar-screen" data-view="${view}">${header}<div class="calwrap">${errorStateHtml({ text: model.error, retryAction: "calendar-reload" })}</div></div>`;
   if (!selectedDay) return `<div class="screen calendar-screen" data-view="${view}">${header}<div class="calwrap">${emptyStateHtml({ title: "Календарь пуст", text: "Задач, встреч и напоминаний на эту неделю нет.", actionLabel: "Новое событие", action: "calendar-new" })}</div></div>`;
-  const fab = `<button class="ph-fab btn pri" type="button" data-action="calendar-new" aria-label="Новое событие">${icon("plus")}</button>`;
-  return `<div class="screen calendar-screen" data-view="${view}">${header}${calendarBodyHtml(model, selectedDay, view, options)}${fab}</div>`;
+  return `<div class="screen calendar-screen" data-view="${view}">${header}${calendarBodyHtml(model, selectedDay, view, options)}</div>`;
 }
 
 export type { CalendarDayView };

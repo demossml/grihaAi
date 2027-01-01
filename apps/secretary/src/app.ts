@@ -82,7 +82,8 @@ import { shiftDate } from "./ui/calendar-view.js";
 import { shellClasses } from "./ui/shell.js";
 import { chatRowsHtml, chatsColumnHtml } from "./ui/chats-column.js";
 import { buildChatListEntries } from "./lib/chat-list.js";
-import { agendaHtml, calendarDockHtml, chatListHtml, mobileNavHtml, newMessagesPillHtml, type CalendarDayView, type CalendarItemView, type ChatListEntry } from "./ui/calendar-view.js";
+import { agendaHtml, calendarDockHtml, chatListHtml, formatTime, mobileNavHtml, newMessagesPillHtml, type CalendarDayView, type CalendarItemView, type ChatListEntry } from "./ui/calendar-view.js";
+import { calendarStats } from "./ui/calendar-stats.js";
 import { isKeyboardOpen, mobileNavVisibility } from "./ui/mobile-nav-state.js";
 import { caldockPopReducer } from "./ui/caldock-pop.js";
 import { calendarRangeFor, parseAppLink, resolveChatOpen } from "./lib/app-links.js";
@@ -3993,6 +3994,43 @@ function inspectorHtml(): string {
   const sourcesHtml = designInv && state.screen === "calendar"
     ? calendarSourcesHtml(state.calendarSources ?? EMPTY_CALENDAR_SOURCES, state.calendarSourcesForm)
     : undefined;
+  if (designInv && state.activeRoomId) {
+    const members = state.roomMembers ?? [];
+    const names = members.slice(0, 5).map((m) => m.displayName || m.userId).join(", ");
+    const tickPending = `<span class="tick pending" aria-label="Отправляется"><svg viewBox="0 0 24 14" aria-hidden="true"><path d="M1 7l4.5 4.5L13 4"/></svg></span>`;
+    const tickSingle = `<span class="tick single" aria-label="Доставлено"><svg viewBox="0 0 24 14" aria-hidden="true"><path d="M1 7l4.5 4.5L13 4"/></svg></span>`;
+    const tickRead = `<span class="tick read" aria-label="Прочитано"><svg viewBox="0 0 24 14" aria-hidden="true"><path d="M1 7l4.5 4.5L13 4"/><path d="M8 11.5L14.5 5"/></svg></span>`;
+    const taskStatus = (status: string): string => status === "done" ? "ok" : status === "declined" || status === "cancelled" ? "err" : status === "open" ? "warn" : "neu";
+    const taskLabel = (status: string): string => status === "done" ? "готово" : status === "in_progress" ? "в работе" : status === "open" ? "ждёт" : status;
+    const tasksCard = state.roomTasks.length
+      ? state.roomTasks.slice(0, 4).map((task) => `<div class="kv"><span>${esc(task.title)}</span><span class="pill ${taskStatus(task.status)}">${esc(taskLabel(task.status))}</span></div>`).join("")
+      : `<div class="insp-empty">Задач в комнате нет</div>`;
+    return `<aside class="app-inspector insp" aria-label="Инспектор">
+      <div><div class="lbl">Комната</div><div class="card"><b>${esc(members.length)} ${members.length === 1 ? "участник" : members.length > 1 && members.length < 5 ? "участника" : "участников"}</b><small>${esc(names)}${names ? " · " : ""}+ Гриша</small></div></div>
+      <div><div class="lbl">Какие галочки</div><div class="card">
+        <div class="kv"><span>Отправляется</span>${tickPending}</div>
+        <div class="kv"><span>Доставлено</span>${tickSingle}</div>
+        <div class="kv"><span>Прочитано</span>${tickRead}</div>
+      </div></div>
+      <div><div class="lbl">Задачи комнаты</div><div class="card">${tasksCard}</div></div>
+    </aside>`;
+  }
+  if (designInv && state.screen === "calendar") {
+    const stats = calendarStats(calendarDayViews());
+    const next = day.items.find((item) => item.startsAt);
+    const countLabel = `${day.items.length} ${day.items.length === 1 ? "событие" : day.items.length > 1 && day.items.length < 5 ? "события" : "событий"}`;
+    return `<aside class="app-inspector insp" aria-label="Инспектор">
+      <div>${sourcesHtml ?? ""}</div>
+      <div><div class="lbl">Неделя</div><div class="card">
+        <div class="kv"><span>Встреч</span><span>${esc(stats.events)}</span></div>
+        <div class="kv"><span>Задач с дедлайном</span><span>${esc(stats.tasksWithDue)}</span></div>
+        <div class="kv"><span>Напоминаний</span><span>${esc(stats.reminders)}</span></div>
+      </div></div>
+      <div><div class="lbl">Кнопка «Сегодня» в шапке</div><div class="card">
+        <b>${esc(countLabel)}</b><small>${next ? `Ближайшее — ${esc(next.title)} в ${esc(formatTime(next.startsAt))}.` : "На сегодня событий нет."} Нажатие открывает календарь на сегодня.</small>
+      </div></div>
+    </aside>`;
+  }
   const roomTasks = designInv && state.roomTasks.length
     ? state.roomTasks
     : state.tasks.slice(0, 6);
@@ -4006,7 +4044,7 @@ function inspectorHtml(): string {
       mode: state.dialogueMode,
       ...(state.roomMembers?.length ? { participants: state.roomMembers.length } : {}),
     },
-    quickActions,
+    ...(designInv ? {} : { quickActions }),
     ...(sourcesHtml ? { sourcesHtml } : {}),
     ...(state.activeRoomId && designInv
       ? {
@@ -4027,12 +4065,27 @@ function sidebarHtml(): string {
     const user = state.me?.user;
     const roleLabel = user?.role === "owner" ? "owner" : user?.role === "admin" ? "admin" : user?.role ?? "member";
     const initials = (user?.displayName ?? "Г").trim().slice(0, 1).toUpperCase() || "Г";
+    const items = NAV.filter((item) => canUse(item.capability));
+    const primaryScreens = ["chat", "calendar", "tasks", "memory"];
+    const isActive = (screen: Screen): boolean =>
+      state.screen === screen ||
+      (screen === "more" && ["providers", "widgets", "approvals", "inbox", "jobs", "connectors", "environments", "skills", "finance", "members", "assignments", "search", "digest", "traces", "automations", "plans", "governance", "workspace-ops", "devices", "host", "workflows", "action-center", "run-detail", "artifacts", "design"].includes(state.screen));
+    const navButton = (item: (typeof NAV)[number]): string =>
+      `<button class="${isActive(item.screen) ? "active" : ""}" data-action="nav" data-screen="${item.screen}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
+    const primary = items.filter((item) => primaryScreens.includes(item.screen)).map(navButton).join("");
+    const extraItems = items.filter((item) => !primaryScreens.includes(item.screen));
+    const extra: string[] = extraItems.map(navButton);
+    if (isTenantAdminUser() && canUse("rooms")) {
+      extra.splice(1, 0, `<button class="${state.screen === "rooms" && state.roomsTab === "people" ? "active" : ""}" data-action="nav-people">${icon("users")}<span>Люди</span></button>`);
+    }
     return `<aside class="app-sidebar side" aria-label="Навигация">
-    <div class="ws-head"><span class="ws-icon" aria-hidden="true">✦</span><div><b>Principal · Гриша</b><small>${esc(state.meta?.name ?? "griha-secretary")}</small></div></div>
-    <div class="sidebar-section-label">Рабочее пространство</div>
-    <nav class="side-nav navi">${navButtonsHtml("sidebar")}</nav>
+    <div class="ws-head"><span class="ws-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 20V9l8-5 8 5v11"/><path d="M9 20v-6h6v6"/></svg></span><div><b>Рабочее пространство</b><small>Principal · Гриша</small></div></div>
+    <nav class="side-nav navi">${primary}</nav>
     <div class="sidebar-spacer"></div>
-    <div class="profile"><span class="ava" aria-hidden="true">${esc(initials)}</span><div><b>${esc(user?.displayName ?? "Профиль")}</b><small>${esc(roleLabel)}</small></div></div>
+    <details class="side-profile">
+      <summary class="profile"><span class="ava" aria-hidden="true">${esc(initials)}</span><div><b>${esc(user?.displayName ?? "Профиль")}</b><small>${esc(roleLabel)}</small></div></summary>
+      <div class="side-menu">${extra.join("")}</div>
+    </details>
   </aside>`;
   }
   return `<aside class="app-sidebar" aria-label="Навигация">
@@ -4472,9 +4525,9 @@ let pendingThreadScrollTop: number | null = null;
 
 /** W9.1 / W-P1: колонка «Чаты» из комнат и личного чата (поиск + подвал). */
 function chatColumnEntries(): { entries: ChatListEntry[]; activeId: string | undefined } {
-  const personal = state.conversations[0];
+  const personal = state.conversations.find((c) => !c.roomKey && c.kind !== "group");
   const entries: ChatListEntry[] = buildChatListEntries({
-    personal: { id: "grisha", title: "Гриша", updatedAt: personal?.updatedAt, preview: personal?.title ?? "Личный чат с Гришей" },
+    personal: { id: "grisha", title: "Гриша", pinned: true, updatedAt: personal?.updatedAt, preview: "Личный чат с Гришей" },
     rooms: state.rooms.map((room) => ({ id: room.id, title: room.title, unreadCount: room.unreadCount ?? 0, lastMessage: room.lastMessage, updatedAt: room.updatedAt })),
   });
   return { entries, activeId: state.activeRoomId ?? (state.screen === "chat" ? "grisha" : undefined) };
@@ -4509,6 +4562,10 @@ function calendarDockSlotHtml(): string {
   const day = selectedCalendarDay();
   const days = calendarDayViews();
   const today = state.calendar?.today ?? day.date;
+  if (isMobile2027()) {
+    const next = day.items.find((item) => item.startsAt);
+    return `<div class="ph-caldock"><div class="bar"><button class="go" type="button" data-action="calendar-open-screen">Сегодня<span class="n">${esc(day.items.length)}</span></button><div class="nx">${next ? `<b>${esc(formatTime(next.startsAt))}</b> — ${esc(next.title)}` : "На сегодня пусто"}</div><button class="ar" type="button" data-action="calendar-open-screen" aria-label="Открыть календарь"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button></div></div>`;
+  }
   const pop = state.caldockPop?.open
     ? `<div class="caldock-pop" role="dialog" aria-modal="false" aria-label="Повестка дня"><div class="caldock-pop-head"><b>${esc(day.date)}</b><button class="btn small sec" type="button" data-action="calendar-open-screen">Открыть календарь</button><button class="btn small sec" type="button" data-action="caldock-close" aria-label="Закрыть">✕</button></div>${agendaHtml(day)}</div>`
     : "";
@@ -4751,9 +4808,11 @@ function renderThread(app: HTMLElement): void {
   );
   if (typeof document !== "undefined") document.title = "Гриша-Секретарь";
   const design2027 = isFlagEnabled("design2027");
-  const hubColumn = design2027 && isFlagEnabled("chatHub") && !state.activeRoomId ? chatColumnHtml() : "";
-  setInnerHtml(app, `<a class="skip" href="#thread-scroll">Перейти к сообщениям</a><div class="${shellClasses({ design2027, threadMode: true, withChats: Boolean(hubColumn) })}" id="app-shell">
-    ${sidebarHtml()}${hubColumn}
+  const mobile2027 = design2027 && isMobile2027();
+  const hubColumn = design2027 && isFlagEnabled("chatHub") && !state.activeRoomId && !mobile2027 ? chatColumnHtml() : "";
+  const shellClass = mobile2027 ? "scr app-shell" : shellClasses({ design2027, threadMode: true, withChats: Boolean(hubColumn) });
+  setInnerHtml(app, `<a class="skip" href="#thread-scroll">Перейти к сообщениям</a>${mobile2027 ? "" : `<div class="page">`}<div class="${shellClass}" id="app-shell">
+    ${mobile2027 ? "" : sidebarHtml()}${hubColumn}
     <section class="app-main thread-main main${state.activeRoomId ? " room" : ""}">
       ${threadAppBarScreenHtml({
         conv: activeConversation(),
@@ -4784,8 +4843,8 @@ function renderThread(app: HTMLElement): void {
       ${mobileNavSlotHtml()}
       ${state.toast ? `<div class="toast ${state.toast.kind === "error" ? "error" : ""}" role="${state.toast.kind === "error" ? "alert" : "status"}" aria-live="${state.toast.kind === "error" ? "assertive" : "polite"}"><span>${esc(state.toast.text)}</span></div>` : ""}
     </section>
-    ${inspectorHtml()}
-  </div>
+    ${mobile2027 ? "" : inspectorHtml()}
+  </div>${mobile2027 ? "" : "</div>"}
   ${lightbox}
   ${pdfModal}
   ${roomAgentModal}
@@ -5852,7 +5911,25 @@ function render(): void {
       scheduleDevicePairRefresh();
       return;
     }
+    if (state.screen === "design") {
+      setInnerHtml(app, `<a class="skip" href="#content">Перейти к содержимому</a><div class="page design-page">
+        <div class="topline">
+          <div class="brand"><div class="orb" aria-hidden="true"></div><div><b>Гриша — визуальный концепт 2027</b><small>«Тёплый графит + редакционная типографика» · компоненты, тред, мобайл</small></div></div>
+          <div class="themer" role="group" aria-label="Тема">
+            <button type="button" class="${state.theme === "light" ? "on" : ""}" data-action="set-theme" data-theme="light">Светлая</button>
+            <button type="button" class="${state.theme === "dark" ? "on" : ""}" data-action="set-theme" data-theme="dark">Тёмная</button>
+          </div>
+          <button class="btn sec" type="button" data-action="go-screen" data-screen="more">← В меню</button>
+        </div>
+        <div class="caption">Компоненты</div>
+        ${body}
+      </div>${confirmDialogHtml(state.confirm)}`);
+      syncNativeDialogs();
+      scheduleDevicePairRefresh();
+      return;
+    }
     setInnerHtml(app, `<a class="skip" href="#content">Перейти к содержимому</a>
+    <div class="page">
     <div class="${shellClasses({ design2027: true, threadMode: false })}">
       ${sidebarHtml()}
       <section class="main">
@@ -5870,6 +5947,7 @@ function render(): void {
         ${mobileNavSlotHtml()}
       </section>
       ${inspectorHtml()}
+    </div>
     </div>${calendarOverlaysHtml()}${taskDetailOverlayHtml()}${confirmDialogHtml(state.confirm)}`);
     syncNativeDialogs();
     scheduleDevicePairRefresh();
@@ -6313,6 +6391,19 @@ async function handleDesign2027Action(action: string, el: HTMLElement): Promise<
       await apiFetch(`/calendar/connections/${encodeURIComponent(id)}`, { method: "DELETE" });
       toast("Подписка удалена");
       await loadCalendarSources();
+    } catch (error) {
+      toast(errorText(error), "error");
+    }
+    render();
+    return true;
+  }
+  if (action === "reminder-done") {
+    const id = el.dataset.id ?? "";
+    if (!id) return true;
+    try {
+      await apiFetch(`/reminders/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ status: "done" }) });
+      toast("Напоминание выполнено");
+      await Promise.all([loadCalendar().catch(() => undefined), loadTasks().catch(() => undefined)]);
     } catch (error) {
       toast(errorText(error), "error");
     }

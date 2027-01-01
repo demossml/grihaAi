@@ -18,7 +18,7 @@ test("design flags: объявлены, включены по умолчанию
 
 test("design flags: все новые классы 2027 гейтированы флагами в app.ts", () => {
   assert.match(appSource, /shellClasses\(\{ design2027, threadMode: true, withChats: Boolean\(hubColumn\) \}\)/);
-  assert.match(appSource, /isFlagEnabled\("chatHub"\) && !state\.activeRoomId \? chatColumnHtml\(\)/);
+  assert.match(appSource, /isFlagEnabled\("chatHub"\) && !state\.activeRoomId && !mobile2027 \? chatColumnHtml\(\)/);
   assert.match(appSource, /isFlagEnabled\("calendarDock"\)/);
   assert.match(appSource, /isFlagEnabled\("roomsMobileTab"\)/);
   assert.match(appSource, /isFlagEnabled\("smoothScroll2027"\)/);

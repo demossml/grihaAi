@@ -3,7 +3,7 @@ import { taskCardMessageHtml } from "../ui/task-card.js";
 import { toolCardMessageHtml } from "../ui/tool-card.js";
 import { suggestionsMessageHtml } from "../ui/suggestions.js";
 import { dayDividerHtml, dayDividerLabel, dayKey } from "../ui/day-divider.js";
-import { ticksHtml } from "../ui/calendar-view.js";
+import { formatTime, ticksHtml } from "../ui/calendar-view.js";
 import { messageTextHtml } from "../ui/code-highlight.js";
 import { esc, fmtDate, fmtSmartDate, icon, safeUrl } from "../lib/html.js";
 import { citationsHtml, normalizeTranscriptParts, progressCardHtml, transcriptPartsHtml } from "../ui/transcript-parts.js";
@@ -134,7 +134,7 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
     ? `<div class="chat-menu" data-popover="chat-menu" role="menu">
         ${input.conversationId ? `${menuItem("rename-chat", "Переименовать", "edit")}${menuItem("toggle-pin-chat", conv?.pinned ? "Открепить" : "Закрепить", "pin")}${menuItem("archive-chat", "Архивировать", "archive")}${menuItem("share-chat", "Поделиться", "link")}${menuItem("share-snapshot", "Публичная ссылка-снимок", "link")}${menuItem("open-intents", "Напоминание по событию", "message")}${menuItem("open-chat-bulk", "Массовое управление", "archive")}
         ${queueSelect}` : ""}
-        ${input.activeRoomId ? menuItem("room-agent", "Правила Гриши", "book") : ""}
+        ${input.activeRoomId ? `${menuItem("room-members", "Участники", "users")}${input.canInvite ? menuItem("room-invite", "Приглашения", "userPlus") : ""}${menuItem("room-telegram", "Telegram", "send")}${menuItem("room-agent", "Правила Гриши", "book")}` : ""}
         ${menuItem("new-chat", "Новый чат", "plus")}
         ${menuItem("new-temporary-chat", "Временный чат", "plus")}
       ${input.installAvailable ? menuItem("install-pwa", "Установить приложение", "download") : ""}
@@ -145,18 +145,19 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
   if (design) {
     const isMobile = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(max-width: 760px)").matches;
     const title = conv?.persona?.name || conv?.title || (isRoom ? "Комната" : "Гриша-Секретарь");
+    const pluralMembers = input.roomMembersCount === 1 ? "участник" : input.roomMembersCount && input.roomMembersCount > 1 && input.roomMembersCount < 5 ? "участника" : "участников";
     const subtitle = isRoom
-      ? `${conv?.roomDescription || input.modelLabel}${input.roomMembersCount ? ` · ${esc(input.roomMembersCount)} участников · Гриша следит за задачами` : ""}`
-      : `${input.modelLabel}${group ? ` · ${modeLabel}` : ""}`;
+      ? (input.roomMembersCount ? `${input.roomMembersCount} ${pluralMembers} · Гриша следит за задачами` : (conv?.roomDescription || input.modelLabel))
+      : "Личный чат · задачи, напоминания и работа агента";
     if (isMobile) {
+      const mobileTitle = isRoom ? title : (conv?.title || "Гриша");
+      const mobileSubtitle = isRoom ? subtitle : "AI workspace";
       return `<header class="ph-top">
-        <button class="iconb" type="button" data-action="chat-back" aria-label="Назад" data-tip="Назад">${icon("back")}</button>
-        ${isRoom ? `<span class="rav">${esc(title.trim().slice(0, 1).toUpperCase() || "К")}</span>` : `<span class="orb" aria-hidden="true"></span>`}
-        <div><b>${esc(title)}</b><small>${esc(subtitle)}</small></div>
+        <button class="iconb" type="button" data-action="chat-back" aria-label="К списку чатов" data-tip="Назад"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+        ${isRoom ? `<span class="rav">${esc(mobileTitle.trim().slice(0, 1).toUpperCase() || "К")}</span>` : `<div class="orb" aria-hidden="true"></div>`}
+        <div><b>${esc(mobileTitle)}</b><small>${esc(mobileSubtitle)}</small></div>
         <div class="grow"></div>
-        ${isRoom ? roomPanels : ""}
-        <button class="iconb appbar-search-btn" type="button" data-action="open-search" aria-label="Поиск и команды" data-tip="Поиск и команды">${icon("search")}</button>
-        <button class="iconb" type="button" data-action="chat-menu" aria-label="Меню чата" data-tip="Меню" aria-haspopup="menu" aria-expanded="${input.chatMenuOpen}">${icon("more")}</button>
+        <button class="iconb" type="button" data-action="chat-menu" aria-label="Меню" data-tip="Меню" aria-haspopup="menu" aria-expanded="${input.chatMenuOpen}">${icon("more")}</button>
         ${menuHtml}
       </header>`;
     }
@@ -165,14 +166,12 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
         <div class="rav" aria-hidden="true">${esc(title.trim().slice(0, 1).toUpperCase() || "К")}</div>
         <div><b>${esc(title)}</b><small>${esc(subtitle)}</small></div>
         <div class="grow"></div>
-        ${roomPanels}
-        ${permissionSelect}
         <button class="iconb appbar-search-btn" type="button" data-action="open-search" aria-label="Поиск и команды" data-tip="Поиск и команды">${icon("search")}</button>
         <button class="iconb" type="button" data-action="chat-menu" aria-label="Меню чата" data-tip="Меню" aria-haspopup="menu" aria-expanded="${input.chatMenuOpen}">${icon("more")}</button>
         ${menuHtml}
       </div>`;
     }
-    return `<header class="appbar thread-appbar">
+    return `<header class="appbar">
       <h1>Гриша-Секретарь<small>${esc(subtitle)}</small></h1>
       <div class="grow"></div>
       ${group ? `<button class="iconb appbar-mode-btn" type="button" data-action="cycle-chat-ai-mode" aria-label="Режим Гриши" data-tip="${esc(modeLabel)}">${icon("sparkles")}</button>` : ""}
@@ -415,7 +414,7 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
     return `<div class="composer-dock composer-wrap${input.mobile ? " ph-composer" : ""}${isFlagEnabled("design2027") && input.activeRoomId ? " rcomposer" : ""}" id="composer-dock"><div class="card flat"><div class="muted">Режим «только чтение»: вы можете просматривать чат, но не писать сообщения. Писать могут участники с ролью editor и выше.</div></div></div>`;
   }
   if (input.activeRoomId && !input.roomCanReply) {
-    return `<div class="composer-dock composer-wrap" id="composer-dock"><div class="card flat"><div class="muted">${input.roomArchived ? "Комната архивирована. Можно просматривать историю." : "В этой комнате вы можете только читать сообщения."}</div></div></div>`;
+    return `<div class="composer-dock composer-wrap${input.mobile ? " ph-composer" : ""}${isFlagEnabled("design2027") && input.activeRoomId ? " rcomposer" : ""}" id="composer-dock"><div class="card flat"><div class="muted">${input.roomArchived ? "Комната архивирована. Можно просматривать историю." : "В этой комнате вы можете только читать сообщения."}</div></div></div>`;
   }
   const noteKind = input.noteRecordingKind ?? null;
   if (input.noteCameraOpen || noteKind) {
@@ -491,7 +490,25 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
   const isGroup = input.isGroup;
   const isRoom = input.isRoom;
   const proto = isFlagEnabled("design2027");
-  return `<div class="composer-dock composer-wrap" id="composer-dock">
+  const protoMobile = proto && Boolean(input.mobile);
+  const toolbarHtml = `<div class="composer-toolbar">
+        <div class="composer-left">
+          ${proto ? "" : `<button class="tool-btn attach-btn" type="button" data-action="attach" aria-label="Вложение" title="Прикрепить файл">${icon("attach")}</button>`}
+          <button class="tool-btn" type="button" data-action="slash-help" title="Быстрые команды" aria-label="Быстрые команды">/</button>
+          ${isGroup ? `<button class="mode-chip" type="button" data-action="call-grisha" title="Обратиться к Грише">Гриша</button>` : ""}
+          <button class="mode-chip ${input.dialogueMode}" type="button" data-action="cycle-dialogue-mode" title="Режим диалога" aria-label="Режим диалога">${input.dialogueMode === "chat" ? "Диалог" : input.dialogueMode === "agent" ? "Секретарь" : "Авто"}</button>
+          ${input.realtimeVoice ? `<button class="mode-chip live ${input.liveVoice ? "active" : ""}" type="button" data-action="toggle-live" title="Живой диалог: говорить без нажатия микрофона" aria-label="Живой диалог">${input.liveVoice ? "Стоп" : "Живой"}</button><button class="mode-chip ${input.liveHalfDuplex ? "active" : ""}" type="button" data-action="toggle-live-echo-mode" title="Режим эхоподавления: дуплекс или полудуплекс" aria-label="Режим эхо">${input.liveHalfDuplex ? "Полудуплекс" : "Дуплекс"}</button>` : ""}
+          ${input.continuousVoiceAvailable ? `<button class="mode-chip continuous ${input.continuousVoiceActive ? "active" : ""}" type="button" data-action="toggle-continuous" title="Автоголос: слушать и отвечать без нажатия микрофона" aria-label="Автоголос">${input.continuousVoiceActive ? "Автоголос ✓" : "Автоголос"}</button>` : ""}
+          ${streaming && input.composerText.trim() ? `<button class="mode-chip" type="button" data-action="send-message" title="Добавить уточнение к текущему ответу">Уточнить</button>` : ""}
+          <span class="composer-model">${esc(input.modelLabel)}</span>
+        </div>
+        <div class="composer-right">
+          <button class="record-btn voice-input-btn ${input.recording ? "recording" : ""}" type="button" data-action="toggle-voice" aria-label="${input.recording ? "Остановить голосовой ввод" : "Голосовой ввод в текст"}" title="${input.recording ? "Остановить голосовой ввод" : "Голосовой ввод в текст"}" ${input.voiceTranscribing ? "disabled" : ""}>${input.recording ? icon("stop") : icon("mic")}</button>
+          ${input.noteVideoAvailable ? `<button class="record-btn note-btn" type="button" data-action="record-video-note" aria-label="Записать видео-кружок" title="Видео-кружок">${icon("video")}</button>` : ""}
+          <button class="send send-btn ${sendMode === "stop" ? "stop" : voiceAvailable ? "voice-hold" : ""}" id="send-btn" type="button" data-action="${sendMode === "stop" ? "cancel-turn" : "send-message"}" data-mode="${sendMode}" aria-label="${sendLabel}" title="${sendTitle}" ${disabled ? "disabled" : ""}>${sendMode === "stop" ? icon("stop") : icon("send")}</button>
+        </div>
+      </div>`;
+  return `<div class="composer-dock composer-wrap${input.mobile ? " ph-composer" : ""}${proto && input.activeRoomId ? " rcomposer" : ""}" id="composer-dock">
     ${input.outboxCount ? `<div class="outbox-strip"><span>Без сети в очереди: ${input.outboxCount}</span><button class="btn small" type="button" data-action="flush-outbox" ${input.online ? "" : "disabled"}>Отправить</button></div>` : ""}
     ${streaming && (input.queuedCount ?? 0) > 0 ? `<div class="outbox-strip queue-strip"><span>В очереди: ${input.queuedCount}</span><button class="btn small" type="button" data-action="queue-send-now">Отправить сейчас</button></div>` : ""}
     ${input.queueMode && input.queueMode !== "normal" ? `<div class="tiny">Режим очереди: ${input.queueMode === "collect" ? "собирать" : "по одному"}</div>` : ""}
@@ -516,30 +533,14 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/search ">/search &lt;запрос&gt;</button>
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/help">/help</button>
       </div>` : ""}
-      ${proto ? `<button class="iconb attach-btn" type="button" data-action="attach" aria-label="Вложение" data-tip="Вложение">${icon("attach")}</button>` : ""}
+      ${proto && !protoMobile ? `<button class="iconb attach-btn" type="button" data-action="attach" aria-label="Вложение" data-tip="Вложение"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>` : ""}
       <textarea id="composer-input" rows="1" placeholder="${input.roomThread ? "Ответить в ветке..." : isRoom ? "Написать в комнату... (Гриша, ...)" : isGroup ? "Сообщение... (Гриша, ...)" : "Написать Грише…"}" data-input="composer" aria-label="Сообщение">${esc(input.composerText)}</textarea>
       ${!proto && isFlagEnabled("design2027") ? `<div class="composer-hint">Enter — отправить · Shift+Enter — новая строка</div>` : ""}
       ${voiceStatus}
       ${input.microphoneError ? `<div class="error-banner" role="alert" style="margin-bottom:6px">${esc(input.microphoneError)} <button type="button" class="icon-btn" data-action="clear-microphone-error" aria-label="Скрыть">${icon("close")}</button></div>` : ""}
-      <div class="composer-toolbar">
-        <div class="composer-left">
-          ${proto ? "" : `<button class="tool-btn attach-btn" type="button" data-action="attach" aria-label="Вложение" title="Прикрепить файл">${icon("attach")}</button>`}
-          <button class="tool-btn" type="button" data-action="slash-help" title="Быстрые команды" aria-label="Быстрые команды">/</button>
-          ${isGroup ? `<button class="mode-chip" type="button" data-action="call-grisha" title="Обратиться к Грише">Гриша</button>` : ""}
-          <button class="mode-chip ${input.dialogueMode}" type="button" data-action="cycle-dialogue-mode" title="Режим диалога" aria-label="Режим диалога">${input.dialogueMode === "chat" ? "Диалог" : input.dialogueMode === "agent" ? "Секретарь" : "Авто"}</button>
-          ${input.realtimeVoice ? `<button class="mode-chip live ${input.liveVoice ? "active" : ""}" type="button" data-action="toggle-live" title="Живой диалог: говорить без нажатия микрофона" aria-label="Живой диалог">${input.liveVoice ? "Стоп" : "Живой"}</button><button class="mode-chip ${input.liveHalfDuplex ? "active" : ""}" type="button" data-action="toggle-live-echo-mode" title="Режим эхоподавления: дуплекс или полудуплекс" aria-label="Режим эхо">${input.liveHalfDuplex ? "Полудуплекс" : "Дуплекс"}</button>` : ""}
-          ${input.continuousVoiceAvailable ? `<button class="mode-chip continuous ${input.continuousVoiceActive ? "active" : ""}" type="button" data-action="toggle-continuous" title="Автоголос: слушать и отвечать без нажатия микрофона" aria-label="Автоголос">${input.continuousVoiceActive ? "Автоголос ✓" : "Автоголос"}</button>` : ""}
-          ${streaming && input.composerText.trim() ? `<button class="mode-chip" type="button" data-action="send-message" title="Добавить уточнение к текущему ответу">Уточнить</button>` : ""}
-          <span class="composer-model">${esc(input.modelLabel)}</span>
-        </div>
-        <div class="composer-right">
-          <button class="record-btn voice-input-btn ${input.recording ? "recording" : ""}" type="button" data-action="toggle-voice" aria-label="${input.recording ? "Остановить голосовой ввод" : "Голосовой ввод в текст"}" title="${input.recording ? "Остановить голосовой ввод" : "Голосовой ввод в текст"}" ${input.voiceTranscribing ? "disabled" : ""}>${input.recording ? icon("stop") : icon("mic")}</button>
-          ${input.noteVideoAvailable ? `<button class="record-btn note-btn" type="button" data-action="record-video-note" aria-label="Записать видео-кружок" title="Видео-кружок">${icon("video")}</button>` : ""}
-          <button class="send send-btn ${sendMode === "stop" ? "stop" : voiceAvailable ? "voice-hold" : ""}" id="send-btn" type="button" data-action="${sendMode === "stop" ? "cancel-turn" : "send-message"}" data-mode="${sendMode}" aria-label="${sendLabel}" title="${sendTitle}" ${disabled ? "disabled" : ""}>${sendMode === "stop" ? icon("stop") : icon("send")}</button>
-        </div>
-      </div>
+      ${proto ? "" : toolbarHtml}
     </form>
-    ${proto ? `<div class="composer-foot"><span class="composer-hint">Enter — отправить · Shift+Enter — новая строка</span><div class="chips"><button class="chip" type="button" data-action="suggest" data-text="Сводка дня">Сводка дня</button><button class="chip" type="button" data-action="suggest" data-text="Что у меня в задачах?">Задачи</button><button class="chip" type="button" data-action="suggest" data-text="Напомни завтра в 10 позвонить Ивану">Напомнить</button></div></div>` : ""}
+    ${proto && !protoMobile && !input.activeRoomId ? `<div class="composer-foot"><span class="composer-hint">Enter — отправить · Shift+Enter — новая строка</span><div class="chips"><details class="composer-tools"><summary class="chip" aria-label="Дополнительные инструменты">Ещё</summary>${toolbarHtml}</details><button class="chip" type="button" data-action="suggest" data-text="Сводка дня">Сводка дня</button><button class="chip" type="button" data-action="suggest" data-text="Что у меня в задачах?">Задачи</button><button class="chip" type="button" data-action="suggest" data-text="Напомнить">Напомнить</button></div></div>` : ""}
   </div>`;
 }
 
@@ -655,7 +656,7 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
             ? `<span class="tick read" aria-label="Прочитано"><svg viewBox="0 0 24 14" aria-hidden="true"><path d="M1 7l4.5 4.5L13 4"/><path d="M8 11.5L14.5 5"/></svg></span>`
             : `<span class="tick pending" aria-label="Отправляется"><svg viewBox="0 0 24 14" aria-hidden="true"><path d="M1 7l4.5 4.5L13 4"/></svg></span>`)
           : "";
-        return `${divider}<div class="rm${own ? " own" : ""}${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}">${ravi}<div class="bub">${quote}${bodyText}${attachments}<div class="under">${esc(fmtSmartDate(m.createdAt))} ${tick}</div>${metaHtml}${actionBar}</div></div>`;
+        return `${divider}<div class="rm${own ? " own" : ""}${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}">${ravi}<div class="bub">${quote}${bodyText}${attachments}<div class="under">${esc(formatTime(m.createdAt) || fmtSmartDate(m.createdAt))} ${tick}</div>${metaHtml}${actionBar}</div></div>`;
       }
       if (proto) {
         if (role === "user") {
@@ -710,7 +711,7 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
   const older = isRoom && input.roomHasMore && input.roomBefore
     ? `<div class="row" style="justify-content:center;padding:8px"><button class="btn small sec" type="button" data-action="load-older-room">Загрузить ещё</button></div>`
     : "";
-  return `<div id="message-list" class="message-list">${older}${error}${messages}${approvals}${streaming}${empty}</div>`;
+  return `<div id="message-list" class="col message-list">${older}${error}${messages}${approvals}${streaming}${empty}</div>`;
 }
 
 export interface RoomMemberRow {

@@ -59,16 +59,16 @@ test("DOM v9: календарь — appbar, calwrap, daystrip, agenda, ev; мо
     days: [{ date: "2026-12-31", items: [{ id: "event:e1", kind: "meeting" as const, title: "Встреча", date: "2026-12-31", startsAt: "2026-12-31T11:00:00.000Z", allDay: false, status: "confirmed", source: { type: "event", id: "e1" } }], counts: { meeting: 1, task: 0, order: 0, reminder: 0 } }],
   };
   const html = calendarScreenHtml(model, { inlineSources: true, dock: true });
-  for (const cls of ['class="appbar calendar-appbar"', 'class="calwrap"', 'class="daystrip"', 'class="day', 'class="agenda-title"', 'class="agenda"', 'class="ev meeting"', 'class="src"', 'class="caldock"']) assert.ok(html.includes(cls), `нет ${cls}`);
+  for (const cls of ['class="appbar calendar-appbar"', 'class="calwrap"', 'class="daystrip"', 'class="day', 'class="agenda-title"', 'class="agenda"', 'class="ev meeting"', 'class="src"']) assert.ok(html.includes(cls), `нет ${cls}`);
   const mobile = calendarScreenHtml(model, { mobile: true });
-  for (const cls of ['class="ph-calhead"', 'class="ph-days"', 'class="ph-calbody"', 'class="ph-fab']) assert.ok(mobile.includes(cls), `нет ${cls}`);
+  for (const cls of ['class="ph-calhead"', 'class="row1"', 'class="ph-days"', 'class="ph-calbody"', 'class="ph-fab']) assert.ok(mobile.includes(cls), `нет ${cls}`);
 });
 
 test("DOM v9: задачи и галерея — screen/tasks-screen, gcard, field, board/bcard/tabs/sk/emptybox", () => {
   const tasks = tasksScreenHtml({ tasks: [{ id: "t1", title: "Бюджет", status: "open", timezone: "Europe/Moscow" }], reminders: [] });
   for (const cls of ['class="screen tasks-screen"', 'class="gcard task-card"', 'data-action="task-open"', 'class="field"', 'id="task-title"']) assert.ok(tasks.includes(cls), `нет ${cls}`);
   const gallery = designGalleryScreenHtml();
-  for (const cls of ['class="screen design-screen"', 'class="board"', 'class="bcard c8"', 'class="bcard c4"', 'btn ink', 'btn ghost', 'task-detail-tabs tabs', 'class="sk', 'class="emptybox"', 'data-tip=']) assert.ok(gallery.includes(cls), `нет ${cls}`);
+  for (const cls of ['class="screen design-screen"', 'class="board"', 'class="bcard c6"', 'btn ink', 'btn ghost', 'class="tabs"', 'class="sk w60"', 'class="emptybox"', 'Подтвердить действие?']) assert.ok(gallery.includes(cls), `нет ${cls}`);
 });
 
 test("DOM v9: тред — msg/orb/body/who/text, usermsg, meta/mbtn, code/chead/lang/copy, tool/thead, composer-foot/chips", () => {
@@ -102,5 +102,5 @@ test("DOM v9: тред — msg/orb/body/who/text, usermsg, meta/mbtn, code/chead
   });
   for (const cls of ['class="composer-dock composer-wrap"', 'class="composer-card composer"', 'class="iconb attach-btn"', 'class="composer-foot"', 'class="composer-hint"', 'class="chips"', 'class="chip"', 'class="send send-btn']) assert.ok(composer.includes(cls), `нет ${cls}`);
   const appbar = threadAppBarScreenHtml({ conv: { id: "c1", title: "Чат", channel: "pwa", kind: "personal", updatedAt: "2026-12-31T09:00:00.000Z" }, conversations: [], conversationId: "c1", activeRoomId: null, chatMenuOpen: false, roomPanel: null, roomAgentOpen: false, canInvite: false, theme: "light", installAvailable: false, modelLabel: "test", permissionMode: "ask" });
-  for (const cls of ['class="appbar thread-appbar"', 'class="cmdk appbar-search-btn"', '<kbd>⌘K</kbd>', 'data-tip=']) assert.ok(appbar.includes(cls), `нет ${cls}`);
+  for (const cls of ['class="appbar"', 'class="cmdk appbar-search-btn"', '<kbd>⌘K</kbd>', 'data-tip=']) assert.ok(appbar.includes(cls), `нет ${cls}`);
 });

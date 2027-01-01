@@ -78,6 +78,7 @@ export function taskToItem(task: TaskRecord, tz: string, now: string, roomNames:
     priority: task.priority ?? null,
     source: { type: "task", id: task.id },
     actions,
+    ...(task.details ? { notes: task.details } : {}),
   };
 }
 
@@ -102,6 +103,9 @@ export function eventToItem(ev: CalendarEventRecord, tz: string): CalendarItem[]
     priority: null,
     source: { type: "event" as const, id: ev.id },
     actions: ["open", "reschedule"] as CalendarItem["actions"],
+    ...(ev.notes ? { notes: ev.notes } : {}),
+    ...(ev.location ? { location: ev.location } : {}),
+    ...(ev.meetLink ? { meetLink: ev.meetLink } : {}),
   }));
 }
 

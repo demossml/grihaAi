@@ -17,12 +17,13 @@ test.describe("Design 2027 parity", () => {
   test("Q8: галерея компонентов открывается из «Ещё»", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await loginDev(page);
-    await page.locator('.side-nav [data-screen="more"]').first().click();
+    await page.locator(".side-profile > summary").click();
+    await page.locator('.side-menu [data-screen="more"]').first().click();
     await page.locator('[data-action="go-screen"][data-screen="design"]').first().click();
     await expect(page.locator(".design-screen")).toBeVisible();
-    await expect(page.locator(".design-screen .board .bcard")).not.toHaveCount(0);
+    await expect(page.locator(".design-screen .board .bcard.c6")).toHaveCount(4);
     await expect(page.locator(".design-screen .btn.ink")).toHaveCount(1);
-    await expect(page.locator(".design-screen .bcard .tabs [role=tab]")).not.toHaveCount(0);
+    await expect(page.locator(".design-screen .bcard .tabs a.on")).toHaveText("Обзор");
     await expect(page.locator(".design-screen")).toContainText("Подтвердить действие?");
   });
 
@@ -41,7 +42,8 @@ test.describe("Design 2027 parity", () => {
   test("каркас: сайдбар с ws-head, профилем и порядком Чат · Календарь · Задачи · Память", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await loginDev(page);
-    await expect(page.locator(".app-sidebar .ws-head b")).toHaveText("Principal · Гриша");
+    await expect(page.locator(".app-sidebar .ws-head b")).toHaveText("Рабочее пространство");
+    await expect(page.locator(".app-sidebar .ws-head small")).toHaveText("Principal · Гриша");
     await expect(page.locator(".app-sidebar .profile")).toBeVisible();
     const labels = await page.locator(".app-sidebar .side-nav button span").allTextContents();
     expect(labels.slice(0, 4)).toEqual(["Чат", "Календарь", "Задачи", "Память"]);

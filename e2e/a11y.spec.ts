@@ -21,7 +21,8 @@ test("chat screen has no critical a11y violations", async ({ page }) => {
 test("rooms screen has no critical a11y violations", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await loginOwner(page);
-  await page.locator('nav.side-nav [data-screen="rooms"], nav.navi [data-screen="rooms"]').first().click();
+  await page.locator(".side-profile > summary").click();
+  await page.locator('.side-menu [data-screen="rooms"]').first().click();
   await expect(page.locator(".rooms-page")).toBeVisible();
   await expectNoCriticalA11y(page, "rooms");
 });

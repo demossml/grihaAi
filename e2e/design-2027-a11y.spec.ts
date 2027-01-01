@@ -42,8 +42,12 @@ test.describe("Design 2027 axe matrix", () => {
       await page.locator('[data-action="dev-login"]').click();
       await expect(page.locator(".app-shell")).toBeVisible();
       for (const target of ["chat", "rooms", "calendar", "tasks"]) {
-        const nav = target === "chat" ? 'nav.side-nav [data-screen="chat"]' : `nav.side-nav [data-screen="${target}"]`;
-        await page.locator(nav).first().click();
+        if (["chat", "calendar", "tasks"].includes(target)) {
+          await page.locator(`nav.side-nav [data-screen="${target}"]`).first().click();
+        } else {
+          await page.locator(".side-profile > summary").click();
+          await page.locator(`.side-menu [data-screen="${target}"]`).first().click();
+        }
         await expect(page.locator(".app-shell")).toBeVisible();
         if (target === "calendar") await expect(page.locator(".calendar-screen")).toBeVisible();
         if (target === "tasks") await expect(page.locator(".tasks-screen")).toBeVisible();
@@ -51,7 +55,8 @@ test.describe("Design 2027 axe matrix", () => {
         const blocking = results.violations.filter((v) => v.impact === "critical" || v.impact === "serious");
         expect(blocking, `${target} ${theme}: ${blocking.map((v) => `${v.id} (${v.nodes.length})`).join(", ")}`).toEqual([]);
       }
-      await page.locator('nav.side-nav [data-screen="more"]').first().click();
+      await page.locator(".side-profile > summary").click();
+      await page.locator('.side-menu [data-screen="more"]').first().click();
       await page.locator('[data-action="go-screen"][data-screen="design"]').first().click();
       await expect(page.locator(".design-screen")).toBeVisible();
       const designResults = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();

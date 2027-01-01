@@ -65,14 +65,21 @@ function roomTime(room: RoomsRoomRow): string {
 }
 
 /** Прототипная строка комнаты (`.chat-item` / `.ph-chat`). */
+function roomIconSvg(variant: string): string {
+  if (variant === "a" || variant === "o") return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6l4 6-4 6M13 6l4 6-4 6"/></svg>`;
+  if (variant === "v" || variant === "t") return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>`;
+  return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6l7-3z"/></svg>`;
+}
 function roomRowHtml(room: RoomsRoomRow, index: number, mobile = false): string {
-  const iconName = room.persona?.icon || room.icon || "chat";
   const variant = roomVariant(room, index);
   const badge = room.unreadCount ? `<span class="unread">${esc(room.unreadCount)}</span>` : "";
+  const iconHtml = room.persona?.avatar
+    ? `<img src="${esc(room.persona.avatar)}" alt="" width="${mobile ? 18 : 20}" height="${mobile ? 18 : 20}" style="border-radius:50%;object-fit:cover" />`
+    : roomIconSvg(variant);
   if (mobile) {
-    return `<a class="ph-chat" href="/rooms/${esc(room.id)}" data-action="open-room" data-id="${esc(room.id)}"><span class="ci ${variant}">${room.persona?.avatar ? `<img src="${esc(room.persona.avatar)}" alt="" width="18" height="18" style="border-radius:50%;object-fit:cover" />` : icon(iconName)}</span><span class="tx"><b>${esc(room.title)}</b><small>${esc(roomPreview(room))}</small></span><span class="mt">${esc(roomTime(room))}</span>${badge}</a>`;
+    return `<a class="ph-chat" href="/rooms/${esc(room.id)}" data-action="open-room" data-id="${esc(room.id)}"><span class="ci ${variant}">${iconHtml}</span><span class="tx"><b>${esc(room.title)}</b><small>${esc(roomPreview(room))}</small></span><span class="mt"><time>${esc(roomTime(room))}</time></span>${badge}</a>`;
   }
-  return `<a class="chat-item room-card" href="/rooms/${esc(room.id)}" data-action="open-room" data-id="${esc(room.id)}"><span class="ci ${variant}">${room.persona?.avatar ? `<img src="${esc(room.persona.avatar)}" alt="" width="20" height="20" style="border-radius:50%;object-fit:cover" />` : icon(iconName)}</span><span class="txt"><b>${esc(room.persona?.name ? `${room.persona.name} · ` : "")}${esc(room.title)}${room.type === "direct" ? ` <span class="chip">личная</span>` : ""}${room.postingMode === "owners_only" ? ` <span class="chip">объявления</span>` : ""}${room.role ? ` <span class="chip">${esc(room.role)}</span>` : ""}</b><small>${esc(roomPreview(room))}</small></span><span class="side-meta"><time>${esc(roomTime(room))}</time>${badge}</span></a>`;
+  return `<a class="chat-item room-card" href="/rooms/${esc(room.id)}" data-action="open-room" data-id="${esc(room.id)}"><span class="ci ${variant}">${iconHtml}</span><span class="txt"><b>${esc(room.persona?.name ? `${room.persona.name} · ` : "")}${esc(room.title)}${room.type === "direct" ? ` <span class="chip">личная</span>` : ""}${room.postingMode === "owners_only" ? ` <span class="chip">объявления</span>` : ""}${room.role ? ` <span class="chip">${esc(room.role)}</span>` : ""}</b><small>${esc(roomPreview(room))}</small></span><span class="side-meta"><time>${esc(roomTime(room))}</time>${badge}</span></a>`;
 }
 
 /** W-P6: строки комнат (вынесено, чтобы фильтр перерисовывал только список). */

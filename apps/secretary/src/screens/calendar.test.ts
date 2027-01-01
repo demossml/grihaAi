@@ -23,7 +23,7 @@ test("calendarScreenHtml: шапка, лента дней, агенда, ист�
   assert.match(html, /Бюджет &lt;Q1&gt;/);
   assert.match(html, /class="daystrip"/);
   assert.match(html, /Гриша · задачи и напоминания/);
-  assert.match(html, /class="caldock"/);
+  assert.doesNotMatch(html, /class="caldock"/);
   assert.doesNotMatch(html, /<script/);
 });
 
@@ -33,8 +33,7 @@ test("W-P2: вид, статистика, источники и FAB", () => {
   assert.match(month, /data-view="month"/);
   assert.match(month, /class="month-grid"/);
   assert.match(month, /aria-selected="true" data-action="calendar-view" data-view="month"/);
-  assert.match(month, /class="cal-stats"/);
-  assert.match(month, /<b>1<\/b><small>Встреч<\/small>/);
+  assert.doesNotMatch(month, /class="cal-stats"/);
   assert.match(month, /data-action="calendar-ics-sync" data-id="c1"/);
   assert.match(month, /connector-connect" data-provider="google_calendar"/);
   assert.match(month, /data-action="calendar-new" aria-label="Новое событие"/);
@@ -44,7 +43,10 @@ test("W-P2: вид, статистика, источники и FAB", () => {
   assert.match(calendarScreenHtml(model), /class="daystrip"/);
   const mobile = calendarScreenHtml(model, { mobile: true });
   assert.match(mobile, /class="ph-calhead"/);
+  assert.match(mobile, /class="row1"/);
+  assert.match(mobile, /<small>Декабрь 2026 – январь 2027<\/small>/);
   assert.match(mobile, /class="ph-days"/);
   assert.match(mobile, /class="ph-calbody"/);
+  assert.match(mobile, /class="lbl agenda-title"/);
   assert.match(mobile, /class="ph-fab/);
 });

@@ -41,24 +41,33 @@ async function ensureRoom(page: Page): Promise<void> {
   });
 }
 
+async function openNav(page: Page, screen: string): Promise<void> {
+  if (["chat", "calendar", "tasks", "memory"].includes(screen)) {
+    await page.locator(`nav.side-nav [data-screen="${screen}"]`).first().click();
+    return;
+  }
+  await page.locator(".side-profile > summary").click();
+  await page.locator(`.side-menu [data-screen="${screen}"]`).first().click();
+}
+
 async function openDesktopScreen(page: Page, screen: (typeof DESKTOP_SCREENS)[number]): Promise<void> {
   if (screen === "chat") {
-    await page.locator('nav.side-nav [data-screen="chat"]').first().click();
+    await openNav(page, "chat");
     await expect(page.locator(".app.with-chats .thread")).toBeVisible();
     return;
   }
   if (screen === "rooms") {
-    await page.locator('nav.side-nav [data-screen="rooms"]').first().click();
+    await openNav(page, "rooms");
     await expect(page.locator(".rooms-screen")).toBeVisible();
     return;
   }
   if (screen === "calendar") {
-    await page.locator('nav.side-nav [data-screen="calendar"]').first().click();
+    await openNav(page, "calendar");
     await expect(page.locator(".calendar-screen")).toBeVisible();
     return;
   }
   if (screen === "thread") {
-    await page.locator('nav.side-nav [data-screen="chat"]').first().click();
+    await openNav(page, "chat");
     const roomItem = page.locator('.chats-list [data-kind="room"]').first();
     if (await roomItem.count()) {
       await roomItem.click();
@@ -68,7 +77,7 @@ async function openDesktopScreen(page: Page, screen: (typeof DESKTOP_SCREENS)[nu
     }
     return;
   }
-  await page.locator('nav.side-nav [data-screen="settings"]').first().click();
+  await openNav(page, "settings");
   await expect(page.locator(".appbar")).toBeVisible();
 }
 
@@ -134,11 +143,11 @@ test.describe("Concept parity 2027", () => {
     test(`gallery · ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width: 1280, height: 900 });
       await loginDev(page, theme);
-      await page.locator('nav.side-nav [data-screen="more"]').first().click();
+      await openNav(page, "more");
       await page.locator('[data-action="go-screen"][data-screen="design"]').first().click();
       await expect(page.locator(".design-screen .board")).toBeVisible();
       await page.mouse.move(0, 0);
-      await expect(page.locator(".app-shell")).toHaveScreenshot(`concept-2027-gallery-${theme}.png`, {
+      await expect(page.locator(".page.design-page")).toHaveScreenshot(`concept-2027-gallery-${theme}.png`, {
         maxDiffPixelRatio: 0.005,
         mask: masks(page),
       });
