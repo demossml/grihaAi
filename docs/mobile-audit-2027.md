@@ -55,3 +55,37 @@
 `npm run build -w apps/api && node e2e/fixture-server.mjs` — тесты больше не могут работать со старым `dist`.
 
 Проверка: `e2e/design-2027-parity.spec.ts` — **9/9 pass** (включая Q4: период, вид «Месяц» и легенда).
+
+## 12. Полный прогон на поднятом сервере (2027-01-01)
+
+Скрипт: `scripts/mobile-audit-run.mjs` (фикстура `e2e/fixture-server.mjs`, свежая временная БД, iPhone 390×844 @2x,
+touch, mock-воркер). Сценарий: загрузка → вход → отправка «Напомни завтра в 10:00 позвонить Ивану» → скролл →
+экраны «Комнаты», «Календарь», «Ещё», чат, настройки → перезагрузка. Скриншоты — `reports/shots/`.
+
+| Проверка | Результат |
+|---|---|
+| Горизонтальный перелив (все 7 экранов) | 0 — `scrollWidth == 390` |
+| Нижний бар после входа / при фокусе в поле | `top 784, bottom 844`, не скрыт |
+| Отправка сообщения | ответ получен, поле очищено, композер на месте |
+| Сохранение после перезагрузки | сообщение на месте |
+| Скролл ленты | работает (`scrollHeight 1041 > clientHeight 547`) |
+| Ошибки консоли | только `401 /api/app/me` до входа (норма) |
+
+### Найдено и исправлено в этом прогоне
+
+1. **Deep links отдавали 404.** Корневые маршруты роутера (`/rooms`, `/calendar`, `/more`, `/chat`, `/settings`…)
+   и `/app/<экран>` возвращали `404 Not found` — перезагрузка на экране или ссылка из пуша ломали приложение.
+   Фикс: SPA-фолбэк в `apps/api/src/routes/app-static.ts` (shell с `<base href="/app/">`, чтобы `./styles.css` и
+   `./app.js` резолвились в `/app/`; файлы с расширением по-прежнему 404).
+2. **Trusted Types блокировал service worker и audio worklet.** `TrustedScriptURL`-ошибки в консоли
+   (`pwa/update.js:51`, `app.tss:2942`): под CSP `require-trusted-types-for 'script'` нельзя передавать строку в
+   `serviceWorker.register()` и `audioWorklet.addModule()`. Фикс: политика `griha-secretary` получила
+   `createScriptURL`, добавлен `toTrustedScriptUrl()`; SW регистрируется, живой голос инициализируется.
+3. **Падение вкладки при регистрации service worker** (`Target crashed`, в логе Chromium:
+   `No binder found for interface blink.mojom.BadgeService for the service worker scope`). Причина:
+   `applyBadgeCount()` в `public/sw.js` вызывал `navigator.setAppBadge()` из scope service worker, где Badging API
+   не существует. Фикс: SW пересылает `{type:"griha-badge", badgeCount}` открытым окнам (клиент уже умеет это
+   обрабатывать, `app.ts:6972`), `CACHE` поднят до `v48`, тесты `sw-badge.test.ts` обновлены.
+
+Проверка после фиксов: `mobile.spec.ts` + `mobile-sweep.spec.ts` + `design-2027-parity.spec.ts` — **15/15**,
+юнит-тесты secretary **297/297**, в консоли нет ни TrustedScriptURL, ни падений.

@@ -1,3 +1,5 @@
+import { toTrustedScriptUrl } from "../lib/trusted-types.js";
+
 export interface ServiceWorkerUpdateHandle {
   requestUpdate: () => void;
   checkForUpdate: (force?: boolean) => void;
@@ -75,7 +77,7 @@ export function setupServiceWorkerUpdates(options: ServiceWorkerUpdateOptions): 
   nav.serviceWorker.addEventListener("controllerchange", onControllerChange);
   doc?.addEventListener?.("visibilitychange", onVisibilityChange);
   win?.addEventListener?.("online", onOnline);
-  const register = nav.serviceWorker.register(options.swUrl ?? "./sw.js", { scope: "./" });
+  const register = nav.serviceWorker.register(toTrustedScriptUrl(options.swUrl ?? "./sw.js"), { scope: "./" });
   register.then((value) => {
     registration = value;
     watchRegistration(value);
