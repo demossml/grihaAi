@@ -17,7 +17,7 @@ export function moreScreenHtml(input: { canUse: (capability?: string) => boolean
   return `<div class="screen more-screen">
     <div class="card more-hero">
       <div class="lbl">AI workspace</div>
-      <h1>Возможности Гриши</h1>
+      <h2 class="more-title">Возможности Гриши</h2>
       <p class="tiny muted">Чат, голос, задачи, память и подключения — в одном установленном приложении.</p>
       <button class="btn sec" data-action="open-command-palette"><span>⌘</span> Поиск и команды <kbd>⌘K</kbd></button>
     </div>
