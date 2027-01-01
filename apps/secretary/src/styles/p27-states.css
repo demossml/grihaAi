@@ -8,7 +8,8 @@
 /* ---------- Каркас страницы как в прототипе (page chrome → .app) ---------- */
 :root[data-design="2027"] body {
   background: var(--g-bg-deep);
-  padding: 12px;
+  display: block;
+  padding: 0;
   min-height: 100dvh;
 }
 :root[data-design="2027"] .app {
@@ -63,9 +64,6 @@
   background: var(--g-bg);
 }
 @media (max-width: 760px) {
-  :root[data-design="2027"] body {
-    padding: 0;
-  }
   :root[data-design="2027"] .app {
     height: 100dvh;
     border: 0;
@@ -176,6 +174,7 @@
   cursor: not-allowed;
 }
 :root[data-design="2027"] .composer textarea {
+  width: auto;
   max-height: 140px;
 }
 :root[data-design="2027"] .tabs button.active,
@@ -394,8 +393,6 @@
 :root[data-design="2027"] .month-legend .dots i.k-task { background: var(--warn); }
 :root[data-design="2027"] .month-grid .dots i.k-reminder,
 :root[data-design="2027"] .month-legend .dots i.k-reminder { background: var(--ok); }
-:root[data-design="2027"] .month-grid .dots i.k-order,
-:root[data-design="2027"] .month-legend .dots i.k-order { background: var(--warn); }
 :root[data-design="2027"] .month-legend {
   display: flex;
   gap: 14px;
@@ -403,11 +400,6 @@
   color: var(--muted);
   padding: 6px 2px;
   flex-wrap: wrap;
-}
-:root[data-design="2027"] .month-legend .legend-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
 }
 :root[data-design="2027"] .calendar-sources .src .act {
   margin-left: auto;
@@ -663,8 +655,6 @@
   align-self: flex-start;
   padding: 2px 6px;
 }
-:root[data-design="2027"] .room .typing-dots i,
-
 /* ---------- График/табы в мобильном списке комнат ---------- */
 :root[data-design="2027"] .screen-tabs,
 :root[data-design="2027"] .modal-tabs {
@@ -833,7 +823,6 @@
 }
 
 /* ---------- Файлы/медиа в карточках задач и комнат ---------- */
-:root[data-design="2027"] .task-card-actions,
 :root[data-design="2027"] .row-actions {
   display: flex;
   gap: 6px;
@@ -1021,6 +1010,10 @@
   overflow: auto;
   display: flex;
   flex-direction: column;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
 }
 :root[data-design="2027"] .room-module-tabs {
   background: var(--surface);
@@ -1164,12 +1157,10 @@
 }
 :root[data-design="2027"] .composer-tools > summary {
   list-style: none;
+  cursor: pointer;
 }
 :root[data-design="2027"] .composer-tools > summary::-webkit-details-marker {
   display: none;
-}
-:root[data-design="2027"] .composer-tools[open] {
-  position: relative;
 }
 :root[data-design="2027"] .composer-tools .composer-toolbar {
   position: absolute;
@@ -1185,16 +1176,15 @@
   border-radius: var(--r-md);
   background: var(--surface);
   box-shadow: var(--shadow-lg);
-  width: min(360px, 90vw);
+  left: 0;
+  right: auto;
+  width: min(340px, 84vw);
 }
 
 /* ===== Паритет v9, этап 1b ===== */
 :root[data-design="2027"] .composer {
   flex-direction: row;
   flex-wrap: nowrap;
-}
-:root[data-design="2027"] .composer textarea {
-  width: auto;
 }
 :root[data-design="2027"] .ph-caldock .bar {
   height: auto;
@@ -1210,9 +1200,6 @@
 }
 
 /* ===== Паритет v9, этап 2: page chrome как в прототипе (desktop) ===== */
-:root[data-design="2027"] body {
-  padding: 0;
-}
 :root[data-design="2027"] .page {
   max-width: 1280px;
   margin: 0 auto;
@@ -1226,10 +1213,6 @@
 :root[data-design="2027"] .design-page .screen {
   overflow: visible;
 }
-:root[data-design="2027"] .composer-card textarea {
-  min-height: 38px;
-  height: 38px;
-}
 :root[data-design="2027"] .room .rcomposer,
 :root[data-design="2027"] .rcomposer {
   padding: 10px 14px 14px;
@@ -1241,16 +1224,6 @@
 :root[data-design="2027"] .ph-calhead .iconb {
   width: 30px;
   height: 30px;
-}
-@media (max-width: 760px) {
-  :root[data-design="2027"] body {
-    padding: 0;
-  }
-}
-
-:root[data-design="2027"] body {
-  display: block;
-  padding: 0;
 }
 :root[data-design="2027"] #app {
   width: 100%;
@@ -1266,18 +1239,8 @@
 :root[data-design="2027"] .ph-composer .composer {
   min-height: 56px;
 }
-:root[data-design="2027"] .ph-composer .composer textarea {
-  min-height: 38px;
-  height: 38px;
-}
 
-/* ===== Паритет v9, этап 3: контент main без легаси-паддингов; галерея без лишних отступов ===== */
-:root[data-design="2027"] .main > .content {
-  width: 100%;
-  max-width: none;
-  margin: 0;
-  padding: 0;
-}
+/* ===== Паритет v9, этап 3: галерея без лишних отступов ===== */
 :root[data-design="2027"] .design-page .screen.design-screen {
   padding: 0;
   gap: 0;
@@ -1342,18 +1305,6 @@
   flex: 0 0 auto;
   margin: 0;
 }
-:root[data-design="2027"] .composer-tools > summary {
-  list-style: none;
-  cursor: pointer;
-}
-:root[data-design="2027"] .composer-tools > summary::-webkit-details-marker {
-  display: none;
-}
-:root[data-design="2027"] .composer-tools .composer-toolbar {
-  left: 0;
-  right: auto;
-  width: min(340px, 84vw);
-}
 :root[data-design="2027"] .composer-tools .tool-btn.attach-btn {
   display: inline-flex;
   align-items: center;
@@ -1400,7 +1351,155 @@
   min-height: 0;
   height: auto;
   letter-spacing: normal;
+  transition: background .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease), transform .12s var(--ease);
 }
 :root[data-design="2027"] .field input {
   min-height: 0;
+}
+
+/* ==========================================================================
+   Art direction polish — «Секретарь на бумаге» (human, Apple-level restraint)
+   Only var(--g-*) / prototype aliases. No hex. No glass. No decorative blobs.
+   ========================================================================== */
+
+/* Quiet text selection — ink on paper */
+:root[data-design="2027"] ::selection {
+  background: color-mix(in oklab, var(--accent) 22%, transparent);
+  color: var(--ink);
+}
+
+/* Focus ring: single precise ring, not browser default rainbow */
+:root[data-design="2027"] :focus {
+  outline: none;
+}
+:root[data-design="2027"] :focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--accent) 70%, var(--ink));
+  outline-offset: 2px;
+}
+:root[data-design="2027"] .composer textarea:focus-visible,
+:root[data-design="2027"] .field input:focus-visible,
+:root[data-design="2027"] .field textarea:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* Orb: quieter mark — less outer glow, keep material */
+:root[data-design="2027"] .orb {
+  box-shadow:
+    inset -3px -4px 10px color-mix(in oklab, var(--accent-deep) 28%, transparent),
+    inset 3px 4px 8px color-mix(in oklab, var(--surface) 55%, transparent),
+    0 0 0 1px color-mix(in oklab, var(--accent) 18%, transparent),
+    0 4px 12px color-mix(in oklab, var(--accent) 16%, transparent);
+}
+
+/* Primary send: restrained elevation */
+:root[data-design="2027"] .composer .send.send-btn,
+:root[data-design="2027"] .composer .send {
+  box-shadow: 0 4px 12px color-mix(in oklab, var(--accent) 22%, transparent);
+  transition: transform .12s var(--ease), box-shadow .15s var(--ease), opacity .15s var(--ease);
+}
+:root[data-design="2027"] .composer .send.send-btn:hover:not(:disabled),
+:root[data-design="2027"] .composer .send:hover:not(:disabled) {
+  box-shadow: 0 6px 16px color-mix(in oklab, var(--accent) 28%, transparent);
+}
+:root[data-design="2027"] .composer .send.send-btn:active:not(:disabled),
+:root[data-design="2027"] .composer .send:active:not(:disabled),
+:root[data-design="2027"] .btn:active {
+  transform: scale(.97);
+}
+
+/* Buttons: intentional press, no bounce */
+:root[data-design="2027"] .btn.pri:hover {
+  background: var(--accent-deep);
+}
+
+/* Editorial captions & labels */
+:root[data-design="2027"] .caption,
+:root[data-design="2027"] .lbl,
+:root[data-design="2027"] .agenda-title,
+:root[data-design="2027"] .tool .thead,
+:root[data-design="2027"] .gcard .ghead {
+  letter-spacing: .06em;
+  font-weight: 500;
+}
+
+/* Empty states: calm, no decoration */
+:root[data-design="2027"] .emptybox,
+:root[data-design="2027"] .thread-empty,
+:root[data-design="2027"] .ui-empty {
+  gap: 10px;
+}
+:root[data-design="2027"] .emptybox b,
+:root[data-design="2027"] .ui-empty-title {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+  color: var(--ink);
+}
+:root[data-design="2027"] .emptybox small,
+:root[data-design="2027"] .ui-empty-text {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  max-width: 36ch;
+}
+
+/* Skeleton: softer, paper-like */
+:root[data-design="2027"] .sk {
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--ink) 5%, transparent) 0%,
+    color-mix(in oklab, var(--ink) 9%, transparent) 50%,
+    color-mix(in oklab, var(--ink) 5%, transparent) 100%
+  );
+  background-size: 200% 100%;
+}
+
+/* Thin scrollbars — hairline, not OS chrome */
+:root[data-design="2027"] .chats-list,
+:root[data-design="2027"] .rmessages,
+:root[data-design="2027"] .ph-chats,
+:root[data-design="2027"] .ph-calbody {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--hairline) 80%, transparent) transparent;
+}
+
+/* Day / calendar density */
+:root[data-design="2027"] .day b,
+:root[data-design="2027"] .caldock .dc b,
+:root[data-design="2027"] .ph-days .d b {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+:root[data-design="2027"] .ev .tm,
+:root[data-design="2027"] .msg .who span,
+:root[data-design="2027"] .chat-item .side-meta time,
+:root[data-design="2027"] .ph-chat .mt time {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* Reduce motion: already present; reinforce product transitions */
+@media (prefers-reduced-motion: reduce) {
+  :root[data-design="2027"] .btn,
+  :root[data-design="2027"] .composer .send,
+  :root[data-design="2027"] .msg .meta,
+  :root[data-design="2027"] .sk {
+    transition: none;
+    animation: none;
+  }
+}
+
+/* Mobile 390 (≤760px): навигация и бейдж не должны менять высоту нижнего бара. */
+@media (max-width: 760px) {
+  :root[data-design="2027"] .ph-nav a {
+    position: relative;
+  }
+  :root[data-design="2027"] .ph-nav a .badge.unread {
+    position: absolute;
+    top: 3px;
+    left: calc(50% + 8px);
+    margin: 0;
+  }
 }

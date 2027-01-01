@@ -12,7 +12,8 @@ test("mobileNavVisibility: таблица условий", () => {
   assert.equal(mobileNavVisibility({ ...base, width: 1024 }), false);
   assert.equal(mobileNavVisibility({ ...base, keyboardOpen: true }), false);
   assert.equal(mobileNavVisibility({ ...base, lightboxOpen: true }), false);
-  assert.equal(mobileNavVisibility({ ...base, width: 767 }), true);
+  assert.equal(mobileNavVisibility({ ...base, width: 759 }), true);
+  assert.equal(mobileNavVisibility({ ...base, width: 760 }), false);
 });
 
 test("isKeyboardOpen: порог 120px", () => {

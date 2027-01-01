@@ -148,3 +148,38 @@ SHA-256: `abc1fc7e93f2f90c5defe6150e7d1d8d19e2b897d04423679737ed471e53b7a0` (79 
 - В чате `.appbar` остаётся продуктовое меню чата (третья `.iconb`), а в hover-`.meta` — продуктовые действия сверх copy/reply/speak; в обычном состоянии `.meta` скрыта (opacity 0), как в эталоне.
 - Продуктовые расширения (месяц/день календаря, справочник комнат, медиа/вложения, Задачи/Настройки/Память/Люди/«Ещё») не входят в v9-эталон.
 - Визуальные снапшоты (18+3) обновлены под текущие данные и проверяют регресс, а не пиксельное равенство витрине концепта.
+
+## Встраивание арт-дирекции и мобильного фикса (2027-01-01)
+
+Ветка `feat/art-direction-mobile` от `main`.
+
+Что вошло:
+- `docs/design/ART-DIRECTION.md` — арт-дирекция «Секретарь на бумаге».
+- CSS-слой арт-дирекции в `p27-states.css`: `::selection`, единое focus-visible-кольцо, тихий орб, сдержанная тень/анимация send и кнопок, редакционные подписи, спокойные empty-состояния, мягкий skeleton, тонкие скроллбары, tabular-nums, reduced-motion. Дубли с уже существующими правилами прототипа/продукта удалены.
+- `MOBILE_BREAKPOINT_PX`: 768 → 760 (совпадает с CSS `max-width:760px`), тест обновлён (759 — mobile, 760 — desktop).
+- Мобильный фикс: бейдж непрочитанных в нижней навигации вынесен в absolute-позицию, поэтому высота `.ph-nav` остаётся 60px на всех экранах (раньше на «Комнатах»/«Календаре» с бейджем она становилась 77px). `position: sticky` навигации сохранён.
+
+Что из `grihaAi-mobile-fixed.zip` отклонено и исправлено (там были регрессии):
+- глобальный `.iconb { min-width/min-height:44px }` раздувал `.ph-top` (69 vs 62.5), `.ph-calhead` (81.5 vs 67.5), `.ph-listhead` (67 vs 59) — не встроен;
+- override `.ph-composer { padding:8px 12px 10px }` уменьшал композер до 74px — не встроен, оставлен прототипный `8px 12px 14px` (78px);
+- `.calendar-mobile-screen { position: relative }` ломал позицию `.ph-fab` (x318 y383 вместо x330 y724) — не встроен;
+- `#mobile-nav-2027 { position: relative }` заменял `sticky` — не встроен;
+- селекторы `.scr > .main/.app-main/.thread-main` не соответствуют реальному `.content` — не встроены.
+
+Финальные замеры (Chrome, 1440×1000 и 390×844):
+- Десктоп: `.composer` 412×56, textarea 302×38, send 38×38, `.composer-foot` 412×29.25; `.room-head` 670×58.19, `.rcomposer` 670×80; календарь appbar 670×56, `.day` 82.56×71.75, `.ev` 626×90.25, инспектор 271×264.44; галерея `.bcard` 608×182.25, `.btn.pri` 96.53×38.75.
+- Мобайл: `.ph-top` 62.5, `.ph-thread` 589.5, `.ph-caldock` 52, `.ph-composer` 78, `.ph-nav` 60; `.ph-calhead` 67.5, `.row1` 30, `.ph-days` 81, `.ev` 60, `.ph-fab` 330×724 (46×46); `.ph-listhead` 59, `.ph-search` 38, `.ph-chat` 346×60.3, `.ci` 38×38; горизонтального скролла нет.
+- Бюджет CSS: `styles.css` gzip 35 655 / 35 840 байт (34.8 KB); app.js 67.3 / 70 KB, runtime 3.9 / 8 KB.
+
+Осознанные отличия от буквального прототипа:
+- арт-дирекция меняет тени/фокус/орб/skeleton/empty-типографику и hover primary-кнопки (палитра и геометрия не менялись);
+- unread-бейдж в мобильной навигации — продуктовый элемент, визуально поверх пункта, высота навигации как в прототипе.
+
+Проверки встраивания:
+- `npm run build` — ok (root turbo);
+- `npm test -w @griha/secretary` — 297/297;
+- `npm run test:scripts` — ok; `node scripts/extract-prototype.mjs --check` — ok;
+- `npm run size:pwa` — styles.css 34.8/35 KB, app.js 67.3/70 KB, runtime 3.9/8 KB;
+- design/a11y e2e (parity, business, concepts, shell, a11y, visual, axe) — 43/43 passed, прогон повторён дважды после чистой сборки;
+- 5 снапшотов обновлены осознанно (calendar-light, chat-dark, thread-dark, gallery-light/dark) — арт-дирекция меняет орб/тени/подписи/empty-state;
+- полный `npx playwright test` содержит 63 падения в legacy-спеках (ожидают до-design2027 `.thread-mode` и т.п.); изменения их не затрагивают — затронуты только `p27-states.css`, `mobile-nav-state.ts` и 5 снапшотов.
