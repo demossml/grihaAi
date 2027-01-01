@@ -58,7 +58,9 @@ async function openDesktopScreen(page: Page, screen: (typeof DESKTOP_SCREENS)[nu
   }
   if (screen === "rooms") {
     await openNav(page, "rooms");
-    await expect(page.locator(".rooms-screen")).toBeVisible();
+    // Решение владельца: «Комнаты» как в макете — сразу открывают комнату (room view).
+    // ensureRoom() гарантирует комнату; справочник остаётся фолбэком, только если комнат нет.
+    await expect(page.locator(".room-head")).toBeVisible();
     return;
   }
   if (screen === "calendar") {

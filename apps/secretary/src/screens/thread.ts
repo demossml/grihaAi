@@ -491,9 +491,10 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
   const isRoom = input.isRoom;
   const proto = isFlagEnabled("design2027");
   const protoMobile = proto && Boolean(input.mobile);
+  const sendButtonHtml = `<button class="send send-btn ${sendMode === "stop" ? "stop" : voiceAvailable ? "voice-hold" : ""}" id="send-btn" type="button" data-action="${sendMode === "stop" ? "cancel-turn" : "send-message"}" data-mode="${sendMode}" aria-label="${sendLabel}" title="${sendTitle}" ${disabled ? "disabled" : ""}>${sendMode === "stop" ? icon("stop") : icon("send")}</button>`;
   const toolbarHtml = `<div class="composer-toolbar">
         <div class="composer-left">
-          ${proto ? "" : `<button class="tool-btn attach-btn" type="button" data-action="attach" aria-label="Вложение" title="Прикрепить файл">${icon("attach")}</button>`}
+          <button class="tool-btn attach-btn" type="button" data-action="attach" aria-label="Вложение" title="Прикрепить файл">${icon("attach")}<span>Вложение</span></button>
           <button class="tool-btn" type="button" data-action="slash-help" title="Быстрые команды" aria-label="Быстрые команды">/</button>
           ${isGroup ? `<button class="mode-chip" type="button" data-action="call-grisha" title="Обратиться к Грише">Гриша</button>` : ""}
           <button class="mode-chip ${input.dialogueMode}" type="button" data-action="cycle-dialogue-mode" title="Режим диалога" aria-label="Режим диалога">${input.dialogueMode === "chat" ? "Диалог" : input.dialogueMode === "agent" ? "Секретарь" : "Авто"}</button>
@@ -505,7 +506,7 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
         <div class="composer-right">
           <button class="record-btn voice-input-btn ${input.recording ? "recording" : ""}" type="button" data-action="toggle-voice" aria-label="${input.recording ? "Остановить голосовой ввод" : "Голосовой ввод в текст"}" title="${input.recording ? "Остановить голосовой ввод" : "Голосовой ввод в текст"}" ${input.voiceTranscribing ? "disabled" : ""}>${input.recording ? icon("stop") : icon("mic")}</button>
           ${input.noteVideoAvailable ? `<button class="record-btn note-btn" type="button" data-action="record-video-note" aria-label="Записать видео-кружок" title="Видео-кружок">${icon("video")}</button>` : ""}
-          <button class="send send-btn ${sendMode === "stop" ? "stop" : voiceAvailable ? "voice-hold" : ""}" id="send-btn" type="button" data-action="${sendMode === "stop" ? "cancel-turn" : "send-message"}" data-mode="${sendMode}" aria-label="${sendLabel}" title="${sendTitle}" ${disabled ? "disabled" : ""}>${sendMode === "stop" ? icon("stop") : icon("send")}</button>
+          ${proto ? "" : sendButtonHtml}
         </div>
       </div>`;
   return `<div class="composer-dock composer-wrap${input.mobile ? " ph-composer" : ""}${proto && input.activeRoomId ? " rcomposer" : ""}" id="composer-dock">
@@ -533,14 +534,18 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/search ">/search &lt;запрос&gt;</button>
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/help">/help</button>
       </div>` : ""}
-      ${proto && !protoMobile ? `<button class="iconb attach-btn" type="button" data-action="attach" aria-label="Вложение" data-tip="Вложение"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>` : ""}
+      ${proto && !protoMobile ? `<details class="composer-tools">
+        <summary class="iconb attach-btn" aria-label="Вложение" data-tip="Вложение"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></summary>
+        ${toolbarHtml}
+      </details>` : ""}
       <textarea id="composer-input" rows="1" placeholder="${input.roomThread ? "Ответить в ветке..." : isRoom ? "Написать в комнату... (Гриша, ...)" : isGroup ? "Сообщение... (Гриша, ...)" : "Написать Грише…"}" data-input="composer" aria-label="Сообщение">${esc(input.composerText)}</textarea>
+      ${proto ? sendButtonHtml : ""}
       ${!proto && isFlagEnabled("design2027") ? `<div class="composer-hint">Enter — отправить · Shift+Enter — новая строка</div>` : ""}
       ${voiceStatus}
       ${input.microphoneError ? `<div class="error-banner" role="alert" style="margin-bottom:6px">${esc(input.microphoneError)} <button type="button" class="icon-btn" data-action="clear-microphone-error" aria-label="Скрыть">${icon("close")}</button></div>` : ""}
       ${proto ? "" : toolbarHtml}
     </form>
-    ${proto && !protoMobile && !input.activeRoomId ? `<div class="composer-foot"><span class="composer-hint">Enter — отправить · Shift+Enter — новая строка</span><div class="chips"><details class="composer-tools"><summary class="chip" aria-label="Дополнительные инструменты">Ещё</summary>${toolbarHtml}</details><button class="chip" type="button" data-action="suggest" data-text="Сводка дня">Сводка дня</button><button class="chip" type="button" data-action="suggest" data-text="Что у меня в задачах?">Задачи</button><button class="chip" type="button" data-action="suggest" data-text="Напомнить">Напомнить</button></div></div>` : ""}
+    ${proto && !protoMobile && !input.activeRoomId ? `<div class="composer-foot"><span class="composer-hint">Enter — отправить · Shift+Enter — новая строка</span><div class="chips"><button class="chip" type="button" data-action="suggest" data-text="Сводка дня">Сводка дня</button><button class="chip" type="button" data-action="suggest" data-text="Что у меня в задачах?">Задачи</button><button class="chip" type="button" data-action="suggest" data-text="Напомнить">Напомнить</button></div></div>` : ""}
   </div>`;
 }
 
@@ -660,7 +665,7 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
       }
       if (proto) {
         if (role === "user") {
-          return `${divider}<div class="msg user${m.kind === "reminder" ? " reminder" : ""}${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><div class="body">${authorLabel}<div class="usermsg">${quote}${bodyText}</div>${attachments}${metaHtml}${actionBar}</div></div>`;
+          return `${divider}<div class="usermsg${m.kind === "reminder" ? " reminder" : ""}${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}">${quote}${bodyText}${attachments}</div>${metaHtml}${actionBar}`;
         }
         return `${divider}<div class="msg assistant${m.kind === "reminder" ? " reminder" : ""}${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><span class="orb" aria-hidden="true"></span><div class="body">${whoHtml}${authorLabel}${quote}${bodyText}${attachments}${metaHtml}${actionBar}</div></div>`;
       }

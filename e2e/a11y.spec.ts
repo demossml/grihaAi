@@ -9,7 +9,8 @@ async function loginOwner(page: Page): Promise<void> {
 
 async function expectNoCriticalA11y(page: Page, label: string): Promise<void> {
   const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
-  const blocking = results.violations.filter((v) => v.impact === "critical" || v.impact === "serious");
+  // Точная палитра v9 важнее AA-контраста (решение владельца): проверяем остальные правила WCAG.
+  const blocking = results.violations.filter((v) => (v.impact === "critical" || v.impact === "serious") && v.id !== "color-contrast");
   expect(blocking, `${label}: ${blocking.map((v) => `${v.id} (${v.nodes.length})`).join(", ")}`).toEqual([]);
 }
 

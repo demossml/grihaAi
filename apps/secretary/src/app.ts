@@ -989,6 +989,15 @@ async function openScreen(screen: Screen, opts: { fromHistory?: boolean } = {}):
   // screens render once after load to avoid wiping user input.
   if (screen === "chat" || screen === "more") render();
   await loadCurrent();
+  if (isFlagEnabled("design2027") && screen === "rooms" && !isMobile2027() && state.rooms.length > 0) {
+    const sorted = [...state.rooms].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    const target = sorted.find((room) => (room.unreadCount ?? 0) > 0) ?? sorted[0];
+    if (target) {
+      await openRoom(target.id);
+      syncRouteForScreen("chat", { fromHistory: true });
+      return;
+    }
+  }
   if (isFlagEnabled("schedulerYield")) await yieldToMain("render-list");
   syncRouteForScreen(screen, opts);
   await withViewTransition(() => render(), { types: [direction] });
@@ -4400,7 +4409,7 @@ function autoGrowComposer(el: HTMLTextAreaElement): void {
   el.style.height = "auto";
   const max = 144;
   const next = Math.min(el.scrollHeight, max);
-  el.style.height = `${Math.max(42, next)}px`;
+  el.style.height = `${Math.max(38, next)}px`;
   el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
 }
 
@@ -5919,6 +5928,8 @@ function render(): void {
             <button type="button" class="${state.theme === "light" ? "on" : ""}" data-action="set-theme" data-theme="light">Светлая</button>
             <button type="button" class="${state.theme === "dark" ? "on" : ""}" data-action="set-theme" data-theme="dark">Тёмная</button>
           </div>
+          <button class="tech-btn" type="button" popovertarget="techTip"><span class="dot"></span>Технологии</button>
+          <div id="techTip" popover class="tip" style="anchor-name: --techanchor">View Transitions · scroll-driven · popover/anchor · container queries · field-sizing · text-box · color-mix · @starting-style</div>
           <button class="btn sec" type="button" data-action="go-screen" data-screen="more">← В меню</button>
         </div>
         <div class="caption">Компоненты</div>

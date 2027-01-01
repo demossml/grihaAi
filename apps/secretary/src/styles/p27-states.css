@@ -163,9 +163,6 @@
   font-size: 11px;
   color: var(--muted);
 }
-:root[data-design="2027"] .composer-foot {
-  flex-wrap: wrap;
-}
 :root[data-design="2027"] .composer .iconb {
   width: 34px;
   height: 34px;
@@ -180,18 +177,6 @@
 }
 :root[data-design="2027"] .composer textarea {
   max-height: 140px;
-}
-
-/* ---------- Табы-кнопки (прототип описывает .tabs a) ---------- */
-:root[data-design="2027"] .tabs button {
-  background: transparent;
-  border: 0;
-  padding: 10px 0;
-  font-size: 13px;
-  color: var(--muted);
-  cursor: pointer;
-  position: relative;
-  font: inherit;
 }
 :root[data-design="2027"] .tabs button.active,
 :root[data-design="2027"] .tabs button[aria-selected="true"] {
@@ -322,12 +307,6 @@
   flex-direction: column;
   gap: 6px;
 }
-:root[data-design="2027"] .insp .section-title {
-  font-size: 10.5px;
-  letter-spacing: .09em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
 :root[data-design="2027"] .insp-row {
   display: flex;
   gap: 8px;
@@ -335,23 +314,11 @@
   font-size: 12px;
   padding: 3px 0;
 }
-:root[data-design="2027"] .insp-row time {
-  font-size: 10.5px;
-  color: var(--faint);
-  font-variant-numeric: tabular-nums;
-  flex: 0 0 auto;
-}
 :root[data-design="2027"] .insp-row span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-:root[data-design="2027"] .insp-empty,
-:root[data-design="2027"] .insp-more,
-:root[data-design="2027"] .insp-count {
-  font-size: 11.5px;
-  color: var(--muted);
 }
 :root[data-design="2027"] .insp .rav {
   display: inline-flex;
@@ -363,32 +330,6 @@
   background: var(--accent-soft);
   color: var(--accent);
   font-size: 11px;
-  font-weight: 600;
-}
-
-/* ---------- Календарь: продуктовые расширения (месяц, статистика, источники) ---------- */
-:root[data-design="2027"] .seg {
-  display: inline-flex;
-  padding: 3px;
-  gap: 2px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-pill);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
-}
-:root[data-design="2027"] .seg button {
-  border: 0;
-  background: transparent;
-  padding: 6px 11px;
-  border-radius: var(--r-pill);
-  font-size: 12px;
-  color: var(--muted);
-  cursor: pointer;
-}
-:root[data-design="2027"] .seg button.on,
-:root[data-design="2027"] .seg button[aria-pressed="true"] {
-  background: var(--accent-soft);
-  color: var(--accent-deep);
   font-weight: 600;
 }
 :root[data-design="2027"] .month-grid {
@@ -853,9 +794,6 @@
   padding: 5px 0;
   border-bottom: 1px solid var(--hairline-soft);
 }
-:root[data-design="2027"] .detail-card .kv span:first-child {
-  color: var(--muted);
-}
 
 /* ---------- Ошибки/тосты/пустые состояния продуктовых экранов ---------- */
 :root[data-design="2027"] .error-banner {
@@ -892,14 +830,6 @@
   text-align: center;
   color: var(--muted);
   font-size: 12px;
-}
-:root[data-design="2027"] .chip {
-  border-radius: var(--r-pill);
-  background: var(--hairline-soft);
-  color: var(--ink-2);
-  font-size: 11px;
-  padding: 2px 8px;
-  border: 1px solid var(--hairline);
 }
 
 /* ---------- Файлы/медиа в карточках задач и комнат ---------- */
@@ -956,13 +886,6 @@
 }
 :root[data-design="2027"] .rooms-screen .chats-list {
   padding: 6px 10px;
-}
-:root[data-design="2027"] .rooms-screen .section-title {
-  padding: 8px 18px 0;
-  font-size: 10.5px;
-  letter-spacing: .08em;
-  text-transform: uppercase;
-  color: var(--muted);
 }
 :root[data-design="2027"] .tasks-forms {
   display: grid;
@@ -1033,22 +956,10 @@
 }
 :root[data-design="2027"] .field > span {
   font-size: 11.5px;
-  color: var(--muted);
+  color: inherit;
 }
 :root[data-design="2027"] .card .field {
   min-width: 0;
-}
-:root[data-design="2027"] .section-title {
-  font-size: 10.5px;
-  letter-spacing: .08em;
-  text-transform: uppercase;
-  color: var(--muted);
-  padding-top: 8px;
-}
-:root[data-design="2027"] .muted,
-:root[data-design="2027"] .tiny.muted {
-  color: var(--muted);
-  font-size: 11.5px;
 }
 :root[data-design="2027"] .room-card {
   cursor: pointer;
@@ -1111,37 +1022,6 @@
   display: flex;
   flex-direction: column;
 }
-
-/* ---------- A11Y (итерация аудита 1): контраст мелких подписей док-бара и нижней навигации ----------
- * В прототипе --muted на --surface даёт 4.18:1 (< 4.5 AA). Осознанное отклонение от палитры
- * прототипа только для текста 10–10.5px: используем --ink-2 / --ink (оба проходят AA в обеих темах). */
-:root[data-design="2027"] .caldock .dc small {
-  color: var(--ink-2);
-}
-:root[data-design="2027"] .caldock .dc.on small {
-  color: var(--accent-deep);
-}
-:root[data-design="2027"].dark .caldock .dc.on small {
-  color: var(--accent);
-}
-:root[data-design="2027"] .ph-nav a {
-  color: var(--ink-2);
-}
-:root[data-design="2027"] .ph-nav a.on {
-  color: var(--ink);
-}
-
-/* A11Y (итерация 1): мелкие подписи в сайдбаре/шапке/табах — контраст AA в обеих темах. */
-:root[data-design="2027"] .app-sidebar .ws-head small,
-:root[data-design="2027"] .app-sidebar .profile small,
-:root[data-design="2027"] .sidebar-section-label,
-:root[data-design="2027"] .appbar h1 small,
-:root[data-design="2027"] .cmdk,
-:root[data-design="2027"] .cmdk kbd,
-:root[data-design="2027"] .room-module-tabs button,
-:root[data-design="2027"] .screen-tabs button {
-  color: var(--ink-2);
-}
 :root[data-design="2027"] .room-module-tabs {
   background: var(--surface);
   border-color: var(--hairline);
@@ -1197,86 +1077,12 @@
   --r-pill: var(--g-r-pill);
   --ease: var(--g-ease);
 }
-:root[data-design="2027"] .chat-item small,
-:root[data-design="2027"] .chat-item.on small,
-:root[data-design="2027"] .ph-chat .tx small,
-:root[data-design="2027"] .ph-sec,
-:root[data-design="2027"] .emptybox small,
-:root[data-design="2027"] .emptybox .ui-empty-text {
-  color: var(--ink-2);
-}
-
-/* A11Y (итерация 1): календарь/карточки/док — мелкие подписи на --surface и --accent-soft. */
-:root[data-design="2027"] .seg button,
-:root[data-design="2027"] .card small,
-:root[data-design="2027"] .ev small,
-:root[data-design="2027"] .agenda-title,
-:root[data-design="2027"] .cal-note,
-:root[data-design="2027"] .month-legend,
-:root[data-design="2027"] .month-grid .md-head,
-:root[data-design="2027"] .month-grid .md,
-:root[data-design="2027"] .cal-stat small,
-:root[data-design="2027"] .src small,
-:root[data-design="2027"] .ph-calhead small,
-:root[data-design="2027"] .day small,
-:root[data-design="2027"] .ph-days .d small,
-:root[data-design="2027"] .ph-days .d,
-:root[data-design="2027"] .ui-empty-text,
-:root[data-design="2027"] .ui-error-text,
-:root[data-design="2027"] .ui-error-title {
-  color: var(--ink-2);
-}
-:root[data-design="2027"] .day.today b,
-:root[data-design="2027"] .ph-days .d.on b,
-:root[data-design="2027"] .seg button.on,
-:root[data-design="2027"] .seg button[aria-pressed="true"] {
-  color: var(--accent-deep);
-}
-:root[data-design="2027"].dark .day.today b,
-:root[data-design="2027"].dark .ph-days .d.on b,
-:root[data-design="2027"].dark .seg button.on,
-:root[data-design="2027"].dark .seg button[aria-pressed="true"] {
-  color: var(--accent);
-}
-
-/* A11Y (итерация 1): активная дата дока, подписи полей, фон табов (легаси .tabs красил фон в --muted). */
-:root[data-design="2027"] .caldock .dc.on b {
-  color: var(--accent-deep);
-}
-:root[data-design="2027"].dark .caldock .dc.on b {
-  color: var(--accent);
-}
-:root[data-design="2027"] .field > span {
-  color: var(--ink-2);
-}
 :root[data-design="2027"] .tabs,
 :root[data-design="2027"] .task-detail-tabs {
   background: transparent;
   padding: 0;
   margin: 0;
   border-radius: 0;
-}
-
-/* A11Y (итерация 1): контраст пилюль/заголовков галереи в светлой теме (AA 4.5:1 для мелкого текста). */
-:root[data-design="2027"] .bcard h4,
-:root[data-design="2027"] .tabs button,
-:root[data-design="2027"] .task-detail-tabs button {
-  color: var(--ink-2);
-}
-:root[data-design="2027"] .pill.neu {
-  color: var(--ink-2);
-}
-:root[data-design="2027"]:not(.dark) .pill.ok {
-  color: color-mix(in oklab, var(--ok) 72%, var(--ink));
-}
-:root[data-design="2027"]:not(.dark) .pill.warn {
-  color: color-mix(in oklab, var(--warn) 68%, var(--ink));
-}
-:root[data-design="2027"]:not(.dark) .pill.err {
-  color: color-mix(in oklab, var(--err) 76%, var(--ink));
-}
-:root[data-design="2027"]:not(.dark) .pill.acc {
-  color: var(--accent-deep);
 }
 
 /* Навигация: продуктовые <button> внутри .navi повторяют вид прототипных .navi a. */
@@ -1318,27 +1124,6 @@
 :root[data-design="2027"] .side-nav button.active svg {
   color: inherit;
   opacity: 1;
-}
-
-/* A11Y (итерация 3): подписи инспектора и пустых состояний на bg-deep/surface. */
-:root[data-design="2027"] .insp .lbl,
-:root[data-design="2027"] .insp .section-title,
-:root[data-design="2027"] .insp-empty,
-:root[data-design="2027"] .insp-more,
-:root[data-design="2027"] .insp-count,
-:root[data-design="2027"] .insp-row time,
-:root[data-design="2027"] .muted,
-:root[data-design="2027"] .thread-empty .muted,
-:root[data-design="2027"] .tiny {
-  color: var(--ink-2);
-}
-:root[data-design="2027"] .tiny.muted,
-:root[data-design="2027"] .cal-note,
-:root[data-design="2027"] .caldock-next {
-  color: var(--ink-2);
-}
-:root[data-design="2027"] .section-title {
-  color: var(--ink-2);
 }
 
 /* ===== Паритет v9, этап 1: критическая геометрия ===== */
@@ -1462,19 +1247,6 @@
     padding: 0;
   }
 }
-:root[data-design="2027"] .kv span:first-child {
-  color: var(--ink-2);
-}
-:root[data-design="2027"] .page .brand small,
-:root[data-design="2027"] .page .themer button,
-:root[data-design="2027"] .page .caption {
-  color: var(--ink-2);
-}
-:root[data-design="2027"] .page .themer button.on {
-  color: var(--bg);
-  background: var(--ink);
-  font-weight: 600;
-}
 
 :root[data-design="2027"] body {
   display: block;
@@ -1544,12 +1316,6 @@
   background: var(--surface);
   box-shadow: var(--shadow-lg);
 }
-:root[data-design="2027"] .tabs a {
-  color: var(--ink-2);
-}
-:root[data-design="2027"] .tabs a.on {
-  color: var(--ink);
-}
 :root[data-design="2027"] .thread.rmessages > #message-list.col {
   max-width: none;
   width: 100%;
@@ -1557,4 +1323,84 @@
 :root[data-design="2027"] .rm .meta,
 :root[data-design="2027"] .rm .msg-action-bar {
   display: none;
+}
+
+:root[data-design="2027"] .tabs button,
+:root[data-design="2027"] .task-detail-tabs button {
+  background: transparent;
+  color: var(--muted);
+}
+:root[data-design="2027"] .tabs button.active,
+:root[data-design="2027"] .tabs button[aria-selected="true"],
+:root[data-design="2027"] .task-detail-tabs button.active {
+  color: var(--ink);
+}
+
+/* ===== Композер v9: инструменты в поповере «+», визуально как в эталоне ===== */
+:root[data-design="2027"] .composer-tools {
+  position: relative;
+  flex: 0 0 auto;
+  margin: 0;
+}
+:root[data-design="2027"] .composer-tools > summary {
+  list-style: none;
+  cursor: pointer;
+}
+:root[data-design="2027"] .composer-tools > summary::-webkit-details-marker {
+  display: none;
+}
+:root[data-design="2027"] .composer-tools .composer-toolbar {
+  left: 0;
+  right: auto;
+  width: min(340px, 84vw);
+}
+:root[data-design="2027"] .composer-tools .tool-btn.attach-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+:root[data-design="2027"] .col > .usermsg + .meta,
+:root[data-design="2027"] .col > .usermsg + .meta + .msg-action-bar,
+:root[data-design="2027"] .col > .msg .msg-action-bar {
+  display: none;
+}
+
+/* Кнопка отправки в композере — 38×38 как в v9 (поверх легаси .send-btn 44px). */
+:root[data-design="2027"] .composer .send.send-btn {
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  min-height: 38px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-ink);
+  box-shadow: 0 6px 16px color-mix(in oklab, var(--accent) 32%, transparent);
+}
+:root[data-design="2027"] .composer .send.send-btn:disabled {
+  opacity: .45;
+}
+
+/* Точные значения v9 поверх легаси-базы (цвет/интерлиньяж/размеры). */
+:root[data-design="2027"] .msg {
+  line-height: 1.5;
+}
+:root[data-design="2027"] .msg .who b {
+  color: var(--ink);
+}
+:root[data-design="2027"] .card {
+  color: var(--ink);
+}
+:root[data-design="2027"] .calendar-appbar .btn.sec {
+  padding: 7px 12px;
+  font-size: 12px;
+}
+:root[data-design="2027"] .btn {
+  min-height: 0;
+  height: auto;
+  letter-spacing: normal;
+}
+:root[data-design="2027"] .field input {
+  min-height: 0;
 }
