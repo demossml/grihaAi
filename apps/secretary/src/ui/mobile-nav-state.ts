@@ -7,7 +7,7 @@ export interface MobileNavInput {
   lightboxOpen: boolean;
 }
 
-export const MOBILE_BREAKPOINT_PX = 768;
+export const MOBILE_BREAKPOINT_PX = 760;
 export const KEYBOARD_THRESHOLD_PX = 120;
 
 export function mobileNavVisibility(input: MobileNavInput): boolean {
