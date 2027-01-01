@@ -1,5 +1,8 @@
-/** W9.7: разбор deep-links приложения (`/calendar?d=`, `/task/:id`, `/chat/:id`, `/rooms/:id`). */
-export type AppLinkScreen = "chat" | "rooms" | "calendar" | "tasks";
+import type { Screen } from "../types.js";
+import { SCREEN_NAMES } from "./router.js";
+
+/** W9.7: разбор deep-links приложения (`/calendar?d=`, `/task/:id`, `/chat/:id`, `/rooms/:id`), а также `/app/<screen>`. */
+export type AppLinkScreen = Screen;
 
 export interface AppLink {
   screen: AppLinkScreen;
@@ -32,13 +35,15 @@ export function parseAppLink(pathname: string, search: string, hash: string): Ap
   const source = hashPath || pathname || "";
   const [pathPart, queryPart = ""] = source.split("?");
   const query = new URLSearchParams(queryPart || (search.startsWith("?") ? search.slice(1) : search));
-  const segments = pathPart.split("/").filter(Boolean).map((part) => {
+  const allSegments = pathPart.split("/").filter(Boolean).map((part) => {
     try {
       return decodeURIComponent(part);
     } catch {
       return "";
     }
   });
+  // AUD-02: приложение смонтировано под `/app/`, поэтому `/app/tasks` → `tasks`.
+  const segments = allSegments[0] === "app" ? allSegments.slice(1) : allSegments;
   if (segments[0] === "calendar") {
     const d = query.get("d");
     return { screen: "calendar", ...(isValidDate(d) ? { date: d } : {}) };
@@ -46,6 +51,8 @@ export function parseAppLink(pathname: string, search: string, hash: string): Ap
   if (segments[0] === "task" && segments[1] && ID_RE.test(segments[1])) return { screen: "tasks", taskId: segments[1] };
   if (segments[0] === "chat") return { screen: "chat", ...(segments[1] && ID_RE.test(segments[1]) ? { conversationId: segments[1] } : {}) };
   if (segments[0] === "rooms") return { screen: "rooms", ...(segments[1] && ID_RE.test(segments[1]) ? { roomId: segments[1] } : {}) };
+  // AUD-02: `/app/<screen>` (и `/<screen>`) для любого известного экрана приложения.
+  if (segments.length === 1 && SCREEN_NAMES.includes(segments[0])) return { screen: segments[0] as Screen };
   return null;
 }
 

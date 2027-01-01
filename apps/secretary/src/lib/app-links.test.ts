@@ -29,3 +29,18 @@ test("resolveChatOpen: личный чат и комната", () => {
   assert.deepEqual(resolveChatOpen("grisha", "grisha"), { screen: "chat", conversationId: null, activeRoomId: null });
   assert.deepEqual(resolveChatOpen("room", "r1"), { screen: "chat", conversationId: null, activeRoomId: "r1", openRoomId: "r1" });
 });
+
+test("parseAppLink: AUD-02 — префикс /app и все имена экранов", () => {
+  assert.deepEqual(parseAppLink("/app/tasks", "", ""), { screen: "tasks" });
+  assert.deepEqual(parseAppLink("/app/artifacts", "", ""), { screen: "artifacts" });
+  assert.deepEqual(parseAppLink("/app/settings", "", ""), { screen: "settings" });
+  assert.deepEqual(parseAppLink("/app/calendar", "?d=2026-12-31", ""), { screen: "calendar", date: "2026-12-31" });
+  assert.deepEqual(parseAppLink("/app/task/t-1", "", ""), { screen: "tasks", taskId: "t-1" });
+  assert.deepEqual(parseAppLink("/app/chat/c1", "", ""), { screen: "chat", conversationId: "c1" });
+  assert.deepEqual(parseAppLink("/app/rooms/r1", "", ""), { screen: "rooms", roomId: "r1" });
+  assert.deepEqual(parseAppLink("/app/tasks", "", "#/tasks"), { screen: "tasks" });
+  assert.equal(parseAppLink("/app/", "", ""), null);
+  assert.equal(parseAppLink("/app/nope", "", ""), null);
+  assert.equal(parseAppLink("/app/tasks/extra", "", ""), null);
+  assert.equal(parseAppLink("/nope", "", ""), null);
+});
