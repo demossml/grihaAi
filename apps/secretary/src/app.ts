@@ -4164,6 +4164,18 @@ function screenTitle(): string {
   return map[state.screen];
 }
 
+/** Экран загрузки до ответа /me: не показываем форму входа, чтобы она не мигала у уже вошедших. */
+function loginBootHtml(): string {
+  return `<div class="mini-shell login-shell boot-splash" aria-busy="true" aria-label="Загрузка">
+    <div class="login-card">
+      <div class="login-icon">✦</div>
+      <h1>Гриша-Секретарь</h1>
+      <div class="skeleton"></div>
+      <div class="skeleton short"></div>
+    </div>
+  </div>`;
+}
+
 function loginHtml(): string {
   const meta = state.meta;
   return `<div class="mini-shell login-shell">
@@ -4601,6 +4613,7 @@ function syncMobileNavVisibility(): void {
     flag: isFlagEnabled("roomsMobileTab"),
     design: isFlagEnabled("design2027"),
     width: window.innerWidth,
+    height: window.innerHeight,
     keyboardOpen,
     lightboxOpen: document.body.classList.contains("lightbox-open"),
   });
@@ -4624,6 +4637,7 @@ function mobileNavSlotHtml(): string {
     flag: true,
     design: true,
     width: window.innerWidth,
+    height: window.innerHeight,
     keyboardOpen: state.keyboardOpen ?? keyboardOpenNow(),
     lightboxOpen: document.body.classList.contains("lightbox-open"),
   });
@@ -4632,7 +4646,10 @@ function mobileNavSlotHtml(): string {
 
 /** 2027: мобильный каркас прототипа (max-width: 760px, как в CSS эталона). */
 function isMobile2027(): boolean {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(max-width: 760px)").matches;
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  // Телефон в альбомной ориентации (широкий и низкий) — тоже мобильный каркас:
+  // десктопная витрина с min-height:760px не помещается в 390px по высоте.
+  return window.matchMedia("(max-width: 760px), (max-height: 500px) and (max-width: 1000px)").matches;
 }
 
 function calendarAllItems(): CalendarItemView[] {
@@ -5903,7 +5920,7 @@ function render(): void {
   document.body.classList.remove("lightbox-open");
   if (typeof document !== "undefined") document.title = documentTitle();
   if (!state.me) {
-    setInnerHtml(app, loginHtml());
+    setInnerHtml(app, state.booting ? loginBootHtml() : loginHtml());
     return;
   }
   if (state.screen === "chat") {

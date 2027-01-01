@@ -15,7 +15,10 @@ test("2027: один слой прототипа, второй слой design-2
   assert.equal(fs.existsSync(path.join(stylesDir, "design-2027.css")), false);
   assert.ok(!styles.includes("design-2027.css"), "styles.css не должен импортировать design-2027.css");
   assert.ok(!styles.includes("proto-2027.css"), "proto-2027.css подключается только в styles-2027.css");
-  assert.ok(styles2027.includes('@import "./styles/tokens.css"'));
+  // Токены подключаются один раз в базовом слое; дублировать их в 2027-слое нельзя
+  // (дубль раздувал styles.css и ломал бюджет размера — см. size-budget.mjs).
+  assert.ok(styles.includes('@import "./styles/tokens.css"'), "tokens.css подключается в styles.css");
+  assert.ok(!styles2027.includes('@import "./styles/tokens.css"'), "tokens.css не дублируется в styles-2027.css");
   assert.ok(styles2027.includes('@import "./styles/proto-2027.css"'));
   assert.ok(styles2027.includes('@import "./styles/p27-states.css"'));
 });

@@ -1657,3 +1657,12 @@
     display: none;
   }
 }
+
+/* ---------- Мобильные поля: 16px, чтобы iOS не приближал экран при фокусе ---------- */
+@media (max-width: 760px), (max-height: 500px) and (max-width: 1000px) {
+  :root[data-design="2027"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="hidden"]),
+  :root[data-design="2027"] textarea,
+  :root[data-design="2027"] select {
+    font-size: 16px;
+  }
+}
