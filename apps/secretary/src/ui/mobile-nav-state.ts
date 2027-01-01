@@ -33,3 +33,13 @@ export function isKeyboardOpen(innerHeight: number, visualViewportHeight: number
   if (typeof visualViewportHeight !== "number") return false;
   return innerHeight - visualViewportHeight > KEYBOARD_THRESHOLD_PX;
 }
+
+/**
+ * Высота каркаса: без клавиатуры берём layout-viewport (window.innerHeight) — он включает
+ * safe-area, поэтому нижний бар прижат к самому краю экрана. При открытой клавиатуре —
+ * visualViewport, чтобы композер оказался над ней.
+ */
+export function appHeightPx(innerHeight: number, visualViewportHeight: number | undefined): number {
+  if (typeof visualViewportHeight !== "number") return innerHeight;
+  return isKeyboardOpen(innerHeight, visualViewportHeight) ? visualViewportHeight : innerHeight;
+}
