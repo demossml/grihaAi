@@ -132,7 +132,7 @@ import {
 } from "./pwa/lifecycle.js";
 import { transitionDirection, withViewTransition } from "./ui/view-transition.js";
 import { isFlagEnabled, setFlagOverride } from "./lib/flags.js";
-import { installTrustedTypesPolicy } from "./lib/trusted-types.js";
+import { installTrustedTypesPolicy, toTrustedScriptUrl } from "./lib/trusted-types.js";
 import { yieldToMain } from "./lib/scheduler.js";
 import { createNavigationAdapter, navigationApiEnabled, routeToUrl, screenFromUrl } from "./lib/router.js";
 import { applyDesignAttr, applyTheme as applyDocumentTheme, readThemePreference, THEME_STORAGE_KEY, watchSystemTheme, type ThemePreference } from "./ui/theme.js";
@@ -2939,7 +2939,7 @@ async function startLiveVoice(): Promise<void> {
     if (!state.liveVoice) return;
     const workletUrl = new URL("live-pcm-worklet.js", location.href).href;
     liveDiagEvent("info", "audio.worklet_loading", { url: workletUrl });
-    await ctx.audioWorklet.addModule(workletUrl);
+    await ctx.audioWorklet.addModule(toTrustedScriptUrl(workletUrl));
     liveDiagEvent("info", "audio.worklet_loaded", { url: workletUrl });
     if (!state.liveVoice) return;
     const source = ctx.createMediaStreamSource(stream);
@@ -5471,7 +5471,7 @@ function pushClientInfo(): NonNullable<SettingsModel["pushClient"]> {
 async function getPushRegistration(): Promise<ServiceWorkerRegistration> {
   if (!("serviceWorker" in navigator)) throw new Error("Service Worker недоступен");
   if (!navigator.serviceWorker.controller) {
-    await navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => undefined);
+    await navigator.serviceWorker.register(toTrustedScriptUrl("./sw.js"), { scope: "./" }).catch(() => undefined);
   }
   const timeout = Promise.withResolvers<never>();
   const timer = window.setTimeout(() => timeout.reject(new Error("Service Worker не запустился. Обновите страницу и попробуйте снова.")), 15_000);

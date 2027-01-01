@@ -1,4 +1,4 @@
-const CACHE = "griha-secretary-v47";
+const CACHE = "griha-secretary-v48";
 const SHELL = [
   "./",
   "./index.html",
@@ -121,13 +121,12 @@ const SHELL = [
 
 function applyBadgeCount(count) {
   const value = Math.max(0, Math.floor(Number(count) || 0));
-  try {
-    if (value > 0) self.navigator?.setAppBadge?.(value);
-    else if (self.navigator?.clearAppBadge) self.navigator.clearAppBadge();
-    else self.navigator?.setAppBadge?.(0);
-  } catch {
-    /* Badging API is optional */
-  }
+  // Badging API (navigator.setAppBadge) существует только в Window. Вызов из service worker
+  // роняет рендерер («No binder found for interface blink.mojom.BadgeService»), поэтому
+  // пересылаем счётчик открытым окнам — они обновят бейдж сами.
+  return self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+    for (const client of clients) client.postMessage({ type: "griha-badge", badgeCount: value });
+  }).catch(() => undefined);
 }
 
 function scopeBasePath() {
@@ -173,7 +172,7 @@ self.addEventListener("message", (event) => {
     event.waitUntil(self.registration.getNotifications({ tag }).then((items) => items.forEach((item) => item.close())).catch(() => undefined));
   }
   if (event.data?.type === "griha-badge-update" && typeof event.data.badgeCount === "number") {
-    applyBadgeCount(event.data.badgeCount);
+    event.waitUntil(applyBadgeCount(event.data.badgeCount));
   }
 });
 
@@ -229,8 +228,8 @@ self.addEventListener("push", (event) => {
       : undefined;
   const tagValue = typeof data.tag === "string" && data.tag ? data.tag : notificationId || "griha";
   const renotify = (data.renotify === true || data.reminder === true || data.data?.reminder === true) && Boolean(tagValue);
-  if (typeof badgeCount === "number") applyBadgeCount(badgeCount);
   event.waitUntil(Promise.all([
+    ...(typeof badgeCount === "number" ? [applyBadgeCount(badgeCount)] : []),
     self.registration.showNotification(data.title, {
       body: data.body,
       icon: "./icons/icon-192.png",
