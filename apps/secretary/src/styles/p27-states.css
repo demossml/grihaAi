@@ -969,7 +969,8 @@
   gap: 8px;
   align-items: flex-start;
 }
-:root[data-design="2027"] .more-hero h1 {
+:root[data-design="2027"] .more-hero h1,
+:root[data-design="2027"] .more-hero .more-title {
   margin: 0;
   font-size: 20px;
   letter-spacing: -.02em;
