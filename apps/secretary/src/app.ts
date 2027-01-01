@@ -4495,12 +4495,22 @@ function updateStreamingDOMNow(): void {
   if (state.chatPinnedToBottom) scrollThreadToBottom(false);
 }
 
+/** Отступ кнопки «вниз» над доком (календарь + композер + навигация): считаем по факту, а не константой. */
+function syncScrollBottomOffset(): void {
+  const shell = document.getElementById("app-shell");
+  const thread = document.getElementById("thread-scroll");
+  if (!shell || !thread) return;
+  const dock = Math.max(0, Math.round(shell.getBoundingClientRect().bottom - thread.getBoundingClientRect().bottom));
+  document.documentElement.style.setProperty("--dock-h", `${dock + 12}px`);
+}
+
 function afterThreadRender(): void {
   const input = document.getElementById("composer-input") as HTMLTextAreaElement | null;
   if (input) {
     if (document.activeElement?.id !== "composer-input") input.value = state.composerText;
     autoGrowComposer(input);
   }
+  syncScrollBottomOffset();
   const scroll = document.getElementById("thread-scroll");
   if (scroll) {
     scroll.addEventListener(
@@ -4622,7 +4632,10 @@ function syncMobileNavVisibility(): void {
 function bindViewportTracking(): void {
   if (viewportResizeBound || typeof window === "undefined") return;
   viewportResizeBound = true;
-  const handler = (): void => syncMobileNavVisibility();
+  const handler = (): void => {
+    syncMobileNavVisibility();
+    syncScrollBottomOffset();
+  };
   window.addEventListener("resize", handler, { passive: true });
   window.visualViewport?.addEventListener("resize", handler, { passive: true });
 }
