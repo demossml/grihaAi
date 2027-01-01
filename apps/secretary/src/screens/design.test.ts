@@ -9,4 +9,9 @@ test("design gallery: все группы компонентов присутс�
   }
   assert.equal((html.match(/class="bcard c6"/g) ?? []).length, 4);
   assert.doesNotMatch(html, /<script|onclick=/);
+  // AUD-13: у экрана есть h1, образцы помечены как неинтерактивные (disabled + data-demo)
+  assert.match(html, /<h1 class="design-title">/);
+  const buttons = html.match(/<button[^>]*>/g) ?? [];
+  assert.ok(buttons.length >= 7, `кнопок-образцов мало: ${buttons.length}`);
+  for (const button of buttons) assert.match(button, /disabled tabindex="-1" data-demo="1"/, `образец без пометки: ${button}`);
 });

@@ -229,6 +229,17 @@ export function handleInputElement(
 }
 
 export function handleKeydownEvent(event: KeyboardEvent, ctx: InputEventContext): void {
+  if (event.key === "Escape" && typeof document !== "undefined") {
+    const openProfile = document.querySelectorAll<HTMLDetailsElement>("details.side-profile[open]");
+    if (openProfile.length > 0) {
+      event.preventDefault();
+      openProfile.forEach((details) => {
+        details.open = false;
+        details.querySelector<HTMLElement>("summary")?.focus();
+      });
+      return;
+    }
+  }
   if (event.key === "Escape" && (state.imagePreview || state.pdfPreview)) {
     state.imagePreview = null;
     state.pdfPreview = null;

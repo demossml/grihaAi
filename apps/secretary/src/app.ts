@@ -5945,8 +5945,10 @@ function render(): void {
     const rawBody = state.booting ? `<div class="skeleton sk"></div><div class="skeleton sk short"></div>` : screenHtml();
     const body = rawBody.includes('class="screen') ? rawBody : `<div class="screen">${rawBody}</div>`;
     if (mobile) {
+      const mobileHead = /<h1[\s>]/.test(body) ? "" : `<header class="ph-top"><div><h1 class="ph-title">${esc(screenTitle())}</h1><small>${esc(screenSubtitle())}</small></div></header>`;
       setInnerHtml(app, `<a class="skip" href="#content">Перейти к содержимому</a><div class="scr app-shell">
         ${offlineBannerHtml()}
+        ${mobileHead}
         <main class="content" id="content" tabindex="-1">${body}</main>
         ${toastHtml}
         ${mobileNavSlotHtml()}
@@ -5963,7 +5965,7 @@ function render(): void {
             <button type="button" class="${state.theme === "light" ? "on" : ""}" data-action="set-theme" data-theme="light">Светлая</button>
             <button type="button" class="${state.theme === "dark" ? "on" : ""}" data-action="set-theme" data-theme="dark">Тёмная</button>
           </div>
-          <button class="tech-btn" type="button" popovertarget="techTip"><span class="dot"></span>Технологии</button>
+          <button class="tech-btn" type="button" popovertarget="techTip" data-popover-target="techTip"><span class="dot"></span>Технологии</button>
           <div id="techTip" popover class="tip" style="anchor-name: --techanchor">View Transitions · scroll-driven · popover/anchor · container queries · field-sizing · text-box · color-mix · @starting-style</div>
           <button class="btn sec" type="button" data-action="go-screen" data-screen="more">← В меню</button>
         </div>

@@ -102,7 +102,7 @@ export function roomsMobileHtml(input: RoomsScreenModel): string {
   const list = rows || `<div class="emptybox"><span class="orb" aria-hidden="true"></span><b>${rooms.length ? "Ничего не найдено" : "Комнат пока нет"}</b><small>${rooms.length ? "Попробуйте другой запрос." : "Создайте первую комнату кнопкой «+»."}</small></div>`;
   return `<div class="screen rooms-screen rooms-page rooms-full rooms-mobile" data-mobile="1">
     <div class="ph-listhead">
-      <b>Комнаты</b>
+      <h1 class="ph-title">Комнаты</h1>
       ${input.canManage ? `<button class="iconb" type="button" data-action="open-create-room" aria-label="Новая комната" data-tip="Новая комната">${icon("plus")}</button>` : ""}
       <button class="iconb" type="button" data-action="switch-rooms-tab" data-tab="${input.activeTab === "people" ? "rooms" : "people"}" aria-label="Меню" data-tip="Люди и комнаты">${icon("more")}</button>
     </div>
@@ -187,7 +187,7 @@ export function roomsScreenHtml(input: RoomsScreenModel): string {
       <div class="rooms-header-title">${isPeopleTab ? "Люди" : "Комнаты"}<small>${headerSubtitle}</small></div>
       <div class="rooms-header-actions">${actions}</div>
     </div>`}
-    ${design ? `<div class="rooms-toolbar">${actions}</div>` : ""}
+    ${design ? actions : ""}
     ${input.canManage ? `<div class="screen-tabs room-module-tabs" role="tablist" aria-label="Разделы пространства">
       <button class="${!isPeopleTab ? "active" : ""}" type="button" role="tab" aria-selected="${!isPeopleTab}" data-action="switch-rooms-tab" data-tab="rooms">Комнаты</button>
       <button class="${isPeopleTab ? "active" : ""}" type="button" role="tab" aria-selected="${isPeopleTab}" data-action="switch-rooms-tab" data-tab="people">Люди</button>
