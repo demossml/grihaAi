@@ -95,4 +95,20 @@ test.describe("Design 2027 parity", () => {
     await expect(page.locator(".appbar-search-btn kbd")).toHaveText("⌘K");
     await expect(page.locator(".composer-hint")).toContainText("Enter — отправить");
   });
+
+  for (const [label, width, height] of [["desktop", 1280, 900], ["mobile", 390, 844]] as const) {
+    test(`прикрепление файла к Грише (${label}): кнопка «+» открывает выбор файла`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await loginDev(page);
+      const button = page.locator(".composer .attach-btn").first();
+      await expect(button).toBeVisible();
+      const chooserPromise = page.waitForEvent("filechooser");
+      await button.click();
+      const chooser = await chooserPromise;
+      await chooser.setFiles({ name: "grisha-note.txt", mimeType: "text/plain", buffer: Buffer.from("hello Grisha") });
+      await expect(page.locator(".composer .attachment-chip").filter({ hasText: "grisha-note.txt" })).toBeVisible();
+      await page.locator('.composer .attachment-chip [data-action="remove-attachment"]').click();
+      await expect(page.locator(".composer .attachment-chip")).toHaveCount(0);
+    });
+  }
 });

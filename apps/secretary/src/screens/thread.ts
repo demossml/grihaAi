@@ -138,6 +138,7 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
         ${menuItem("new-chat", "Новый чат", "plus")}
         ${menuItem("new-temporary-chat", "Временный чат", "plus")}
       ${input.installAvailable ? menuItem("install-pwa", "Установить приложение", "download") : ""}
+      ${design ? menuItem("composer-tools", "Инструменты ввода", "settings") : ""}
       ${menuItem("toggle-theme", input.theme === "dark" ? "Светлая тема" : "Тёмная тема", input.theme === "dark" ? "sun" : "moon")}
     </div>`
     : "";
@@ -514,6 +515,10 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
     ${streaming && (input.queuedCount ?? 0) > 0 ? `<div class="outbox-strip queue-strip"><span>В очереди: ${input.queuedCount}</span><button class="btn small" type="button" data-action="queue-send-now">Отправить сейчас</button></div>` : ""}
     ${input.queueMode && input.queueMode !== "normal" ? `<div class="tiny">Режим очереди: ${input.queueMode === "collect" ? "собирать" : "по одному"}</div>` : ""}
     ${input.shareInviteUrl ? `<div class="share-banner"><span>Приглашение:</span><code>${esc(input.shareInviteUrl)}</code>${input.shareTelegramUrl ? `<a class="btn small sec" href="${esc(safeUrl(input.shareTelegramUrl))}" target="_blank" rel="noopener">Telegram</a>` : ""}<button type="button" class="btn small" data-action="copy-share">Копировать</button><button type="button" class="icon-btn" data-action="dismiss-share" aria-label="Закрыть">${icon("close")}</button></div>` : ""}
+    ${proto ? `<details class="composer-tools">
+      <summary class="sr-only" aria-label="Инструменты ввода">Инструменты ввода</summary>
+      ${toolbarHtml}
+    </details>` : ""}
     <form id="composer-form" class="composer-card composer" autocomplete="off" data-form="composer">
       ${input.replyToPreview !== null ? `<div class="reply-banner"><span>${input.roomThread ? "Ответ в ветке" : "Ответ"}: «${esc(input.replyToPreview)}»</span><button type="button" class="icon-btn" data-action="cancel-reply" aria-label="Отменить ответ">${icon("close")}</button></div>` : ""}
       ${input.pendingAttachments.length ? `<div class="attachment-chips">${input.pendingAttachments.map((a) => {
@@ -534,10 +539,7 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/search ">/search &lt;запрос&gt;</button>
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/help">/help</button>
       </div>` : ""}
-      ${proto && !protoMobile ? `<details class="composer-tools">
-        <summary class="iconb attach-btn" aria-label="Вложение" data-tip="Вложение"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></summary>
-        ${toolbarHtml}
-      </details>` : ""}
+      ${proto ? `<button class="iconb attach-btn" type="button" data-action="attach" aria-label="Вложение" data-tip="Вложение"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>` : ""}
       <textarea id="composer-input" rows="1" placeholder="${input.roomThread ? "Ответить в ветке..." : isRoom ? "Написать в комнату... (Гриша, ...)" : isGroup ? "Сообщение... (Гриша, ...)" : "Написать Грише…"}" data-input="composer" aria-label="Сообщение">${esc(input.composerText)}</textarea>
       ${proto ? sendButtonHtml : ""}
       ${!proto && isFlagEnabled("design2027") ? `<div class="composer-hint">Enter — отправить · Shift+Enter — новая строка</div>` : ""}
