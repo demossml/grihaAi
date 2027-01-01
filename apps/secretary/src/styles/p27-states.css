@@ -1712,10 +1712,32 @@
   }
 }
 
-/* ---------- Десктоп: аппбар не ломается в узкой колонке, каркас не растёт от длины ленты ---------- */
+/* ---------- Единый полноэкранный каркас (desktop): приложение = окно, без «витринной» обёртки ----------
+   .page — просто слой на весь экран (без отступов/рамок/тени), .app = 100% высоты окна,
+   скролл — только внутри панелей (лента, сайдбар, инспектор, .screen). */
 @media (min-width: 761px) and (min-height: 501px) {
-  :root[data-design="2027"] .page .app {
-    height: max(760px, calc(100dvh - 92px));
+  :root[data-design="2027"] {
+    scrollbar-gutter: auto;
+  }
+  :root[data-design="2027"] #app {
+    height: 100%;
+    min-height: 0;
+  }
+  :root[data-design="2027"] .page:not(.design-page) {
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    height: 100vh;
+    height: 100dvh;
+    height: var(--app-height, 100dvh);
+  }
+  :root[data-design="2027"] .page:not(.design-page) > .app {
+    height: 100%;
+    min-height: 0;
+    width: 100%;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
     grid-template-rows: minmax(0, 1fr);
   }
 }
