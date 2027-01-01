@@ -104,3 +104,18 @@ node scripts/frontend-audit.mjs --merge
 Опции скрипта (env): `BASE`, `OUT` (по умолчанию `/workspace/reports/frontend-audit`), `SCREENS=chat,tasks`, `MODES=desktop-dark,desktop-light,mobile-390,mobile-320`, `SHOTS=0`, `SKIP_DEEPLINK=1`, `SKIP_INTERACT=1`, `ONLY_DEEPLINK=1`, `ONLY_INTERACT=1`, `REPORT=<файл>`, `--merge`.
 
 Ограничение прогона: один shell-вызов живёт ~110 с, поэтому полный аудит разбит на стадии (`REPORT=report-<стадия>.json`) и собирается `--merge`. Всё воспроизведено в здоровой песочнице; падений Playwright/фикстуры не было.
+
+---
+
+## 6. Статус ремонта (обновляется по мере мержа PR)
+
+| Дефект | Блок | Статус | PR / примечание |
+|---|---|---|---|
+| AUD-01, AUD-02 | Б1 deep-link | ✅ исправлено | PR #25 (`resolveBootScreen` в `router.ts` + вызов в `boot()`, `parseAppLink` знает `/app/<name>` и все экраны). Проверено ЧС: 32/32 экрана открываются по `?screen=` и `/app/<name>` (search/run-detail/artifacts — расходятся только с устаревшим эталоном h1 в аудит-скрипте). |
+| AUD-03, AUD-04, AUD-05, AUD-12, AUD-15 | Б2 точки входа | ⏳ в работе | подагент Ф-2 |
+| AUD-06 | Б3 поиск/палитра | ✅ исправлено | PR #24 (модальный оверлей `role=dialog`, автофокус, Escape возвращает в чат, `resolvePaletteSelection`). Проверено ЧС браузерным пробой. |
+| AUD-08, AUD-09, AUD-10, AUD-11, AUD-13, AUD-14 | Б8/Б9/Б10 мобильный паритет и a11y | ✅ исправлено | PR #26. Проверено ЧС: mobile-390 — 8/8 экранов `h1Count=1`, `smallTargets=0`, `smallInputs=0`, `noHandler=0`. |
+| AUD-07 | — | ⛔ вне области | `GET /api/app/assistant-style` 500 — бэкенд, не чиним в этой программе. |
+| (найдено ЧС при проверке PR #26) | Б8 | ✅ исправлено | PR #27 — на десктопе «Ещё» рендерил два `<h1>`; заголовок hero стал `<h2 class="more-title">`. |
+
+Проверки после мержа: `npm test -w apps/secretary` — 303/303; `npm run build -w apps/secretary` — OK; `node scripts/size-budget.mjs` — app.js 68.4 KB (70), styles.css 35.0 KB (35).
