@@ -77,3 +77,35 @@ export function paletteContentHtml(commands: PaletteCommand[], query: string, ac
     <div class="tiny ui-palette-foot">↑↓ — выбрать · Enter — выполнить / спросить · Esc — закрыть</div>
   </div>`;
 }
+
+export type PaletteOutcome =
+  | { kind: "people" }
+  | { kind: "rooms" }
+  | { kind: "screen"; screen: Screen }
+  | { kind: "none" };
+
+function outcomeFor(item: PaletteCommand | undefined): PaletteOutcome {
+  if (!item) return { kind: "none" };
+  if (item.id === "nav:people") return { kind: "people" };
+  if (item.id === "nav:rooms") return { kind: "rooms" };
+  if (item.screen) return { kind: "screen", screen: item.screen };
+  return { kind: "none" };
+}
+
+/**
+ * AUD-06: чистое решение по Enter в палитре — что делать с выбранной строкой.
+ * Активная строка важнее текста запроса; строка «Спросить Гришу» (ai:ask) уступает
+ * первому совпадению по запросу, а если совпадений нет — запрос уходит в чат.
+ */
+export function resolvePaletteSelection(
+  commands: PaletteCommand[],
+  rows: PaletteCommand[],
+  activeIndex: number,
+  query: string,
+): PaletteOutcome {
+  const chosen = rows[activeIndex] ?? rows[0];
+  if (chosen && chosen.id !== "ai:ask") return outcomeFor(chosen);
+  const needle = query.trim();
+  if (!needle) return { kind: "none" };
+  return outcomeFor(filterPaletteCommands(commands, needle)[0]);
+}

@@ -10,6 +10,8 @@ export interface WorkspaceActionContext {
   toast: (text: string, kind?: "ok" | "error") => void;
   readValue: (id: string) => string;
   openScreen: (screen: Screen) => Promise<void>;
+  /** AUD-06: «Поиск и команды» открывает модальную палитру поверх текущего экрана. */
+  openCommandPalette: () => void;
   openRoom: (id: string) => Promise<void>;
   activeConversation: () => Conversation | undefined;
   setComposerText: (text: string) => void;
@@ -45,6 +47,7 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
     toast,
     readValue,
     openScreen,
+    openCommandPalette,
     openRoom,
     activeConversation,
     setComposerText,
@@ -164,7 +167,7 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
       return true;
     }
     case "open-search": {
-      await openScreen("search");
+      openCommandPalette();
       return true;
     }
     case "chat-menu": {
