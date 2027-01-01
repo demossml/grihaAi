@@ -23,6 +23,7 @@ export interface InputEventContext {
   loadMemory: () => Promise<void>;
   loadSearch: () => Promise<void>;
   openScreen: (screen: Screen) => Promise<void>;
+  openCommandPalette: () => void;
   updatePersonRooms: (userId: string, roomIds: string[]) => Promise<void>;
   setPersonChatAccess: (userId: string, enabled: boolean) => Promise<void>;
 }
@@ -305,10 +306,7 @@ export function handleKeydownEvent(event: KeyboardEvent, ctx: InputEventContext)
   }
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
-    void ctx.openScreen("search").then(() => {
-      const input = document.getElementById("search-input") as HTMLInputElement | null;
-      input?.focus();
-    });
+    ctx.openCommandPalette();
   }
   if (event.key === "Escape" && (state.chatMenuOpen || state.slashHelp)) {
     state.chatMenuOpen = false;

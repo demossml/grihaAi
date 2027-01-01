@@ -137,7 +137,7 @@ import { yieldToMain } from "./lib/scheduler.js";
 import { createNavigationAdapter, navigationApiEnabled, routeToUrl, screenFromUrl } from "./lib/router.js";
 import { applyDesignAttr, applyTheme as applyDocumentTheme, readThemePreference, THEME_STORAGE_KEY, watchSystemTheme, type ThemePreference } from "./ui/theme.js";
 import { openOverlay, closeOverlay } from "./ui/overlay.js";
-import { filterPaletteCommands, movePaletteIndex, navigationPaletteCommands, paletteContentHtml, paletteRowsHtml, type PaletteCommand } from "./ui/command-palette.js";
+import { filterPaletteCommands, movePaletteIndex, navigationPaletteCommands, paletteContentHtml, paletteRowsHtml, resolvePaletteSelection, type PaletteCommand } from "./ui/command-palette.js";
 import { setupServiceWorkerUpdates, type ServiceWorkerUpdateHandle } from "./pwa/update.js";
 import { installViewportLock } from "./pwa/viewport-lock.js";
 import { parseShareTarget, protocolTextFromSearch, sharePayloadToText, shortcutFromSearch } from "./pwa/share-target.js";
@@ -239,33 +239,26 @@ function openCommandPalette(): void {
     const query = paletteQuery.trim();
     const rows = paletteRowsFor(query);
     if (rows.length === 0) return;
-    const chosen = rows[paletteActiveIndex] ?? rows[0];
-    if (chosen && chosen.id !== "ai:ask") {
-      closeOverlay("command-palette");
-      if (chosen.id === "nav:people") {
-        state.roomsTab = "people";
-        void openScreen("rooms").then(() => {
-          if (!isTenantAdminUser()) toast("Недоступно для вашей роли", "error");
-        });
-      } else if (chosen.id === "nav:rooms") {
-        state.roomsTab = "rooms";
-        void openScreen("rooms");
-      } else if (chosen.screen) void openScreen(chosen.screen);
-      return;
-    }
     closeOverlay("command-palette");
-    if (!query) return;
-    const first = filterPaletteCommands(paletteCommands, query)[0];
-    if (first?.id === "nav:people") {
+    const outcome = resolvePaletteSelection(paletteCommands, rows, paletteActiveIndex, query);
+    if (outcome.kind === "people") {
       state.roomsTab = "people";
       void openScreen("rooms").then(() => {
         if (!isTenantAdminUser()) toast("Недоступно для вашей роли", "error");
       });
-    } else if (first?.id === "nav:rooms") {
+      return;
+    }
+    if (outcome.kind === "rooms") {
       state.roomsTab = "rooms";
       void openScreen("rooms");
-    } else if (first?.screen) void openScreen(first.screen);
-    else void openScreen("chat").then(() => {
+      return;
+    }
+    if (outcome.kind === "screen") {
+      void openScreen(outcome.screen);
+      return;
+    }
+    if (!query) return;
+    void openScreen("chat").then(() => {
       state.composerText = query;
       setComposerText(query);
       focusComposer();
@@ -6110,6 +6103,7 @@ function workspaceActionContext() {
     toast,
     readValue,
     openScreen,
+    openCommandPalette,
     openRoom,
     activeConversation,
     setComposerText,
@@ -6769,6 +6763,7 @@ function inputEventContext() {
     loadMemory,
     loadSearch,
     openScreen,
+    openCommandPalette,
   };
 }
 
