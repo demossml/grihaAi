@@ -77,13 +77,16 @@ test.describe("Design 2027 parity", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await loginDev(page);
     await expect(page.locator("nav.ph-nav a")).toHaveCount(4);
-    await page.locator('nav.ph-nav a[href="/rooms"]').click();
-    await expect(page.locator(".rooms-mobile .ph-listhead b")).toHaveText("Комнаты");
+    await expect(page.locator("nav.ph-nav a")).toHaveText([/Чат/, /Календарь/, /Задачи/, /Память/]);
+    // «Комнаты» в 2027 открываются из «Ещё» (плитка), а не из нижнего бара.
+    await page.locator('.ph-top [data-screen="more"]').first().click();
+    await page.locator('.content [data-screen="rooms"]').first().click();
+    await expect(page.locator(".rooms-mobile .ph-listhead h1")).toHaveText("Комнаты");
     await expect(page.locator(".ph-search")).toBeVisible();
     await expect(page.locator(".ph-search input")).toHaveAttribute("placeholder", "Поиск по комнатам");
     await expect(page.locator(".ph-chats .ph-sec")).toHaveText("Недавние");
     await expect(page).not.toHaveURL(/\/rooms$/);
-    for (const link of ["/chat", "/calendar", "/more"]) {
+    for (const link of ["/chat", "/calendar", "/tasks", "/memory"]) {
       await page.locator(`nav.ph-nav a[href="${link}"]`).click();
       await expect(page).toHaveURL(/\/app\//);
     }

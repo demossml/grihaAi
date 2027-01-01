@@ -50,10 +50,11 @@ test("DOM v9: десктоп-комнаты и мобильные комнаты
 });
 
 test("DOM v9: мобильная навигация — 4 ссылки с href + data-action=nav", () => {
-  const html = mobileNavHtml("rooms", 2);
+  const html = mobileNavHtml("tasks");
   assert.equal((html.match(/data-action="nav"/g) ?? []).length, 4);
-  for (const screen of ["chat", "rooms", "calendar", "more"]) assert.match(html, new RegExp(`href="/${screen}"[^>]*data-action="nav" data-screen="${screen}"`));
-  assert.match(html, /class="on" aria-current="page"/);
+  // Нижний бар 2027 = Чат · Календарь · Задачи · Память (как сайдбар); комнаты/«Ещё» — из шапки экрана.
+  for (const screen of ["chat", "calendar", "tasks", "memory"]) assert.match(html, new RegExp(`href="/${screen}"[^>]*data-action="nav" data-screen="${screen}"`));
+  assert.match(html, /href="\/tasks"[^>]*class="on" aria-current="page"/);
 });
 
 test("DOM v9: календарь — appbar, calwrap, daystrip, agenda, ev; мобильный — ph-calhead/ph-days/ph-calbody/ph-fab", () => {

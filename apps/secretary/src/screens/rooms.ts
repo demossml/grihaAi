@@ -103,6 +103,9 @@ export function roomsMobileHtml(input: RoomsScreenModel): string {
   return `<div class="screen rooms-screen rooms-page rooms-full rooms-mobile" data-mobile="1">
     <div class="ph-listhead">
       <h1 class="ph-title">Комнаты</h1>
+      <div class="grow"></div>
+      <button class="iconb" type="button" data-action="open-command-palette" aria-label="Поиск и команды" data-tip="Поиск и команды">${icon("search")}</button>
+      <button class="iconb" type="button" data-action="go-screen" data-screen="more" aria-label="Ещё" data-tip="Ещё">${icon("chevronRight")}</button>
       ${input.canManage ? `<button class="iconb" type="button" data-action="open-create-room" aria-label="Новая комната" data-tip="Новая комната">${icon("plus")}</button>` : ""}
       <button class="iconb" type="button" data-action="switch-rooms-tab" data-tab="${input.activeTab === "people" ? "rooms" : "people"}" aria-label="Меню" data-tip="Люди и комнаты">${icon("more")}</button>
     </div>

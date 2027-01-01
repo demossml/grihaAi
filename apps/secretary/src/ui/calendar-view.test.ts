@@ -89,15 +89,15 @@ test("chatListHtml: Гриша и комнаты с непрочитанными
   assert.match(full, /<b>Комнаты<\/b>/);
 });
 
-test("mobileNavHtml: 4 пункта, активный с aria-current, бейдж комнат", () => {
-  const html = mobileNavHtml("rooms", 3);
+test("mobileNavHtml: 4 пункта (chat/calendar/tasks/memory), активный с aria-current", () => {
+  const html = mobileNavHtml("tasks");
   assert.equal((html.match(/<a /g) ?? []).length, 4);
   assert.match(html, /href="\/chat" data-action="nav" data-screen="chat"><svg/);
-  assert.match(html, /href="\/rooms" class="on" aria-current="page" data-action="nav" data-screen="rooms"/);
+  assert.match(html, /href="\/tasks" class="on" aria-current="page" data-action="nav" data-screen="tasks"/);
   assert.match(html, /href="\/calendar" data-action="nav" data-screen="calendar"/);
-  assert.match(html, /href="\/more" data-action="nav" data-screen="more"/);
-  assert.match(html, /<span class="badge unread">3<\/span>/);
-  assert.doesNotMatch(html, /Задачи/);
+  assert.match(html, /href="\/memory" data-action="nav" data-screen="memory"/);
+  assert.doesNotMatch(html, /data-screen="rooms"|data-screen="more"/);
+  assert.doesNotMatch(mobileNavHtml(""), /aria-current="page"/);
 });
 
 test("ticksHtml: одна галочка, две, прочитано, частично", () => {

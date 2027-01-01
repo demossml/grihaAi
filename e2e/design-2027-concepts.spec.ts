@@ -85,7 +85,9 @@ async function openDesktopScreen(page: Page, screen: (typeof DESKTOP_SCREENS)[nu
 
 async function openMobileScreen(page: Page, screen: (typeof MOBILE_SCREENS)[number]): Promise<void> {
   if (screen === "rooms") {
-    await page.locator('nav.ph-nav a[href="/rooms"]').click();
+    // Нижний бар 2027 = Чат · Календарь · Задачи · Память; «Ещё» → плитка «Комнаты».
+    await page.locator('.ph-top [data-screen="more"]').first().click();
+    await page.locator('.content [data-screen="rooms"]').first().click();
     await expect(page.locator(".ph-search")).toBeVisible();
     return;
   }
