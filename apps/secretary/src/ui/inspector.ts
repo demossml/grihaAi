@@ -10,6 +10,8 @@ export interface InspectorInput {
   context: { title: string; messages: number; mode: string; participants?: number };
   quickActions?: string;
   roomPanel?: string;
+  /** 2027: источники календаря в правом инспекторе (прототип, строки 285–302). */
+  sourcesHtml?: string;
 }
 
 export function inspectorSummaryHtml(day: CalendarDayView): string {
@@ -30,15 +32,19 @@ export function inspectorHtml(input: InspectorInput): string {
       .map((action) => `<div class="insp-row"><span>${esc(action.text)}</span><time>${esc(action.at)}</time></div>`)
       .join("");
   const ctx = input.context;
+  const summaryCard = `<div class="card">${inspectorSummaryHtml(input.day)}</div>`;
+  const actionsCard = `<div class="card">${actions}</div>`;
+  const ctxCard = `<div class="card">
+      <small>${esc(ctx.title || "Текущий диалог")}</small>
+      <small>Сообщений: ${esc(ctx.messages)}${ctx.participants ? ` · Участников: ${esc(ctx.participants)}` : ""}</small>
+      <small>Режим: ${esc(ctx.mode)}</small>
+    </div>`;
   return `<aside class="app-inspector insp" aria-label="Инспектор">
-    <div class="inspector-section"><div class="section-title">Сводка дня</div>${inspectorSummaryHtml(input.day)}</div>
-    <div class="inspector-section"><div class="section-title">Последние действия</div>${actions}</div>
-    <div class="inspector-section"><div class="section-title">Контекст</div>
-      <div class="tiny">${esc(ctx.title || "Текущий диалог")}</div>
-      <div class="tiny">Сообщений: ${esc(ctx.messages)}${ctx.participants ? ` · Участников: ${esc(ctx.participants)}` : ""}</div>
-      <div class="tiny">Режим: ${esc(ctx.mode)}</div>
-    </div>
-    ${input.quickActions ? `<div class="inspector-section"><div class="section-title">Быстрые действия</div><div class="btn-row">${input.quickActions}</div></div>` : ""}
+    <div><div class="lbl section-title">Сводка дня</div>${summaryCard}</div>
+    <div><div class="lbl section-title">Последние действия</div>${actionsCard}</div>
+    <div><div class="lbl section-title">Контекст</div>${ctxCard}</div>
+    ${input.sourcesHtml ? `<div>${input.sourcesHtml}</div>` : ""}
+    ${input.quickActions ? `<div><div class="lbl section-title">Быстрые действия</div><div class="card btn-row">${input.quickActions}</div></div>` : ""}
     ${input.roomPanel ?? ""}
   </aside>`;
 }

@@ -3,34 +3,65 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-const cssPath = path.join(import.meta.dirname, "..", "styles", "design-2027.css");
-const css = fs.readFileSync(cssPath, "utf8");
+const stylesDir = path.join(import.meta.dirname, "..", "styles");
+const srcDir = path.join(import.meta.dirname, "..");
+const p27 = fs.readFileSync(path.join(stylesDir, "p27-states.css"), "utf8");
+const proto = fs.readFileSync(path.join(stylesDir, "proto-2027.css"), "utf8");
+const tokens = fs.readFileSync(path.join(stylesDir, "tokens.css"), "utf8");
+const styles2027 = fs.readFileSync(path.join(srcDir, "styles-2027.css"), "utf8");
+const styles = fs.readFileSync(path.join(srcDir, "styles.css"), "utf8");
 
-test("design-2027.css: нет сырых цветов вне токенов", () => {
-  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(css), false, "хекс-цвета запрещены — только var(--g-*)");
-  assert.equal(/\brgba?\(/.test(css), false, "rgb()/rgba() запрещены");
+test("2027: один слой прототипа, второй слой design-2027.css удалён", () => {
+  assert.equal(fs.existsSync(path.join(stylesDir, "design-2027.css")), false);
+  assert.ok(!styles.includes("design-2027.css"), "styles.css не должен импортировать design-2027.css");
+  assert.ok(!styles.includes("proto-2027.css"), "proto-2027.css подключается только в styles-2027.css");
+  assert.ok(styles2027.includes('@import "./styles/tokens.css"'));
+  assert.ok(styles2027.includes('@import "./styles/proto-2027.css"'));
+  assert.ok(styles2027.includes('@import "./styles/p27-states.css"'));
 });
 
-test("design-2027.css: зарезервированные размеры медиа и карточек (W10.6)", () => {
-  assert.match(css, /\.msg-media img\s*\{[^}]*aspect-ratio/);
-  assert.match(css, /\.task-card\s*\{[^}]*min-height/);
-});
-
-test("design-2027.css: reduced-motion и нижний бар/док (W10.7)", () => {
-  assert.match(css, /prefers-reduced-motion: reduce/);
-  const reduceBlock = css.slice(css.indexOf("prefers-reduced-motion: reduce"));
-  assert.match(reduceBlock, /transition-duration: 0\.01ms/);
-  assert.match(css, /nav\.ph-nav \{ display: grid/);
-  assert.match(css, /\.caldock-pop \{/);
-});
-
-test("design-2027.css: прогрессивные приёмы с фолбэками (W-P7)", () => {
-  assert.match(css, /@supports \(anchor-name: --a\)/);
-  assert.match(css, /@supports \(animation-timeline: scroll\(\)\)/);
-  assert.match(css, /@supports \(field-sizing: content\)/);
-  assert.match(css, /@starting-style/);
-  // W-P1/P2/P5/P6 селекторы
-  for (const sel of [".chats-search", ".chats-foot", ".cal-stats", ".month-grid", ".confirm-dialog", ".tabs", "[data-tip]", ".ph-fab", ".rooms-search-wrap"]) {
-    assert.ok(css.includes(sel), `нет селектора ${sel}`);
+test("2027: p27-states.css использует только токены (без hex/rgb) и [data-design]", () => {
+  assert.doesNotMatch(p27, /#[0-9a-fA-F]{3,8}\b/, "hex-цвета запрещены — только токены");
+  assert.doesNotMatch(p27, /\brgba?\(/, "rgb()/rgba() запрещены");
+  assert.match(p27, /var\(--g-/);
+  assert.ok(!p27.includes("!important"), "!important запрещён");
+  // каждый селектор (кроме @-правил и ключей keyframes) содержит data-design="2027"
+  const unscoped: string[] = [];
+  for (const line of p27.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("@") || trimmed.startsWith("/*") || trimmed.startsWith("*") || trimmed.startsWith("}") || trimmed === ":root[data-design=\"2027\"] {") continue;
+    const open = trimmed.indexOf("{");
+    if (open === -1) continue;
+    const head = trimmed.slice(0, open).trim();
+    if (head.startsWith(":root")) continue;
+    for (const sel of head.split(",")) {
+      if (sel.includes("data-design")) continue;
+      // вложенные селекторы внутри media/блока без data-design не допускаются
+      unscoped.push(sel.trim());
+    }
   }
+  assert.deepEqual(unscoped, [], `селекторы p27-states без data-design: ${unscoped.slice(0, 8).join(" | ")}`);
+});
+
+test("2027: proto-2027.css не содержит !important и глобальных утечек", () => {
+  assert.ok(!proto.includes("!important"));
+  assert.ok(!/(^|\n):root\s*\{/.test(proto));
+  assert.ok(!/(^|\n)body\s*\{/.test(proto));
+});
+
+test("2027: tokens.css содержит light/dark палитру и не содержит !important", () => {
+  assert.match(tokens, /:root\[data-design="2027"\]/);
+  assert.match(tokens, /:root\[data-design="2027"\]\.dark/);
+  assert.ok(!tokens.includes("!important"));
+  for (const key of ["--g-scrim", "--g-accent", "--g-ok", "--g-warn", "--g-err", "--g-hairline", "--g-bubble"]) {
+    assert.ok(tokens.includes(`${key}:`), `нет токена ${key}`);
+  }
+});
+
+test("2027: reduced-motion и современные приёмы присутствуют", () => {
+  assert.match(proto, /prefers-reduced-motion: reduce/);
+  assert.match(p27, /prefers-reduced-motion: reduce/);
+  assert.match(proto, /@container|@starting-style|@supports/);
+  assert.match(proto, /field-sizing:content/);
+  assert.match(proto, /@starting-style/);
 });

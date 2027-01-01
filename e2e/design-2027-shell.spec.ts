@@ -12,10 +12,11 @@ test.describe("Design 2027 shell", () => {
   test("desktop: 4-column grid, chats column, inspector and calendar nav", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await loginDev(page, FLAGS);
-    await expect(page.locator(".app-shell.ph-nav")).toBeVisible();
-    await expect(page.locator(".ph-chats .chats")).toBeVisible();
+    await expect(page.locator(".app.with-chats")).toBeVisible();
+    await expect(page.locator(".app.with-chats > .chats .chats-list")).toBeVisible();
+    await expect(page.locator(".app > .main")).toBeVisible();
     await expect(page.locator(".app-inspector")).toBeVisible();
-    await expect(page.locator('.side-nav [data-screen="calendar"]')).toHaveCount(1);
+    await expect(page.locator('nav.side-nav [data-screen="calendar"]')).toHaveCount(1);
   });
 
   test("flags off: no ph-nav classes in DOM", async ({ page }) => {

@@ -92,10 +92,10 @@ test("chatListHtml: Гриша и комнаты с непрочитанными
 test("mobileNavHtml: 4 пункта, активный с aria-current, бейдж комнат", () => {
   const html = mobileNavHtml("rooms", 3);
   assert.equal((html.match(/<a /g) ?? []).length, 4);
-  assert.match(html, /href="\/chat"><svg/);
-  assert.match(html, /href="\/rooms" class="on" aria-current="page"/);
-  assert.match(html, /href="\/calendar"/);
-  assert.match(html, /href="\/more"/);
+  assert.match(html, /href="\/chat" data-action="nav" data-screen="chat"><svg/);
+  assert.match(html, /href="\/rooms" class="on" aria-current="page" data-action="nav" data-screen="rooms"/);
+  assert.match(html, /href="\/calendar" data-action="nav" data-screen="calendar"/);
+  assert.match(html, /href="\/more" data-action="nav" data-screen="more"/);
   assert.match(html, /<span class="badge unread">3<\/span>/);
   assert.doesNotMatch(html, /Задачи/);
 });

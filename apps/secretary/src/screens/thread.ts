@@ -3,6 +3,7 @@ import { taskCardMessageHtml } from "../ui/task-card.js";
 import { toolCardMessageHtml } from "../ui/tool-card.js";
 import { suggestionsMessageHtml } from "../ui/suggestions.js";
 import { dayDividerHtml, dayDividerLabel, dayKey } from "../ui/day-divider.js";
+import { ticksHtml } from "../ui/calendar-view.js";
 import { messageTextHtml } from "../ui/code-highlight.js";
 import { esc, fmtDate, fmtSmartDate, icon, safeUrl } from "../lib/html.js";
 import { citationsHtml, normalizeTranscriptParts, progressCardHtml, transcriptPartsHtml } from "../ui/transcript-parts.js";
@@ -98,29 +99,18 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
   const conv = input.conv;
   const group = conv?.kind === "group";
   const isRoom = Boolean(conv?.roomKey);
+  const design = isFlagEnabled("design2027");
   const modeLabel = conv?.aiMode === "always" ? "Гриша: всегда" : conv?.aiMode === "silent" ? "Гриша: выкл" : "Гриша: по имени";
   const convOptions = input.conversations
     .filter((c) => !c.roomKey)
     .map((c) => `<option value="${esc(c.id)}" ${c.id === input.conversationId ? "selected" : ""}>${c.visibility === "shared" ? "[общий] " : ""}${esc(c.title || `Чат от ${fmtDate(c.updatedAt)}`)}</option>`)
     .join("");
-  const titleBlock = isRoom && conv
-    ? `<div class="thread-title-wrap">
-        <div class="room-title-line">${conv.persona?.avatar ? `<img class="room-persona-avatar" src="${esc(safeUrl(conv.persona.avatar))}" alt="" width="22" height="22" style="border-radius:50%;object-fit:cover" />` : `<span class="room-title-icon">${esc(conv.persona?.icon || conv.roomIcon || "💬")}</span>`}${conv.persona?.color ? `<span class="room-persona-dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${esc(conv.persona.color)}" aria-hidden="true"></span>` : ""}<b>${esc(conv.persona?.name || conv.title || "Комната")}</b>${conv.announcementsOnly ? `<span class="chip">объявления</span>` : ""}</div>
-        <div class="thread-subtitle">${esc(conv.roomDescription || input.modelLabel)}${group ? ` · ${esc(modeLabel)}` : ""}${input.roomMembersCount ? ` · ${esc(input.roomMembersCount)} участников · Гриша следит за задачами` : ""}</div>
-      </div>`
-    : `<div class="thread-title-wrap">
-        <select id="conv-select" class="thread-conv-select" data-change="select-conversation" aria-label="Диалог">
-          ${input.conversations.length ? convOptions : `<option value="">Новый чат</option>`}
-        </select>
-        <div class="thread-subtitle">${esc(input.modelLabel)}${group ? ` · ${esc(modeLabel)}` : ""}</div>
-        ${conv?.ephemeral ? `<span class="chip warn">Временный</span>` : ""}
-      </div>`;
-  const panelButton = (panel: "members" | "invite" | "telegram", action: string, label: string, iconName: string): string =>
-    `<button class="icon-btn appbar-panel-btn${input.roomPanel === panel ? " active" : ""}" type="button" data-action="${action}" aria-label="${label}" title="${label}" aria-expanded="${input.roomPanel === panel}">${icon(iconName)}</button>`;
+  const panelButton = (panel: "members" | "invite" | "telegram", action: string, label: string, iconName: string, proto = false): string =>
+    `<button class="${proto ? "iconb" : "icon-btn appbar-panel-btn"}${input.roomPanel === panel ? " active" : ""}" type="button" data-action="${action}" aria-label="${label}" title="${label}" data-tip="${label}" aria-expanded="${input.roomPanel === panel}">${icon(iconName)}</button>`;
   const menuItem = (action: string, label: string, iconName: string): string =>
     `<button class="chat-menu-item" type="button" role="menuitem" data-action="${action}">${icon(iconName)}<span>${label}</span></button>`;
   const roomPanels = input.activeRoomId
-    ? `${panelButton("members", "room-members", "Участники", "users")}${input.canInvite ? panelButton("invite", "room-invite", "Приглашения", "userPlus") : ""}${panelButton("telegram", "room-telegram", "Telegram", "send")}<button class="icon-btn appbar-panel-btn${input.roomAgentOpen ? " active" : ""}" type="button" data-action="room-agent" aria-label="Правила Гриши" title="Правила и обучение Гриши" aria-expanded="${input.roomAgentOpen}">${icon("book")}</button>`
+    ? `${panelButton("members", "room-members", "Участники", "users", design)}${input.canInvite ? panelButton("invite", "room-invite", "Приглашения", "userPlus", design) : ""}${panelButton("telegram", "room-telegram", "Telegram", "send", design)}<button class="${design ? "iconb" : "icon-btn appbar-panel-btn"}${input.roomAgentOpen ? " active" : ""}" type="button" data-action="room-agent" aria-label="Правила Гриши" title="Правила и обучение Гриши" data-tip="Правила Гриши" aria-expanded="${input.roomAgentOpen}">${icon("book")}</button>`
     : "";
   const permissionMode = input.permissionMode ?? conv?.permissionMode ?? "ask";
   const permissionSelect = input.conversationId
@@ -133,6 +123,78 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
         </select>
       </label>`
     : "";
+  const queueSelect = `<label class="chat-menu-item tiny" style="cursor:default">Очередь сообщений
+          <select data-change="queue-mode" aria-label="Режим очереди" style="margin-left:6px">
+            <option value="normal"${(conv?.queueMode ?? "normal") === "normal" ? " selected" : ""}>Обычная</option>
+            <option value="collect"${conv?.queueMode === "collect" ? " selected" : ""}>Собирать</option>
+            <option value="followup"${conv?.queueMode === "followup" ? " selected" : ""}>По одному</option>
+          </select>
+        </label>`;
+  const menuHtml = input.chatMenuOpen
+    ? `<div class="chat-menu" data-popover="chat-menu" role="menu">
+        ${input.conversationId ? `${menuItem("rename-chat", "Переименовать", "edit")}${menuItem("toggle-pin-chat", conv?.pinned ? "Открепить" : "Закрепить", "pin")}${menuItem("archive-chat", "Архивировать", "archive")}${menuItem("share-chat", "Поделиться", "link")}${menuItem("share-snapshot", "Публичная ссылка-снимок", "link")}${menuItem("open-intents", "Напоминание по событию", "message")}${menuItem("open-chat-bulk", "Массовое управление", "archive")}
+        ${queueSelect}` : ""}
+        ${input.activeRoomId ? menuItem("room-agent", "Правила Гриши", "book") : ""}
+        ${menuItem("new-chat", "Новый чат", "plus")}
+        ${menuItem("new-temporary-chat", "Временный чат", "plus")}
+      ${input.installAvailable ? menuItem("install-pwa", "Установить приложение", "download") : ""}
+      ${menuItem("toggle-theme", input.theme === "dark" ? "Светлая тема" : "Тёмная тема", input.theme === "dark" ? "sun" : "moon")}
+    </div>`
+    : "";
+
+  if (design) {
+    const isMobile = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(max-width: 760px)").matches;
+    const title = conv?.persona?.name || conv?.title || (isRoom ? "Комната" : "Гриша-Секретарь");
+    const subtitle = isRoom
+      ? `${conv?.roomDescription || input.modelLabel}${input.roomMembersCount ? ` · ${esc(input.roomMembersCount)} участников · Гриша следит за задачами` : ""}`
+      : `${input.modelLabel}${group ? ` · ${modeLabel}` : ""}`;
+    if (isMobile) {
+      return `<header class="ph-top">
+        <button class="iconb" type="button" data-action="chat-back" aria-label="Назад" data-tip="Назад">${icon("back")}</button>
+        ${isRoom ? `<span class="rav">${esc(title.trim().slice(0, 1).toUpperCase() || "К")}</span>` : `<span class="orb" aria-hidden="true"></span>`}
+        <div><b>${esc(title)}</b><small>${esc(subtitle)}</small></div>
+        <div class="grow"></div>
+        ${isRoom ? roomPanels : ""}
+        <button class="iconb appbar-search-btn" type="button" data-action="open-search" aria-label="Поиск и команды" data-tip="Поиск и команды">${icon("search")}</button>
+        <button class="iconb" type="button" data-action="chat-menu" aria-label="Меню чата" data-tip="Меню" aria-haspopup="menu" aria-expanded="${input.chatMenuOpen}">${icon("more")}</button>
+        ${menuHtml}
+      </header>`;
+    }
+    if (isRoom) {
+      return `<div class="room-head">
+        <div class="rav" aria-hidden="true">${esc(title.trim().slice(0, 1).toUpperCase() || "К")}</div>
+        <div><b>${esc(title)}</b><small>${esc(subtitle)}</small></div>
+        <div class="grow"></div>
+        ${roomPanels}
+        ${permissionSelect}
+        <button class="iconb appbar-search-btn" type="button" data-action="open-search" aria-label="Поиск и команды" data-tip="Поиск и команды">${icon("search")}</button>
+        <button class="iconb" type="button" data-action="chat-menu" aria-label="Меню чата" data-tip="Меню" aria-haspopup="menu" aria-expanded="${input.chatMenuOpen}">${icon("more")}</button>
+        ${menuHtml}
+      </div>`;
+    }
+    return `<header class="appbar thread-appbar">
+      <h1>Гриша-Секретарь<small>${esc(subtitle)}</small></h1>
+      <div class="grow"></div>
+      ${group ? `<button class="iconb appbar-mode-btn" type="button" data-action="cycle-chat-ai-mode" aria-label="Режим Гриши" data-tip="${esc(modeLabel)}">${icon("sparkles")}</button>` : ""}
+      <button class="cmdk appbar-search-btn" type="button" data-action="open-search" aria-label="Поиск и команды" data-tip="Поиск и команды">${icon("search")}<span>Поиск и команды</span> <kbd>⌘K</kbd></button>
+      <button class="iconb" type="button" data-action="toggle-theme" aria-label="Тема" data-tip="Тема">${input.theme === "dark" ? icon("sun") : icon("moon")}</button>
+      <button class="iconb" type="button" data-action="chat-menu" aria-label="Меню чата" data-tip="Меню" aria-haspopup="menu" aria-expanded="${input.chatMenuOpen}">${icon("more")}</button>
+      ${menuHtml}
+    </header>`;
+  }
+
+  const titleBlock = isRoom && conv
+    ? `<div class="thread-title-wrap">
+        <div class="room-title-line">${conv.persona?.avatar ? `<img class="room-persona-avatar" src="${esc(safeUrl(conv.persona.avatar))}" alt="" width="22" height="22" style="border-radius:50%;object-fit:cover" />` : `<span class="room-title-icon">${esc(conv.persona?.icon || conv.roomIcon || "💬")}</span>`}${conv.persona?.color ? `<span class="room-persona-dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${esc(conv.persona.color)}" aria-hidden="true"></span>` : ""}<b>${esc(conv.persona?.name || conv.title || "Комната")}</b>${conv.announcementsOnly ? `<span class="chip">объявления</span>` : ""}</div>
+        <div class="thread-subtitle">${esc(conv.roomDescription || input.modelLabel)}${group ? ` · ${esc(modeLabel)}` : ""}${input.roomMembersCount ? ` · ${esc(input.roomMembersCount)} участников · Гриша следит за задачами` : ""}</div>
+      </div>`
+    : `<div class="thread-title-wrap">
+        <select id="conv-select" class="thread-conv-select" data-change="select-conversation" aria-label="Диалог">
+          ${input.conversations.length ? convOptions : `<option value="">Новый чат</option>`}
+        </select>
+        <div class="thread-subtitle">${esc(input.modelLabel)}${group ? ` · ${esc(modeLabel)}` : ""}</div>
+        ${conv?.ephemeral ? `<span class="chip warn">Временный</span>` : ""}
+      </div>`;
   return `<header class="thread-appbar${isRoom ? " room-appbar" : ""}">
     <button class="icon-btn" type="button" data-action="chat-back" aria-label="Назад" title="Назад">${icon("back")}</button>
     ${titleBlock}
@@ -143,21 +205,7 @@ export function threadAppBarScreenHtml(input: ThreadAppBarModel): string {
       <button class="icon-btn appbar-search-btn" type="button" data-action="open-search" aria-label="Поиск и команды" title="Поиск и команды">${icon("search")}${isFlagEnabled("design2027") ? `<span class="topbar-sub">Поиск и команды</span> <kbd>⌘K</kbd>` : ""}</button>
       <button class="icon-btn" type="button" data-action="chat-menu" aria-label="Меню чата" title="Меню" aria-haspopup="menu" aria-expanded="${input.chatMenuOpen}">${icon("more")}</button>
     </div>
-    ${input.chatMenuOpen ? `<div class="chat-menu" data-popover="chat-menu" role="menu">
-        ${input.conversationId ? `${menuItem("rename-chat", "Переименовать", "edit")}${menuItem("toggle-pin-chat", conv?.pinned ? "Открепить" : "Закрепить", "pin")}${menuItem("archive-chat", "Архивировать", "archive")}${menuItem("share-chat", "Поделиться", "link")}${menuItem("share-snapshot", "Публичная ссылка-снимок", "link")}${menuItem("open-intents", "Напоминание по событию", "message")}${menuItem("open-chat-bulk", "Массовое управление", "archive")}
-        <label class="chat-menu-item tiny" style="cursor:default">Очередь сообщений
-          <select data-change="queue-mode" aria-label="Режим очереди" style="margin-left:6px">
-            <option value="normal"${(conv?.queueMode ?? "normal") === "normal" ? " selected" : ""}>Обычная</option>
-            <option value="collect"${conv?.queueMode === "collect" ? " selected" : ""}>Собирать</option>
-            <option value="followup"${conv?.queueMode === "followup" ? " selected" : ""}>По одному</option>
-          </select>
-        </label>` : ""}
-        ${input.activeRoomId ? menuItem("room-agent", "Правила Гриши", "book") : ""}
-        ${menuItem("new-chat", "Новый чат", "plus")}
-        ${menuItem("new-temporary-chat", "Временный чат", "plus")}
-      ${input.installAvailable ? menuItem("install-pwa", "Установить приложение", "download") : ""}
-      ${menuItem("toggle-theme", input.theme === "dark" ? "Светлая тема" : "Тёмная тема", input.theme === "dark" ? "sun" : "moon")}
-    </div>` : ""}
+    ${menuHtml}
   </header>`;
 }
 
@@ -310,6 +358,8 @@ function attachmentsHtml(attachments: readonly ThreadAttachment[] | undefined): 
 }
 
 export interface ThreadComposerModel {
+  /** 2027 mobile: .ph-composer (прототип, строка 415). */
+  mobile?: boolean;
   viewer: boolean;
   activeRoomId: string | null;
   roomCanReply: boolean;
@@ -362,7 +412,7 @@ export interface ThreadComposerModel {
 export function threadComposerScreenHtml(input: ThreadComposerModel): string {
   // R-33: tenant viewer is read-only — no composer, just a notice.
   if (input.viewer) {
-    return `<div class="composer-dock composer-wrap" id="composer-dock"><div class="card flat"><div class="muted">Режим «только чтение»: вы можете просматривать чат, но не писать сообщения. Писать могут участники с ролью editor и выше.</div></div></div>`;
+    return `<div class="composer-dock composer-wrap${input.mobile ? " ph-composer" : ""}${isFlagEnabled("design2027") && input.activeRoomId ? " rcomposer" : ""}" id="composer-dock"><div class="card flat"><div class="muted">Режим «только чтение»: вы можете просматривать чат, но не писать сообщения. Писать могут участники с ролью editor и выше.</div></div></div>`;
   }
   if (input.activeRoomId && !input.roomCanReply) {
     return `<div class="composer-dock composer-wrap" id="composer-dock"><div class="card flat"><div class="muted">${input.roomArchived ? "Комната архивирована. Можно просматривать историю." : "В этой комнате вы можете только читать сообщения."}</div></div></div>`;
@@ -440,6 +490,7 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
         : "";
   const isGroup = input.isGroup;
   const isRoom = input.isRoom;
+  const proto = isFlagEnabled("design2027");
   return `<div class="composer-dock composer-wrap" id="composer-dock">
     ${input.outboxCount ? `<div class="outbox-strip"><span>Без сети в очереди: ${input.outboxCount}</span><button class="btn small" type="button" data-action="flush-outbox" ${input.online ? "" : "disabled"}>Отправить</button></div>` : ""}
     ${streaming && (input.queuedCount ?? 0) > 0 ? `<div class="outbox-strip queue-strip"><span>В очереди: ${input.queuedCount}</span><button class="btn small" type="button" data-action="queue-send-now">Отправить сейчас</button></div>` : ""}
@@ -465,13 +516,14 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/search ">/search &lt;запрос&gt;</button>
         <button class="btn small sec" type="button" data-action="slash-insert" data-text="/help">/help</button>
       </div>` : ""}
-      <textarea id="composer-input" rows="1" placeholder="${input.roomThread ? "Ответить в ветке..." : isRoom ? "Написать в комнату... (Гриша, ...)" : isGroup ? "Сообщение... (Гриша, ...)" : "Сообщение..."}" data-input="composer" aria-label="Сообщение">${esc(input.composerText)}</textarea>
-      ${isFlagEnabled("design2027") ? `<div class="composer-hint">Enter — отправить · Shift+Enter — новая строка</div>` : ""}
+      ${proto ? `<button class="iconb attach-btn" type="button" data-action="attach" aria-label="Вложение" data-tip="Вложение">${icon("attach")}</button>` : ""}
+      <textarea id="composer-input" rows="1" placeholder="${input.roomThread ? "Ответить в ветке..." : isRoom ? "Написать в комнату... (Гриша, ...)" : isGroup ? "Сообщение... (Гриша, ...)" : "Написать Грише…"}" data-input="composer" aria-label="Сообщение">${esc(input.composerText)}</textarea>
+      ${!proto && isFlagEnabled("design2027") ? `<div class="composer-hint">Enter — отправить · Shift+Enter — новая строка</div>` : ""}
       ${voiceStatus}
       ${input.microphoneError ? `<div class="error-banner" role="alert" style="margin-bottom:6px">${esc(input.microphoneError)} <button type="button" class="icon-btn" data-action="clear-microphone-error" aria-label="Скрыть">${icon("close")}</button></div>` : ""}
       <div class="composer-toolbar">
         <div class="composer-left">
-          <button class="tool-btn attach-btn" type="button" data-action="attach" aria-label="Вложение" title="Прикрепить файл">${icon("attach")}</button>
+          ${proto ? "" : `<button class="tool-btn attach-btn" type="button" data-action="attach" aria-label="Вложение" title="Прикрепить файл">${icon("attach")}</button>`}
           <button class="tool-btn" type="button" data-action="slash-help" title="Быстрые команды" aria-label="Быстрые команды">/</button>
           ${isGroup ? `<button class="mode-chip" type="button" data-action="call-grisha" title="Обратиться к Грише">Гриша</button>` : ""}
           <button class="mode-chip ${input.dialogueMode}" type="button" data-action="cycle-dialogue-mode" title="Режим диалога" aria-label="Режим диалога">${input.dialogueMode === "chat" ? "Диалог" : input.dialogueMode === "agent" ? "Секретарь" : "Авто"}</button>
@@ -483,10 +535,11 @@ export function threadComposerScreenHtml(input: ThreadComposerModel): string {
         <div class="composer-right">
           <button class="record-btn voice-input-btn ${input.recording ? "recording" : ""}" type="button" data-action="toggle-voice" aria-label="${input.recording ? "Остановить голосовой ввод" : "Голосовой ввод в текст"}" title="${input.recording ? "Остановить голосовой ввод" : "Голосовой ввод в текст"}" ${input.voiceTranscribing ? "disabled" : ""}>${input.recording ? icon("stop") : icon("mic")}</button>
           ${input.noteVideoAvailable ? `<button class="record-btn note-btn" type="button" data-action="record-video-note" aria-label="Записать видео-кружок" title="Видео-кружок">${icon("video")}</button>` : ""}
-          <button class="send-btn ${sendMode === "stop" ? "stop" : voiceAvailable ? "voice-hold" : ""}" id="send-btn" type="button" data-action="${sendMode === "stop" ? "cancel-turn" : "send-message"}" data-mode="${sendMode}" aria-label="${sendLabel}" title="${sendTitle}" ${disabled ? "disabled" : ""}>${sendMode === "stop" ? icon("stop") : icon("send")}</button>
+          <button class="send send-btn ${sendMode === "stop" ? "stop" : voiceAvailable ? "voice-hold" : ""}" id="send-btn" type="button" data-action="${sendMode === "stop" ? "cancel-turn" : "send-message"}" data-mode="${sendMode}" aria-label="${sendLabel}" title="${sendTitle}" ${disabled ? "disabled" : ""}>${sendMode === "stop" ? icon("stop") : icon("send")}</button>
         </div>
       </div>
     </form>
+    ${proto ? `<div class="composer-foot"><span class="composer-hint">Enter — отправить · Shift+Enter — новая строка</span><div class="chips"><button class="chip" type="button" data-action="suggest" data-text="Сводка дня">Сводка дня</button><button class="chip" type="button" data-action="suggest" data-text="Что у меня в задачах?">Задачи</button><button class="chip" type="button" data-action="suggest" data-text="Напомни завтра в 10 позвонить Ивану">Напомнить</button></div></div>` : ""}
   </div>`;
 }
 
@@ -507,11 +560,14 @@ export interface ThreadTimelineModel {
   onboardingDismissed: boolean;
   selectedMessageId?: string | null;
   canDeleteAnyMessage: boolean;
+  /** Q1: read receipts комнаты по messageId (GET /conversations/:id/receipts). */
+  roomReceipts?: Record<string, Array<{ userId: string; readAt: string }>>;
 }
 
 export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
   const active = input.active;
   const isRoom = input.isRoom;
+  const proto = isFlagEnabled("design2027");
   const todayIso = new Date().toISOString();
   let previousDay = "";
   const messages = input.messages
@@ -527,8 +583,12 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
       const isSelected = !isDeleted && input.selectedMessageId === m.id;
       const attachments = isDeleted ? "" : attachmentsHtml(m.attachments);
       const hasPhoto = !isDeleted && (m.attachments ?? []).some(isImageAttachment);
+      const authorName = m.authorName?.trim() || (m.authorId === input.currentUserId ? input.currentUserDisplayName || "Вы" : "Без имени");
       const authorLabel = role === "user" && (isRoom || (m.authorName && m.authorId !== input.currentUserId))
-        ? `<div class="msg-author">${esc(m.authorName?.trim() || (m.authorId === input.currentUserId ? input.currentUserDisplayName || "Вы" : "Без имени"))}</div>`
+        ? (proto && isRoom ? "" : (proto ? `<div class="who"><b class="msg-author">${esc(authorName)}</b></div>` : `<div class="msg-author">${esc(authorName)}</div>`))
+        : "";
+      const whoHtml = proto && role === "assistant"
+        ? `<div class="who"><b>Гриша</b><span>${esc(fmtSmartDate(m.createdAt))}</span></div>`
         : "";
       // Assistant replies are automatically linked to the user message in storage for
       // threading/evidence; that auto-link must not render as a huge reply banner in chat.
@@ -565,22 +625,51 @@ export function threadTimelineScreenHtml(input: ThreadTimelineModel): string {
       const shareButton = !isDeleted
         ? `<button type="button" data-action="share-message" data-index="${idx}" aria-label="Поделиться" title="Поделиться">${icon("share")}</button>`
         : "";
-      const metaHtml = `<div class="msg-meta"><span>${esc(fmtSmartDate(m.createdAt))}</span><span class="msg-actions">${selectButton}${replyButton}${threadButton}${forkButton}${shareButton}${feedbackButtons}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === input.messages.length - 1 && !input.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">${icon("retry")}</button>` : ""}` : ""}</span></div>`;
+      const receiptTicks = isRoom && m.authorId && m.authorId === input.currentUserId
+        ? ((input.roomReceipts?.[m.id]?.length ?? 0) > 0 ? ticksHtml("read") : ticksHtml("delivered"))
+        : "";
+      const metaHtml = proto
+        ? `<div class="meta msg-meta"><span class="t">${esc(fmtSmartDate(m.createdAt))}</span>${receiptTicks}<span class="msg-actions">${selectButton}${replyButton}${threadButton}${forkButton}${shareButton}${feedbackButtons}${role === "assistant" ? `<button class="mbtn" type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button class="mbtn" type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === input.messages.length - 1 && !input.sending ? `<button class="mbtn" type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">${icon("retry")}</button>` : ""}` : ""}</span></div>`
+        : `<div class="msg-meta"><span>${esc(fmtSmartDate(m.createdAt))}</span><span class="msg-actions">${selectButton}${replyButton}${threadButton}${forkButton}${shareButton}${feedbackButtons}${role === "assistant" ? `<button type="button" data-action="copy" data-index="${idx}" aria-label="Копировать">${icon("copy")}</button><button type="button" data-action="speak" data-index="${idx}" aria-label="Озвучить">${icon("speak")}</button>${idx === input.messages.length - 1 && !input.sending ? `<button type="button" data-action="regenerate" data-id="${esc(m.id)}" aria-label="Повторить ответ">${icon("retry")}</button>` : ""}` : ""}</span></div>`;
       if (isDeleted) {
         return `<div class="msg ${role} deleted" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}"><div class="msg-content"><span class="deleted-label">Сообщение удалено</span></div><div class="msg-meta"><span>${esc(fmtSmartDate(m.createdAt))}</span></div></div>`;
       }
-      const contentHtml = `${authorLabel}${quote}${partsHtml}${!partsHtml && m.content ? `<span class="msg-text">${messageTextHtml(m.content)}</span>` : ""}${widget}${m.progressCard ? progressCardHtml(m.progressCard) : ""}${citationsHtml(m.citations)}`;
+      const bodyText = `${partsHtml ? (proto ? `<div class="text">${partsHtml}</div>` : partsHtml) : ""}${!partsHtml && m.content ? (proto ? `<div class="text">${messageTextHtml(m.content)}</div>` : `<span class="msg-text">${messageTextHtml(m.content)}</span>`) : ""}${widget}${m.progressCard ? progressCardHtml(m.progressCard) : ""}${citationsHtml(m.citations)}`;
+      const contentHtml = `${authorLabel}${quote}${bodyText}`;
       const photoCaptionHtml = partsHtml
         ? `${authorLabel}${quote}<div class="photo-caption-parts">${partsHtml}</div>${widget}`
         : contentHtml;
       if (hasPhoto) {
         return `${divider}<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""} media${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><div class="msg-content msg-content-media">${attachments}<div class="photo-overlay">${photoCaptionHtml ? `<div class="photo-caption">${photoCaptionHtml}</div>` : ""}${metaHtml}${actionBar}</div></div></div>`;
       }
+      if (proto && isRoom) {
+        const own = role === "user" && m.authorId === input.currentUserId;
+        const ravi = role === "assistant"
+          ? `<div class="orb" aria-hidden="true"></div>`
+          : own
+            ? ""
+            : `<div class="rav" title="${esc(authorName)}" aria-label="${esc(authorName)}">${esc(authorName.trim().slice(0, 1).toUpperCase() || "—")}</div>`;
+        const readCount = input.roomReceipts?.[m.id]?.length ?? 0;
+        const tick = own
+          ? (readCount > 0
+            ? `<span class="tick read" aria-label="Прочитано"><svg viewBox="0 0 24 14" aria-hidden="true"><path d="M1 7l4.5 4.5L13 4"/><path d="M8 11.5L14.5 5"/></svg></span>`
+            : `<span class="tick pending" aria-label="Отправляется"><svg viewBox="0 0 24 14" aria-hidden="true"><path d="M1 7l4.5 4.5L13 4"/></svg></span>`)
+          : "";
+        return `${divider}<div class="rm${own ? " own" : ""}${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}">${ravi}<div class="bub">${quote}${bodyText}${attachments}<div class="under">${esc(fmtSmartDate(m.createdAt))} ${tick}</div>${metaHtml}${actionBar}</div></div>`;
+      }
+      if (proto) {
+        if (role === "user") {
+          return `${divider}<div class="msg user${m.kind === "reminder" ? " reminder" : ""}${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><div class="body">${authorLabel}<div class="usermsg">${quote}${bodyText}</div>${attachments}${metaHtml}${actionBar}</div></div>`;
+        }
+        return `${divider}<div class="msg assistant${m.kind === "reminder" ? " reminder" : ""}${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}"><span class="orb" aria-hidden="true"></span><div class="body">${whoHtml}${authorLabel}${quote}${bodyText}${attachments}${metaHtml}${actionBar}</div></div>`;
+      }
       return `${divider}<div class="msg ${role}${m.kind === "reminder" ? " reminder" : ""}${isSelected ? " selected" : ""}" id="msg-${esc(m.id)}" data-message-id="${esc(m.id)}" data-action="select-message" data-id="${esc(m.id)}">${role === "user" ? "" : `<span class="orb orb-sm msg-orb" aria-hidden="true"></span>`}<div class="msg-content${role === "user" ? " usermsg" : " text body"}">${contentHtml}${attachments}</div>${metaHtml}${actionBar}</div>`;
     })
     .join("");
   const streaming = input.sending || input.streamingText
-    ? `<div class="msg assistant streaming" id="streaming-bubble"><div class="msg-content text"><span id="streaming-text">${esc(input.streamingText)}</span></div><div id="streaming-activity" class="thread-activity">${esc(input.activity ?? "")}</div><div class="msg-meta"><span>${input.streamingText ? "Гриша печатает…" : "Гриша думает…"}</span></div></div>`
+    ? (proto
+      ? `<div class="msg assistant streaming" id="streaming-bubble"><span class="orb" aria-hidden="true"></span><div class="body"><div class="who"><b>Гриша</b><span>${input.streamingText ? "печатает…" : "думает…"}</span></div><div class="text"><span id="streaming-text">${esc(input.streamingText)}</span><span class="stream" aria-hidden="true"></span></div><div id="streaming-activity" class="thread-activity">${esc(input.activity ?? "")}</div><div class="meta msg-meta"><span class="t">${input.streamingText ? "печатает…" : "думает…"}</span></div></div></div>`
+      : `<div class="msg assistant streaming" id="streaming-bubble"><div class="msg-content text"><span id="streaming-text">${esc(input.streamingText)}</span></div><div id="streaming-activity" class="thread-activity">${esc(input.activity ?? "")}</div><div class="msg-meta"><span>${input.streamingText ? "Гриша печатает…" : "Гриша думает…"}</span></div></div>`)
     : "";
   const approvals = input.approvals
     .filter((a) => a.status === "pending")

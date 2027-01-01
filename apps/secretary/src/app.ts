@@ -72,7 +72,8 @@ import { handleChangeElement, handleInputElement, handleKeydownEvent } from "./e
 import { tracesScreenHtml } from "./screens/traces.js";
 import { calendarScreenHtml } from "./screens/calendar.js";
 import { filterRooms, roomsListHtml } from "./screens/rooms.js";
-import { parseCalendarSources } from "./ui/calendar-sources.js";
+import { EMPTY_CALENDAR_SOURCES, calendarSourcesHtml, parseCalendarSources } from "./ui/calendar-sources.js";
+import { calendarDetailHtml, calendarEventModalHtml, emptyEventForm } from "./ui/calendar-event.js";
 import { inspectorHtml as inspectorViewHtml } from "./ui/inspector.js";
 import { roomPanelHtml } from "./ui/room-panel.js";
 import { confirmDialogHtml } from "./ui/confirm-dialog.js";
@@ -81,7 +82,7 @@ import { shiftDate } from "./ui/calendar-view.js";
 import { shellClasses } from "./ui/shell.js";
 import { chatRowsHtml, chatsColumnHtml } from "./ui/chats-column.js";
 import { buildChatListEntries } from "./lib/chat-list.js";
-import { agendaHtml, calendarDockHtml, chatListHtml, mobileNavHtml, newMessagesPillHtml, type CalendarDayView, type ChatListEntry } from "./ui/calendar-view.js";
+import { agendaHtml, calendarDockHtml, chatListHtml, mobileNavHtml, newMessagesPillHtml, type CalendarDayView, type CalendarItemView, type ChatListEntry } from "./ui/calendar-view.js";
 import { isKeyboardOpen, mobileNavVisibility } from "./ui/mobile-nav-state.js";
 import { caldockPopReducer } from "./ui/caldock-pop.js";
 import { calendarRangeFor, parseAppLink, resolveChatOpen } from "./lib/app-links.js";
@@ -1249,16 +1250,20 @@ async function openRoom(roomId: string): Promise<void> {
 async function loadActiveRoom(): Promise<void> {
   const roomId = state.activeRoomId;
   if (!roomId) return;
-  const [res, messagesRes, membersRes] = await Promise.all([
+  const [res, messagesRes, membersRes, receiptsRes, roomTasksRes] = await Promise.all([
     apiFetch<{ room: RoomItem; access: AppState["roomAccess"] }>(`/rooms/${encodeURIComponent(roomId)}`),
     apiFetch<{ messages: ChatMessage[]; hasMore?: boolean; lastEventSeq?: number }>(`/rooms/${encodeURIComponent(roomId)}/messages?rootOnly=1&limit=100`),
     apiFetch<{ members: RoomMemberItem[] }>(`/rooms/${encodeURIComponent(roomId)}/members`).catch(() => ({ members: [] })),
+    apiFetch<{ receipts: Record<string, Array<{ userId: string; readAt: string }>> }>(`/conversations/${encodeURIComponent(roomId)}/receipts`).catch(() => ({ receipts: {} })),
+    apiFetch<{ tasks: Array<{ id: string; title: string; status: string; dueDate?: string; assigneeName?: string }> }>(`/rooms/${encodeURIComponent(roomId)}/tasks`).catch(() => ({ tasks: [] })),
   ]);
   if (state.activeRoomId !== roomId) return;
   state.activeRoom = res.room;
   state.roomAccess = res.access;
   state.roomMessages = messagesRes.messages;
   state.messages = messagesRes.messages;
+  state.roomReceipts = receiptsRes.receipts ?? {};
+  state.roomTasks = roomTasksRes.tasks ?? [];
   void loadTurnFeedbackForMessages(messagesRes.messages).then(() => {
     if (state.activeRoomId === roomId) render();
   }).catch(() => {});
@@ -1271,6 +1276,9 @@ async function loadActiveRoom(): Promise<void> {
   if (isReadingVisible()) void postRoomRead(roomId, { ...(messagesRes.lastEventSeq !== undefined ? { upToSeq: messagesRes.lastEventSeq } : {}), source: "room_open" });
   else void refreshNotificationBadge();
   subscribeConversation(roomId);
+  if (isFlagEnabled("design2027") && isFlagEnabled("calendarDock") && !state.calendar) {
+    await loadCalendar().catch(() => undefined);
+  }
   if (state.online) void flushOutbox();
 }
 
@@ -1299,6 +1307,9 @@ async function loadChat(): Promise<void> {
     subscribeConversation(state.conversationId);
   }
   await Promise.allSettled([loadProviders(), loadApprovals()]);
+  if (isFlagEnabled("design2027") && isFlagEnabled("calendarDock") && !state.calendar) {
+    await loadCalendar().catch(() => undefined);
+  }
   if (state.online) void flushOutbox();
 }
 
@@ -3978,6 +3989,13 @@ function inspectorHtml(): string {
   ].join("");
   const day = selectedCalendarDay();
   const today = state.calendar?.today ?? day.date;
+  const designInv = isFlagEnabled("design2027");
+  const sourcesHtml = designInv && state.screen === "calendar"
+    ? calendarSourcesHtml(state.calendarSources ?? EMPTY_CALENDAR_SOURCES, state.calendarSourcesForm)
+    : undefined;
+  const roomTasks = designInv && state.roomTasks.length
+    ? state.roomTasks
+    : state.tasks.slice(0, 6);
   return inspectorViewHtml({
     day,
     today,
@@ -3989,11 +4007,15 @@ function inspectorHtml(): string {
       ...(state.roomMembers?.length ? { participants: state.roomMembers.length } : {}),
     },
     quickActions,
-    ...(state.activeRoomId && isFlagEnabled("design2027")
+    ...(sourcesHtml ? { sourcesHtml } : {}),
+    ...(state.activeRoomId && designInv
       ? {
           roomPanel: roomPanelHtml({
             members: (state.roomMembers ?? []).map((member) => ({ name: member.displayName || "Без имени", ...(member.role ? { role: member.role } : {}) })),
-            tasks: state.tasks.slice(0, 6).map((task) => ({ id: task.id, title: task.title, status: task.status, ...(task.dueAt ? { dueDate: task.dueAt.slice(0, 10) } : {}) })),
+            tasks: roomTasks.map((task) => {
+              const due = "dueDate" in task ? task.dueDate : "dueAt" in task ? (task as { dueAt?: string }).dueAt : undefined;
+              return { id: task.id, title: task.title, status: task.status, ...(due ? { dueDate: String(due).slice(0, 10) } : {}) };
+            }),
           }),
         }
       : {}),
@@ -4161,12 +4183,14 @@ function threadTimelineModel(): ThreadTimelineModel {
     onboardingDismissed: state.onboardingDismissed,
     selectedMessageId: state.selectedMessageId,
     canDeleteAnyMessage: !isRoom || state.roomAccess?.canManageRoom === true,
+    roomReceipts: state.roomReceipts,
   };
 }
 
 function threadComposerModel(): ThreadComposerModel {
   const active = activeConversation();
   return {
+    mobile: isFlagEnabled("design2027") && isMobile2027(),
     viewer: state.me?.user.role === "viewer",
     activeRoomId: state.activeRoomId,
     roomCanReply: state.roomAccess?.canReply === true,
@@ -4489,7 +4513,7 @@ function calendarDockSlotHtml(): string {
     ? `<div class="caldock-pop" role="dialog" aria-modal="false" aria-label="Повестка дня"><div class="caldock-pop-head"><b>${esc(day.date)}</b><button class="btn small sec" type="button" data-action="calendar-open-screen">Открыть календарь</button><button class="btn small sec" type="button" data-action="caldock-close" aria-label="Закрыть">✕</button></div>${agendaHtml(day)}</div>`
     : "";
   if (!state.calendar) return `<div class="caldock caldock-skeleton" aria-hidden="true"><div class="caldock-inner"></div></div>${pop}`;
-  return `<div class="caldock-wrap">${calendarDockHtml(day, days, today)}${pop}</div>`;
+  return `<div class="caldock-wrap${isMobile2027() ? " ph-caldock" : ""}">${calendarDockHtml(day, days, today)}${pop}</div>`;
 }
 
 let viewportResizeBound = false;
@@ -4531,6 +4555,87 @@ function mobileNavSlotHtml(): string {
     lightboxOpen: document.body.classList.contains("lightbox-open"),
   });
   return `<div id="mobile-nav-2027"${visible ? "" : " hidden"}>${mobileNavHtml(active, unreadRooms)}</div>`;
+}
+
+/** 2027: мобильный каркас прототипа (max-width: 760px, как в CSS эталона). */
+function isMobile2027(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(max-width: 760px)").matches;
+}
+
+function calendarAllItems(): CalendarItemView[] {
+  return ((state.calendar?.days ?? []) as unknown as CalendarDayView[]).flatMap((day) => day.items);
+}
+
+function currentCalendarDetailItem(): CalendarItemView | undefined {
+  if (!state.calendarDetailId) return undefined;
+  return calendarAllItems().find((item) => item.id === state.calendarDetailId);
+}
+
+function calendarOverlaysHtml(): string {
+  if (!isFlagEnabled("design2027")) return "";
+  const rooms = state.rooms.map((room) => ({ id: room.id, title: room.title }));
+  return `${calendarEventModalHtml({ form: state.calendarEventForm, rooms })}${calendarDetailHtml(currentCalendarDetailItem())}`;
+}
+
+function toIsoFromLocal(value: string): string {
+  const raw = value.trim();
+  if (!raw) return "";
+  const d = new Date(raw);
+  return Number.isNaN(d.getTime()) ? "" : d.toISOString();
+}
+
+async function saveCalendarEvent(): Promise<void> {
+  const form = state.calendarEventForm;
+  const title = (document.getElementById("calendar-event-title") as HTMLInputElement | null)?.value.trim() ?? form.title.trim();
+  const startsRaw = (document.getElementById("calendar-event-starts") as HTMLInputElement | null)?.value ?? form.startsAt;
+  const endsRaw = (document.getElementById("calendar-event-ends") as HTMLInputElement | null)?.value ?? form.endsAt;
+  const allDay = Boolean((document.getElementById("calendar-event-allday") as HTMLInputElement | null)?.checked);
+  const notes = (document.getElementById("calendar-event-notes") as HTMLTextAreaElement | null)?.value ?? form.notes;
+  const location = (document.getElementById("calendar-event-location") as HTMLInputElement | null)?.value ?? form.location;
+  const roomId = (document.getElementById("calendar-event-room") as HTMLSelectElement | null)?.value ?? form.roomId;
+  const timezone = form.timezone || state.calendar?.tz || Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Moscow";
+  if (!title) {
+    state.calendarEventForm = { ...form, title, error: "Укажите название события" };
+    render();
+    return;
+  }
+  const startsAt = toIsoFromLocal(startsRaw);
+  if (!startsAt) {
+    state.calendarEventForm = { ...form, title, startsAt: startsRaw, error: "Укажите дату и время начала" };
+    render();
+    return;
+  }
+  let endsAt = toIsoFromLocal(endsRaw);
+  if (!endsAt || Date.parse(endsAt) <= Date.parse(startsAt)) {
+    endsAt = new Date(Date.parse(startsAt) + 3_600_000).toISOString();
+  }
+  state.calendarEventForm = { ...form, open: true, title, startsAt, endsAt, allDay, notes, location, roomId, timezone, busy: true, error: "" };
+  render();
+  try {
+    const body = {
+      title,
+      startsAt,
+      endsAt,
+      allDay,
+      ...(notes.trim() ? { notes: notes.trim() } : {}),
+      ...(location.trim() ? { location: location.trim() } : {}),
+      ...(roomId ? { roomId } : {}),
+      timezone,
+    };
+    if (form.mode === "edit" && form.id) {
+      await apiFetch(`/calendar/events/${encodeURIComponent(form.id)}`, { method: "PATCH", body: JSON.stringify(body) });
+      toast("Событие обновлено");
+    } else {
+      await apiFetch("/calendar/events", { method: "POST", body: JSON.stringify(body) });
+      toast("Событие создано");
+    }
+    state.calendarEventForm = emptyEventForm(timezone);
+    state.calendarDetailId = null;
+    await loadCalendar().catch(() => undefined);
+  } catch (error) {
+    state.calendarEventForm = { ...state.calendarEventForm, busy: false, error: errorText(error) };
+  }
+  render();
 }
 
 /** W10.3: якорь ленты до мутации — первое видимое сообщение. */
@@ -4646,10 +4751,10 @@ function renderThread(app: HTMLElement): void {
   );
   if (typeof document !== "undefined") document.title = "Гриша-Секретарь";
   const design2027 = isFlagEnabled("design2027");
-  const hubColumn = design2027 && isFlagEnabled("chatHub") ? chatColumnHtml() : "";
-  setInnerHtml(app, `<a class="skip-link" href="#thread-scroll">Перейти к сообщениям</a><div class="${shellClasses({ design2027, threadMode: true, withChats: Boolean(hubColumn) })}" id="app-shell">
+  const hubColumn = design2027 && isFlagEnabled("chatHub") && !state.activeRoomId ? chatColumnHtml() : "";
+  setInnerHtml(app, `<a class="skip" href="#thread-scroll">Перейти к сообщениям</a><div class="${shellClasses({ design2027, threadMode: true, withChats: Boolean(hubColumn) })}" id="app-shell">
     ${sidebarHtml()}${hubColumn}
-    <div class="app-main thread-main main">
+    <section class="app-main thread-main main${state.activeRoomId ? " room" : ""}">
       ${threadAppBarScreenHtml({
         conv: activeConversation(),
         conversations: state.conversations,
@@ -4670,7 +4775,7 @@ function renderThread(app: HTMLElement): void {
       ${bulkUndoBanner}
       <div data-popover="room-panel">${roomPanelScreenHtml(roomPanelModel())}</div>
       <div class="scroll-progress" aria-hidden="true"><i id="scroll-progress-bar"></i></div>
-      <main id="thread-scroll" tabindex="-1" class="thread-scroll thread${isFlagEnabled("contentVisibility") ? " cv-on" : ""}">${body}</main>
+      <main id="thread-scroll" tabindex="-1" class="thread-scroll thread${state.activeRoomId ? " rmessages" : ""}${design2027 && isMobile2027() ? " ph-thread" : ""}${isFlagEnabled("contentVisibility") ? " cv-on" : ""}">${body}</main>
       ${roomThreadScreenHtml(roomThreadModel())}
       <button class="scroll-bottom-btn" id="scroll-bottom" type="button" data-action="scroll-bottom" hidden aria-label="Вниз">↓</button>
       ${newMessagesPillSlotHtml()}
@@ -4678,7 +4783,7 @@ function renderThread(app: HTMLElement): void {
       ${state.booting ? "" : threadComposerScreenHtml(threadComposerModel())}
       ${mobileNavSlotHtml()}
       ${state.toast ? `<div class="toast ${state.toast.kind === "error" ? "error" : ""}" role="${state.toast.kind === "error" ? "alert" : "status"}" aria-live="${state.toast.kind === "error" ? "assertive" : "polite"}"><span>${esc(state.toast.text)}</span></div>` : ""}
-    </div>
+    </section>
     ${inspectorHtml()}
   </div>
   ${lightbox}
@@ -4687,6 +4792,7 @@ function renderThread(app: HTMLElement): void {
   ${intentsModal}
   ${chatBulkModal}
   ${taskDetailOverlayHtml()}
+  ${calendarOverlaysHtml()}
   ${confirmDialogHtml(state.confirm)}`);
   afterThreadRender();
   syncNativeDialogs();
@@ -5495,9 +5601,17 @@ function screenBodyHtml(): string {
         activeTab: state.roomsTab,
         people: peopleModel(),
         query: state.roomsQuery,
+        mobile: isFlagEnabled("design2027") && isMobile2027(),
       });
     case "calendar":
-      return calendarScreenHtml(state.calendar as never, { dock: isFlagEnabled("calendarDock"), view: state.calendarView, sources: state.calendarSources ?? undefined, sourcesForm: state.calendarSourcesForm });
+      return calendarScreenHtml(state.calendar as never, {
+        dock: isFlagEnabled("calendarDock"),
+        view: state.calendarView,
+        sources: state.calendarSources ?? undefined,
+        sourcesForm: state.calendarSourcesForm,
+        mobile: isFlagEnabled("design2027") && isMobile2027(),
+        inlineSources: !isFlagEnabled("design2027"),
+      });
     case "tasks":
       return tasksScreenHtml({
         tasks: state.tasks,
@@ -5721,11 +5835,50 @@ function render(): void {
     renderThread(app);
     return;
   }
+  const design = isFlagEnabled("design2027");
+  const toastHtml = state.toast ? `<div class="toast ${state.toast.kind === "error" ? "error" : ""}" role="${state.toast.kind === "error" ? "alert" : "status"}" aria-live="${state.toast.kind === "error" ? "assertive" : "polite"}"><span>${esc(state.toast.text)}</span></div>` : "";
+  if (design) {
+    const mobile = isMobile2027();
+    const rawBody = state.booting ? `<div class="skeleton sk"></div><div class="skeleton sk short"></div>` : screenHtml();
+    const body = rawBody.includes('class="screen') ? rawBody : `<div class="screen">${rawBody}</div>`;
+    if (mobile) {
+      setInnerHtml(app, `<a class="skip" href="#content">Перейти к содержимому</a><div class="scr app-shell">
+        ${offlineBannerHtml()}
+        <main class="content" id="content" tabindex="-1">${body}</main>
+        ${toastHtml}
+        ${mobileNavSlotHtml()}
+      </div>${calendarOverlaysHtml()}${taskDetailOverlayHtml()}${confirmDialogHtml(state.confirm)}`);
+      syncNativeDialogs();
+      scheduleDevicePairRefresh();
+      return;
+    }
+    setInnerHtml(app, `<a class="skip" href="#content">Перейти к содержимому</a>
+    <div class="${shellClasses({ design2027: true, threadMode: false })}">
+      ${sidebarHtml()}
+      <section class="main">
+        ${state.screen === "calendar" ? "" : `<header class="appbar">
+          <h1>${esc(screenTitle())}<small>${esc(screenSubtitle())}</small></h1>
+          <div class="grow"></div>
+          <button class="cmdk appbar-search-btn" type="button" data-action="open-command-palette" aria-label="Поиск и команды" data-tip="Поиск и команды">${icon("search")}<span>Поиск и команды</span><kbd>⌘K</kbd></button>
+          ${installPrompt?.isAvailable() ? `<button class="iconb" type="button" data-action="install-pwa" aria-label="Установить приложение" data-tip="Установить приложение">⤓</button>` : ""}
+          ${swUpdateAvailable ? `<button class="iconb" type="button" data-action="apply-update" aria-label="Обновить приложение" data-tip="Доступна новая версия">⟳</button>` : ""}
+          <button class="iconb" type="button" data-action="toggle-theme" aria-label="Тема" data-tip="Тема">${state.theme === "dark" ? icon("sun") : icon("moon")}</button>
+        </header>`}
+        ${offlineBannerHtml()}
+        <main class="content" id="content" tabindex="-1">${body}</main>
+        ${toastHtml}
+        ${mobileNavSlotHtml()}
+      </section>
+      ${inspectorHtml()}
+    </div>${calendarOverlaysHtml()}${taskDetailOverlayHtml()}${confirmDialogHtml(state.confirm)}`);
+    syncNativeDialogs();
+    scheduleDevicePairRefresh();
+    return;
+  }
+  // Legacy (flag design2027 off) — без изменений.
   const nav = navButtonsHtml();
-  const design2027General = isFlagEnabled("design2027");
-  const hubColumnGeneral = design2027General && isFlagEnabled("chatHub") ? chatColumnHtml() : "";
-  setInnerHtml(app, `<a class="skip-link" href="#content">Перейти к содержимому</a><div class="${shellClasses({ design2027: design2027General, threadMode: false })}">
-    ${sidebarHtml()}${hubColumnGeneral}
+  setInnerHtml(app, `<a class="skip-link" href="#content">Перейти к содержимому</a><div class="${shellClasses({ design2027: false, threadMode: false })}">
+    ${sidebarHtml()}
     <div class="app-main">
       <header class="topbar">
         <h1 class="title">${esc(screenTitle())}<small>${esc(screenSubtitle())}</small></h1>
@@ -5737,7 +5890,7 @@ function render(): void {
       ${offlineBannerHtml()}
       <main class="content" id="content" tabindex="-1">
         ${state.booting ? `<div class="skeleton"></div><div class="skeleton short"></div>` : screenHtml()}
-        ${state.toast ? `<div class="toast ${state.toast.kind === "error" ? "error" : ""}" role="${state.toast.kind === "error" ? "alert" : "status"}" aria-live="${state.toast.kind === "error" ? "assertive" : "polite"}"><span>${esc(state.toast.text)}</span></div>` : ""}
+        ${toastHtml}
       </main>
       <nav class="bottomnav">${nav}</nav>
       ${mobileNavSlotHtml()}
@@ -5920,19 +6073,83 @@ async function handleDesign2027Action(action: string, el: HTMLElement): Promise<
   }
   if (action === "calendar-item-open") {
     const id = el.dataset.id ?? "";
-    const item = state.calendar?.days.flatMap((day) => day.items).find((candidate) => candidate.id === id) as { title?: string; roomId?: string | null } | undefined;
+    const item = calendarAllItems().find((candidate) => candidate.id === id);
     if (!item) {
       toast("Событие не найдено", "error");
       return true;
     }
-    if (item.roomId) {
-      state.conversationId = item.roomId;
-      state.screen = "chat";
-      await loadChat().catch(() => undefined);
-      render();
-    } else {
-      toast(String(item.title ?? "Событие"));
+    state.calendarDetailId = id;
+    render();
+    return true;
+  }
+  if (action === "calendar-detail-close") {
+    state.calendarDetailId = null;
+    render();
+    return true;
+  }
+  if (action === "calendar-event-close") {
+    state.calendarEventForm = emptyEventForm(state.calendar?.tz ?? "");
+    render();
+    return true;
+  }
+  if (action === "calendar-item-open-room") {
+    const roomId = el.dataset.roomId ?? "";
+    state.calendarDetailId = null;
+    if (roomId) await openRoom(roomId).catch(() => undefined);
+    return true;
+  }
+  if (action === "calendar-item-edit") {
+    const id = el.dataset.id ?? "";
+    const item = calendarAllItems().find((candidate) => candidate.id === id);
+    if (!item || item.kind !== "meeting" || item.source?.type !== "event") {
+      toast("Редактирование доступно для событий календаря", "error");
+      return true;
     }
+    const start = item.startsAt ?? `${item.date}T10:00`;
+    const end = item.endsAt ?? new Date((Number.isNaN(Date.parse(start)) ? Date.now() : Date.parse(start)) + 3_600_000).toISOString();
+    state.calendarDetailId = null;
+    state.calendarEventForm = {
+      ...emptyEventForm(state.calendar?.tz ?? "", item.date),
+      open: true,
+      mode: "edit",
+      id: item.source.id,
+      title: item.title,
+      startsAt: start,
+      endsAt: end,
+      allDay: item.allDay,
+      roomId: item.roomId ?? "",
+      timezone: state.calendar?.tz ?? item.date.slice(0, 10),
+    };
+    render();
+    return true;
+  }
+  if (action === "calendar-item-delete") {
+    const sourceId = el.dataset.sourceId ?? el.dataset.id ?? "";
+    if (!sourceId) return true;
+    state.confirm = {
+      title: "Удалить событие?",
+      text: "Событие будет удалено из календаря. Это действие нельзя отменить.",
+      confirmLabel: "Удалить",
+      action: "calendar-event-delete-confirm",
+      payload: { id: sourceId.replace(/^event:/, "") },
+      tone: "danger",
+    };
+    render();
+    return true;
+  }
+  if (action === "calendar-event-delete-confirm") {
+    const id = (el.dataset.id ?? "").replace(/^event:/, "");
+    state.confirm = null;
+    if (!id) return true;
+    try {
+      await apiFetch(`/calendar/events/${encodeURIComponent(id)}`, { method: "DELETE" });
+      state.calendarDetailId = null;
+      toast("Событие удалено");
+      await loadCalendar().catch(() => undefined);
+    } catch (error) {
+      toast(errorText(error), "error");
+    }
+    render();
     return true;
   }
   if (action === "task-open") {
@@ -6103,7 +6320,15 @@ async function handleDesign2027Action(action: string, el: HTMLElement): Promise<
     return true;
   }
   if (action === "calendar-new") {
-    toast("Форма события — в разделе «Календарь»");
+    const tz = state.calendar?.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "Europe/Moscow";
+    const date = state.calendar?.selected ?? state.calendar?.today ?? new Date().toISOString().slice(0, 10);
+    state.calendarDetailId = null;
+    state.calendarEventForm = { ...emptyEventForm(tz, date), open: true, mode: "create", timezone: tz };
+    render();
+    return true;
+  }
+  if (action === "calendar-event-save") {
+    await saveCalendarEvent();
     return true;
   }
   return false;
@@ -6557,9 +6782,13 @@ document.addEventListener("input", (event) => {
 document.addEventListener("keydown", (event) => handleKeydownEvent(event, inputEventContext()));
 document.addEventListener("submit", (event) => {
   const form = event.target;
-  if (form instanceof HTMLFormElement && form.dataset.form === "composer") {
+  if (!(form instanceof HTMLFormElement)) return;
+  if (form.dataset.form === "composer") {
     event.preventDefault();
     void sendMessage();
+  } else if (form.dataset.form === "calendar-event") {
+    event.preventDefault();
+    void saveCalendarEvent();
   }
 });
 

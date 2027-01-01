@@ -234,6 +234,26 @@ export function handleKeydownEvent(event: KeyboardEvent, ctx: InputEventContext)
     ctx.render();
     return;
   }
+  if (event.key === "Escape" && state.calendarEventForm?.open) {
+    state.calendarEventForm = { ...state.calendarEventForm, open: false, busy: false, error: "" };
+    ctx.render();
+    return;
+  }
+  if (event.key === "Escape" && state.calendarDetailId) {
+    state.calendarDetailId = null;
+    ctx.render();
+    return;
+  }
+  if (event.key === "Escape" && state.taskDetailId) {
+    state.taskDetailId = null;
+    ctx.render();
+    return;
+  }
+  if (event.key === "Escape" && state.caldockPop?.open) {
+    state.caldockPop = { open: false, date: state.caldockPop.date };
+    ctx.render();
+    return;
+  }
   if (event.key === "Escape" && state.peopleModal) {
     if (state.peopleModal === "invite-result") state.peopleInviteResult = null;
     state.peopleModal = null;

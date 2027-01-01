@@ -64,16 +64,16 @@ export interface CalendarSourcesForm {
 
 export function calendarSourcesHtml(sources: CalendarSourcesView, form: CalendarSourcesForm = {}): string {
   const googleAction = sources.google.connected
-    ? `<button class="btn small sec" type="button" data-action="connector-disconnect" data-provider="google_calendar">Отключить</button>`
+    ? `<button class="btn sec act" type="button" data-action="connector-disconnect" data-provider="google_calendar">Отключить</button>`
     : sources.google.configured
-      ? `<button class="btn small pri" type="button" data-action="connector-connect" data-provider="google_calendar">Подключить</button>`
-      : `<button class="btn small sec" type="button" disabled title="Не заданы GRIHA_GOOGLE_CLIENT_ID/SECRET">Не настроен</button>`;
+      ? `<button class="btn sec pri act" type="button" data-action="connector-connect" data-provider="google_calendar">Подключить</button>`
+      : `<button class="btn sec act" type="button" disabled title="Не заданы GRIHA_GOOGLE_CLIENT_ID/SECRET">Не настроен</button>`;
   const googlePill = sources.google.connected ? `<span class="pill ok">подключён</span>` : `<span class="pill neu">не подключён</span>`;
   const icsRows = sources.ics
-    .map((conn) => `<div class="kv ics-row"><span>${esc(conn.name)}${conn.error ? ` <span class="pill err">ошибка</span>` : ""}</span><span class="row-actions"><button class="btn small sec" type="button" data-action="calendar-ics-sync" data-id="${esc(conn.id)}">Синхронизировать</button><button class="btn small sec" type="button" data-action="calendar-ics-delete" data-id="${esc(conn.id)}" aria-label="Удалить ${esc(conn.name)}">✕</button></span></div>`)
+    .map((conn) => `<div class="src"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span><div><b>${esc(conn.name)}${conn.error ? ` <span class="pill err">ошибка</span>` : ""}</b><small>${esc(conn.status === "active" ? "Синхронизируется" : conn.status)}${conn.lastSyncAt ? ` · ${esc(conn.lastSyncAt.slice(0, 16).replace("T", " "))}` : ""}</small></div><span class="row-actions"><button class="btn sec act" type="button" data-action="calendar-ics-sync" data-id="${esc(conn.id)}">Синхронизировать</button><button class="btn ghost" type="button" data-action="calendar-ics-delete" data-id="${esc(conn.id)}" aria-label="Удалить ${esc(conn.name)}">✕</button></span></div>`)
     .join("");
   const caldavRows = (sources.caldav ?? [])
-    .map((conn) => `<div class="kv ics-row"><span>${esc(conn.name)}${conn.error ? ` <span class="pill err">ошибка</span>` : ""}</span><span class="row-actions"><button class="btn small sec" type="button" data-action="calendar-ics-sync" data-id="${esc(conn.id)}">Синхронизировать</button><button class="btn small sec" type="button" data-action="calendar-ics-delete" data-id="${esc(conn.id)}" aria-label="Удалить ${esc(conn.name)}">✕</button></span></div>`)
+    .map((conn) => `<div class="src"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span><div><b>${esc(conn.name)}${conn.error ? ` <span class="pill err">ошибка</span>` : ""}</b><small>${esc(conn.status === "active" ? "Синхронизируется" : conn.status)}</small></div><span class="row-actions"><button class="btn sec act" type="button" data-action="calendar-ics-sync" data-id="${esc(conn.id)}">Синхронизировать</button><button class="btn ghost" type="button" data-action="calendar-ics-delete" data-id="${esc(conn.id)}" aria-label="Удалить ${esc(conn.name)}">✕</button></span></div>`)
     .join("");
   const isCaldav = form.provider === "caldav";
   const providerSwitch = isFlagEnabled("design2027")
@@ -89,11 +89,13 @@ export function calendarSourcesHtml(sources: CalendarSourcesView, form: Calendar
         <div class="row-actions"><button class="btn small pri" type="button" data-action="calendar-ics-save"${form.busy ? " disabled" : ""}>${form.busy ? "Сохраняю…" : "Сохранить"}</button><button class="btn small sec" type="button" data-action="calendar-ics-cancel">Отмена</button></div>
       </div>`
     : "";
-  const addButton = form.adding ? "" : `<button class="btn small sec" type="button" data-action="calendar-ics-add">Добавить</button>`;
-  return `<div class="card calendar-sources"><div class="lbl">Источники календаря</div>
-    <div class="kv"><span>Гриша · задачи и напоминания<br><small>Встроено · источник правды</small></span><span class="pill ok">вкл</span></div>
-    <div class="kv"><span>Google Calendar<br><small>Двусторонняя синхронизация</small></span><span class="row-actions">${googlePill}${googleAction}</span></div>
-    <div class="kv"><span>CalDAV / .ics<br><small>Любой календарь по ссылке</small></span>${addButton}</div>
-    ${caldavRows}${icsRows}${formHtml}
+  const addButton = form.adding ? "" : `<button class="btn sec act" type="button" data-action="calendar-ics-add">Добавить</button>`;
+  return `<div class="calendar-sources"><div class="lbl">Источники календаря</div>
+    <div class="card">
+      <div class="src"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span><div><b>Гриша · задачи и напоминания</b><small>Встроено · источник правды</small></div><span class="pill ok">вкл</span></div>
+      <div class="src"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/></svg></span><div><b>Google Calendar</b><small>Двусторонняя синхронизация</small></div><span class="row-actions">${googlePill}${googleAction}</span></div>
+      <div class="src"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg></span><div><b>CalDAV / .ics</b><small>Любой календарь по ссылке</small></div>${addButton}</div>
+      ${caldavRows}${icsRows}${formHtml}
+    </div>
   </div>`;
 }

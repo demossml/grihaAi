@@ -30,5 +30,5 @@ export function taskDetailHtml(input: TaskDetailInput | null): string {
       ? `<div class="insp-empty">Файлов пока нет</div>`
       : files.map((file) => `<div class="insp-row"><span>${esc(file.name)}</span></div>`).join("");
   }
-  return `<div class="task-detail" role="dialog" aria-modal="true" aria-label="Задача ${esc(input.title)}"><div class="task-detail-card"><div class="row between"><b>${esc(input.title)}</b><button class="icon-btn" type="button" data-action="task-detail-close" aria-label="Закрыть">✕</button></div><div class="task-detail-tabs" role="tablist">${tabButton("overview", "Обзор")}${tabButton("activity", "Активность")}${tabButton("files", "Файлы")}</div>${body}</div></div>`;
+  return `<div class="task-detail" role="dialog" aria-modal="true" aria-label="Задача ${esc(input.title)}"><div class="task-detail-card"><div class="row between"><b>${esc(input.title)}</b><button class="icon-btn" type="button" data-action="task-detail-close" aria-label="Закрыть">✕</button></div><div class="task-detail-tabs tabs" role="tablist">${tabButton("overview", "Обзор")}${tabButton("activity", "Активность")}${tabButton("files", "Файлы")}</div>${body}</div></div>`;
 }

@@ -4,7 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 async function loginOwner(page: Page): Promise<void> {
   await page.goto("/app/");
   await page.locator('[data-action="dev-login"]').click();
-  await expect(page.locator(".thread-mode")).toBeVisible();
+  await expect(page.locator(".app-shell")).toBeVisible();
 }
 
 async function expectNoCriticalA11y(page: Page, label: string): Promise<void> {
@@ -19,9 +19,9 @@ test("chat screen has no critical a11y violations", async ({ page }) => {
 });
 
 test("rooms screen has no critical a11y violations", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
   await loginOwner(page);
-  const back = page.locator('.thread-appbar [data-action="chat-back"]');
-  if (await back.count()) await back.click();
+  await page.locator('nav.side-nav [data-screen="rooms"], nav.navi [data-screen="rooms"]').first().click();
   await expect(page.locator(".rooms-page")).toBeVisible();
   await expectNoCriticalA11y(page, "rooms");
 });
