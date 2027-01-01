@@ -14,10 +14,10 @@ const day: CalendarDayView = {
 
 test("inspectorHtml: три секции концепта и экранирование", () => {
   const html = inspectorHtml({ day, today: "2026-12-31", actions: [{ text: "Встреча перенесена", at: "09:13" }], context: { title: "Гриша", messages: 12, mode: "ask", participants: 4 }, quickActions: '<button data-action="open-search">Поиск</button>' });
-  assert.match(html, /<div class="section-title">Сводка дня<\/div>/);
-  assert.match(html, /<div class="section-title">Последние действия<\/div>/);
-  assert.match(html, /<div class="section-title">Контекст<\/div>/);
-  assert.match(html, /Событий: 2/);
+  assert.match(html, /<div class="lbl section-title">Сегодня<\/div>/);
+  assert.match(html, /<div class="lbl section-title">Последние действия<\/div>/);
+  assert.match(html, /<div class="lbl section-title">Контекст<\/div>/);
+  assert.match(html, /2 события/);
   assert.match(html, /Встреча с &lt;Дмитрием&gt;/);
   assert.match(html, /Встреча перенесена/);
   assert.match(html, /Участников: 4/);

@@ -17,29 +17,36 @@ test("calendarScreenHtml: скелетон, ошибка и пустое сос�
 });
 
 test("calendarScreenHtml: шапка, лента дней, агенда, источники и экранирование", () => {
-  const html = calendarScreenHtml(model, { dock: true });
+  const html = calendarScreenHtml(model, { dock: true, inlineSources: true });
   assert.match(html, /<h1>Календарь<small>Декабрь 2026 – январь 2027 · задачи, встречи и напоминания Гриши<\/small><\/h1>/);
   assert.match(html, /data-action="calendar-new"/);
   assert.match(html, /Бюджет &lt;Q1&gt;/);
-  assert.match(html, /class="ph-days"/);
+  assert.match(html, /class="daystrip"/);
   assert.match(html, /Гриша · задачи и напоминания/);
-  assert.match(html, /class="caldock"/);
+  assert.doesNotMatch(html, /class="caldock"/);
   assert.doesNotMatch(html, /<script/);
 });
 
 test("W-P2: вид, статистика, источники и FAB", () => {
   const sources = { ics: [{ id: "c1", name: "Команда", status: "active", lastSyncAt: null, error: null }], google: { configured: true, connected: false } };
-  const month = calendarScreenHtml({ ...model, days: [...model.days, { date: "2026-12-29", items: [{ id: "meeting:1", kind: "meeting" as const, title: "Созвон", date: "2026-12-29", startsAt: "2026-12-29T11:00:00.000Z", allDay: false, status: "confirmed" }], counts: { meeting: 1, task: 0, order: 0, reminder: 0 } }] }, { view: "month", sources });
+  const month = calendarScreenHtml({ ...model, days: [...model.days, { date: "2026-12-29", items: [{ id: "meeting:1", kind: "meeting" as const, title: "Созвон", date: "2026-12-29", startsAt: "2026-12-29T11:00:00.000Z", allDay: false, status: "confirmed" }], counts: { meeting: 1, task: 0, order: 0, reminder: 0 } }] }, { view: "month", sources, inlineSources: true });
   assert.match(month, /data-view="month"/);
   assert.match(month, /class="month-grid"/);
   assert.match(month, /aria-selected="true" data-action="calendar-view" data-view="month"/);
-  assert.match(month, /class="cal-stats"/);
-  assert.match(month, /<b>1<\/b><small>Встреч<\/small>/);
+  assert.doesNotMatch(month, /class="cal-stats"/);
   assert.match(month, /data-action="calendar-ics-sync" data-id="c1"/);
   assert.match(month, /connector-connect" data-provider="google_calendar"/);
   assert.match(month, /data-action="calendar-new" aria-label="Новое событие"/);
   assert.match(month, /Гриша сам ставит сюда задачи/);
   const day = calendarScreenHtml(model, { view: "day" });
-  assert.doesNotMatch(day, /class="ph-days"/);
-  assert.match(calendarScreenHtml(model), /class="ph-days"/);
+  assert.doesNotMatch(day, /class="daystrip"/);
+  assert.match(calendarScreenHtml(model), /class="daystrip"/);
+  const mobile = calendarScreenHtml(model, { mobile: true });
+  assert.match(mobile, /class="ph-calhead"/);
+  assert.match(mobile, /class="row1"/);
+  assert.match(mobile, /<small>Декабрь 2026 – январь 2027<\/small>/);
+  assert.match(mobile, /class="ph-days"/);
+  assert.match(mobile, /class="ph-calbody"/);
+  assert.match(mobile, /class="lbl agenda-title"/);
+  assert.match(mobile, /class="ph-fab/);
 });

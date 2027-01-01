@@ -299,6 +299,10 @@ export interface AppState {
   recentActions: Array<{ text: string; at: string }>;
   confirm: { title: string; text: string; confirmLabel: string; cancelLabel?: string; action: string; payload?: Record<string, string>; tone?: "danger" | "normal" } | null;
   calendarView: "week" | "day" | "month";
+  calendarEventForm: import("./ui/calendar-event.js").CalendarEventFormState;
+  calendarDetailId: string | null;
+  roomReceipts: Record<string, Array<{ userId: string; readAt: string }>>;
+  roomTasks: Array<{ id: string; title: string; status: string; dueDate?: string; assigneeName?: string }>;
   calendarSources: { ics: Array<{ id: string; name: string; status: string; lastSyncAt?: string | null; error?: string | null }>; google: { configured: boolean; connected: boolean } } | null;
   calendarSourcesForm: import("./ui/calendar-sources.js").CalendarSourcesForm;
   caldockPop: { open: boolean; date: string } | null;

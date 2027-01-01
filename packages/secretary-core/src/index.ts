@@ -581,6 +581,9 @@ export interface CalendarItem {
   priority: "low" | "normal" | "high" | null;
   source: { type: "task" | "event" | "reminder"; id: string };
   actions: CalendarItemAction[];
+  notes?: string;
+  location?: string;
+  meetLink?: string;
 }
 export interface CalendarDay {
   date: string;

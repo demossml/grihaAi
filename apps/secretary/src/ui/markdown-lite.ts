@@ -79,7 +79,15 @@ export function markdownLiteHtml(text: string): string {
       i += 1;
       continue;
     }
-    out.push(`<span class="md-line">${inline(line)}</span>`);
+    const heading = /^(#{1,3})\s+(.*)$/.exec(trimmed);
+    if (heading) {
+      const level = (heading[1] ?? "###").length;
+      out.push(`<h${level}>${inline(heading[2] ?? "")}</h${level}>`);
+    } else if (trimmed.startsWith("> ")) {
+      out.push(`<blockquote>${inline(trimmed.slice(2))}</blockquote>`);
+    } else {
+      out.push(`<p>${inline(line)}</p>`);
+    }
     i += 1;
   }
   closeList();

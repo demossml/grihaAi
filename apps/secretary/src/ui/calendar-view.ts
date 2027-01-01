@@ -16,7 +16,13 @@ export interface CalendarItemView {
   allDay: boolean;
   status: string;
   roomId?: string | null;
+  roomName?: string | null;
+  endsAt?: string | null;
   assigneeId?: string | null;
+  source?: { type: string; id: string };
+  notes?: string;
+  location?: string;
+  meetLink?: string;
 }
 
 export interface CalendarDayView {
@@ -118,6 +124,21 @@ export function calendarDockHtml(day: CalendarDayView, days: CalendarDayView[], 
   </div><div class="caldock-next" aria-live="polite">${nextLine}</div></div>`;
 }
 
+/** Q-1:1: десктопная лента дней прототипа — .daystrip > .day (не путать с мобильной .ph-days). */
+export function desktopDayStripHtml(days: CalendarDayView[], selected: string): string {
+  const cells = days
+    .map((d) => {
+      const on = d.date === selected ? " today" : "";
+      const dots = d.items.slice(0, 3).map((item) => {
+        const cls = item.kind === "meeting" ? "" : item.kind === "reminder" ? ' class="t"' : ' class="w"';
+        return `<i${cls}></i>`;
+      }).join("");
+      return `<button class="day${on}" type="button" data-action="calendar-day" data-date="${esc(d.date)}" aria-pressed="${d.date === selected}"><small>${esc(weekdayRu(d.date))}</small><b>${esc(Number(d.date.slice(8, 10)))}</b><div class="dots">${dots}</div></button>`;
+    })
+    .join("");
+  return `<div class="daystrip" role="group" aria-label="Дни">${cells}</div>`;
+}
+
 /** Мобильная лента дней. */
 export function dayStripHtml(days: CalendarDayView[], selected: string): string {
   const cells = days
@@ -130,19 +151,54 @@ export function dayStripHtml(days: CalendarDayView[], selected: string): string 
   return `<div class="ph-days" role="group" aria-label="Дни">${cells}</div>`;
 }
 
+/** Мобильная агенда прототипа: только .tm + .info (b + small), без тегов и кнопок. */
+export function mobileAgendaHtml(day: CalendarDayView): string {
+  if (day.items.length === 0) return `<div class="agenda"><div class="emptybox"><b>Пусто</b><small>На этот день задач и встреч нет.</small></div></div>`;
+  const items = day.items
+    .map((item) => {
+      const tm = item.allDay && !item.startsAt ? "весь день" : formatTime(item.startsAt);
+      const detail = item.notes || item.location || KIND_LABEL[item.kind];
+      return `<div class="ev ${KIND_CLASS[item.kind]}${item.status === "done" ? " is-done" : ""}" data-action="calendar-item-open" data-id="${esc(item.id)}" data-kind="${esc(item.kind)}"><div class="tm">${esc(tm)}</div><div class="info"><b>${esc(item.title)}</b><small>${esc(detail)}</small></div></div>`;
+    })
+    .join("");
+  return `<div class="agenda">${items}</div>`;
+}
+
 /** Агенда дня (десктоп и мобайл). */
 export function agendaHtml(day: CalendarDayView): string {
   if (day.items.length === 0) return `<div class="agenda"><div class="emptybox"><b>Пусто</b><small>На этот день задач и встреч нет.</small></div></div>`;
   const items = day.items
     .map((item) => {
-      const tm = item.allDay ? "весь день" : formatTime(item.startsAt);
+      const tm = item.allDay && !item.startsAt ? "весь день" : formatTime(item.startsAt);
+      const sourceId = item.source?.id ?? item.id.replace(/^[a-z]+:/, "");
+      const detail = item.notes || item.location || (item.kind === "meeting"
+        ? (item.status === "tentative" ? "Предварительно" : "Подтверждено")
+        : item.kind === "task" || item.kind === "order"
+          ? (item.status === "done" ? "Выполнено" : item.status === "overdue" ? "Просрочено" : "Ждёт вашего решения")
+          : (item.status === "active" ? "Напоминание Гриши" : "Напоминание"));
+      const kindPill = item.kind === "meeting" ? "acc" : item.kind === "reminder" ? "ok" : "warn";
+      const statusPill = item.kind === "meeting"
+        ? `<span class="pill ${item.status === "tentative" ? "warn" : "ok"}">${item.status === "tentative" ? "предварительно" : "подтверждено"}</span>`
+        : item.kind === "reminder"
+          ? `<span class="pill neu">личный чат</span>`
+          : item.status === "done"
+            ? `<span class="pill ok">готово</span>`
+            : item.status === "overdue"
+              ? `<span class="pill err">просрочено</span>`
+              : `<span class="pill neu">${item.kind === "order" ? "поручение" : "в работе"}</span>`;
+      const roomName = (item as { roomName?: string | null }).roomName;
+      const roomPill = roomName ? `<span class="pill neu">комната «${esc(roomName)}»</span>` : "";
       const badge = item.kind === "order" && item.status === "open"
         ? `<span class="pill acc">принять</span><span class="pill neu">отклонить</span>`
         : item.kind === "task" && item.status !== "done"
-          ? `<button class="btn pri" type="button" data-action="task-complete" data-task-id="${esc(item.id.replace(/^task:/, ""))}">Готово</button>`
-          : "";
-      const open = isFlagEnabled("design2027") && item.kind !== "task" ? `<button class="btn small ghost" type="button" data-action="calendar-item-open" data-id="${esc(item.id)}">Открыть</button>` : "";
-      return `<div class="ev ${KIND_CLASS[item.kind]}${item.status === "done" ? " is-done" : ""}"><div class="tm">${esc(tm)}</div><div class="info"><b>${esc(item.title)}</b><small>${esc(KIND_LABEL[item.kind])}${item.roomId ? ` · ${esc(item.roomId)}` : ""}</small><div class="tags"><span class="pill neu">${esc(KIND_LABEL[item.kind])}</span></div></div>${badge}${open}</div>`;
+          ? `<button class="btn pri" type="button" data-action="task-complete" data-task-id="${esc(sourceId)}">Готово</button>`
+          : item.kind === "reminder"
+            ? `<button class="btn sec" type="button" data-action="reminder-done" data-id="${esc(sourceId)}">Готово</button>`
+            : "";
+      const open = isFlagEnabled("design2027") && item.kind === "meeting"
+        ? `<button class="btn sec" type="button" data-action="calendar-item-open" data-id="${esc(item.id)}">Открыть</button>`
+        : "";
+      return `<div class="ev ${KIND_CLASS[item.kind]}${item.status === "done" ? " is-done" : ""}" data-action="calendar-item-open" data-id="${esc(item.id)}" data-kind="${esc(item.kind)}"><div class="tm">${esc(tm)}</div><div class="info"><b>${esc(item.title)}</b><small>${esc(detail)}</small><div class="tags"><span class="pill ${kindPill}">${esc(KIND_LABEL[item.kind])}</span>${roomPill}${statusPill}</div></div>${badge}${open}</div>`;
     })
     .join("");
   return `<div class="agenda">${items}</div>`;
@@ -152,9 +208,15 @@ export function agendaHtml(day: CalendarDayView): string {
 /** W-P1: одна строка списка чатов (вынесено, чтобы фильтр поиска перерисовывал только список). */
 export function chatItemHtml(e: ChatListEntry, activeId?: string): string {
   const active = e.id === activeId ? " on" : "";
+  const colorVariant = e.color ?? "v";
+  const iconSvg = colorVariant === "a" || colorVariant === "o"
+    ? `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6l4 6-4 6M13 6l4 6-4 6"/></svg>`
+    : colorVariant === "v" || colorVariant === "t"
+      ? `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>`
+      : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6l7-3z"/></svg>`;
   const icon = e.kind === "grisha"
     ? `<span class="ci orbwrap"><span class="orb"></span></span>`
-    : `<span class="ci ${esc(e.color ?? "v")}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6l7-3z"/></svg></span>`;
+    : `<span class="ci ${esc(colorVariant)}">${iconSvg}</span>`;
   const unread = e.unread > 0 ? `<span class="unread">${esc(e.unread)}</span>` : "";
   return `<a class="chat-item${active}" href="${safeUrl(e.kind === "grisha" ? "/chat" : `/rooms/${e.id}`)}" data-chat-id="${esc(e.id)}" data-action="chat-open" data-kind="${e.kind}">${icon}<span class="txt"><b>${esc(e.title)}</b><small>${esc(e.preview)}</small></span><span class="side-meta"><time>${esc(e.time)}</time>${unread}</span></a>`;
 }
@@ -174,7 +236,7 @@ export function mobileNavHtml(active: "chat" | "rooms" | "calendar" | "more", un
     { key: "more", label: "Ещё", href: "/more", d: "M5 12h.01M12 12h.01M19 12h.01" },
   ];
   return `<nav class="ph-nav" aria-label="Основная навигация">${items
-    .map((i) => `<a href="${safeUrl(i.href)}"${i.key === active ? ' class="on" aria-current="page"' : ""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${i.d}"/></svg>${esc(i.label)}${i.badge ? `<span class="badge unread">${esc(i.badge)}</span>` : ""}</a>`)
+    .map((i) => `<a href="${safeUrl(i.href)}"${i.key === active ? ' class="on" aria-current="page"' : ""} data-action="nav" data-screen="${i.key}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${i.d}"/></svg>${esc(i.label)}${i.badge ? `<span class="badge unread">${esc(i.badge)}</span>` : ""}</a>`)
     .join("")}</nav>`;
 }
 
@@ -198,7 +260,7 @@ export interface TaskCardView {
   canComplete?: boolean;
 }
 
-/** Карточка задачи/поручения в треде и в комнате. */
+/** Карточка задачи/поручения в треде и в комнате (прототип .gcard). */
 export function taskCardHtml(task: TaskCardView): string {
   const statusLabel: Record<string, string> = {
     open: task.kind === "order" ? "ждёт исполнителя" : "открыта",
@@ -216,7 +278,7 @@ export function taskCardHtml(task: TaskCardView): string {
   }
   if (task.canComplete) actions.push(`<button class="btn sec" type="button" data-action="task-complete" data-task-id="${esc(task.id)}">Готово</button>`);
   const who = task.kind === "order" && task.assigneeName ? `<small>${esc(task.assignerName ?? "Кто-то")} → ${esc(task.assigneeName)}${task.dueLabel ? ` · ${esc(task.dueLabel)}` : ""}</small>` : task.dueLabel ? `<small>${esc(task.dueLabel)}</small>` : "";
-  return `<div class="tool task-card" data-task-id="${esc(task.id)}" data-kind="${esc(task.kind)}"><div class="task-card-head"><b>${esc(task.title)}</b><span class="pill ${pillCls}">${esc(statusLabel[task.status] ?? task.status)}</span></div>${who}<div class="kv task-card-actions">${actions.join("")}</div></div>`;
+  return `<div class="gcard task-card" data-task-id="${esc(task.id)}" data-kind="${esc(task.kind)}"><div class="ghead"><span class="orb" aria-hidden="true"></span><span>Гриша · задача</span></div><b>${esc(task.title)}</b>${who}<div class="grow-row"><span class="pill ${pillCls}">${esc(statusLabel[task.status] ?? task.status)}</span>${actions.join("")}</div></div>`;
 }
 
 /** Плашка «Новые сообщения ↓» при отмотанной вверх ленте. */
@@ -233,8 +295,8 @@ export function formatCalendarPeriod(from: string, to: string): string {
   const b = /^(\d{4})-(\d{2})/.exec(to);
   if (!a || !b) return `${from} — ${to}`;
   const left = `${MONTHS_NOM[Number(a[2]) - 1] ?? a[2]} ${a[1]}`;
-  const right = `${MONTHS_NOM[Number(b[2]) - 1] ?? b[2]} ${b[1]}`.toLowerCase();
-  return left === right ? left : `${left} – ${right}`;
+  const rightRaw = `${MONTHS_NOM[Number(b[2]) - 1] ?? b[2]} ${b[1]}`;
+  return left === rightRaw ? left : `${left} – ${rightRaw.toLowerCase()}`;
 }
 
 /** Q-1:1: заголовок дня как в прототипе — «Сегодня, 31 декабря». */

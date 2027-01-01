@@ -1,0 +1,1406 @@
+/*
+ * Продуктовые состояния и расширения дизайна 2027 (v9).
+ * Только то, чего нет в прототипе: функциональные поля, модалки, сетка месяца,
+ * поповеры, состояния загрузки/ошибки. Базовые стили компонентов — только в proto-2027.css.
+ * Только токены и var(--g-*): без hex/rgb и без повышения специфичности --g-* / алиасы прототипа.
+ */
+
+/* ---------- Каркас страницы как в прототипе (page chrome → .app) ---------- */
+:root[data-design="2027"] body {
+  background: var(--g-bg-deep);
+  padding: 12px;
+  min-height: 100dvh;
+}
+:root[data-design="2027"] .app {
+  height: calc(100dvh - 24px);
+  min-height: 0;
+  width: 100%;
+}
+:root[data-design="2027"] .app > .main {
+  min-height: 0;
+  overflow: hidden;
+}
+:root[data-design="2027"] .app > .side,
+:root[data-design="2027"] .app > .chats,
+:root[data-design="2027"] .app > .insp {
+  min-height: 0;
+  overflow: auto;
+}
+:root[data-design="2027"] .screen {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+}
+:root[data-design="2027"] .screen > .calwrap {
+  overflow: auto;
+  flex: 1;
+}
+:root[data-design="2027"] .screen > .appbar {
+  flex: 0 0 auto;
+}
+:root[data-design="2027"] .main > .screen {
+  flex: 1;
+}
+:root[data-design="2027"] .bottomnav,
+:root[data-design="2027"] .topbar,
+:root[data-design="2027"] .skip-link {
+  display: none;
+}
+:root[data-design="2027"] .skip {
+  position: fixed;
+}
+:root[data-design="2027"] #confirm-dialog-root,
+
+/* ---------- Мобильный каркас: .scr без витринного .phone ---------- */
+:root[data-design="2027"] .scr {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--g-bg);
+}
+@media (max-width: 760px) {
+  :root[data-design="2027"] body {
+    padding: 0;
+  }
+  :root[data-design="2027"] .app {
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  :root[data-design="2027"] .app .insp {
+    display: none;
+  }
+}
+
+/* ---------- Поиск: прототип рисует .chats-search/.ph-search как div, внутрь кладём input ---------- */
+:root[data-design="2027"] .chats-search input,
+:root[data-design="2027"] .ph-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  padding: 0;
+}
+:root[data-design="2027"] .chats-search input::placeholder,
+:root[data-design="2027"] .ph-search input::placeholder {
+  color: var(--muted);
+}
+:root[data-design="2027"] .chats-search:focus-within,
+:root[data-design="2027"] .ph-search:focus-within {
+  border-color: var(--accent);
+}
+
+/* ---------- Инпуты/селекты/textarea в .field (прототип стилизует только input) ---------- */
+:root[data-design="2027"] .field textarea,
+:root[data-design="2027"] .field select,
+:root[data-design="2027"] .field input[type="datetime-local"],
+:root[data-design="2027"] .field input[type="date"],
+:root[data-design="2027"] .field input[type="search"] {
+  min-height: 40px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--hairline);
+  background: var(--bg);
+  color: var(--ink);
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 13px;
+  outline: 0;
+}
+:root[data-design="2027"] .field textarea:focus,
+:root[data-design="2027"] .field select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+:root[data-design="2027"] .field-error {
+  color: var(--err);
+  font-size: 11.5px;
+}
+:root[data-design="2027"] input[aria-invalid="true"],
+:root[data-design="2027"] textarea[aria-invalid="true"] {
+  border-color: var(--err);
+}
+
+/* ---------- Кнопки-иконки в .meta и .rm ---------- */
+:root[data-design="2027"] .msg .meta button,
+:root[data-design="2027"] .meta button {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+:root[data-design="2027"] .msg .meta button:hover,
+:root[data-design="2027"] .meta button:hover {
+  background: color-mix(in oklab, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+:root[data-design="2027"] .meta button svg,
+:root[data-design="2027"] .msg .meta svg {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ---------- Композер: подсказка и вложения ---------- */
+:root[data-design="2027"] .composer-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+:root[data-design="2027"] .composer .iconb {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--hairline);
+  background: var(--bg);
+}
+:root[data-design="2027"] .composer .send:disabled,
+:root[data-design="2027"] .composer .send[aria-disabled="true"] {
+  opacity: .45;
+  cursor: not-allowed;
+}
+:root[data-design="2027"] .composer textarea {
+  max-height: 140px;
+}
+:root[data-design="2027"] .tabs button.active,
+:root[data-design="2027"] .tabs button[aria-selected="true"] {
+  color: var(--ink);
+  font-weight: 600;
+}
+:root[data-design="2027"] .tabs button.active::after,
+:root[data-design="2027"] .tabs button[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+:root[data-design="2027"] .tabs button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---------- Панель задачи (продуктовый оверлей) ---------- */
+:root[data-design="2027"] .task-detail {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--g-scrim);
+}
+:root[data-design="2027"] .task-detail-card {
+  width: min(560px, 100%);
+  max-height: 82dvh;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  padding: 18px;
+  display: grid;
+  gap: 12px;
+  box-shadow: var(--shadow-lg);
+}
+:root[data-design="2027"] .task-detail-card .row.between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+:root[data-design="2027"] .task-detail-tabs {
+  display: flex;
+  gap: 22px;
+  border-bottom: 1px solid var(--hairline);
+}
+:root[data-design="2027"] .task-detail-tabs button {
+  background: transparent;
+  border: 0;
+  padding: 10px 0;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+  position: relative;
+  font: inherit;
+}
+:root[data-design="2027"] .task-detail-tabs button.active {
+  color: var(--ink);
+  font-weight: 600;
+}
+:root[data-design="2027"] .task-detail-tabs button.active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+:root[data-design="2027"] .task-detail .insp-row,
+:root[data-design="2027"] .task-detail .td-overview > div,
+:root[data-design="2027"] .task-detail .td-overview > p {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* ---------- Диалог подтверждения (продуктовый, на примитивах прототипа) ---------- */
+:root[data-design="2027"] .confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--g-scrim);
+}
+:root[data-design="2027"] .confirm-dialog {
+  width: min(420px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-lg);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+:root[data-design="2027"] .confirm-dialog h2 {
+  margin: 0;
+  font-size: 15px;
+}
+:root[data-design="2027"] .confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+:root[data-design="2027"] .btn.danger {
+  background: var(--err);
+  border-color: var(--err);
+  color: var(--accent-ink);
+}
+
+/* ---------- Инспектор: продуктовые секции и KV ---------- */
+:root[data-design="2027"] .insp .inspector-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+:root[data-design="2027"] .insp-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 12px;
+  padding: 3px 0;
+}
+:root[data-design="2027"] .insp-row span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-design="2027"] .insp .rav {
+  display: inline-flex;
+  width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+:root[data-design="2027"] .month-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  margin: 4px 0;
+}
+:root[data-design="2027"] .month-grid .md-head {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  color: var(--muted);
+  text-align: center;
+  padding: 4px 0;
+}
+:root[data-design="2027"] .month-grid .md {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  border-radius: var(--r-sm);
+  padding: 6px 0 5px;
+  font-size: 12px;
+  color: var(--ink-2);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  min-height: 44px;
+}
+:root[data-design="2027"] .month-grid .md.other {
+  color: var(--faint);
+  background: transparent;
+  border-color: transparent;
+}
+:root[data-design="2027"] .month-grid .md.today {
+  border-color: var(--accent);
+}
+:root[data-design="2027"] .month-grid .md.on {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--ink);
+  font-weight: 600;
+}
+:root[data-design="2027"] .month-grid .dots,
+:root[data-design="2027"] .month-legend .dots {
+  display: flex;
+  gap: 3px;
+}
+:root[data-design="2027"] .month-grid .dots i,
+:root[data-design="2027"] .month-legend .dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  display: block;
+}
+:root[data-design="2027"] .month-grid .dots i.k-meeting,
+:root[data-design="2027"] .month-legend .dots i.k-meeting { background: var(--accent); }
+:root[data-design="2027"] .month-grid .dots i.k-task,
+:root[data-design="2027"] .month-legend .dots i.k-task { background: var(--warn); }
+:root[data-design="2027"] .month-grid .dots i.k-reminder,
+:root[data-design="2027"] .month-legend .dots i.k-reminder { background: var(--ok); }
+:root[data-design="2027"] .month-grid .dots i.k-order,
+:root[data-design="2027"] .month-legend .dots i.k-order { background: var(--warn); }
+:root[data-design="2027"] .month-legend {
+  display: flex;
+  gap: 14px;
+  font-size: 11px;
+  color: var(--muted);
+  padding: 6px 2px;
+  flex-wrap: wrap;
+}
+:root[data-design="2027"] .month-legend .legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+:root[data-design="2027"] .calendar-sources .src .act {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+:root[data-design="2027"] .ics-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+:root[data-design="2027"] .ics-error {
+  color: var(--err);
+  font-size: 11.5px;
+}
+:root[data-design="2027"] .src .ic.act {
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+}
+
+/* ---------- Календарь-док: поповер/скелетон/обёртка ---------- */
+:root[data-design="2027"] .caldock-wrap {
+  position: relative;
+}
+:root[data-design="2027"] .caldock-skeleton {
+  padding: 0 24px;
+}
+:root[data-design="2027"] .caldock-skeleton .caldock-inner {
+  min-height: 44px;
+  opacity: 0.45;
+}
+:root[data-design="2027"] .caldock-pop {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(100% + 8px);
+  width: min(520px, calc(100vw - 32px));
+  max-height: 60dvh;
+  overflow: auto;
+  z-index: 30;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-lg);
+  padding: 12px;
+}
+:root[data-design="2027"] .caldock-pop-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+:root[data-design="2027"] .caldock-pop-head b {
+  flex: 1;
+  font-size: 13px;
+}
+:root[data-design="2027"] .caldock-next {
+  max-width: 720px;
+  margin: 6px auto 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  padding: 0 6px;
+}
+:root[data-design="2027"] .caldock-next b {
+  color: var(--ink-2);
+  font-weight: 600;
+}
+:root[data-design="2027"] #mobile-nav-2027 {
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+}
+:root[data-design="2027"] #mobile-nav-2027[hidden] {
+  display: none;
+}
+@media (min-width: 761px) {
+  :root[data-design="2027"] #mobile-nav-2027 {
+    display: none;
+  }
+}
+
+/* ---------- Плашка «Новые сообщения» ---------- */
+:root[data-design="2027"] .new-pill-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 4px 12px 8px;
+}
+:root[data-design="2027"] .new-pill {
+  position: sticky;
+  bottom: 12px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 8px 14px;
+  box-shadow: var(--shadow-lg);
+  cursor: pointer;
+}
+:root[data-design="2027"] .new-pill .n {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-radius: 8px;
+  padding: 0 5px;
+  font-size: 11px;
+}
+
+/* ---------- Тред: вложения, заметки, таблицы, цитаты, прогресс ---------- */
+:root[data-design="2027"] .msg .text,
+:root[data-design="2027"] .msg .body {
+  min-width: 0;
+}
+:root[data-design="2027"] .msg .text h1,
+:root[data-design="2027"] .msg .text h2 {
+  font-size: 15px;
+  margin: 16px 0 8px;
+  letter-spacing: -.01em;
+}
+:root[data-design="2027"] .msg .text blockquote {
+  margin: 0 0 10px;
+  padding: 4px 10px;
+  border-left: 2px solid var(--accent);
+  background: var(--accent-soft);
+  border-radius: 0 8px 8px 0;
+}
+:root[data-design="2027"] .msg .text pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+:root[data-design="2027"] .msg .code {
+  margin: 8px 0;
+}
+:root[data-design="2027"] .msg .tool {
+  margin: 8px 0;
+}
+:root[data-design="2027"] .msg .msg-images,
+:root[data-design="2027"] .msg .msg-attachments,
+:root[data-design="2027"] .msg .msg-pdfs,
+:root[data-design="2027"] .msg .msg-notes {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+:root[data-design="2027"] .msg .msg-images img {
+  max-width: 100%;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--hairline);
+  display: block;
+}
+:root[data-design="2027"] .msg .attachment-chip,
+:root[data-design="2027"] .msg .pdf-thumb,
+:root[data-design="2027"] .msg .note-voice {
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  border-radius: var(--r-sm);
+  padding: 8px 10px;
+  font-size: 12px;
+}
+:root[data-design="2027"] .msg .deleted-label {
+  color: var(--muted);
+  font-style: italic;
+  font-size: 12.5px;
+}
+:root[data-design="2027"] .thread .scroll-progress {
+  margin: 0 -24px;
+}
+:root[data-design="2027"] .thread-approval-card,
+:root[data-design="2027"] .thread-onboarding,
+:root[data-design="2027"] .thread-empty {
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  border-radius: var(--r-md);
+  padding: 14px;
+  box-shadow: var(--shadow-sm);
+}
+:root[data-design="2027"] .thread-empty {
+  margin: 18px auto;
+  max-width: 620px;
+  text-align: center;
+}
+:root[data-design="2027"] .thread-suggestions .suggestions,
+:root[data-design="2027"] .suggestions {
+  margin-top: 10px;
+  text-align: left;
+}
+:root[data-design="2027"] .suggestions ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+:root[data-design="2027"] .suggestions .sugg-item,
+:root[data-design="2027"] .suggestions button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  border-radius: var(--r-sm);
+  padding: 9px 11px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  cursor: pointer;
+}
+:root[data-design="2027"] .suggestions .sugg-item:hover,
+:root[data-design="2027"] .suggestions button:hover {
+  border-color: var(--accent);
+}
+:root[data-design="2027"] .suggestions .sugg-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+
+/* ---------- Комната: продуктовые элементы (ответы, вложения, системные строки) ---------- */
+:root[data-design="2027"] .rmessages {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+:root[data-design="2027"] .rmessages .msg {
+  display: flex;
+}
+:root[data-design="2027"] .rmessages .rm {
+  display: flex;
+}
+:root[data-design="2027"] .room .typing {
+  align-self: flex-start;
+  padding: 2px 6px;
+}
+:root[data-design="2027"] .room .typing-dots i,
+
+/* ---------- График/табы в мобильном списке комнат ---------- */
+:root[data-design="2027"] .screen-tabs,
+:root[data-design="2027"] .modal-tabs {
+  display: flex;
+  gap: 18px;
+  border-bottom: 1px solid var(--hairline);
+  padding: 0 16px;
+  overflow-x: auto;
+}
+:root[data-design="2027"] .screen-tabs button,
+:root[data-design="2027"] .modal-tabs button {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 10px 0;
+  font: inherit;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+:root[data-design="2027"] .screen-tabs button.active,
+:root[data-design="2027"] .modal-tabs button.active {
+  color: var(--ink);
+  font-weight: 600;
+  border-bottom-color: var(--accent);
+}
+:root[data-design="2027"] .rooms-page,
+:root[data-design="2027"] .rooms-full {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
+/* ---------- Галерея/прочие экраны: контейнеры продуктовых форм ---------- */
+:root[data-design="2027"] .design-screen,
+:root[data-design="2027"] .tasks-screen {
+  padding: 18px 22px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+:root[data-design="2027"] .tasks-screen .card,
+:root[data-design="2027"] .design-screen .card,
+:root[data-design="2027"] .more-screen .card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+:root[data-design="2027"] .bcard .row {
+  gap: 10px;
+}
+:root[data-design="2027"] .screen > .card,
+:root[data-design="2027"] .screen > .task-detail-card {
+  margin: 0;
+}
+:root[data-design="2027"] .more-screen {
+  padding: 18px 22px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* ---------- Форма события и шторки (продуктовые оверлеи) ---------- */
+:root[data-design="2027"] .sheet-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 75;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--g-scrim);
+}
+:root[data-design="2027"] .sheet-card {
+  width: min(560px, 100%);
+  max-height: 86dvh;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-lg);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+:root[data-design="2027"] .sheet-card h2 {
+  margin: 0;
+  font-size: 16px;
+}
+:root[data-design="2027"] .sheet-card .row.between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+:root[data-design="2027"] .sheet-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+:root[data-design="2027"] .form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+:root[data-design="2027"] .form-grid .field.full {
+  grid-column: 1 / -1;
+}
+@media (max-width: 600px) {
+  :root[data-design="2027"] .form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+:root[data-design="2027"] .detail-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+:root[data-design="2027"] .detail-card .kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+/* ---------- Ошибки/тосты/пустые состояния продуктовых экранов ---------- */
+:root[data-design="2027"] .error-banner {
+  margin: 12px 22px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--err);
+  border-radius: var(--r-sm);
+  background: var(--err-soft);
+  color: var(--err);
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+:root[data-design="2027"] .toast {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  z-index: 90;
+  background: var(--ink);
+  color: var(--bg);
+  padding: 9px 14px;
+  border-radius: var(--r-pill);
+  font-size: 12.5px;
+  box-shadow: var(--shadow-lg);
+}
+:root[data-design="2027"] .toast.error {
+  background: var(--err);
+  color: var(--accent-ink);
+}
+:root[data-design="2027"] .empty {
+  padding: 14px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* ---------- Файлы/медиа в карточках задач и комнат ---------- */
+:root[data-design="2027"] .task-card-actions,
+:root[data-design="2027"] .row-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+:root[data-design="2027"] .provider-item,
+:root[data-design="2027"] .row.between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* ---------- Reduced motion ---------- */
+@media (prefers-reduced-motion: reduce) {
+  :root[data-design="2027"] *,
+  :root[data-design="2027"] *::before,
+  :root[data-design="2027"] *::after {
+    scroll-behavior: auto;
+    transition-duration: 0.01ms;
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+  }
+}
+
+/* ---------- Дополнительные продуктовые классы экранов 2027 ---------- */
+:root[data-design="2027"] .rooms-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 16px 0;
+}
+:root[data-design="2027"] .rooms-toolbar select,
+:root[data-design="2027"] .rooms-toolbar .iconb {
+  height: 32px;
+}
+:root[data-design="2027"] .rooms-toolbar select {
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink);
+  padding: 0 8px;
+  font: inherit;
+  font-size: 12px;
+}
+:root[data-design="2027"] .rooms-screen .chats-search {
+  margin: 10px 16px 6px;
+}
+:root[data-design="2027"] .rooms-screen .chats-list {
+  padding: 6px 10px;
+}
+:root[data-design="2027"] .tasks-forms {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+@media (max-width: 760px) {
+  :root[data-design="2027"] .tasks-forms {
+    grid-template-columns: 1fr;
+  }
+}
+:root[data-design="2027"] .tasks-forms .card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+:root[data-design="2027"] .cards-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+:root[data-design="2027"] .ui-empty-title {
+  margin: 0;
+  font-size: 14px;
+}
+:root[data-design="2027"] .ui-empty-text {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  max-width: 38ch;
+}
+:root[data-design="2027"] .ui-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+:root[data-design="2027"] .ui-error-title {
+  margin: 0;
+  font-size: 13px;
+}
+:root[data-design="2027"] .ui-error-text {
+  font-size: 12.5px;
+}
+:root[data-design="2027"] .ui-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 0;
+}
+:root[data-design="2027"] .ui-skeleton .sk {
+  height: 14px;
+}
+:root[data-design="2027"] .ui-skeleton .sk.short {
+  width: 60%;
+}
+:root[data-design="2027"] .field.full,
+:root[data-design="2027"] .btn-row.full,
+:root[data-design="2027"] .row.full {
+  grid-column: 1 / -1;
+}
+:root[data-design="2027"] .btn-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+:root[data-design="2027"] .field > span {
+  font-size: 11.5px;
+  color: inherit;
+}
+:root[data-design="2027"] .card .field {
+  min-width: 0;
+}
+:root[data-design="2027"] .room-card {
+  cursor: pointer;
+}
+:root[data-design="2027"] .sheet-card label.row {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+:root[data-design="2027"] .sheet-card label.row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+}
+
+/* ---------- More screen ---------- */
+:root[data-design="2027"] .more-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+:root[data-design="2027"] .more-hero h1 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: -.02em;
+}
+:root[data-design="2027"] .more-hero p {
+  margin: 0;
+}
+:root[data-design="2027"] .more-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+:root[data-design="2027"] .more-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 8px;
+}
+:root[data-design="2027"] .more-item {
+  justify-content: flex-start;
+  width: 100%;
+  text-align: left;
+}
+:root[data-design="2027"] .more-item .ic {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  flex: 0 0 auto;
+}
+:root[data-design="2027"] .main > .content {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+:root[data-design="2027"] .room-module-tabs {
+  background: var(--surface);
+  border-color: var(--hairline);
+}
+:root[data-design="2027"] .room-module-tabs button,
+:root[data-design="2027"] .screen-tabs button {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  color: var(--ink-2);
+}
+:root[data-design="2027"] .room-module-tabs button.active,
+:root[data-design="2027"] .screen-tabs button.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-deep);
+}
+:root[data-design="2027"].dark .room-module-tabs button.active,
+:root[data-design="2027"].dark .screen-tabs button.active {
+  color: var(--accent);
+}
+
+/* A11Y/темы (итерация 1): легаси body.dark переопределяет --muted/--accent и др. на body,
+ * поэтому дублируем алиасы прототипа на body (p27-слой идёт последним и выигрывает). */
+:root[data-design="2027"] body,
+:root[data-design="2027"] body.dark {
+  --bg: var(--g-bg);
+  --bg-deep: var(--g-bg-deep);
+  --surface: var(--g-surface);
+  --ink: var(--g-ink);
+  --ink-2: var(--g-ink-2);
+  --muted: var(--g-muted);
+  --faint: var(--g-faint);
+  --hairline: var(--g-hairline);
+  --hairline-soft: var(--g-hairline-soft);
+  --hover: var(--g-hover);
+  --bubble: var(--g-bubble);
+  --accent: var(--g-accent);
+  --accent-2: var(--g-accent-2);
+  --accent-deep: var(--g-accent-deep);
+  --accent-ink: var(--g-accent-ink);
+  --accent-soft: var(--g-accent-soft);
+  --ok: var(--g-ok);
+  --warn: var(--g-warn);
+  --err: var(--g-err);
+  --ok-soft: var(--g-ok-soft);
+  --warn-soft: var(--g-warn-soft);
+  --err-soft: var(--g-err-soft);
+  --shadow-sm: var(--g-shadow-sm);
+  --shadow-lg: var(--g-shadow-lg);
+  --r-sm: var(--g-r-sm);
+  --r-md: var(--g-r-md);
+  --r-lg: var(--g-r-lg);
+  --r-pill: var(--g-r-pill);
+  --ease: var(--g-ease);
+}
+:root[data-design="2027"] .tabs,
+:root[data-design="2027"] .task-detail-tabs {
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  border-radius: 0;
+}
+
+/* Навигация: продуктовые <button> внутри .navi повторяют вид прототипных .navi a. */
+:root[data-design="2027"] .side-nav button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  box-shadow: none;
+  transform: none;
+}
+:root[data-design="2027"] .side-nav button:hover {
+  background: color-mix(in oklab, var(--ink) 5%, transparent);
+  color: var(--ink);
+}
+:root[data-design="2027"] .side-nav button.active,
+:root[data-design="2027"] .side-nav button.on {
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: none;
+}
+:root[data-design="2027"] .side-nav button svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.75;
+  opacity: .75;
+}
+:root[data-design="2027"] .side-nav button.active svg {
+  color: inherit;
+  opacity: 1;
+}
+
+/* ===== Паритет v9, этап 1: критическая геометрия ===== */
+:root[data-design="2027"] .app-shell .thread-main .appbar {
+  height: 56px;
+  min-height: 56px;
+  padding: 0 18px;
+}
+:root[data-design="2027"] .thread-main .thread-scroll {
+  max-width: none;
+  width: 100%;
+}
+:root[data-design="2027"] .thread > #message-list.col,
+:root[data-design="2027"] .thread.rmessages > #message-list.col {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  flex: 0 0 auto;
+}
+:root[data-design="2027"] .scr > .main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+:root[data-design="2027"] .scr .side,
+:root[data-design="2027"] .scr .chats,
+:root[data-design="2027"] .scr .insp {
+  display: none;
+}
+:root[data-design="2027"] .scr {
+  position: relative;
+}
+:root[data-design="2027"] .scr .thread.ph-thread {
+  flex: 1;
+  overflow: auto;
+}
+:root[data-design="2027"] .composer-tools > summary {
+  list-style: none;
+}
+:root[data-design="2027"] .composer-tools > summary::-webkit-details-marker {
+  display: none;
+}
+:root[data-design="2027"] .composer-tools[open] {
+  position: relative;
+}
+:root[data-design="2027"] .composer-tools .composer-toolbar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 35;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  width: min(360px, 90vw);
+}
+
+/* ===== Паритет v9, этап 1b ===== */
+:root[data-design="2027"] .composer {
+  flex-direction: row;
+  flex-wrap: nowrap;
+}
+:root[data-design="2027"] .composer textarea {
+  width: auto;
+}
+:root[data-design="2027"] .ph-caldock .bar {
+  height: auto;
+  min-height: 44px;
+}
+:root[data-design="2027"] .ph-caldock .bar .ar {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+/* ===== Паритет v9, этап 2: page chrome как в прототипе (desktop) ===== */
+:root[data-design="2027"] body {
+  padding: 0;
+}
+:root[data-design="2027"] .page {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 28px 24px 64px;
+}
+:root[data-design="2027"] .page .app {
+  width: 100%;
+  height: auto;
+  min-height: 760px;
+}
+:root[data-design="2027"] .design-page .screen {
+  overflow: visible;
+}
+:root[data-design="2027"] .composer-card textarea {
+  min-height: 38px;
+  height: 38px;
+}
+:root[data-design="2027"] .room .rcomposer,
+:root[data-design="2027"] .rcomposer {
+  padding: 10px 14px 14px;
+}
+:root[data-design="2027"] .room .rcomposer .composer,
+:root[data-design="2027"] .rcomposer .composer {
+  border-radius: 18px;
+}
+:root[data-design="2027"] .ph-calhead .iconb {
+  width: 30px;
+  height: 30px;
+}
+@media (max-width: 760px) {
+  :root[data-design="2027"] body {
+    padding: 0;
+  }
+}
+
+:root[data-design="2027"] body {
+  display: block;
+  padding: 0;
+}
+:root[data-design="2027"] #app {
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  min-height: 100dvh;
+}
+:root[data-design="2027"] .composer-card textarea {
+  min-height: 38px;
+  height: 38px;
+  max-height: 140px;
+}
+:root[data-design="2027"] .ph-composer .composer {
+  min-height: 56px;
+}
+:root[data-design="2027"] .ph-composer .composer textarea {
+  min-height: 38px;
+  height: 38px;
+}
+
+/* ===== Паритет v9, этап 3: контент main без легаси-паддингов; галерея без лишних отступов ===== */
+:root[data-design="2027"] .main > .content {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+:root[data-design="2027"] .design-page .screen.design-screen {
+  padding: 0;
+  gap: 0;
+  overflow: visible;
+}
+:root[data-design="2027"] .design-page .design-screen > .board {
+  width: 100%;
+}
+
+/* Меню дополнительных разделов доступно по клику на профиль (визуально профиль как в v9). */
+:root[data-design="2027"] .side {
+  position: relative;
+}
+:root[data-design="2027"] .side-profile {
+  margin-top: 0;
+}
+:root[data-design="2027"] .side-profile > summary {
+  list-style: none;
+  cursor: pointer;
+}
+:root[data-design="2027"] .side-profile > summary::-webkit-details-marker {
+  display: none;
+}
+:root[data-design="2027"] .side-menu {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 64px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+}
+:root[data-design="2027"] .thread.rmessages > #message-list.col {
+  max-width: none;
+  width: 100%;
+}
+:root[data-design="2027"] .rm .meta,
+:root[data-design="2027"] .rm .msg-action-bar {
+  display: none;
+}
+
+:root[data-design="2027"] .tabs button,
+:root[data-design="2027"] .task-detail-tabs button {
+  background: transparent;
+  color: var(--muted);
+}
+:root[data-design="2027"] .tabs button.active,
+:root[data-design="2027"] .tabs button[aria-selected="true"],
+:root[data-design="2027"] .task-detail-tabs button.active {
+  color: var(--ink);
+}
+
+/* ===== Композер v9: инструменты в поповере «+», визуально как в эталоне ===== */
+:root[data-design="2027"] .composer-tools {
+  position: relative;
+  flex: 0 0 auto;
+  margin: 0;
+}
+:root[data-design="2027"] .composer-tools > summary {
+  list-style: none;
+  cursor: pointer;
+}
+:root[data-design="2027"] .composer-tools > summary::-webkit-details-marker {
+  display: none;
+}
+:root[data-design="2027"] .composer-tools .composer-toolbar {
+  left: 0;
+  right: auto;
+  width: min(340px, 84vw);
+}
+:root[data-design="2027"] .composer-tools .tool-btn.attach-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+:root[data-design="2027"] .col > .usermsg + .meta,
+:root[data-design="2027"] .col > .usermsg + .meta + .msg-action-bar,
+:root[data-design="2027"] .col > .msg .msg-action-bar {
+  display: none;
+}
+
+/* Кнопка отправки в композере — 38×38 как в v9 (поверх легаси .send-btn 44px). */
+:root[data-design="2027"] .composer .send.send-btn {
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  min-height: 38px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-ink);
+  box-shadow: 0 6px 16px color-mix(in oklab, var(--accent) 32%, transparent);
+}
+:root[data-design="2027"] .composer .send.send-btn:disabled {
+  opacity: .45;
+}
+
+/* Точные значения v9 поверх легаси-базы (цвет/интерлиньяж/размеры). */
+:root[data-design="2027"] .msg {
+  line-height: 1.5;
+}
+:root[data-design="2027"] .msg .who b {
+  color: var(--ink);
+}
+:root[data-design="2027"] .card {
+  color: var(--ink);
+}
+:root[data-design="2027"] .calendar-appbar .btn.sec {
+  padding: 7px 12px;
+  font-size: 12px;
+}
+:root[data-design="2027"] .btn {
+  min-height: 0;
+  height: auto;
+  letter-spacing: normal;
+}
+:root[data-design="2027"] .field input {
+  min-height: 0;
+}

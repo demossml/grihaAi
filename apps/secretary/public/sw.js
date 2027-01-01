@@ -57,6 +57,7 @@ const SHELL = [
   "./ui/webmcp.js",
   "./ui/states.js",
   "./ui/calendar-view.js",
+  "./ui/calendar-event.js",
   "./screens/calendar.js",
   "./lib/chat-list.js",
   "./lib/app-links.js",

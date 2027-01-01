@@ -26,7 +26,7 @@ test("chatRowsHtml: пустой результат даёт «Ничего не
 
 test("chatsColumnHtml: поиск, подвал и экранирование запроса", () => {
   const html = chatsColumnHtml(entries, { query: '"><script>' });
-  assert.match(html, /class="chats-search"[^>]*data-input="chat-query"/);
+  assert.match(html, /class="chats-search">.*data-input="chat-query"/s);
   assert.match(html, /placeholder="Поиск по чатам"/);
   assert.match(html, /data-action="open-create-room"/);
   assert.match(html, /id="chats-list-2027"/);

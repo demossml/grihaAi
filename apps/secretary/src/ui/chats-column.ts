@@ -32,11 +32,11 @@ export function chatsColumnHtml(entries: readonly ChatListEntry[], options: Chat
   const placeholder = variant === "full" ? "Поиск по комнатам" : "Поиск по чатам";
   const foot = variant === "full"
     ? ""
-    : `<div class="chats-foot"><button class="btn sec chats-new" type="button" data-action="open-create-room">+ Новая комната</button></div>`;
-  return `<aside class="ph-chats" aria-label="${title}"><div class="chats" data-variant="${variant}">
-    <div class="chats-head"><b>${title}</b></div>
-    <div class="chats-search-wrap"><input class="chats-search" type="search" data-input="chat-query" value="${esc(query)}" placeholder="${placeholder}" aria-label="${placeholder}" autocomplete="off"></div>
+    : `<div class="chats-foot"><button class="btn sec chats-new" type="button" data-action="open-create-room"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Новая комната</button></div>`;
+  return `<aside class="chats" aria-label="${title}" data-variant="${variant}">
+    <div class="chats-head"><b>${title}</b><button class="iconb" type="button" data-action="open-create-room" aria-label="Новый чат" data-tip="Новый чат"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
+    <div class="chats-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><input type="search" data-input="chat-query" value="${esc(query)}" placeholder="${placeholder}" aria-label="${placeholder}" autocomplete="off" /></div>
     <div class="chats-list" id="chats-list-2027">${chatRowsHtml(entries, options.activeId, query)}</div>
     ${foot}
-  </div></aside>`;
+  </aside>`;
 }

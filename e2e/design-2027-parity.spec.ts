@@ -17,11 +17,14 @@ test.describe("Design 2027 parity", () => {
   test("Q8: галерея компонентов открывается из «Ещё»", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await loginDev(page);
-    await page.locator('.side-nav [data-screen="more"]').first().click();
+    await page.locator(".side-profile > summary").click();
+    await page.locator('.side-menu [data-screen="more"]').first().click();
     await page.locator('[data-action="go-screen"][data-screen="design"]').first().click();
     await expect(page.locator(".design-screen")).toBeVisible();
+    await expect(page.locator(".design-screen .board .bcard.c6")).toHaveCount(4);
     await expect(page.locator(".design-screen .btn.ink")).toHaveCount(1);
-    await expect(page.locator(".design-screen .confirm-dialog")).toBeVisible();
+    await expect(page.locator(".design-screen .bcard .tabs a.on")).toHaveText("Обзор");
+    await expect(page.locator(".design-screen")).toContainText("Подтвердить действие?");
   });
 
   test("Q4: календарь — период, вид «Месяц» с легендой типов", async ({ page }) => {
@@ -29,7 +32,9 @@ test.describe("Design 2027 parity", () => {
     await loginDev(page);
     await page.locator('.side-nav [data-screen="calendar"]').first().click();
     await expect(page.locator(".calendar-screen")).toBeVisible();
-    await expect(page.locator(".calendar-screen .screen-head small")).toContainText("задачи, встречи и напоминания");
+    await expect(page.locator(".calendar-screen .appbar h1")).toContainText("Календарь");
+    await expect(page.locator(".calendar-screen .appbar h1 small")).toContainText("задачи, встречи и напоминания");
+    await expect(page.locator(".calendar-screen .calwrap")).not.toContainText("Unauthorized");
     await page.locator('[data-action="calendar-view"][data-view="month"]').click();
     await expect(page.locator(".month-legend")).toBeVisible();
   });
@@ -37,7 +42,8 @@ test.describe("Design 2027 parity", () => {
   test("каркас: сайдбар с ws-head, профилем и порядком Чат · Календарь · Задачи · Память", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await loginDev(page);
-    await expect(page.locator(".app-sidebar .ws-head b")).toHaveText("Principal · Гриша");
+    await expect(page.locator(".app-sidebar .ws-head b")).toHaveText("Рабочее пространство");
+    await expect(page.locator(".app-sidebar .ws-head small")).toHaveText("Principal · Гриша");
     await expect(page.locator(".app-sidebar .profile")).toBeVisible();
     const labels = await page.locator(".app-sidebar .side-nav button span").allTextContents();
     expect(labels.slice(0, 4)).toEqual(["Чат", "Календарь", "Задачи", "Память"]);
@@ -53,15 +59,34 @@ test.describe("Design 2027 parity", () => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await loginDev(page);
     await page.locator('.side-nav [data-screen="tasks"]').first().click();
-    await expect(page.locator(".screen").first()).toBeVisible();
+    await expect(page.locator(".screen.tasks-screen")).toBeVisible();
+    await page.locator("#task-title").fill("Проверить панель задачи");
+    await page.locator('[data-action="create-task"]').click();
+    const open = page.locator('.tasks-list [data-action="task-open"]').first();
+    await expect(open).toBeVisible();
+    await open.click();
+    await expect(page.locator(".task-detail")).toBeVisible();
+    await expect(page.locator(".task-detail .tabs [role=tab]")).toHaveCount(3);
+    await page.locator('.task-detail [data-action="task-detail-tab"][data-tab="activity"]').click();
+    await expect(page.locator(".task-detail")).toContainText("Текущий статус");
+    await page.locator('.task-detail [data-action="task-detail-close"]').first().click();
+    await expect(page.locator(".task-detail")).toHaveCount(0);
   });
 
   test("Q6: мобильный экран комнат — поиск и «Недавние»", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await loginDev(page);
+    await expect(page.locator("nav.ph-nav a")).toHaveCount(4);
     await page.locator('nav.ph-nav a[href="/rooms"]').click();
-    await expect(page.locator(".rooms-search")).toBeVisible();
-    await expect(page.locator(".rooms-page.rooms-full")).toBeVisible();
+    await expect(page.locator(".rooms-mobile .ph-listhead b")).toHaveText("Комнаты");
+    await expect(page.locator(".ph-search")).toBeVisible();
+    await expect(page.locator(".ph-search input")).toHaveAttribute("placeholder", "Поиск по комнатам");
+    await expect(page.locator(".ph-chats .ph-sec")).toHaveText("Недавние");
+    await expect(page).not.toHaveURL(/\/rooms$/);
+    for (const link of ["/chat", "/calendar", "/more"]) {
+      await page.locator(`nav.ph-nav a[href="${link}"]`).click();
+      await expect(page).toHaveURL(/\/app\//);
+    }
   });
 
   test("подзаголовок поиска с ⌘K и подсказка композера видны в треде", async ({ page }) => {

@@ -78,10 +78,11 @@ export function taskToItem(task: TaskRecord, tz: string, now: string, roomNames:
     priority: task.priority ?? null,
     source: { type: "task", id: task.id },
     actions,
+    ...(task.details ? { notes: task.details } : {}),
   };
 }
 
-export function eventToItem(ev: CalendarEventRecord, tz: string): CalendarItem[] {
+export function eventToItem(ev: CalendarEventRecord, tz: string, roomNames: Record<string, string> = {}): CalendarItem[] {
   if (ev.status === "cancelled") return [];
   const startDate = ev.allDay ? dateInTimeZone(ev.startsAt, tz) : dateInTimeZone(ev.startsAt, tz);
   const endDate = dateInTimeZone(ev.endsAt, tz);
@@ -96,12 +97,15 @@ export function eventToItem(ev: CalendarEventRecord, tz: string): CalendarItem[]
     allDay: ev.allDay,
     status: ev.status === "tentative" ? "tentative" : "confirmed",
     roomId: ev.roomId ?? null,
-    roomName: null,
+    roomName: ev.roomId ? (roomNames[ev.roomId] ?? null) : null,
     assigneeId: null,
     assignerId: null,
     priority: null,
     source: { type: "event" as const, id: ev.id },
     actions: ["open", "reschedule"] as CalendarItem["actions"],
+    ...(ev.notes ? { notes: ev.notes } : {}),
+    ...(ev.location ? { location: ev.location } : {}),
+    ...(ev.meetLink ? { meetLink: ev.meetLink } : {}),
   }));
 }
 
@@ -139,7 +143,7 @@ export function buildCalendarRange(input: CalendarInput): CalendarRange {
     if (bucket) bucket.push(item);
   };
   for (const t of input.tasks) push(taskToItem(t, input.tz, now, input.roomNames));
-  for (const e of input.events) for (const item of eventToItem(e, input.tz)) push(item);
+  for (const e of input.events) for (const item of eventToItem(e, input.tz, input.roomNames ?? {})) push(item);
   for (const r of input.reminders) push(reminderToItem(r, input.tz));
 
   const kindOrder: Record<CalendarItem["kind"], number> = { meeting: 0, order: 1, task: 2, reminder: 3 };
