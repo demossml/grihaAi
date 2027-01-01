@@ -1,4 +1,4 @@
-const CACHE = "griha-secretary-v48";
+const CACHE = "griha-secretary-v49";
 const SHELL = [
   "./",
   "./index.html",
@@ -157,6 +157,8 @@ async function postPushTelemetry(base, payload) {
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));
+  // Новая версия применяется сразу: не ждём закрытия вкладок и кнопки «⟳».
+  self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
