@@ -84,7 +84,7 @@ import { chatRowsHtml, chatsColumnHtml } from "./ui/chats-column.js";
 import { buildChatListEntries } from "./lib/chat-list.js";
 import { agendaHtml, calendarDockHtml, chatListHtml, formatTime, mobileNavHtml, newMessagesPillHtml, type CalendarDayView, type CalendarItemView, type ChatListEntry } from "./ui/calendar-view.js";
 import { calendarStats } from "./ui/calendar-stats.js";
-import { isKeyboardOpen, mobileNavVisibility } from "./ui/mobile-nav-state.js";
+import { appHeightPx, isKeyboardOpen, mobileNavVisibility } from "./ui/mobile-nav-state.js";
 import { caldockPopReducer } from "./ui/caldock-pop.js";
 import { calendarRangeFor, parseAppLink, resolveChatOpen } from "./lib/app-links.js";
 import { skillsScreenHtml } from "./screens/skills.js";
@@ -281,7 +281,8 @@ function setupViewportTracking(): void {
     const offsetTop = viewport?.offsetTop ?? 0;
     const keyboard = Math.max(0, window.innerHeight - height - offsetTop);
     const root = document.documentElement.style;
-    root.setProperty("--app-height", `${Math.round(height)}px`);
+    // Без клавиатуры — высота layout-viewport (включает safe-area): нижний бар у самого края.
+    root.setProperty("--app-height", `${Math.round(appHeightPx(window.innerHeight, viewport?.height))}px`);
     root.setProperty("--app-offset-top", `${Math.round(offsetTop)}px`);
     root.setProperty("--keyboard-inset", `${Math.round(keyboard)}px`);
   };

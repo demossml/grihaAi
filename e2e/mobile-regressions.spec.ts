@@ -72,6 +72,26 @@ test("альбомная ориентация телефона: мобильны
   expect(composer!.top).toBeGreaterThanOrEqual(0);
   const size = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, vw: window.innerWidth }));
   expect(size.sw).toBeLessThanOrEqual(size.vw + 1);
+  // В альбомной ориентации нижний бар остаётся и прижат к нижнему краю экрана.
+  const nav = page.locator(".ph-nav");
+  await expect(nav).toBeVisible();
+  const navGeo = await page.evaluate(() => {
+    const r = document.querySelector(".ph-nav")!.getBoundingClientRect();
+    return { bottom: Math.round(r.bottom), vh: window.innerHeight };
+  });
+  expect(Math.abs(navGeo.bottom - navGeo.vh)).toBeLessThanOrEqual(1);
+});
+
+test("нижний бар прижат к нижнему краю экрана (высота от layout-viewport, не от visualViewport)", async ({ page }) => {
+  await loginDev(page);
+  const geo = await page.evaluate(() => {
+    const nav = document.querySelector(".ph-nav")!.getBoundingClientRect();
+    const shell = document.querySelector(".scr")!.getBoundingClientRect();
+    return { navBottom: Math.round(nav.bottom), shellBottom: Math.round(shell.bottom), innerHeight: window.innerHeight, appHeight: getComputedStyle(document.documentElement).getPropertyValue("--app-height").trim() };
+  });
+  expect(geo.appHeight).toBe(`${geo.innerHeight}px`);
+  expect(Math.abs(geo.shellBottom - geo.innerHeight)).toBeLessThanOrEqual(1);
+  expect(Math.abs(geo.navBottom - geo.innerHeight)).toBeLessThanOrEqual(1);
 });
 
 test("на мобильном текстовые поля не меньше 16px (iOS не приближает экран)", async ({ page }) => {

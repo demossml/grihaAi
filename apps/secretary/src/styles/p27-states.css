@@ -480,11 +480,8 @@
 :root[data-design="2027"] #mobile-nav-2027[hidden] {
   display: none;
 }
-@media (min-width: 761px) {
-  :root[data-design="2027"] #mobile-nav-2027 {
-    display: none;
-  }
-}
+/* Видимость бара решает JS (mobileNavVisibility): в альбомной ориентации телефона
+   ширина > 760px, но каркас всё равно мобильный — бар должен оставаться. */
 
 /* ---------- Плашка «Новые сообщения» ---------- */
 :root[data-design="2027"] .new-pill-wrap {
