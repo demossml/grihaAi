@@ -138,7 +138,22 @@ export function selectToolNames(mode: "chat" | "agent", userText: string, maxToo
   if (/список|покаж|что\s+у\s+меня|какие\s+задач|задач/i.test(userText)) add("task_list");
   if (/запомн|предпочт|помни\s+обо\s+мне|заметк/i.test(userText)) add("memory_save");
   if (/найд|вспомн|из\s+памяти|что\s+ты\s+помн/i.test(userText)) add("memory_search");
-  if (/календар|встреч|событ/i.test(userText)) add("calendar_list");
+  if (/календар|встреч|событ/i.test(userText)) {
+    add("agenda_list");
+    add("event_create");
+    add("calendar_list");
+  }
+  if (/повестк|расписан|что\s+сегодня|на\s+недел|планы\s+на/i.test(userText)) add("agenda_list");
+  if (/поруч|назнач|сделай|передай/i.test(userText)) {
+    add("task_create");
+    add("task_update");
+  }
+  if (/готово|выполн|закрой|принял|отказ/i.test(userText)) {
+    add("task_complete");
+    add("task_accept");
+    add("task_decline");
+  }
+  if (/перен|сдвин|измени.*напомин|напомин.*измени/i.test(userText)) add("reminder_update");
   if (/почт|письм|gmail|email/i.test(userText)) add("email_summary");
   // The HTTP skill is enabled by default; keep its schema available to the model even when
   // the request is phrased without an explicit URL/API word. Worker removes it if the skill is off.

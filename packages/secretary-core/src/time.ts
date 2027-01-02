@@ -267,3 +267,12 @@ export function nextOccurrence(schedule: { kind: string; rrule?: string; dtstart
   void hhmm;
   return undefined;
 }
+
+/** ISO 8601 duration (PT30M, P1D, PT1H30M) → миллисекунды; null, если не распознана. */
+export function parseIsoDurationMs(value: string): number | null {
+  const m = /^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/i.exec(value.trim());
+  if (!m) return null;
+  const n = (i: number) => (m[i] ? Number(m[i]) : 0);
+  const ms = n(1) * 604_800_000 + n(2) * 86_400_000 + n(3) * 3_600_000 + n(4) * 60_000 + n(5) * 1_000;
+  return ms > 0 ? ms : null;
+}

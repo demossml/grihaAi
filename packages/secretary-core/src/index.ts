@@ -563,7 +563,8 @@ export interface SchedulePrefs {
 
 export type ReminderSchedule =
   | { kind: "once"; at: string }
-  | { kind: "rrule"; rrule: string; dtstart: string };
+  | { kind: "rrule"; rrule: string; dtstart: string; timezone?: string }
+  | { kind: "relative"; taskId: string; before: string; timezone?: string };
 
 /** Относительное напоминание: за сколько до срока задачи (только с task_id). */
 export interface ReminderBefore {

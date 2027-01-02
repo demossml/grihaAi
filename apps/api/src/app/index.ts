@@ -441,6 +441,38 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
     }
   });
   routes.route("/", createTaskRoutes(store));
+  routes.post("/proposals/:id/accept", async (c) => {
+    try {
+      const user = appUser(c);
+      const res = await worker.resolveProposal({ tenantId: user.tenantId, userId: user.id, proposalId: c.req.param("id"), decision: "accept" });
+      if (!res.ok) {
+        if (res.error === "not_found" || res.error === "not_pending") throw new AppError(404, "proposal_not_found");
+        if (res.error === "proposal_expired") throw new AppError(410, "proposal_expired");
+        if (res.error === "assignee_not_room_member") throw new AppError(400, "assignee_not_room_member");
+        if (res.error === "forbidden") throw new AppError(403, "forbidden");
+        throw new AppError(400, res.error);
+      }
+      return c.json({ ok: true, result: res.result ?? null });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
+  routes.post("/proposals/:id/decline", async (c) => {
+    try {
+      const user = appUser(c);
+      const res = await worker.resolveProposal({ tenantId: user.tenantId, userId: user.id, proposalId: c.req.param("id"), decision: "decline" });
+      if (!res.ok) {
+        if (res.error === "not_found" || res.error === "not_pending") throw new AppError(404, "proposal_not_found");
+        if (res.error === "proposal_expired") throw new AppError(410, "proposal_expired");
+        throw new AppError(400, res.error);
+      }
+      return c.json({ ok: true });
+    } catch (error) {
+      return appErrorResponse(error);
+    }
+  });
+
   routes.route("/widgets", createAppWidgetRoutes(store, widgetRepo));
   routes.route("/push", createPushRoutes(store, { notifications }));
   routes.route("/approvals", createApprovalRoutes(store, repositories, kernel, approvalActionSecret, () => now().getTime()));

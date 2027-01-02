@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { getConfigDir } from "@griha/config";
 import { BoundaryGuard } from "@griha/core";
 import { recordBoundaryAudit } from "./boundary-audit.js";
-import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, localYMD, nextOccurrence, quietDeferUntil, capToolResultContent, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, prepareToolMessagesForCall, resolveToolOutputPolicy, resolveToolSwitches, toolApprovalDecision, type BackgroundJob, type Conversation, type PermissionMode, type NotificationRecord, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
+import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, localYMD, nextOccurrence, parseIsoDurationMs, quietDeferUntil, capToolResultContent, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, prepareToolMessagesForCall, resolveToolOutputPolicy, resolveToolSwitches, toolApprovalDecision, type BackgroundJob, type Conversation, type PermissionMode, type NotificationRecord, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, buildFeedbackCandidates, type SecretaryStore, type TurnFeedbackCandidateRecord } from "@griha/secretary-data";
 import {
   ProviderError,
@@ -1037,6 +1037,9 @@ export class TurnWorker {
     const leaseMs = this.envInt("GRIHA_REMINDER_LEASE_MS", 60_000);
 
     this.store.requeueStaleReminderClaims(nowIso, leaseMs);
+    for (const id of this.store.expireProposals(nowIso)) {
+      this.store.appendAudit({ tenantId: "", userId: "", action: "proposal.expired", targetType: "proposal", targetId: id });
+    }
     for (const paused of this.store.pauseExhaustedReminders(nowIso)) {
       this.store.appendAudit({ tenantId: paused.tenantId, userId: paused.userId, action: "reminder.paused", targetType: "reminder", targetId: paused.id });
       console.log(`[reminder] paused ${paused.id} attempts=${paused.attempts ?? 0}`);
@@ -1111,6 +1114,61 @@ export class TurnWorker {
     }
     this.dispatchFollowups(nowIso);
     this.dispatchOverdueTasks(nowIso);
+  }
+
+  /** v2 (§4.6): подтверждение/отказ предложения; исполнение — через тот же executeTool (ACL, version, идемпотентность). */
+  async resolveProposal(input: { tenantId: string; userId: string; proposalId: string; decision: "accept" | "decline" }): Promise<{ ok: true; result?: unknown } | { ok: false; error: string }> {
+    const row = this.store.getProposal(input.proposalId);
+    if (!row || row.tenant_id !== input.tenantId || row.user_id !== input.userId) return { ok: false, error: "not_found" };
+    const closed = this.store.closeProposal(input.proposalId, input.tenantId, input.userId, input.decision === "decline" ? "declined" : "accepted");
+    if (!closed.ok) {
+      if (closed.reason === "expired") this.store.appendAudit({ tenantId: input.tenantId, userId: input.userId, action: "proposal.expired", targetType: "proposal", targetId: input.proposalId });
+      return { ok: false, error: closed.reason === "expired" ? "proposal_expired" : closed.reason };
+    }
+    if (input.decision === "decline") {
+      this.store.appendAudit({ tenantId: input.tenantId, userId: input.userId, action: "proposal.declined", targetType: "proposal", targetId: input.proposalId });
+      return { ok: true };
+    }
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = JSON.parse(String(row.payload_json)) as Record<string, unknown>;
+    } catch {
+      this.store.reopenProposal(input.proposalId);
+      return { ok: false, error: "invalid_payload" };
+    }
+    const toolName = row.kind === "event" ? "event_create" : row.kind === "reminder" ? "reminder_create" : "task_create";
+    const conversationId = String(row.conversation_id);
+    const conversation = this.store.getConversation(conversationId);
+    const user = this.store.getUser(input.userId);
+    const turn: Turn = {
+      id: `proposal:${input.proposalId}`,
+      conversationId,
+      userId: input.userId,
+      tenantId: input.tenantId,
+      channel: (conversation?.channel as Turn["channel"] | undefined) ?? "pwa",
+      status: "running",
+      idempotencyKey: `proposal:${input.proposalId}`,
+      attempts: 1,
+      createdAt: this.now().toISOString(),
+    };
+    void user;
+    const result = await this.executeTool(turn, toolName, payload);
+    const failed = Boolean(result && typeof result === "object" && (result as { ok?: boolean }).ok === false);
+    if (failed) {
+      // Валидация/ACL не прошла: предложение возвращаем в pending, чтобы его можно было исправить/отклонить.
+      this.store.reopenProposal(input.proposalId);
+      this.store.appendAudit({ tenantId: input.tenantId, userId: input.userId, action: "proposal.failed", targetType: "proposal", targetId: input.proposalId, meta: { error: (result as { error?: string }).error ?? null } });
+      return { ok: false, error: String((result as { error?: string }).error ?? "proposal_failed") };
+    }
+    this.store.appendAudit({ tenantId: input.tenantId, userId: input.userId, action: "proposal.accepted", targetType: "proposal", targetId: input.proposalId });
+    return { ok: true, result };
+  }
+
+  /** Создать предложение (правило «сначала предложить — потом сделать»). */
+  createProposal(input: { tenantId: string; userId: string; conversationId: string; roomId?: string; kind: "task" | "event" | "reminder" | "assignment"; payload: Record<string, unknown> }): { id: string; expiresAt: string } {
+    const res = this.store.createProposal(input);
+    this.store.appendAudit({ tenantId: input.tenantId, userId: input.userId, action: "proposal.created", targetType: "proposal", targetId: res.id, meta: { kind: input.kind } });
+    return res;
   }
 
   /** v2 (§9.3): единственный follow-up на срабатывание; ключ уведомления = guard от дублей. */
@@ -2247,21 +2305,176 @@ export class TurnWorker {
     if (name === "task_create") {
       const title = typeof args.title === "string" ? args.title.trim() : "";
       if (!title) return { ok: false, error: "title_required" };
+      const roomIdRaw = typeof args.roomId === "string" ? args.roomId.trim() : "";
+      const assigneeUserId = typeof args.assigneeUserId === "string" ? args.assigneeUserId.trim() : "";
+      // v2: поручение — только в комнате, где пользователь editor/owner, и исполнитель — участник комнаты.
+      if (roomIdRaw) {
+        const role = this.store.getEffectiveConversationRole(roomIdRaw, turn.userId);
+        if (role === null) return { ok: false, error: "forbidden" };
+        if (role === "viewer") return { ok: false, error: "conversation_read_only" };
+        if (assigneeUserId && this.store.getEffectiveConversationRole(roomIdRaw, assigneeUserId) === null) {
+          return { ok: false, error: "assignee_not_room_member" };
+        }
+      } else if (assigneeUserId) {
+        return { ok: false, error: "room_required_for_assignment" };
+      }
       const task = this.store.createTask({
         tenantId: turn.tenantId,
         userId: turn.userId,
         title,
         ...(typeof args.details === "string" ? { details: args.details } : {}),
         ...(typeof args.dueAt === "string" ? { dueAt: args.dueAt } : {}),
+        ...(typeof args.timezone === "string" ? { timezone: args.timezone } : {}),
         ...(args.priority === "low" || args.priority === "normal" || args.priority === "high" ? { priority: args.priority } : {}),
         source: "chat",
         conversationId: turn.conversationId,
+        ...(roomIdRaw ? { roomId: roomIdRaw } : {}),
+        ...(assigneeUserId ? { assigneeUserId, assignedByUserId: turn.userId } : {}),
+        ...(typeof args.idempotencyKey === "string" && args.idempotencyKey.trim() ? { idempotencyKey: args.idempotencyKey.trim() } : {}),
       });
       return { ok: true, task };
     }
     if (name === "task_list") {
       const status = typeof args.status === "string" ? args.status : undefined;
+      if (args.scope !== undefined || args.from !== undefined || args.to !== undefined) {
+        const scopeRaw = args.scope === "mine" ? "mine" : args.scope === "rooms" || args.scope === "room" ? "rooms" : "all";
+        const tasks = this.store.listTasksFiltered(turn.tenantId, turn.userId, {
+          ...(status ? { status: [status] } : {}),
+          scope: scopeRaw,
+          ...(typeof args.from === "string" ? { from: args.from } : {}),
+          ...(typeof args.to === "string" ? { to: args.to } : {}),
+        });
+        return { ok: true, tasks };
+      }
       return { ok: true, tasks: this.store.listTasks(turn.tenantId, turn.userId, status) };
+    }
+    if (name === "task_update") {
+      const id = typeof args.id === "string" ? args.id.trim() : "";
+      if (!id) return { ok: false, error: "id_required" };
+      const cur = this.store.getTask(id);
+      if (!cur || cur.tenantId !== turn.tenantId) return { ok: false, error: "task_not_found" };
+      const assigneeUserId = typeof args.assigneeUserId === "string" ? args.assigneeUserId.trim() : undefined;
+      if (assigneeUserId) {
+        const convId = cur.roomId ?? cur.conversationId;
+        if (!convId) return { ok: false, error: "room_required_for_assignment" };
+        const editorRole = this.store.getEffectiveConversationRole(convId, turn.userId);
+        if (editorRole !== "owner" && editorRole !== "editor") return { ok: false, error: "forbidden" };
+        if (this.store.getEffectiveConversationRole(convId, assigneeUserId) === null) return { ok: false, error: "assignee_not_room_member" };
+      }
+      const res = this.store.updateTaskActor(id, turn.tenantId, turn.userId, {
+        ...(typeof args.title === "string" ? { title: args.title } : {}),
+        ...(typeof args.details === "string" ? { details: args.details } : {}),
+        ...(typeof args.dueAt === "string" ? { dueAt: args.dueAt } : {}),
+        ...(args.priority === "low" || args.priority === "normal" || args.priority === "high" ? { priority: args.priority } : {}),
+        ...(typeof args.status === "string" && ["open", "in_progress", "done", "cancelled"].includes(args.status) ? { status: args.status as "open" | "in_progress" | "done" | "cancelled" } : {}),
+        ...(assigneeUserId ? { assigneeUserId } : {}),
+        ...(typeof args.version === "number" ? { version: args.version } : {}),
+      });
+      if (!res.ok) return { ok: false, error: res.reason, ...(res.reason === "version_conflict" ? { currentVersion: res.currentVersion } : {}) };
+      return { ok: true, task: res.task };
+    }
+    if (name === "task_complete" || name === "task_accept" || name === "task_decline") {
+      const id = typeof args.id === "string" ? args.id.trim() : "";
+      if (!id) return { ok: false, error: "id_required" };
+      const action = name === "task_complete" ? "complete" : name === "task_accept" ? "accept" : "decline";
+      const res = this.store.taskAction(id, turn.tenantId, turn.userId, action, {
+        ...(typeof args.version === "number" ? { version: args.version } : {}),
+        ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
+      });
+      if (!res.ok) return { ok: false, error: res.reason };
+      return { ok: true, task: res.task };
+    }
+    if (name === "event_create") {
+      const title = typeof args.title === "string" ? args.title.trim() : "";
+      const startsAt = typeof args.startsAt === "string" ? args.startsAt.trim() : "";
+      const endsAt = typeof args.endsAt === "string" ? args.endsAt.trim() : "";
+      if (!title || !Number.isFinite(Date.parse(startsAt)) || !Number.isFinite(Date.parse(endsAt))) return { ok: false, error: "title_starts_ends_required" };
+      if (Date.parse(endsAt) < Date.parse(startsAt)) return { ok: false, error: "ends_before_starts" };
+      const roomId = typeof args.roomId === "string" && args.roomId.trim() ? args.roomId.trim() : undefined;
+      if (roomId) {
+        const role = this.store.getEffectiveConversationRole(roomId, turn.userId);
+        if (role === null) return { ok: false, error: "forbidden" };
+        if (role === "viewer") return { ok: false, error: "conversation_read_only" };
+      }
+      const event = this.store.createCalendarEvent({
+        tenantId: turn.tenantId,
+        userId: turn.userId,
+        title,
+        startsAt,
+        endsAt,
+        ...(args.allDay === true ? { allDay: true } : {}),
+        ...(typeof args.timezone === "string" ? { timezone: args.timezone } : {}),
+        ...(typeof args.location === "string" ? { location: args.location } : {}),
+        ...(typeof args.details === "string" ? { details: args.details } : {}),
+        ...(roomId ? { roomId } : {}),
+        conversationId: turn.conversationId,
+        source: "chat",
+        ...(typeof args.idempotencyKey === "string" && args.idempotencyKey.trim() ? { idempotencyKey: args.idempotencyKey.trim() } : {}),
+      });
+      return { ok: true, event };
+    }
+    if (name === "event_update") {
+      const id = typeof args.id === "string" ? args.id.trim() : "";
+      if (!id) return { ok: false, error: "id_required" };
+      const res = this.store.updateEventActor(id, turn.tenantId, turn.userId, {
+        ...(typeof args.title === "string" ? { title: args.title } : {}),
+        ...(typeof args.details === "string" ? { details: args.details } : {}),
+        ...(typeof args.startsAt === "string" ? { startsAt: args.startsAt } : {}),
+        ...(typeof args.endsAt === "string" ? { endsAt: args.endsAt } : {}),
+        ...(args.allDay === true || args.allDay === false ? { allDay: args.allDay } : {}),
+        ...(typeof args.location === "string" ? { location: args.location } : {}),
+        ...(args.status === "scheduled" || args.status === "cancelled" ? { status: args.status } : {}),
+        ...(typeof args.version === "number" ? { version: args.version } : {}),
+      });
+      if (!res.ok) return { ok: false, error: res.reason, ...(res.reason === "version_conflict" ? { currentVersion: res.currentVersion } : {}) };
+      return { ok: true, event: res.event };
+    }
+    if (name === "agenda_list") {
+      const from = typeof args.from === "string" ? args.from : "";
+      const to = typeof args.to === "string" ? args.to : "";
+      if (!Number.isFinite(Date.parse(from)) || !Number.isFinite(Date.parse(to))) return { ok: false, error: "from_to_required" };
+      const tz = this.store.getUser(turn.userId)?.timezone ?? "Europe/Moscow";
+      const events = this.store.listCalendarEvents(turn.tenantId, turn.userId, from, to).filter((e) => e.status !== "cancelled");
+      const tasks = this.store.listTasksFiltered(turn.tenantId, turn.userId, { from, to }).filter((t) => t.status !== "cancelled");
+      const reminders = this.store.listReminders(turn.tenantId, turn.userId).filter((r) => r.status === "active" && r.nextRunAt && r.nextRunAt >= from && r.nextRunAt <= to);
+      return {
+        ok: true,
+        timezone: tz,
+        from,
+        to,
+        events: events.map((e) => ({ id: e.id, title: e.title, startsAt: e.startsAt, endsAt: e.endsAt, allDay: e.allDay, location: e.location ?? null, status: e.status })),
+        tasks: tasks.map((t) => ({ id: t.id, title: t.title, dueAt: t.dueAt ?? null, status: t.status, priority: t.priority, assigneeUserId: t.assigneeUserId ?? null })),
+        reminders: reminders.map((r) => ({ id: r.id, text: r.text, nextRunAt: r.nextRunAt ?? null, channel: r.channel })),
+      };
+    }
+    if (name === "reminder_update") {
+      const id = typeof args.id === "string" ? args.id.trim() : "";
+      if (!id) return { ok: false, error: "id_required" };
+      const cur = this.store.getReminder(id);
+      if (!cur || cur.tenantId !== turn.tenantId || cur.userId !== turn.userId) return { ok: false, error: "reminder_not_found" };
+      const schedRaw = args.schedule as Record<string, unknown> | undefined;
+      let schedule = cur.schedule;
+      let nextRunAt = cur.nextRunAt;
+      if (schedRaw && typeof schedRaw.rrule === "string" && typeof schedRaw.dtstart === "string") {
+        schedule = { kind: "rrule", rrule: schedRaw.rrule.trim(), dtstart: schedRaw.dtstart.trim() };
+        const tz = typeof args.timezone === "string" ? args.timezone : cur.timezone ?? "Europe/Moscow";
+        const next = nextOccurrence(schedule, this.now().toISOString(), tz);
+        nextRunAt = next ?? undefined;
+      } else if (typeof args.before === "string") {
+        if (!cur.taskId) return { ok: false, error: "task_id_required_for_relative" };
+        schedule = { kind: "relative", taskId: cur.taskId, before: args.before.trim(), ...(cur.timezone ? { timezone: cur.timezone } : {}) };
+      }
+      const channel = args.channel === "telegram" || args.channel === "webpush" || args.channel === "both" ? args.channel : undefined;
+      const status = args.status === "active" || args.status === "paused" || args.status === "done" ? args.status : undefined;
+      const updated = this.store.updateReminder(id, turn.tenantId, turn.userId, {
+        ...(typeof args.text === "string" && args.text.trim() ? { text: args.text.trim() } : {}),
+        ...(schedule !== cur.schedule ? { schedule } : {}),
+        ...(channel ? { channel } : {}),
+        ...(status ? { status } : {}),
+        ...(nextRunAt !== cur.nextRunAt && nextRunAt ? { nextRunAt } : {}),
+      });
+      if (!updated) return { ok: false, error: "reminder_not_found" };
+      return { ok: true, reminder: updated };
     }
     if (name === "automation_list") {
       if (!user || !hasCapability(user.role, "automation.manage")) return { ok: false, error: "capability_denied" };
@@ -2360,12 +2573,40 @@ export class TurnWorker {
     if (name === "reminder_create") {
       const text = typeof args.text === "string" ? args.text.trim() : "";
       const at = typeof args.at === "string" ? args.at.trim() : "";
-      if (!text || !at || !Number.isFinite(Date.parse(at))) return { ok: false, error: "text_and_iso_at_required" };
+      const schedRaw = args.schedule as Record<string, unknown> | undefined;
+      const hasRrule = Boolean(schedRaw && typeof schedRaw.rrule === "string" && typeof schedRaw.dtstart === "string");
+      const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : "";
+      const before = typeof args.before === "string" && args.before.trim() ? args.before.trim() : "";
+      const hasRelative = Boolean(taskId && before);
+      if (!text) return { ok: false, error: "text_required" };
+      if (!hasRrule && !hasRelative && (!at || !Number.isFinite(Date.parse(at)))) return { ok: false, error: "text_and_iso_at_required" };
       const conversation = this.store.getConversation(turn.conversationId);
       const isChatRequest = conversation?.kind === "group" && /в этом чате|в чате|сюда/i.test(text);
       // R-28: a chat with proactiveReminders=false must not get chat reminders from the tool.
       if (isChatRequest && conversation?.proactiveReminders === false) {
         return { ok: false, error: "chat_reminders_disabled" };
+      }
+      const channel = args.channel === "telegram" || args.channel === "webpush" || args.channel === "both" ? args.channel : undefined;
+      const timezone = typeof args.timezone === "string" ? args.timezone.trim() : this.store.getUser(turn.userId)?.timezone ?? "Europe/Moscow";
+      let schedule: ReminderRecord["schedule"];
+      let nextRunAt: string | undefined;
+      if (hasRrule) {
+        schedule = { kind: "rrule", rrule: String(schedRaw!.rrule).trim(), dtstart: String(schedRaw!.dtstart).trim(), ...(timezone ? { timezone } : {}) };
+        nextRunAt = nextOccurrence(schedule, this.now().toISOString(), timezone) ?? undefined;
+        if (!nextRunAt) return { ok: false, error: "invalid_rrule" };
+      } else if (hasRelative) {
+        const task = this.store.getTask(taskId);
+        if (!task || task.tenantId !== turn.tenantId || !this.store.canSeeTask(task, turn.tenantId, turn.userId)) return { ok: false, error: "task_not_found" };
+        if (!task.dueAt) return { ok: false, error: "task_without_due" };
+        const dueMs = Date.parse(task.dueAt);
+        const dur = parseIsoDurationMs(before);
+        if (!Number.isFinite(dueMs) || dur === null) return { ok: false, error: "invalid_before_duration" };
+        const fireAt = new Date(dueMs - dur).toISOString();
+        schedule = { kind: "relative", taskId, before, timezone };
+        nextRunAt = fireAt;
+      } else {
+        schedule = { kind: "once", at };
+        nextRunAt = at;
       }
       const reminder = this.store.createReminder({
         tenantId: turn.tenantId,
@@ -2373,8 +2614,11 @@ export class TurnWorker {
         createdBy: turn.userId,
         ...(isChatRequest ? { conversationId: turn.conversationId, scope: "chat" as const } : { scope: "personal" as const }),
         text,
-        schedule: { kind: "once", at },
-        nextRunAt: at,
+        schedule,
+        ...(taskId ? { taskId } : {}),
+        ...(channel ? { channel } : {}),
+        ...(timezone ? { timezone } : {}),
+        ...(nextRunAt ? { nextRunAt } : {}),
       });
       return { ok: true, reminder };
     }

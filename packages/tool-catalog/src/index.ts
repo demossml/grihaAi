@@ -95,14 +95,18 @@ const READ = ["http_skill"] as const;
 export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   tool(
     "task_create",
-    "Создать задачу пользователя.",
+    "Создать задачу. Для поручения в комнате укажи roomId и assigneeUserId (исполнитель — участник комнаты).",
     {
       type: "object",
       properties: {
         title: { type: "string" },
         details: { type: "string" },
         dueAt: { type: "string", description: "ISO 8601 due date/time" },
+        timezone: { type: "string", description: "IANA timezone, по умолчанию TZ пользователя" },
         priority: { type: "string", enum: ["low", "normal", "high"] },
+        roomId: { type: "string", description: "Комната для поручения" },
+        assigneeUserId: { type: "string", description: "Исполнитель (участник комнаты)" },
+        idempotencyKey: { type: "string" },
       },
       required: ["title"],
     },
@@ -110,20 +114,44 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   ),
   tool(
     "task_list",
-    "Показать задачи пользователя.",
-    { type: "object", properties: { status: { type: "string" } } },
-    { domain: "task", toolset: "tasks", risk: "low", write: false, channels: [...PWA], availability: ["always"] },
-  ),
-  tool(
-    "reminder_create",
-    "Создать напоминание на конкретное время (ISO 8601).",
+    "Показать задачи пользователя и задачи комнат, где он участник.",
     {
       type: "object",
-      properties: { text: { type: "string" }, at: { type: "string", description: "ISO 8601 datetime" } },
-      required: ["text", "at"],
+      properties: {
+        status: { type: "string", enum: ["open", "in_progress", "done", "cancelled"] },
+        scope: { type: "string", enum: ["mine", "assigned", "room", "all"] },
+        from: { type: "string", description: "ISO 8601 начало периода (по dueAt)" },
+        to: { type: "string", description: "ISO 8601 конец периода (по dueAt)" },
+      },
+    },
+    { domain: "task", toolset: "tasks", risk: "low", write: false, channels: [...PWA], availability: ["always"] },
+  ),
+  tool("task_update", "Изменить задачу: заголовок, детали, срок, приоритет, статус, исполнителя.", { type: "object", properties: { id: { type: "string" }, title: { type: "string" }, details: { type: "string" }, dueAt: { type: "string" }, priority: { type: "string", enum: ["low", "normal", "high"] }, status: { type: "string", enum: ["open", "in_progress", "done", "cancelled"] }, assigneeUserId: { type: "string" }, version: { type: "integer" } }, required: ["id"] }, { domain: "task", toolset: "tasks", risk: "medium", write: true, channels: [...PWA], availability: ["always"] }),
+  tool("task_complete", "Отметить задачу выполненной.", { type: "object", properties: { id: { type: "string" }, version: { type: "integer" } }, required: ["id"] }, { domain: "task", toolset: "tasks", risk: "medium", write: true, channels: [...PWA], availability: ["always"] }),
+  tool("task_accept", "Взять порученную задачу в работу (только исполнитель).", { type: "object", properties: { id: { type: "string" }, version: { type: "integer" } }, required: ["id"] }, { domain: "task", toolset: "tasks", risk: "medium", write: true, channels: [...PWA], availability: ["always"] }),
+  tool("task_decline", "Отказаться от порученной задачи.", { type: "object", properties: { id: { type: "string" }, reason: { type: "string" }, version: { type: "integer" } }, required: ["id"] }, { domain: "task", toolset: "tasks", risk: "medium", write: true, channels: [...PWA], availability: ["always"] }),
+  tool(
+    "reminder_create",
+    "Создать напоминание: разовое (`at`), повторяющееся (`schedule: rrule+dtstart`) или относительное к сроку задачи (`taskId`+`before`).",
+    {
+      type: "object",
+      properties: {
+        text: { type: "string" },
+        at: { type: "string", description: "ISO 8601 — для разового напоминания" },
+        schedule: { type: "object", properties: { rrule: { type: "string", description: "например FREQ=DAILY;BYHOUR=9" }, dtstart: { type: "string" } }, required: ["rrule", "dtstart"] },
+        taskId: { type: "string", description: "Для относительного напоминания" },
+        before: { type: "string", description: "ISO 8601 duration, например PT30M" },
+        channel: { type: "string", enum: ["telegram", "webpush", "both"] },
+        timezone: { type: "string" },
+      },
+      required: ["text"],
     },
     { domain: "reminder", toolset: "reminder", risk: "medium", write: true, channels: [...PWA], availability: ["always"] },
   ),
+  tool("reminder_update", "Изменить напоминание: текст, срок, расписание, канал или статус.", { type: "object", properties: { id: { type: "string" }, text: { type: "string" }, before: { type: "string" }, schedule: { type: "object", properties: { rrule: { type: "string" }, dtstart: { type: "string" } } }, channel: { type: "string", enum: ["telegram", "webpush", "both"] }, status: { type: "string", enum: ["active", "paused", "done"] } }, required: ["id"] }, { domain: "reminder", toolset: "reminder", risk: "medium", write: true, channels: [...PWA], availability: ["always"] }),
+  tool("event_create", "Создать событие в календаре.", { type: "object", properties: { title: { type: "string" }, startsAt: { type: "string" }, endsAt: { type: "string" }, allDay: { type: "boolean" }, timezone: { type: "string" }, location: { type: "string" }, roomId: { type: "string" }, details: { type: "string" }, idempotencyKey: { type: "string" } }, required: ["title", "startsAt", "endsAt"] }, { domain: "calendar", toolset: "calendar", risk: "medium", write: true, channels: [...PWA], availability: ["always"] }),
+  tool("event_update", "Изменить событие календаря.", { type: "object", properties: { id: { type: "string" }, title: { type: "string" }, details: { type: "string" }, startsAt: { type: "string" }, endsAt: { type: "string" }, allDay: { type: "boolean" }, location: { type: "string" }, status: { type: "string", enum: ["scheduled", "cancelled"] }, version: { type: "integer" } }, required: ["id"] }, { domain: "calendar", toolset: "calendar", risk: "medium", write: true, channels: [...PWA], availability: ["always"] }),
+  tool("agenda_list", "Показать повестку: события, задачи и напоминания за период.", { type: "object", properties: { from: { type: "string" }, to: { type: "string" }, scope: { type: "string", enum: ["mine", "room", "all"] } }, required: ["from", "to"] }, { domain: "calendar", toolset: "calendar", risk: "low", write: false, channels: [...PWA], availability: ["always"] }),
   tool(
     "memory_save",
     "Сохранить долговременный факт/предпочтение пользователя.",

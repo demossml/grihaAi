@@ -651,6 +651,21 @@ CREATE TABLE IF NOT EXISTS provider_usage (
   cost_usd REAL,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pending_proposals (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  room_id TEXT,
+  kind TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_pending_proposals_lookup
+  ON pending_proposals(tenant_id, user_id, conversation_id, status, expires_at);
 CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -7764,6 +7779,56 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return row ? rowToTask(row) : null;
   }
 
+  // ---------- pending proposals (v2, §4.6) ----------
+  createProposal(input: { tenantId: string; userId: string; conversationId: string; roomId?: string; kind: "task" | "event" | "reminder" | "assignment"; payload: Record<string, unknown>; ttlMs?: number }): { id: string; expiresAt: string } {
+    const id = shortId("prop");
+    const nowMs = new Date(this.nowIso).getTime();
+    const expiresAt = new Date(nowMs + (input.ttlMs ?? 3_600_000)).toISOString();
+    this.db
+      .prepare(`INSERT INTO pending_proposals (id, tenant_id, user_id, conversation_id, room_id, kind, payload_json, status, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`)
+      .run(id, input.tenantId, input.userId, input.conversationId, input.roomId ?? null, input.kind, JSON.stringify(input.payload), expiresAt, this.nowIso);
+    return { id, expiresAt };
+  }
+
+  getProposal(id: string): Record<string, unknown> | null {
+    const row = this.db.prepare(`SELECT * FROM pending_proposals WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ?? null;
+  }
+
+  listProposals(tenantId: string, userId: string, conversationId?: string): Array<Record<string, unknown>> {
+    const rows = conversationId
+      ? this.db.prepare(`SELECT * FROM pending_proposals WHERE tenant_id = ? AND user_id = ? AND conversation_id = ? ORDER BY created_at DESC`).all(tenantId, userId, conversationId)
+      : this.db.prepare(`SELECT * FROM pending_proposals WHERE tenant_id = ? AND user_id = ? ORDER BY created_at DESC`).all(tenantId, userId);
+    return rows as Array<Record<string, unknown>>;
+  }
+
+  /** Одноразовое закрытие предложения. Чужое/несуществующее → not_found, не pending → not_pending, истёкшее → expired. */
+  closeProposal(id: string, tenantId: string, userId: string, status: "accepted" | "declined" | "expired"): { ok: true; proposal: Record<string, unknown> } | { ok: false; reason: "not_found" | "not_pending" | "expired" } {
+    const row = this.db.prepare(`SELECT * FROM pending_proposals WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    if (!row || row.tenant_id !== tenantId || row.user_id !== userId) return { ok: false, reason: "not_found" };
+    if (row.status !== "pending") return { ok: false, reason: "not_pending" };
+    if (String(row.expires_at) <= this.nowIso) {
+      this.db.prepare(`UPDATE pending_proposals SET status = 'expired', resolved_at = ? WHERE id = ? AND status = 'pending'`).run(this.nowIso, id);
+      return { ok: false, reason: "expired" };
+    }
+    const res = this.db.prepare(`UPDATE pending_proposals SET status = ?, resolved_at = ? WHERE id = ? AND status = 'pending'`).run(status, this.nowIso, id);
+    if (Number(res.changes) !== 1) return { ok: false, reason: "not_pending" };
+    return { ok: true, proposal: { ...row, status, resolved_at: this.nowIso } };
+  }
+
+  /** Возврат предложения в pending (если исполнение не удалось — предложение не сгорает). */
+  reopenProposal(id: string): void {
+    this.db.prepare(`UPDATE pending_proposals SET status = 'pending', resolved_at = NULL WHERE id = ?`).run(id);
+  }
+
+  expireProposals(nowIso: string): string[] {
+    const rows = this.db.prepare(`SELECT id FROM pending_proposals WHERE status = 'pending' AND expires_at <= ?`).all(nowIso) as Array<{ id: string }>;
+    for (const row of rows) {
+      this.db.prepare(`UPDATE pending_proposals SET status = 'expired', resolved_at = ? WHERE id = ? AND status = 'pending'`).run(nowIso, row.id);
+    }
+    return rows.map((row) => row.id);
+  }
+
   listTasks(tenantId: string, userId: string, status?: string): TaskRecord[] {
     // STR-3: видимость задачи в комнате определяется доступом к комнате (room_visibility,
     // членство в комнате/пространстве), а не legacy-колонкой conversations.visibility='shared'.
@@ -8150,7 +8215,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }): ReminderRecord {
     const id = shortId("rem");
     const ts = this.nowIso;
-    const nextRunAt = input.nextRunAt ?? (input.schedule.kind === "once" ? input.schedule.at : input.schedule.dtstart);
+    const nextRunAt = input.nextRunAt ?? (input.schedule.kind === "once" ? input.schedule.at : input.schedule.kind === "rrule" ? input.schedule.dtstart : undefined);
     this.db
       .prepare(
         `INSERT INTO reminders (id, tenant_id, user_id, task_id, conversation_id, scope, created_by, text, schedule_json, timezone, channel, status, next_run_at, kind, before_json, attempts, created_at, updated_at)
