@@ -5,9 +5,14 @@ import type { SecretaryStore } from "@griha/secretary-data";
 import { resolveVapidConfig } from "../push/vapid.js";
 import { isPushNotificationAllowed } from "./preferences.js";
 import { APPROVAL_ACTION_TTL_MS, signApprovalAction } from "./approval-action.js";
+import { signTaskAction, TASK_ACTION_TTL_MS } from "./task-action.js";
+
+export interface TelegramInlineKeyboard {
+  inline_keyboard: Array<Array<{ text: string; callback_data?: string; url?: string }>>;
+}
 
 export interface TelegramNotificationSender {
-  send(input: { telegramId: string; text: string }): Promise<{
+  send(input: { telegramId: string; text: string; replyMarkup?: TelegramInlineKeyboard }): Promise<{
     ok: boolean;
     error?: string;
     retryable?: boolean;
@@ -32,6 +37,7 @@ export interface NotificationDispatcherOptions {
   retryDelayMs?: number;
   fetchImpl?: typeof fetch;
   approvalActionSecret?: Buffer;
+  taskActionSecret?: Buffer;
 }
 
 export interface NotificationDispatchResult {
@@ -71,6 +77,7 @@ function createDefaultTelegramSender(fetchImpl: typeof fetch = fetch): TelegramN
             chat_id: input.telegramId,
             text: input.text,
             disable_web_page_preview: true,
+            ...(input.replyMarkup ? { reply_markup: input.replyMarkup } : {}),
           }),
           // R-28: never let a hung Telegram request block the dispatcher.
           signal: AbortSignal.timeout(Number(process.env.GRIHA_TELEGRAM_NOTIFY_TIMEOUT_MS ?? 10_000)),
@@ -148,7 +155,7 @@ export function trimPushPayload(payload: NotificationRecord["payload"]): Notific
   const data = fullData.length <= 1800
     ? rawData
     : Object.fromEntries(
-        ["badgeCount", "notificationId", "roomId", "messageId", "spaceId", "reminder", "approvalId", "actionToken"]
+        ["badgeCount", "notificationId", "roomId", "messageId", "spaceId", "reminder", "approvalId", "actionToken", "taskId", "reminderId", "conversationId"]
           .filter((key) => key in rawData)
           .map((key) => [key, rawData[key]]),
       );
@@ -164,12 +171,31 @@ export function trimPushPayload(payload: NotificationRecord["payload"]): Notific
   };
 }
 
+function buildTelegramReplyMarkup(payload: NotificationRecord["payload"]): TelegramInlineKeyboard | undefined {
+  const data = payload.data ?? {};
+  const taskId = typeof data.taskId === "string" ? data.taskId : "";
+  const reminderId = typeof data.reminderId === "string" ? data.reminderId : "";
+  const buttons: Array<{ text: string; callback_data: string }> = [];
+  for (const action of payload.actions ?? []) {
+    if (action.action === "done") {
+      const id = taskId || reminderId;
+      if (id) buttons.push({ text: action.title.slice(0, 40), callback_data: `tt:done:${id.slice(0, 40)}` });
+    } else if (action.action === "snooze") {
+      const id = reminderId || taskId;
+      if (id) buttons.push({ text: action.title.slice(0, 40), callback_data: `tt:snooze:${id.slice(0, 40)}` });
+    }
+  }
+  if (buttons.length === 0) return undefined;
+  return { inline_keyboard: [buttons.slice(0, 3)] };
+}
+
 export class NotificationDispatcher {
   private readonly telegram?: TelegramNotificationSender;
   private readonly webpush?: WebPushNotificationSender;
   private readonly maxAttempts: number;
   private readonly retryDelayMs: number;
   private readonly approvalActionSecret?: Buffer;
+  private readonly taskActionSecret?: Buffer;
 
   constructor(
     private readonly store: SecretaryStore,
@@ -181,6 +207,7 @@ export class NotificationDispatcher {
     this.maxAttempts = Math.max(1, options.maxAttempts ?? 3);
     this.retryDelayMs = Math.max(1000, options.retryDelayMs ?? 60_000);
     this.approvalActionSecret = options.approvalActionSecret;
+    this.taskActionSecret = options.taskActionSecret;
   }
 
   async dispatchDue(limit = 20): Promise<NotificationDispatchResult> {
@@ -310,7 +337,8 @@ export class NotificationDispatcher {
         const rawUrl = notification.payload.url ?? "";
         const absoluteUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : baseUrl && rawUrl ? `${baseUrl}${rawUrl.startsWith("/") ? "" : "/"}${rawUrl}` : "";
         const text = `${notification.payload.title}\n${notification.payload.body}${absoluteUrl ? `\n${absoluteUrl}` : ""}`;
-        const result = await this.telegram.send({ telegramId, text });
+        const replyMarkup = buildTelegramReplyMarkup(notification.payload);
+        const result = await this.telegram.send({ telegramId, text, ...(replyMarkup ? { replyMarkup } : {}) });
         results.push({
           channel,
           ok: result.ok,
@@ -338,6 +366,18 @@ export class NotificationDispatcher {
       const summary = this.store.getNotificationSummary(notification.tenantId, user.id);
       const roomId = notification.roomId ?? (typeof notification.payload.data?.roomId === "string" ? notification.payload.data.roomId : null);
       const roomUnreadCount = roomId ? summary.rooms.find((room) => room.roomId === roomId)?.unreadCount ?? 0 : 0;
+      const pushTaskId = typeof notification.payload.data?.taskId === "string" ? notification.payload.data.taskId : undefined;
+      const pushReminderId = typeof notification.payload.data?.reminderId === "string" ? notification.payload.data.reminderId : undefined;
+      const taskActionToken = (pushTaskId || pushReminderId) && this.taskActionSecret && notification.kind !== "approval"
+        ? signTaskAction({
+            ...(pushTaskId ? { taskId: pushTaskId } : {}),
+            ...(pushReminderId ? { reminderId: pushReminderId } : {}),
+            userId: user.id,
+            tenantId: notification.tenantId,
+            expiresAtMs: nowMs + TASK_ACTION_TTL_MS,
+            secret: this.taskActionSecret,
+          })
+        : undefined;
       for (const subscription of subscriptions) {
         const result = await this.webpush.send({
         subscription,
@@ -355,6 +395,7 @@ export class NotificationDispatcher {
             ...(roomId ? { roomId, roomUnreadCount } : {}),
             ...(notification.reminderCount && notification.reminderCount > 0 ? { reminder: true } : {}),
             ...(approvalId && this.approvalActionSecret ? { actionToken: signApprovalAction({ approvalId, userId: user.id, tenantId: notification.tenantId, expiresAtMs: nowMs + APPROVAL_ACTION_TTL_MS, secret: this.approvalActionSecret }) } : {}),
+            ...(taskActionToken ? { actionToken: taskActionToken } : {}),
           },
         },
       });

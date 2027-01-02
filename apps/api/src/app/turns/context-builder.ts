@@ -134,8 +134,11 @@ export function selectToolNames(mode: "chat" | "agent", userText: string, maxToo
   };
   if (HTTP_INTENT_PATTERN.test(userText)) add("http_request");
   if (/напомн|напомин|remind/i.test(userText)) add("reminder_create");
-  if (/созда|добав|постав|надо\s+сделать|задач/i.test(userText)) add("task_create");
+  if (/перенес|измен|обнов|закрой|готово|прими|отклони/i.test(userText)) add("task_update");
+  if (/созда|добав|постав|надо\s+сделать|задач|поруч/i.test(userText)) add("task_create");
   if (/список|покаж|что\s+у\s+меня|какие\s+задач|задач/i.test(userText)) add("task_list");
+  if (/встреч|событ|календар|что\s+у\s+меня\s+завтра/i.test(userText)) add("agenda_list");
+  if (/созда.*(встреч|событ)|назнач.*встреч/i.test(userText)) add("event_create");
   if (/запомн|предпочт|помни\s+обо\s+мне|заметк/i.test(userText)) add("memory_save");
   if (/найд|вспомн|из\s+памяти|что\s+ты\s+помн/i.test(userText)) add("memory_search");
   if (/календар|встреч|событ/i.test(userText)) add("calendar_list");
@@ -384,7 +387,7 @@ export function buildDialogueContext(input: {
     mode: requestedMode,
     text: userMessage,
     role: user.role,
-    availableTools: ["subagent_run", "skill_create", "skill_list", "skill_show", "skill_run", "skill_test", "skill_activate", "skill_rollback", "skill_delete", "skill_run_code", "skill_save_snippet", "skill_list_snippets", "task_create", "task_list", "reminder_create", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "web_fetch", "web_search", "render_ui", "tgcli_status", "tgcli_auth_start", "tgcli_auth_code", "tgcli_auth_password", "tgcli_logout", "tgcli_chats", "tgcli_messages", "tgcli_search", "tgcli_send",
+    availableTools: ["subagent_run", "skill_create", "skill_list", "skill_show", "skill_run", "skill_test", "skill_activate", "skill_rollback", "skill_delete", "skill_run_code", "skill_save_snippet", "skill_list_snippets", "task_create", "task_list", "task_update", "task_complete", "task_accept", "task_decline", "event_create", "event_update", "agenda_list", "reminder_create", "reminder_update", "reminder_list", "reminder_cancel", "cron_create", "cron_list", "memory_save", "memory_search", "calendar_list", "email_summary", "http_request", "web_fetch", "web_search", "render_ui", "tgcli_status", "tgcli_auth_start", "tgcli_auth_code", "tgcli_auth_password", "tgcli_logout", "tgcli_chats", "tgcli_messages", "tgcli_search", "tgcli_send",
       "knowledge_import", "knowledge_save", "knowledge_list", "knowledge_search", "knowledge_read", "knowledge_delete", "expense_add", "expense_list", "finance_summary", "invoice_add", "invoice_list", "invoice_set_status", "coffee_sales_sellers", "coffee_timesheet_get", "coffee_timesheet_periods", "coffee_timesheet_status", ...(secretaryRoomToolsAllowed ? ["room_list", "room_history", "room_search"] : []), ...(user.role === "owner" ? ["evolution_start_investigation", "evolution_get_investigation", "evolution_get_report", "evolution_list_errors", "evolution_logs_query", "evolution_logs_sql", "evolution_propose_patch", "evolution_patch_status", "evolution_list_patches", "evolution_github_poll", "evolution_github_state", "evolution_self_update", "host_list_dir", "host_read_file", "host_search_files", "host_write_file", "host_exec", "host_install_package", "host_self_propose", "host_self_apply", "host_self_rollback", "host_operations_list", ...CLI_META_TOOL_NAMES, ...cliToolNames, "workflow_start", "workflow_status", "workflow_list", "workflow_cancel", "workflow_signal"] : [])],
     ...(user.role === "owner" ? { dynamicTools: cliDynamicManifest } : {}),
     isGroupChat,

@@ -11,8 +11,8 @@
 | Что | Где |
 |---|---|
 | Новые сущности | `events` (события), поля у `tasks` (комната/исполнитель), настройки расписания пользователя |
-| Новые/изменённые API | `/api/app/tasks*`, `/api/app/events*`, `/api/app/calendar`, `/api/app/reminders*`, `/api/app/schedule-prefs` |
-| Инструменты Гриши | `task_*`, `event_*`, `calendar_list`, `reminder_*` (расширить существующие) |
+| Новые/изменённые API | `/api/app/tasks*`, `/api/app/events*`, `/api/app/calendar`, `/api/app/reminders*`, `/api/app/schedule-prefs`, `/api/app/proposals*` |
+| Инструменты Гриши | `task_*`, `event_*`, `agenda_list`, `reminder_*` (расширить существующие); `calendar_list` — внешний через connectors |
 | Будильник | тихие часы, одно «повторное» напоминание, «за N до срока», повторяемость |
 | Экраны | новый экран **Календарь** (`screen=calendar`), обновлённый экран **Задачи**, блок поручений в комнате |
 | Флаг | `calendarTasksV2` (по умолчанию **false**) — включает всю новую функцию |
@@ -66,7 +66,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_room ON tasks(tenant_id, room_id, status);
 ```
 
 Правила:
-- `room_id` (если задан) всегда равен `conversation_id` той же задачи (оба поля заполняются вместе; `room_id` — то, по чему фильтруем).
+- `room_id` — только для комнаты (`conversations.kind='group'`) и всегда равен `conversation_id` той же задачи в этом случае. `conversation_id` — provenance, в т.ч. личный чат (тогда `room_id` = `NULL`).
 - У личной задачи `room_id IS NULL`, `assignee_user_id IS NULL`.
 - Для поручения: `room_id` = комната, `assignee_user_id` = исполнитель, `assigned_by_user_id` = поручивший.
 - Статус при создании поручения — `open` (`accepted_at` пустой). Принятие → `in_progress` + `accepted_at`. Отклонение → `cancelled` + `decline_reason`.
@@ -105,7 +105,9 @@ CREATE INDEX IF NOT EXISTS idx_events_room ON events(tenant_id, room_id, starts_
 - `all_day = 1`: `startsAt` = 00:00 локальной зоны, `endsAt` = 23:59:59 той же зоны (или 00:00 следующего дня — выбери одно и зафиксируй тестом).
 - Событие не «выполняется»: только `scheduled` → `cancelled` (и обратно `cancelled` → `scheduled` по явному запросу).
 
-### 2.3. `schedule_prefs` — новая таблица (настройки расписания пользователя)
+### 2.3. Настройки расписания пользователя (колонки в `user_settings`)
+
+> Поправка v2: отдельная таблица `schedule_prefs` не создаётся — колонки живут в `user_settings` (§4.4 плана), API `GET/PATCH /api/app/schedule-prefs` сохраняется.
 
 ```sql
 CREATE TABLE IF NOT EXISTS schedule_prefs (
@@ -133,7 +135,7 @@ ALTER TABLE reminders ADD COLUMN before_json TEXT;   -- для kind=relative: {"
 ### 2.5. Миграции
 
 - Миграции — в том же стиле, что уже есть в `packages/secretary-data/src/store.ts` (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE` с проверкой существования колонки через `PRAGMA table_info`).
-- **Существующие данные не теряются**: старые задачи получают `room_id = conversation_id`, `assignee_user_id = NULL`, `kind='absolute'` у напоминаний.
+- **Существующие данные не теряются**: старые задачи комнат получают `room_id = conversation_id`; у задач из личных чатов `room_id` остаётся `NULL`; `assignee_user_id = NULL`, `kind='absolute'` у напоминаний.
 - Тест миграции обязателен: поднять старую БД (только старые таблицы + строки) → мигрировать → старые задачи и напоминания читаются.
 
 ---
@@ -171,12 +173,12 @@ ALTER TABLE reminders ADD COLUMN before_json TEXT;   -- для kind=relative: {"
 |---|---|---|---|
 | `GET /api/app/tasks` | `?status=open|in_progress|done|cancelled` (можно несколько через запятую), `?scope=mine|rooms|all` (по умолчанию `all` = своё + комнаты), `?from=&to=` (фильтр по `dueAt`) | `{ ok, tasks: Task[] }` | Порядок: сначала просроченные, потом по `dueAt` (пустые в конце), внутри — по приоритету `high>normal>low`, затем по `createdAt` desc |
 | `POST /api/app/tasks` | `{ title, details?, priority?, dueAt?, timezone?, conversationId?, roomId?, assigneeUserId?, idempotencyKey? }` | `{ ok, task, deduplicated?: true }` | Если `roomId`/`conversationId` — задача комнаты; если `assigneeUserId` — поручение |
-| `PATCH /api/app/tasks/:id` | любой из `{ title, details, priority, dueAt, status, assigneeUserId }` | `{ ok, task }` | Смена `dueAt` пересчитывает `next_run_at` у связанных `relative`-напоминаний |
+| `PATCH /api/app/tasks/:id` | любой из `{ title, details, priority, dueAt, status, assigneeUserId, version? }` | `{ ok, task }` | Смена `dueAt` пересчитывает `next_run_at` у связанных `relative`-напоминаний; `version` опционален, несовпадение → `409 version_conflict` |
 | `POST /api/app/tasks/:id/accept` | — | `{ ok, task }` | Только исполнитель; `open → in_progress` |
 | `POST /api/app/tasks/:id/decline` | `{ reason? }` | `{ ok, task }` | Только исполнитель; `open → cancelled`, `declineReason` |
 | `POST /api/app/tasks/:id/complete` | — | `{ ok, task }` | Кто может закрывать (см. §3); `→ done`, `completedAt`, напоминания задачи → `done` |
 | `POST /api/app/tasks/:id/reopen` | — | `{ ok, task }` | `done|cancelled → open`, `completedAt` очищается |
-| `DELETE /api/app/tasks/:id` | — | `{ ok, task }` | Мягкое: `→ cancelled` (физическое удаление не делаем) |
+| `DELETE /api/app/tasks/:id` | — | `{ ok, task }` | Мягкое: маршрут вызывает `store.cancelTask` → `cancelled` (физическое удаление не делаем; `store.deleteTask` остаётся внутренним) |
 
 `Task` (ответ):
 ```json
@@ -264,7 +266,7 @@ ALTER TABLE reminders ADD COLUMN before_json TEXT;   -- для kind=relative: {"
 - Отменённые записи не показываются в календаре и в активном списке задач (видны при фильтре «Отменённые»).
 
 ### 5.5. Будильник (напоминания)
-Правила при отправке (`dispatchDueReminders`, тик раз в 5 минут — оставить существующий механизм):
+Правила при отправке (`dispatchDueReminders`; поправка v2: тик 200 мс + throttle 5 с, crash-safe lease-claim `claimed_at`/`claim_token`/`attempts`, `attempts` сбрасывается успешной финализацией, пауза после 5 сорванных подряд, тихие часы — персональным `next_attempt_at` уведомления):
 1. **Не дважды.** Ключ идемпотентности уведомления — `reminder:<id>:<runAt>` (для остальных получателей — `:userId`), как сейчас. Повторный тик не создаёт второе уведомление.
 2. **Тихие часы.** Если `now` в зоне получателя попадает в `[quietStart, quietEnd)` (интервал через полночь — нормальный случай), напоминание **переносится на `quietEnd`** того же/следующего дня; в уведомлении ничего не отправляется сейчас. Перенос — не более 12 часов.
 3. **Одно «повторное».** Если напоминание доставлено и через `followupAfterMin` минут задача всё ещё не `done` и напоминание не `paused/done`, отправляем **ровно одно** повторное уведомление (`idempotencyKey: reminder:<id>:<runAt>:followup`). Больше — никогда.
@@ -276,7 +278,8 @@ ALTER TABLE reminders ADD COLUMN before_json TEXT;   -- для kind=relative: {"
 
 ### 5.6. Сводка дня
 - Утренняя сводка (`/api/app/digest`) дополняется: «сегодня» (события+задачи на сегодня по локальной зоне), «просрочено» (список), «ближайшее напоминание».
-- Время отправки — `schedule_prefs.digest_at` (по умолчанию 08:00 локального времени). Если уже существующий планировщик сводок работает по другому времени — использовать его, но учитывать `digest_at`.
+- Время отправки — `digest_at` из `user_settings` (по умолчанию 08:00 локального времени). Планировщик сводки добавлен в `dispatchDueReminders`; `digest_sent_on` ставится в момент успешного создания уведомления (idempotency key не даёт отправить дважды за день).
+- В UI/уведомлениях: Telegram `reply_markup` + `tt:`-callback, PWA service worker + подписанный одноразовый `x-griha-action-token` (§10 плана).
 
 ---
 
@@ -286,21 +289,24 @@ ALTER TABLE reminders ADD COLUMN before_json TEXT;   -- для kind=relative: {"
 
 | Инструмент | Аргументы | Что делает |
 |---|---|---|
-| `task_create` | `{ title, details?, dueAt?, timezone?, priority?, roomId?, assigneeUserId?, idempotencyKey? }` | Создаёт задачу/поручение; возвращает `{ task, deduplicated }` |
+| `task_create` | `{ title, details?, dueAt?, timezone?, priority?, roomId?, assigneeUserId?, idempotencyKey? }` | Создаёт задачу/поручение; возвращает `{ task, deduplicated }`; `version` не принимает |
 | `task_update` | `{ id, title?, details?, dueAt?, priority?, status?, assigneeUserId? }` | Меняет; перенос срока пересчитывает `relative`-напоминания |
-| `task_complete` | `{ id }` | Закрывает (`done`) |
+| `task_complete` | `{ id, version? }` | Закрывает (`done`) |
+| `task_accept` | `{ id, version? }` | Принимает поручение (`open → in_progress`, только исполнитель) |
+| `task_decline` | `{ id, reason?, version? }` | Отклоняет поручение (`open → cancelled`, только исполнитель) |
 | `task_list` | `{ status?, scope?, from?, to? }` | Список (как `GET /tasks`) |
 | `event_create` | `{ title, startsAt, endsAt, allDay?, timezone?, location?, roomId?, details? }` | Создаёт событие |
 | `event_update` | `{ id, …поля }` | Меняет событие |
-| `calendar_list` | `{ from, to, scope? }` | Отдаёт то же, что `GET /api/app/calendar` (сжато: дни + элементы) |
-| `reminder_create` | `{ text, taskId?, before?, schedule?, timezone?, channel? }` | Создаёт напоминание (абсолютное или относительное) |
+| `agenda_list` | `{ from, to, scope? }` | Внутренний агрегат как `GET /api/app/calendar` (сжато: дни + элементы) |
+| `calendar_list` | — | **Внешний** календарь через connectors (не изменяется) |
+| `reminder_create` | `{ text, at?\|kind+schedule/before, taskId?, timezone?, channel? }` | Создаёт напоминание; `at` — legacy-совместимость |
 | `reminder_update` | `{ id, text?, before?, schedule?, status? }` | Меняет |
 | `reminder_cancel` | `{ id }` | `status='cancelled'` |
 
 **Обязательные правила поведения Гриши:**
 1. **Сначала понять, потом создать.** Если дата/время неоднозначны («в пятницу», «вечером») — задать **один** уточняющий вопрос, ничего не создавая. Если время в прошлом — уточнить.
 2. **Никогда не действовать за другого человека без его просьбы**: поручение создаётся только по явной просьбе участника комнаты; массовые рассылки запрещены.
-3. **Предложение вместо действия** — для «догадок» (повторяющиеся просьбы, «может, напомнить?»): сначала спросить, создать только после «да». Предложение живёт 1 час, потом гаснет.
+3. **Предложение вместо действия** — для «догадок» (повторяющиеся просьбы, «может, напомнить?»): сначала спросить, создать только после «да». Предложение хранится в `pending_proposals` (§4.6 плана): живёт 1 час (`expires_at`), подтверждение исполняет `payload_json` через тот же валидирующий слой, что и прямой инструмент; одноразово, чужое нельзя, просроченное гаснет; аудит `proposal.created/accepted/declined/expired`.
 4. **Каждое действие — сообщением в чат** (текст-шаблон ниже). Никаких «тихих» изменений.
 5. **Не создавать дубли**: если такой же активный объект уже есть — ответить «уже есть: <…>» и показать существующий.
 6. **Чужое — нельзя**: попытка изменить чужую задачу/комнату → вежливый отказ с причиной (`forbidden`).
@@ -364,7 +370,8 @@ ALTER TABLE reminders ADD COLUMN before_json TEXT;   -- для kind=relative: {"
 
 - `calendarTasksV2: false` по умолчанию. Включение: `?ff=calendarTasksV2:1` или localStorage.
 - Старые тесты и старые сценарии обязаны работать **как раньше** при `false`.
-- API-эндпоинты работают независимо от флага (флаг — только про UI), но новые поля в ответах существующих `/tasks` и `/reminders` — **аддитивные** (`roomId`, `assigneeUserId`, `overdue`), старые поля не переименовывать и не удалять.
+- API-эндпоинты работают независимо от флага (флаг — только про UI), но новые поля в ответах существующих `/tasks` и `/reminders` — **аддитивные** (`roomId`, `assigneeUserId`, `overdue`, `version`), старые поля не переименовывать и не удалять.
+- Выключатель API: `GRIHA_CALENDAR_TASKS_DISABLED=1` отключает новые маршруты `/events`, `/calendar`, `/schedule-prefs`, `/proposals` (404 `feature_disabled`).
 
 ---
 
@@ -402,8 +409,8 @@ ALTER TABLE reminders ADD COLUMN before_json TEXT;   -- для kind=relative: {"
 8. При `calendarTasksV2:0` меню «Календарь» отсутствует, старый экран «Задачи» работает как раньше (регресс-проверка).
 
 ### 9.4. Что обязано остаться зелёным (без правок тестов!)
-- `npm test -w apps/secretary` (195 тестов на базе), `npm test` по изменённым пакетам.
-- `npx playwright test e2e/secretary.spec.ts e2e/people.spec.ts e2e/invite.spec.ts e2e/mobile.spec.ts e2e/v5-features.spec.ts e2e/secretary-room-context.spec.ts e2e/a11y.spec.ts e2e/pwa-behavior.spec.ts` — **все** зелёные (36/36 secretary на базе).
+- Эталонный baseline — §1.2.1 плана `docs/CALENDAR-TASKS-V2-PLAN.md`: `apps/secretary` 195, `packages/secretary-data` 68, `apps/api` 789 (782 pass / 2 известных fail `approval-push` / 5 skipped), e2e 60 (кроме известных 2 `media-notes`). Песочные отклонения — §1.3.1 плана.
+- `npm test -w apps/secretary`, `npm test -w packages/secretary-data`, `npm test -w apps/api` — не хуже baseline + новые тесты; `reminders.test.ts` без правок.
 - `npm run build -w apps/secretary`, `node scripts/size-budget.mjs` — в лимитах (app.js ≤ 70 KB gzip, styles.css ≤ 35 KB gzip, runtime ≤ 8 KB).
 
 ---

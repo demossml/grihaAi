@@ -56,6 +56,8 @@ import { createAppSettingsRoutes } from "../routes/app/settings.js";
 import { createSearchRoutes } from "../routes/app/search.js";
 import { createDigestRoutes } from "../routes/app/digest.js";
 import { createTaskRoutes } from "../routes/app/tasks.js";
+import { createCalendarRoutes } from "../routes/app/calendar.js";
+import { createProposalRoutes } from "../routes/app/proposals.js";
 import { createFinanceRoutes } from "../routes/app/finance.js";
 import { createAppWidgetRoutes } from "../routes/app/widgets.js";
 import { createPushRoutes } from "../routes/app/push.js";
@@ -86,6 +88,7 @@ import { createAssignmentRoutes } from "../routes/app/assignments.js";
 import { createGrantRoutes } from "../routes/app/grants.js";
 import { NotificationDispatcher, type NotificationDispatcherOptions } from "./notifications/dispatcher.js";
 import { deriveApprovalActionKey } from "./notifications/approval-action.js";
+import { deriveTaskActionKey } from "./notifications/task-action.js";
 import { resolveVapidConfig } from "./push/vapid.js";
 import type { MiniAppProvider } from "../mini-app/provider.js";
 
@@ -145,7 +148,8 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
   const connectors = options.connectors ?? new ConnectorService(store, config, { fetchImpl: options.fetchImpl, now });
   const peerStore = options.peerStore ?? new PeerLinkStore();
   const approvalActionSecret = options.notifications?.approvalActionSecret ?? deriveApprovalActionKey(config.masterKey);
-  const notifications = new NotificationDispatcher(store, { ...(options.notifications ?? {}), approvalActionSecret }, now);
+  const taskActionSecret = options.notifications?.taskActionSecret ?? deriveTaskActionKey(config.masterKey);
+  const notifications = new NotificationDispatcher(store, { ...(options.notifications ?? {}), approvalActionSecret, taskActionSecret }, now);
   const secretVault = options.secretVault ?? new AppSecretVault(store, config.masterKey);
   const evolutionSink =
     options.evolutionSink ??
@@ -440,7 +444,9 @@ export function createSecretaryRuntime(options: SecretaryRuntimeOptions = {}): S
       return appErrorResponse(error);
     }
   });
-  routes.route("/", createTaskRoutes(store));
+  routes.route("/", createTaskRoutes(store, { taskActionSecret, nowMs: () => now().getTime() }));
+  routes.route("/", createCalendarRoutes(store));
+  routes.route("/", createProposalRoutes(store, now));
   routes.route("/widgets", createAppWidgetRoutes(store, widgetRepo));
   routes.route("/push", createPushRoutes(store, { notifications }));
   routes.route("/approvals", createApprovalRoutes(store, repositories, kernel, approvalActionSecret, () => now().getTime()));

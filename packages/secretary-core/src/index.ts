@@ -518,6 +518,13 @@ export interface TaskRecord {
   timezone: string;
   source: string;
   conversationId?: string;
+  roomId?: string;
+  assigneeUserId?: string;
+  assignedByUserId?: string;
+  acceptedAt?: string;
+  declineReason?: string;
+  idempotencyKey?: string;
+  version: number;
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
@@ -526,6 +533,13 @@ export interface TaskRecord {
 export type ReminderSchedule =
   | { kind: "once"; at: string }
   | { kind: "rrule"; rrule: string; dtstart: string };
+
+export type ReminderKind = "absolute" | "relative";
+export interface ReminderBefore {
+  days?: number;
+  hours?: number;
+  minutes?: number;
+}
 
 export interface ReminderRecord {
   id: string;
@@ -537,13 +551,52 @@ export interface ReminderRecord {
   createdBy?: string;
   text: string;
   schedule: ReminderSchedule;
+  kind?: ReminderKind;
+  before?: ReminderBefore;
   timezone: string;
   channel: "telegram" | "webpush" | "both";
   status: "active" | "paused" | "done" | "cancelled";
   nextRunAt?: string;
   lastRunAt?: string;
+  claimedAt?: string;
+  claimToken?: string;
+  attempts?: number;
+  lastError?: string;
+  followupAt?: string;
+  followupSentAt?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export type EventStatus = "scheduled" | "cancelled";
+export interface EventRecord {
+  id: string;
+  tenantId: string;
+  userId: string;
+  roomId?: string;
+  conversationId?: string;
+  title: string;
+  details?: string;
+  startsAt: string;
+  endsAt: string;
+  allDay: boolean;
+  timezone: string;
+  location?: string;
+  status: EventStatus;
+  source: string;
+  idempotencyKey?: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SchedulePrefs {
+  quietStart: string;
+  quietEnd: string;
+  digestAt: string;
+  digestSentOn?: string;
+  defaultChannel: "telegram" | "webpush" | "both";
+  followupAfterMin: number;
 }
 
 export interface NotificationRecord {

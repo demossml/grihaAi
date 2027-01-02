@@ -18,6 +18,7 @@ export const TOOL_PACKS: Record<string, readonly string[]> = {
   ],
   // TLS-04: write-инструменты core не рекламируются, пока не выбраны в selected.
   core_write: ["task_create", "reminder_create", "memory_save"],
+  calendar_tasks: ["task_update", "task_complete", "task_accept", "task_decline", "event_create", "event_update", "agenda_list", "reminder_update"],
   web: ["http_request", "web_fetch", "web_search"],
   coffee: ["coffee_sales_sellers", "coffee_timesheet_get", "coffee_timesheet_periods", "coffee_timesheet_status"],
   skills: ["skill_create", "skill_list", "skill_show", "skill_run", "skill_test", "skill_activate", "skill_rollback", "skill_delete", "skill_run_code", "skill_save_snippet", "skill_list_snippets"],
@@ -37,7 +38,7 @@ export const TOOL_PACKS: Record<string, readonly string[]> = {
   cron: ["cron_create", "cron_list", "reminder_cancel"],
 };
 
-const ALL_PACK_ORDER = ["core", "core_write", "web", "coffee", "skills", "tgcli", "knowledge", "finance", "cron"] as const;
+const ALL_PACK_ORDER = ["core", "core_write", "web", "coffee", "skills", "tgcli", "knowledge", "finance", "cron", "calendar_tasks"] as const;
 
 function packLimit(): number {
   const raw = Number(process.env.GRIHA_STABLE_TOOL_PACK_MAX ?? "24");

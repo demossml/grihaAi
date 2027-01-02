@@ -3,6 +3,7 @@ import type { OutboxItem } from "./pwa/outbox.js";
 import type { TraceStepRecord, WorkingChatSummary, WorkingTrace } from "./screens/traces.js";
 import type { SkillImportPreview, SkillPack, SkillSummary } from "./screens/skills.js";
 import type { TaskItem, ReminderItem } from "./screens/tasks.js";
+import type { CalendarDayView, CalendarItem } from "./screens/calendar.js";
 import type { FinanceCurrencySummary, FinanceExpenseItem, FinanceInvoiceItem } from "./screens/finance.js";
 import type { MemoryItem } from "./screens/memory.js";
 import type { ProviderPublic, WidgetDetail, WidgetSummary } from "./screens/providers.js";
@@ -14,7 +15,7 @@ import type { ActionCenterArtifact, ActionCenterSnapshot, RunDetail } from "./li
 
 export type { OutboxItem, TraceStepRecord, WorkingChatSummary, WorkingTrace, SkillImportPreview, SkillPack, SkillSummary, TaskItem, ReminderItem, FinanceCurrencySummary, FinanceExpenseItem, FinanceInvoiceItem, MemoryItem, ProviderPublic, WidgetDetail, WidgetSummary, ConnectorResult, ConnectorSummary, EnvironmentSummary, McpToolSummary, AssignmentEvent, AssignmentSummary, MemberSummary, AssistantStyle, NotificationPreferences, UsageSummary, ControlState };
 
-export type Screen = "chat" | "rooms" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "inbox" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "host" | "devices" | "workflows" | "traces" | "automations" | "plans" | "governance" | "workspace-ops" | "action-center" | "run-detail" | "artifacts" | "more" | "settings";
+export type Screen = "chat" | "rooms" | "calendar" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "inbox" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "host" | "devices" | "workflows" | "traces" | "automations" | "plans" | "governance" | "workspace-ops" | "action-center" | "run-detail" | "artifacts" | "more" | "settings";
 export type LiveVoiceStatus = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "waiting_approval" | "reconnecting" | "error";
 export interface RoomAgentExample {
   when: string;
@@ -292,6 +293,13 @@ export interface AppState {
   replyTo: { id: string; preview: string } | null;
   tasks: TaskItem[];
   reminders: ReminderItem[];
+  tasksFilter: string;
+  calendarView: "week" | "day" | "month";
+  calendarDate: string;
+  calendarDays: CalendarDayView[];
+  calendarLoading: boolean;
+  calendarError: string | null;
+  calendarSelected: { kind: CalendarItem["kind"]; id: string } | null;
   memory: MemoryItem[];
   memoryQuery: string;
   providers: ProviderPublic[];

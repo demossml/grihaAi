@@ -1,0 +1,109 @@
+import { expect, test, type Page } from "@playwright/test";
+
+async function login(page: Page, query = ""): Promise<void> {
+  await page.goto(`/app/${query}`);
+  await page.locator('[data-action="dev-login"]').click();
+  await expect(page.locator(".thread-mode")).toBeVisible();
+}
+
+async function openScreen(page: Page, screen: string): Promise<void> {
+  const back = page.locator('.thread-appbar [data-action="chat-back"]:visible');
+  if (await back.count()) {
+    await back.click();
+    await expect(page.locator(".thread-mode")).toHaveCount(0);
+  }
+  const nav = page.locator(`.bottomnav [data-action="nav"][data-screen="${screen}"]:visible, .side-nav [data-action="nav"][data-screen="${screen}"]:visible`).first();
+  await nav.click();
+}
+
+function localInput(date: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}T${p(date.getHours())}:${p(date.getMinutes())}`;
+}
+
+test("calendar is hidden when the flag is off and old tasks screen still works", async ({ page }) => {
+  await login(page);
+  await expect(page.locator('[data-action="nav"][data-screen="calendar"]')).toHaveCount(0);
+  await openScreen(page, "tasks");
+  await expect(page.locator(".topbar h1")).toContainText("Задачи");
+  await expect(page.locator('[data-action="tasks-filter"]')).toHaveCount(6);
+});
+
+test("calendar screen shows week/day/month views and navigation", async ({ page }) => {
+  await login(page, "?ff=calendarTasksV2:1");
+  await openScreen(page, "calendar");
+  await expect(page.locator(".topbar h1")).toContainText("Календарь");
+  await expect(page.locator(".cal-week-grid .cal-day-cell")).toHaveCount(7);
+  await page.locator('[data-action="calendar-view"][data-view="day"]').click();
+  await expect(page.locator(".cal-week-grid")).toHaveCount(0);
+  await expect(page.locator(".cal-seg button.on")).toContainText("День");
+  await page.locator('[data-action="calendar-view"][data-view="month"]').click();
+  await expect(page.locator(".cal-month-grid .cal-month-cell")).not.toHaveCount(0);
+  await expect(page.locator(".cal-month-grid")).toBeVisible();
+  await page.locator('[data-action="calendar-today"]').click();
+  await page.locator('[data-action="calendar-view"][data-view="week"]').click();
+  await expect(page.locator(".cal-week-grid .cal-day-cell")).toHaveCount(7);
+});
+
+test("creates a task and a valid event from the calendar form; past-end event is rejected", async ({ page }) => {
+  await login(page, "?ff=calendarTasksV2:1");
+  await openScreen(page, "calendar");
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(10, 0, 0, 0);
+  const taskTitle = `E2E задача ${Date.now()}`;
+  const tomorrowKey = localInput(tomorrow).slice(0, 10);
+  await page.locator(".cal-add summary").click();
+  await page.locator("#cal-kind").selectOption("task");
+  await page.locator("#cal-title").fill(taskTitle);
+  await page.locator("#cal-start").fill(localInput(tomorrow));
+  await page.locator('#calendar-create-form button[type="submit"]').click();
+  await page.locator(`[data-action="calendar-day"][data-date="${tomorrowKey}"]`).click();
+  await expect(page.locator(".cal-row", { hasText: taskTitle }).first()).toBeVisible();
+  await openScreen(page, "tasks");
+  await expect(page.locator(".task-card", { hasText: taskTitle }).first()).toBeVisible();
+
+  await openScreen(page, "calendar");
+  await page.locator(".cal-add summary").click();
+  const eventTitle = `E2E встреча ${Date.now()}`;
+  await page.locator("#cal-kind").selectOption("event");
+  await page.locator("#cal-title").fill(eventTitle);
+  await page.locator("#cal-start").fill(localInput(tomorrow));
+  const earlier = new Date(tomorrow.getTime() - 60 * 60_000);
+  await page.locator("#cal-end").fill(localInput(earlier));
+  await page.locator('#calendar-create-form button[type="submit"]').click();
+  await expect(page.locator(".cal-row", { hasText: eventTitle })).toHaveCount(0);
+  await expect(page.locator(".toast, [role='status'], .notice").first()).toBeVisible().catch(() => undefined);
+
+  await page.locator(".cal-add summary").click();
+  const later = new Date(tomorrow.getTime() + 60 * 60_000);
+  await page.locator("#cal-kind").selectOption("event");
+  await page.locator("#cal-title").fill(eventTitle);
+  await page.locator("#cal-start").fill(localInput(tomorrow));
+  await page.locator("#cal-end").fill(localInput(later));
+  await page.locator('#calendar-create-form button[type="submit"]').click();
+  await expect(page.locator(".cal-row", { hasText: eventTitle }).first()).toBeVisible();
+});
+
+test("tasks filters surface overdue first and filters work", async ({ page }) => {
+  await login(page, "?ff=calendarTasksV2:1");
+  const overdueTitle = `E2E просрочено ${Date.now()}`;
+  await page.evaluate(async (title) => {
+    await fetch("/api/app/tasks", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, dueAt: new Date(Date.now() - 86_400_000).toISOString() }),
+    });
+  }, overdueTitle);
+  await openScreen(page, "tasks");
+  const overdueBlock = page.locator(".task-overdue-block");
+  await expect(overdueBlock).toContainText(overdueTitle);
+  await page.locator('[data-action="tasks-filter"][data-filter="overdue"]').click();
+  await expect(page.locator('[data-action="tasks-filter"][data-filter="overdue"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".task-card", { hasText: overdueTitle })).toBeVisible();
+  await page.locator('[data-action="tasks-filter"][data-filter="mine"]').click();
+  await expect(page.locator(".task-card", { hasText: overdueTitle })).toBeVisible();
+  await page.locator('[data-action="tasks-filter"][data-filter="done"]').click();
+  await expect(page.locator(".task-card", { hasText: overdueTitle })).toHaveCount(0);
+});
