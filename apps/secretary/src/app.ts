@@ -3884,7 +3884,7 @@ function ensureAllowedScreen(): void {
   state.screen = fallback?.screen ?? "settings";
 }
 
-const BOTTOM_NAV_SCREENS: ReadonlySet<Screen> = new Set<Screen>(["chat", "rooms", "calendar"]);
+const BOTTOM_NAV_SCREENS: ReadonlySet<Screen> = new Set<Screen>(["chat", "rooms", "calendar", "more"]);
 
 function navButtonsHtml(placement: "bottom" | "sidebar" = "bottom"): string {
   const items = NAV.filter((item) => canUse(item.capability) && (placement !== "bottom" || BOTTOM_NAV_SCREENS.has(item.screen)));

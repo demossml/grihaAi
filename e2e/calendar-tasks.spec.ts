@@ -22,8 +22,17 @@ test("calendar is available by default and old tasks screen still works", async 
   await openScreen(page, "tasks");
   await expect(page.locator(".topbar h1")).toContainText("Задачи");
   await expect(page.locator(".bottomnav [data-action='nav'][data-screen='calendar']")).toBeVisible();
-  await expect(page.locator(".bottomnav [data-action='nav']")).toHaveCount(3);
+  const navButtons = page.locator(".bottomnav [data-action='nav']");
+  await expect(navButtons).toHaveCount(4);
+  await expect(navButtons.nth(0)).toContainText("Чат");
+  await expect(navButtons.nth(1)).toContainText("Комнаты");
+  await expect(navButtons.nth(2)).toContainText("Календарь");
+  await expect(navButtons.nth(3)).toContainText("Ещё");
   await expect(page.locator('[data-action="tasks-filter"]')).toHaveCount(6);
+  await navButtons.nth(3).click();
+  await expect(page.locator('.content [data-action="go-screen"][data-screen="tasks"]')).toBeVisible();
+  await expect(page.locator('.content [data-action="go-screen"][data-screen="memory"]')).toBeVisible();
+  await expect(page.locator('.content [data-action="go-screen"][data-screen="settings"]')).toBeVisible();
   await openScreen(page, "calendar");
   await expect(page.locator(".topbar h1")).toContainText("Календарь");
 });
