@@ -5303,6 +5303,20 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return this.listConversations(tenantId, ownerUserId, 200).filter((conv) => Boolean(conv.roomKey));
   }
 
+  /**
+   * v2: роль в чате с фоллбэком на conversation_members — старые общие чаты (kind='group'
+   * без записи в room_members) иначе давали null и прятали задачи/события от участников.
+   */
+  getEffectiveConversationRole(conversationId: string, userId: string): ConversationMemberRole | null {
+    const role = this.getConversationRole(conversationId, userId);
+    if (role) return role;
+    const row = this.db
+      .prepare(`SELECT role FROM conversation_members WHERE conversation_id = ? AND user_id = ?`)
+      .get(conversationId, userId) as { role?: string } | undefined;
+    if (row?.role) return row.role === "owner" || row.role === "viewer" ? row.role : "editor";
+    return null;
+  }
+
   getConversationRole(conversationId: string, userId: string): ConversationMemberRole | null {
     const conv = this.getConversation(conversationId);
     if (!conv) return null;
@@ -7775,11 +7789,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     opts: { status?: string[]; scope?: "mine" | "rooms" | "all"; from?: string; to?: string } = {},
   ): TaskRecord[] {
     const rows = this.db.prepare(`SELECT * FROM tasks WHERE tenant_id = ?`).all(tenantId) as Array<Record<string, unknown>>;
-    const all = rows.map(rowToTask).filter((task) => {
-      if (task.userId === userId || task.assigneeUserId === userId) return true;
-      if (task.roomId) return this.getConversationRole(task.roomId, userId) !== null;
-      return false;
-    });
+    const all = rows.map(rowToTask).filter((task) => this.canSeeTask(task, tenantId, userId));
     const scope = opts.scope ?? "all";
     const statuses = opts.status && opts.status.length > 0 ? new Set(opts.status) : undefined;
     const fromMs = opts.from ? new Date(opts.from).getTime() : undefined;
@@ -7817,9 +7827,9 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     // Комнатная задача: исполнитель, поручивший или owner/editor комнаты.
     if (task.assigneeUserId && task.assigneeUserId === userId) return true;
     if (task.assignedByUserId && task.assignedByUserId === userId) return true;
-    const roomId = task.roomId ?? (task.conversationId && this.getConversation(task.conversationId)?.kind === "group" ? task.conversationId : undefined);
-    if (!roomId) return false;
-    const role = this.getConversationRole(roomId, userId);
+    const convId = task.roomId ?? task.conversationId;
+    if (!convId) return false;
+    const role = this.getEffectiveConversationRole(convId, userId);
     return role === "owner" || role === "editor";
   }
 
@@ -7827,7 +7837,11 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   canSeeTask(task: TaskRecord, tenantId: string, userId: string): boolean {
     if (task.tenantId !== tenantId) return false;
     if (task.userId === userId || task.assigneeUserId === userId) return true;
-    if (task.roomId) return this.getConversationRole(task.roomId, userId) !== null;
+    if (task.roomId) return this.getEffectiveConversationRole(task.roomId, userId) !== null;
+    if (task.conversationId) {
+      // Старые общие чаты (не комнаты): доступ по участнику/гранту чата — как в прежнем listTasks.
+      return this.getEffectiveConversationRole(task.conversationId, userId) !== null || this.canAccessConversation(task.conversationId, tenantId, userId);
+    }
     return false;
   }
 
@@ -7900,7 +7914,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     let sql = "";
     const params: unknown[] = [];
     const isAssignee = cur.assigneeUserId === actorUserId;
-    const roomRole = cur.roomId ? this.getConversationRole(cur.roomId, actorUserId) : null;
+    const roomRole = cur.roomId ? this.getEffectiveConversationRole(cur.roomId, actorUserId) : null;
     const canManage = cur.userId === actorUserId || cur.assignedByUserId === actorUserId || roomRole === "owner" || roomRole === "editor";
     if (action === "accept") {
       if (cur.assigneeUserId && !isAssignee) return { ok: false, reason: "forbidden" };
@@ -8020,7 +8034,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   canSeeEvent(event: EventRecord, tenantId: string, userId: string): boolean {
     if (event.tenantId !== tenantId) return false;
     if (event.userId === userId) return true;
-    if (event.roomId) return this.getConversationRole(event.roomId, userId) !== null;
+    if (event.roomId) return this.getEffectiveConversationRole(event.roomId, userId) !== null;
     return false;
   }
 
@@ -8028,7 +8042,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     if (event.tenantId !== tenantId) return false;
     if (event.userId === userId) return true;
     if (event.roomId) {
-      const role = this.getConversationRole(event.roomId, userId);
+      const role = this.getEffectiveConversationRole(event.roomId, userId);
       return role === "owner" || role === "editor";
     }
     return false;

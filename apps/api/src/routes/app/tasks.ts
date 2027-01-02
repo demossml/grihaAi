@@ -98,7 +98,7 @@ export function createTaskRoutes(store: SecretaryStore): Hono {
   const requireRoom = (roomId: string, tenantId: string, userId: string, write: boolean): void => {
     const conv = store.getConversation(roomId);
     if (!conv || conv.tenantId !== tenantId || conv.kind !== "group") throw new AppError(404, "conversation_not_found");
-    const role = store.getConversationRole(roomId, userId);
+    const role = store.getEffectiveConversationRole(roomId, userId);
     if (role === null) throw new AppError(404, "conversation_not_found");
     if (write && role === "viewer") throw new AppError(403, "conversation_read_only");
   };
@@ -106,7 +106,7 @@ export function createTaskRoutes(store: SecretaryStore): Hono {
   /** Исполнитель поручения: обязана быть комната; исполнитель — участник и не viewer. */
   const requireAssignee = (roomId: string | undefined, assigneeUserId: string, tenantId: string): void => {
     if (!roomId) throw new AppError(400, "validation_error", { reason: "assignee_requires_room" });
-    const role = store.getConversationRole(roomId, assigneeUserId);
+    const role = store.getEffectiveConversationRole(roomId, assigneeUserId);
     if (role === null) throw new AppError(400, "assignee_not_room_member", { roomId, assigneeUserId });
     if (role === "viewer") throw new AppError(400, "assignee_is_viewer", { roomId, assigneeUserId });
     void tenantId;
@@ -142,7 +142,7 @@ export function createTaskRoutes(store: SecretaryStore): Hono {
       if (parsed.data.conversationId) {
         const conv = store.getConversation(parsed.data.conversationId);
         if (!conv || conv.tenantId !== user.tenantId || !store.canAccessConversation(conv.id, user.tenantId, user.id)) throw new AppError(404, "conversation_not_found");
-        if (store.getConversationRole(conv.id, user.id) === "viewer") throw new AppError(403, "conversation_read_only");
+        if (store.getEffectiveConversationRole(conv.id, user.id) === "viewer") throw new AppError(403, "conversation_read_only");
       }
       let roomId = parsed.data.roomId;
       if (roomId) requireRoom(roomId, user.tenantId, user.id, true);
@@ -189,7 +189,12 @@ export function createTaskRoutes(store: SecretaryStore): Hono {
       const res = store.updateTaskActor(id, user.tenantId, user.id, patch);
       if (!res.ok) {
         if (res.reason === "not_found") throw new AppError(404, "task_not_found");
-        if (res.reason === "forbidden") throw new AppError(403, "forbidden");
+        if (res.reason === "forbidden") {
+          // viewer комнаты/общего чата: как и раньше — 404 (не раскрываем существование чужой записи)
+          const convId = cur.roomId ?? cur.conversationId;
+          if (convId && store.getEffectiveConversationRole(convId, user.id) === "viewer") throw new AppError(404, "task_not_found");
+          throw new AppError(403, "forbidden");
+        }
         throw versionConflict(res.currentVersion ?? 0);
       }
       store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "task.update", targetType: "task", targetId: id });

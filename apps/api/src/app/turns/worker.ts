@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { getConfigDir } from "@griha/config";
 import { BoundaryGuard } from "@griha/core";
 import { recordBoundaryAudit } from "./boundary-audit.js";
-import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, capToolResultContent, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, prepareToolMessagesForCall, resolveToolOutputPolicy, resolveToolSwitches, toolApprovalDecision, type BackgroundJob, type Conversation, type PermissionMode, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
+import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, localYMD, nextOccurrence, quietDeferUntil, capToolResultContent, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, prepareToolMessagesForCall, resolveToolOutputPolicy, resolveToolSwitches, toolApprovalDecision, type BackgroundJob, type Conversation, type PermissionMode, type NotificationRecord, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, buildFeedbackCandidates, type SecretaryStore, type TurnFeedbackCandidateRecord } from "@griha/secretary-data";
 import {
   ProviderError,
@@ -307,6 +307,7 @@ export class TurnWorker {
   private readonly webSearchService = createWebSearchService(this.webConfig);
   private readonly evolutionClient: EvolutionClient | undefined = createEvolutionClientFromEnv();
   private lastCleanupAt = 0;
+  private lastReminderSweepAt = 0;
   private lastFeedbackCandidatesAt = 0;
   private readonly secretVault: AppSecretVault;
   private readonly cliSkills: CliSkillManager;
@@ -410,7 +411,8 @@ export class TurnWorker {
     }, heartbeatMs);
     this.heartbeatTimer.unref?.();
     this.timer = setInterval(() => {
-      void this.tick().catch((err: unknown) => console.error("[app-worker]", err instanceof Error ? err.message : String(err)));
+      // Фоновый тик (каждые 200 мс) уважает троттлинг sweep'а напоминаний; ручной/тестовый tick() — без него.
+      void this.tick(false).catch((err: unknown) => console.error("[app-worker]", err instanceof Error ? err.message : String(err)));
     }, intervalMs);
     this.timer.unref?.();
   }
@@ -483,7 +485,7 @@ export class TurnWorker {
     });
   }
 
-  async tick(): Promise<boolean> {
+  async tick(forceReminderSweep = true): Promise<boolean> {
     if (this.running) return false;
     this.running = true;
     this.lastTickStartedAtMs = Date.now();
@@ -1000,56 +1002,184 @@ export class TurnWorker {
     return (Number.isFinite(timeout) && timeout > 0 ? timeout : 120_000) + 30_000;
   }
 
-  private dispatchDueReminders(): void {
-    const nowIso = this.now().toISOString();
-    const due = this.store.dueReminders(nowIso, 50);
-    for (const reminder of due) {
-      const runAt = reminder.nextRunAt ?? nowIso;
-      let chatIdForNotification: string | undefined;
-      const recipients = new Set<string>([reminder.userId]);
-      if (reminder.scope === "chat" && reminder.conversationId) {
-        const conv = this.store.getConversation(reminder.conversationId);
-        if (conv && conv.tenantId === reminder.tenantId) {
-          chatIdForNotification = conv.chatId;
-          // R-28: idempotent reminder message (a repeated dispatch must not duplicate it).
-          this.store.appendMessage({
-            conversationId: conv.id,
-            role: "assistant",
-            kind: "reminder",
-            authorId: "grisha",
-            content: `⏰ Напоминание: ${reminder.text}`,
-            idempotencyKey: `reminder:${reminder.id}:${runAt}`,
-          });
-          // R-28: fan-out to every member of the chat (GRIHA_REMINDER_FANOUT=0 disables).
-          if (process.env.GRIHA_REMINDER_FANOUT !== "0") {
-            for (const member of this.store.listConversationMembers(conv.id)) {
-              if (member.userId) recipients.add(member.userId);
+  private envInt(key: string, fallback: number): number {
+    const raw = Number(process.env[key]?.trim());
+    return Number.isFinite(raw) && raw > 0 ? raw : fallback;
+  }
+
+  /** v2 (§9.4): персональный перенос доставки на конец тихих часов получателя. */
+  private quietDeferFor(userId: string, tenantId: string, nowIso: string): string | undefined {
+    const user = this.store.getUser(userId);
+    if (!user || user.tenantId !== tenantId) return undefined;
+    const prefs = this.store.getSchedulePrefs(userId);
+    return quietDeferUntil(nowIso, user.timezone ?? "Europe/Moscow", prefs.quietStart, prefs.quietEnd);
+  }
+
+  private reminderActions(reminder: ReminderRecord): NonNullable<NotificationRecord["payload"]["actions"]> {
+    return [
+      { action: "done", title: "Готово" },
+      { action: "snooze", title: "+15 мин" },
+    ];
+  }
+
+  /**
+   * v2 (§9.2): sweep будильника — throttle, requeue/пауза, lease-claim, идемпотентные
+   * уведомления с персональным quietDeferUntil, успешная финализация сбрасывает attempts,
+   * слот follow-up взводится/перевзводится на последнее срабатывание (§9.3).
+   */
+  private dispatchDueReminders(force = true): void {
+    const nowDate = this.now();
+    const nowMs = nowDate.getTime();
+    const sweepMs = this.envInt("GRIHA_REMINDER_SWEEP_MS", 5_000);
+    if (!force && this.lastReminderSweepAt !== 0 && nowMs - this.lastReminderSweepAt < sweepMs) return;
+    this.lastReminderSweepAt = nowMs;
+    const nowIso = nowDate.toISOString();
+    const leaseMs = this.envInt("GRIHA_REMINDER_LEASE_MS", 60_000);
+
+    this.store.requeueStaleReminderClaims(nowIso, leaseMs);
+    for (const paused of this.store.pauseExhaustedReminders(nowIso)) {
+      this.store.appendAudit({ tenantId: paused.tenantId, userId: paused.userId, action: "reminder.paused", targetType: "reminder", targetId: paused.id });
+      console.log(`[reminder] paused ${paused.id} attempts=${paused.attempts ?? 0}`);
+    }
+
+    const claimed = this.store.claimDueReminders(nowIso, 50, leaseMs);
+    for (const reminder of claimed) {
+      const claimToken = reminder.claimToken!;
+      try {
+        const runAt = reminder.nextRunAt ?? nowIso;
+        let chatIdForNotification: string | undefined;
+        const recipients = new Set<string>([reminder.userId]);
+        if (reminder.scope === "chat" && reminder.conversationId) {
+          const conv = this.store.getConversation(reminder.conversationId);
+          if (conv && conv.tenantId === reminder.tenantId) {
+            chatIdForNotification = conv.chatId;
+            // R-28: идемпотентное сообщение в чат (повторный dispatch не дублирует).
+            this.store.appendMessage({
+              conversationId: conv.id,
+              role: "assistant",
+              kind: "reminder",
+              authorId: "grisha",
+              content: `⏰ Напоминание: ${reminder.text}`,
+              idempotencyKey: `reminder:${reminder.id}:${runAt}`,
+            });
+            // R-28: fan-out участникам чата (GRIHA_REMINDER_FANOUT=0 отключает).
+            if (process.env.GRIHA_REMINDER_FANOUT !== "0") {
+              for (const member of this.store.listConversationMembers(conv.id)) {
+                if (member.userId) recipients.add(member.userId);
+              }
             }
           }
         }
+        const channels: Array<"telegram" | "webpush"> = reminder.channel === "both" ? ["telegram", "webpush"] : [reminder.channel];
+        for (const userId of recipients) {
+          const defer = this.quietDeferFor(userId, reminder.tenantId, nowIso);
+          this.store.createNotification({
+            tenantId: reminder.tenantId,
+            userId,
+            kind: "reminder",
+            channels,
+            payload: {
+              title: "Напоминание",
+              body: reminder.text,
+              ...(reminder.channel !== "webpush" ? { tag: `reminder:${reminder.id}` } : {}),
+              actions: this.reminderActions(reminder),
+              ...(reminder.conversationId || reminder.taskId
+                ? { data: { reminderId: reminder.id, ...(reminder.taskId ? { taskId: reminder.taskId } : {}), ...(reminder.conversationId ? { conversationId: reminder.conversationId } : {}), ...(chatIdForNotification ? { chatId: chatIdForNotification } : {}) } }
+                : { data: { reminderId: reminder.id } }),
+            },
+            // Один ключ на получателя: ключ создателя — обратно совместимый.
+            idempotencyKey: userId === reminder.userId ? `reminder:${reminder.id}:${runAt}` : `reminder:${reminder.id}:${runAt}:${userId}`,
+            ...(defer ? { nextAttemptAt: defer } : {}),
+          });
+        }
+        const ownerTz = this.store.getUser(reminder.userId)?.timezone ?? "Europe/Moscow";
+        const next = reminder.schedule.kind === "rrule" ? nextOccurrence(reminder.schedule, runAt, ownerTz) : undefined;
+        const prefs = this.store.getSchedulePrefs(reminder.userId);
+        const task = reminder.taskId ? this.store.getTask(reminder.taskId) : null;
+        const taskBlocking = Boolean(task && (task.status === "done" || task.status === "cancelled"));
+        const armsFollowup = prefs.followupAfterMin > 0 && !taskBlocking;
+        const followupAt = armsFollowup ? new Date(nowMs + prefs.followupAfterMin * 60_000).toISOString() : null;
+        // §9.3: слот один и относится к последнему срабатыванию — новое срабатывание перевзводит его и сбрасывает followup_sent_at.
+        this.store.finalizeReminder(reminder.id, claimToken, next
+          ? { status: "active", nextRunAt: next, followupAt, followupSentAt: null, lastRunAt: nowIso }
+          : { status: "done", nextRunAt: null, followupAt, followupSentAt: null, lastRunAt: nowIso });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.store.failReminderClaim(reminder.id, claimToken, message);
+        console.warn(`[reminder] claim failed ${reminder.id}: ${message}`);
       }
-      for (const userId of recipients) {
+    }
+    this.dispatchFollowups(nowIso);
+    this.dispatchOverdueTasks(nowIso);
+  }
+
+  /** v2 (§9.3): единственный follow-up на срабатывание; ключ уведомления = guard от дублей. */
+  private dispatchFollowups(nowIso: string): void {
+    for (const reminder of this.store.dueFollowups(nowIso, 50)) {
+      const task = reminder.taskId ? this.store.getTask(reminder.taskId) : null;
+      if (task && (task.status === "done" || task.status === "cancelled")) {
+        this.store.clearFollowup(reminder.id);
+        continue;
+      }
+      const runAt = reminder.lastRunAt ?? reminder.updatedAt;
+      const channels: Array<"telegram" | "webpush"> = reminder.channel === "both" ? ["telegram", "webpush"] : [reminder.channel];
+      const defer = this.quietDeferFor(reminder.userId, reminder.tenantId, nowIso);
+      const res = this.store.createNotification({
+        tenantId: reminder.tenantId,
+        userId: reminder.userId,
+        kind: "reminder",
+        channels,
+        payload: {
+          title: "Напоминание",
+          body: `Ещё раз: ${reminder.text}`,
+          ...(reminder.channel !== "webpush" ? { tag: `reminder:${reminder.id}:followup` } : {}),
+          actions: this.reminderActions(reminder),
+          data: { reminderId: reminder.id, ...(reminder.taskId ? { taskId: reminder.taskId } : {}), followup: true },
+        },
+        idempotencyKey: `reminder:${reminder.id}:${runAt}:followup`,
+        ...(defer ? { nextAttemptAt: defer } : {}),
+      });
+      // §9.3: правило одно — follow-up считается отправленным, когда уведомление с ключом
+      // гарантированно существует (created true или false после прерванного падением прохода).
+      if (res.notification) this.store.markFollowupSent(reminder.id, nowIso);
+    }
+  }
+
+  /** v2 (§9.5): просрочка — один раз на задачу на дату срока, исполнителю и поручившему. */
+  private dispatchOverdueTasks(nowIso: string): void {
+    const nowMs = new Date(nowIso).getTime();
+    const rows = (this.store as unknown as { db: { prepare: (sql: string) => { all: (...args: unknown[]) => Array<Record<string, unknown>> } } }).db
+      .prepare(
+        `SELECT * FROM tasks WHERE due_at IS NOT NULL AND status IN ('open', 'in_progress') AND assignee_user_id IS NOT NULL AND due_at <= ?`,
+      )
+      .all(nowIso);
+    for (const row of rows) {
+      const task = this.store.getTask(String(row.id));
+      if (!task || !task.dueAt || !task.assigneeUserId) continue;
+      const dueMs = new Date(task.dueAt).getTime();
+      if (!Number.isFinite(dueMs) || dueMs > nowMs) continue;
+      const recepients = new Set<string>([task.assigneeUserId]);
+      if (task.assignedByUserId && task.assignedByUserId !== task.assigneeUserId) recepients.add(task.assignedByUserId);
+      const ymd = localYMD(task.dueAt, task.timezone ?? "Europe/Moscow");
+      for (const userId of recepients) {
+        const user = this.store.getUser(userId);
+        if (!user || user.tenantId !== task.tenantId) continue;
+        const defer = this.quietDeferFor(userId, task.tenantId, nowIso);
         this.store.createNotification({
-          tenantId: reminder.tenantId,
+          tenantId: task.tenantId,
           userId,
-          kind: "reminder",
-          channels: reminder.channel === "both" ? ["telegram", "webpush"] : [reminder.channel],
+          kind: "task",
+          channels: ["telegram", "webpush"],
           payload: {
-            title: "Напоминание",
-            body: reminder.text,
-            ...(reminder.channel !== "webpush" ? { tag: `reminder:${reminder.id}` } : {}),
-            ...(reminder.conversationId ? { data: { conversationId: reminder.conversationId, ...(chatIdForNotification ? { chatId: chatIdForNotification } : {}) } } : {}),
+            title: "Задача просрочена",
+            body: `${task.title} — срок был ${ymd}`,
+            actions: [{ action: "done", title: "Готово" }, { action: "snooze", title: "+15 мин" }],
+            data: { taskId: task.id },
           },
-          // One key per recipient: the creator's key stays backward compatible.
-          idempotencyKey: userId === reminder.userId ? `reminder:${reminder.id}:${runAt}` : `reminder:${reminder.id}:${runAt}:${userId}`,
+          idempotencyKey: `overdue:${task.id}:${ymd}:${userId}`,
+          ...(defer ? { nextAttemptAt: defer } : {}),
         });
       }
-      const ownerTz = this.store.getUser(reminder.userId)?.timezone;
-      const next = nextRecurrence(reminder.schedule, runAt, ownerTz);
-      this.store.updateReminder(reminder.id, reminder.tenantId, reminder.userId, {
-        lastRunAt: nowIso,
-        ...(next ? { nextRunAt: next } : { status: "done", nextRunAt: undefined }),
-      });
     }
   }
 

@@ -118,7 +118,7 @@ describe("W2: API задач и поручений", () => {
     const owner = store.getUser(ownerId)!;
     store.updateRoomMemberRole({ roomId, tenantId: owner.tenantId, userId: bobId, role: "viewer" });
     const viewerEdit = await call(bobCookie, `/api/app/tasks/${task.id}`, { method: "PATCH", body: JSON.stringify({ title: "viewer" }) });
-    assert.equal(viewerEdit.status, 403);
+    assert.equal(viewerEdit.status, 404, "viewer комнаты не редактирует (как и раньше — 404)");
 
     // мягкое удаление: status=cancelled, запись остаётся
     const del = await call(adaCookie, `/api/app/tasks/${task.id}`, { method: "DELETE" });
