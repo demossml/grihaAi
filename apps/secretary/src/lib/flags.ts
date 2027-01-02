@@ -36,8 +36,7 @@ export type FeatureFlag =
   | "contextMenu"
   | "relativeTime"
   | "shortcutsExt"
-  | "i18n"
-  | "calendarTasksV2";
+  | "i18n";
 
 export const FLAG_NAMES: readonly FeatureFlag[] = [
   "popoverAnchor",
@@ -72,7 +71,6 @@ export const FLAG_NAMES: readonly FeatureFlag[] = [
   "relativeTime",
   "shortcutsExt",
   "i18n",
-  "calendarTasksV2",
 ];
 
 export const FLAGS_STORAGE_KEY = "griha_ff_v1";
@@ -116,7 +114,6 @@ const DEFAULTS: Readonly<Record<FeatureFlag, boolean>> = {
   contextMenu: false,
   relativeTime: true,
   shortcutsExt: false,
-  calendarTasksV2: true,
   i18n: false,
 };
 
