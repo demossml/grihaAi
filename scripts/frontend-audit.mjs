@@ -326,10 +326,23 @@ if (!SKIP_DEEPLINK && !ONLY_INTERACT) {
 
   const KNOWN_H1 = {};
   {
-    const f = path.join(OUT, "report-desktop-dark.json");
-    if (fs.existsSync(f)) {
-      for (const r of JSON.parse(fs.readFileSync(f, "utf8")).sweeps || []) KNOWN_H1[r.screen] = { h1: r.h1 };
+    // Ожидаемый h1 берём из самого свежего sweep-отчёта в OUT (эталон из аудита устаревает после
+    // ремонтов: напр. search/artifacts/design раньше открывались как «Ещё»). Строки via=not-found
+    // пропускаем — их h1 это экран-заглушка «Ещё», а не целевой экран.
+    const files = fs.existsSync(OUT) ? fs.readdirSync(OUT).filter((f) => f.endsWith(".json")) : [];
+    const fresh = files
+      .map((f) => ({ f, t: fs.statSync(path.join(OUT, f)).mtimeMs }))
+      .sort((a, b) => b.t - a.t);
+    for (const { f } of fresh) {
+      let data;
+      try { data = JSON.parse(fs.readFileSync(path.join(OUT, f), "utf8")); } catch { continue; }
+      for (const r of data.sweeps || []) {
+        if (r?.screen && r.h1 && r.via !== "not-found" && !KNOWN_H1[r.screen]) KNOWN_H1[r.screen] = { h1: r.h1 };
+      }
     }
+    // Контекстные экраны без пункта навигации: в sweep всегда not-found, свой h1 только в deep-link.
+    KNOWN_H1["run-detail"] = KNOWN_H1["run-detail"] || { h1: "Запуск" };
+    if (!KNOWN_H1["run-detail"].h1.startsWith("Запуск")) KNOWN_H1["run-detail"] = { h1: "Запуск" };
   }
   for (const screen of SCREENS) {
     for (const kind of ["query", "path"]) {
