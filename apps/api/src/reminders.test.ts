@@ -35,7 +35,6 @@ function tempStore(nowFn?: () => Date): { home: string; store: ReturnType<typeof
     home,
     store,
     cleanup: () => {
-      delete process.env.GRIHA_REMINDER_FANOUT;
       store.close();
       delete process.env.GRISH_AI_HOME;
       fs.rmSync(home, { recursive: true, force: true });
@@ -87,22 +86,21 @@ describe("reminders: fan-out, idempotency and recurrence TZ (R-28)", () => {
       assert.equal(ctx.store.listNotifications(owner.tenantId, owner.id).length, 1);
       assert.equal(ctx.store.listNotifications(owner.tenantId, employee.id).length, 1);
 
-      // GRIHA_REMINDER_FANOUT=0 restores owner-only notifications.
-      process.env.GRIHA_REMINDER_FANOUT = "0";
+      // Fan-out is unconditional (no env switch): the next chat reminder reaches every member again.
       const second = ctx.store.createReminder({
         tenantId: owner.tenantId,
         userId: owner.id,
         createdBy: owner.id,
         conversationId: conv.id,
         scope: "chat",
-        text: "Только владельцу",
+        text: "Второе напоминание",
         schedule: { kind: "once", at: new Date(now.getTime() - 30_000).toISOString() },
         nextRunAt: new Date(now.getTime() - 30_000).toISOString(),
       });
       assert.ok(second);
       await worker.tick();
       assert.equal(ctx.store.listNotifications(owner.tenantId, owner.id).length, 2);
-      assert.equal(ctx.store.listNotifications(owner.tenantId, employee.id).length, 1, "fan-out disabled");
+      assert.equal(ctx.store.listNotifications(owner.tenantId, employee.id).length, 2, "fan-out always on");
     } finally {
       ctx.cleanup();
     }
