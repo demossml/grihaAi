@@ -309,6 +309,12 @@ export interface TelegramBotControllerOptions {
   streamingProgress?: boolean;
   /** Shared approve/deny logic (approval-gate) — used by both /approve|/deny text and callback buttons. */
   approvalHandler?: TelegramApprovalHandler;
+  /** Calendar & Tasks v2: callback tt:done|snooze:<id> — ACL по конкретному telegram_id. */
+  taskActionHandler?: (
+    action: "done" | "snooze",
+    id: string,
+    actorTelegramId: string,
+  ) => string | Promise<string>;
   /** PR-09: canonical run/approval commands; null falls back to legacy handlers. */
   runCommandHandler?: (text: string, ctx: { userId: string; chatId: string }) => string | null | Promise<string | null>;
   /** Early ACL-проверка (UsersService) — ДО prefilter и агента. */
@@ -1155,6 +1161,22 @@ export class TelegramBotController {
       : this.allowedUserIds.includes(userId);
     if (!allowed) {
       await ctx.answerCallbackQuery("Недоступно.").catch(() => undefined);
+      return;
+    }
+    const taskMatch = /^tt:(done|snooze):(.+)$/.exec(ctx.data ?? "");
+    if (taskMatch && this.options?.taskActionHandler) {
+      const message = await Promise.resolve(
+        this.options.taskActionHandler(
+          taskMatch[1] as "done" | "snooze",
+          taskMatch[2] as string,
+          String(userId),
+        ),
+      ).catch(() => "Не удалось выполнить действие.");
+      await ctx.answerCallbackQuery(message).catch(() => undefined);
+      const original = ctx.message?.text?.trim() ?? "";
+      await ctx
+        .editMessageText(original ? `${original}\n\n${message}` : message, { removeKeyboard: true })
+        .catch(() => undefined);
       return;
     }
     const match = /^(approve|deny):(.+)$/.exec(ctx.data ?? "");

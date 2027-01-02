@@ -72,6 +72,7 @@ import { handleChangeElement, handleInputElement, handleKeydownEvent } from "./e
 import { tracesScreenHtml } from "./screens/traces.js";
 import { skillsScreenHtml } from "./screens/skills.js";
 import { tasksScreenHtml } from "./screens/tasks.js";
+import { calendarScreenHtml, rangeForView, localDateString, addDays, formatCalDate } from "./screens/calendar.js";
 import { financeScreenHtml } from "./screens/finance.js";
 import { hostScreenHtml, workflowsScreenHtml } from "./screens/host.js";
 import { moreScreenHtml } from "./screens/more.js";
@@ -871,6 +872,7 @@ async function openScreen(screen: Screen, opts: { fromHistory?: boolean } = {}):
   if (!opts.fromHistory && isFlagEnabled("historyRouting") && typeof history !== "undefined" && history.state && typeof history.state.scrollY === "number" && state.screen) {
     history.replaceState({ ...history.state, scrollY: window.scrollY }, "", location.href);
   }
+  if (screen === "calendar" && !isFlagEnabled("calendarTasksV2")) screen = "tasks";
   const navItem = NAV.find((item) => item.screen === screen);
   if (navItem && !canUse(navItem.capability)) {
     toast("Недоступно для вашей роли", "error");
@@ -943,6 +945,7 @@ async function loadCurrent(): Promise<void> {
   try {
     if (state.screen === "chat") await loadChat();
     else if (state.screen === "rooms") await loadRooms();
+    else if (state.screen === "calendar") await Promise.all([loadCalendar(), loadTasks(), loadPrograms()]);
     else if (state.screen === "tasks") await Promise.all([loadTasks(), loadPrograms()]);
     else if (state.screen === "memory") await loadMemory();
     else if (state.screen === "providers") await loadProviders();
@@ -3415,6 +3418,22 @@ async function loadTasks(): Promise<void> {
   state.reminders = remRes.reminders;
 }
 
+async function loadCalendar(): Promise<void> {
+  state.calendarLoading = true;
+  state.calendarError = null;
+  try {
+    const range = rangeForView(state.calendarView, state.calendarDate);
+    const fromIso = new Date(`${range.from}T00:00:00`).toISOString();
+    const toIso = new Date(`${range.to}T23:59:59`).toISOString();
+    const res = await apiFetch<{ days: typeof state.calendarDays; timezone: string }>(`/calendar?from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}`);
+    state.calendarDays = res.days;
+  } catch (error) {
+    state.calendarError = errorText(error);
+  } finally {
+    state.calendarLoading = false;
+  }
+}
+
 async function loadMemory(): Promise<void> {
   const q = state.memoryQuery.trim();
   const res = await apiFetch<{ items: MemoryItem[] }>(`/memory${q ? `?query=${encodeURIComponent(q)}` : ""}`);
@@ -3860,6 +3879,7 @@ const NAV: Array<{ screen: Screen; label: string; icon: string; capability?: str
   // Личный чат: полный "chat" или узкая personal_chat (выдаётся галочкой «Дать доступ к личному чату»).
   { screen: "chat", label: "Чат", icon: "chat", capability: ["chat", "personal_chat"] },
   { screen: "rooms", label: "Комнаты", icon: "chat", capability: "rooms" },
+  { screen: "calendar", label: "Календарь", icon: "tasks", capability: "tasks" },
   { screen: "tasks", label: "Задачи", icon: "tasks", capability: "tasks" },
   { screen: "memory", label: "Память", icon: "memory", capability: "memory.read" },
   { screen: "more", label: "Ещё", icon: "more" },
@@ -3875,7 +3895,7 @@ function ensureAllowedScreen(): void {
 }
 
 function navButtonsHtml(placement: "bottom" | "sidebar" = "bottom"): string {
-  const items = NAV.filter((item) => canUse(item.capability));
+  const items = NAV.filter((item) => canUse(item.capability) && (item.screen !== "calendar" || isFlagEnabled("calendarTasksV2")));
   const buttons: Array<{ screen: string; html: string }> = items.map((item) => {
     const peopleActive = item.screen === "rooms" && state.roomsTab === "people" && isTenantAdminUser();
     const active =
@@ -3928,6 +3948,7 @@ function screenSubtitle(): string {
   const map: Partial<Record<Screen, string>> = {
     chat: "AI workspace · чат, голос и агент",
     rooms: "Пространства, комнаты и ветки",
+    calendar: "Календарь: неделя, день и месяц",
     tasks: "Задачи, напоминания и сроки",
     memory: "То, что Гриша помнит о вас",
     providers: "Модели, API-ключи и лимиты",
@@ -3947,6 +3968,7 @@ function screenTitle(): string {
   const map: Record<Screen, string> = {
     chat: "Гриша-Секретарь",
     rooms: "Комнаты",
+    calendar: "Календарь",
     tasks: "Задачи и напоминания",
     memory: "Память",
     providers: "Провайдеры",
@@ -5191,10 +5213,22 @@ function screenBodyHtml(): string {
         activeTab: state.roomsTab,
         people: peopleModel(),
       });
+    case "calendar":
+      return calendarScreenHtml({
+        view: state.calendarView,
+        selectedDate: state.calendarDate,
+        today: localDateString(),
+        days: state.calendarDays,
+        loading: state.calendarLoading,
+        error: state.calendarError,
+        selectedItem: state.calendarSelected,
+        tasks: state.tasks,
+      });
     case "tasks":
       return tasksScreenHtml({
         tasks: state.tasks,
         reminders: state.reminders,
+        filter: state.tasksFilter,
         programs: { orders: state.programsOrders, loading: state.programsLoading },
       });
     case "memory":
@@ -5513,6 +5547,7 @@ function peopleActionContext() {
 function workspaceActionContext() {
   return {
     apiFetch,
+    loadCalendar,
     render,
     toast,
     readValue,
@@ -5983,11 +6018,56 @@ document.addEventListener("input", (event) => {
 document.addEventListener("keydown", (event) => handleKeydownEvent(event, inputEventContext()));
 document.addEventListener("submit", (event) => {
   const form = event.target;
-  if (form instanceof HTMLFormElement && form.dataset.form === "composer") {
+  if (!(form instanceof HTMLFormElement)) return;
+  if (form.dataset.form === "composer") {
     event.preventDefault();
     void sendMessage();
+    return;
+  }
+  if (form.dataset.form === "calendar-create") {
+    event.preventDefault();
+    void createCalendarItemFromForm();
   }
 });
+
+async function createCalendarItemFromForm(): Promise<void> {
+  const kind = readValue("cal-kind") || "task";
+  const title = readValue("cal-title");
+  const startRaw = readValue("cal-start");
+  const endRaw = readValue("cal-end");
+  const roomId = readValue("cal-room");
+  const assignee = readValue("cal-assignee");
+  const reminderMode = readValue("cal-reminder-mode") || "at";
+  const reminderTaskId = readValue("cal-reminder-task");
+  const beforeDays = Math.max(0, Math.min(30, Math.round(Number(readValue("cal-before-days") || "1"))));
+  if (!title) { toast("Укажите название", "error"); return; }
+  if (kind === "reminder" && reminderMode === "before") {
+    if (!reminderTaskId) { toast("Выберите задачу со сроком", "error"); return; }
+  } else if (!startRaw) {
+    toast("Укажите дату и время", "error");
+    return;
+  }
+  const startsAt = startRaw ? new Date(startRaw).toISOString() : "";
+  try {
+    if (kind === "event") {
+      if (!endRaw) { toast("Укажите конец события", "error"); return; }
+      await apiFetch("/events", { method: "POST", body: JSON.stringify({ title, startsAt, endsAt: new Date(endRaw).toISOString(), ...(roomId ? { roomId } : {}) }) });
+    } else if (kind === "reminder") {
+      if (reminderMode === "before") {
+        await apiFetch("/reminders", { method: "POST", body: JSON.stringify({ text: title, kind: "relative", taskId: reminderTaskId, before: { days: beforeDays } }) });
+      } else {
+        await apiFetch("/reminders", { method: "POST", body: JSON.stringify({ text: title, schedule: { kind: "once", at: startsAt } }) });
+      }
+    } else {
+      await apiFetch("/tasks", { method: "POST", body: JSON.stringify({ title, dueAt: startsAt, ...(roomId ? { roomId } : {}), ...(assignee ? { assigneeUserId: assignee } : {}) }) });
+    }
+    await Promise.all([loadCalendar(), loadTasks()]);
+    render();
+    toast("Добавлено");
+  } catch (error) {
+    toast(errorText(error), "error");
+  }
+}
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && state.recording) toggleVoice();

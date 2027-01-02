@@ -103,7 +103,7 @@ import { shouldUseCleaningMode } from "../../../src/services/cleaning/mode.js";
 import { isAutoRemindersEnabled } from "../user-rules/auto-reminders.js";
 import { getGroupParticipantService } from "../../../src/services/secretary/participants.js";
 import { getChatRegistryService } from "../../../src/services/telegram/ChatRegistryService.js";
-import { openSecretaryStore, createKernelStoreAdapters } from "@griha/secretary-data";
+import { applyTaskAction, openSecretaryStore, createKernelStoreAdapters } from "@griha/secretary-data";
 import { ApprovalService } from "@griha/agent-kernel";
 import { GroupDiscoveryService } from "../../../src/services/telegram/GroupDiscoveryService.js";
 import { OnboardingService } from "../../../src/services/telegram/OnboardingService.js";
@@ -1147,6 +1147,47 @@ function getController(): TelegramBotController {
         },
         approvalHandler: (action, id, actorId) =>
           applyApprovalDecision(action, id, actorId).message,
+        taskActionHandler: async (action, id, actorTelegramId) => {
+          const store = openSecretaryStore();
+          try {
+            const user = store.getUserByTelegramId(actorTelegramId);
+            if (!user) return "Нет доступа.";
+            const isReminder = id.startsWith("rem_");
+            const result = action === "snooze"
+              ? applyTaskAction(store, {
+                  tenantId: user.tenantId,
+                  actorUserId: user.id,
+                  ...(isReminder ? { reminderId: id } : { taskId: id }),
+                  action: "snooze",
+                  minutes: 15,
+                  source: "telegram",
+                })
+              : isReminder
+                ? applyTaskAction(store, { tenantId: user.tenantId, actorUserId: user.id, reminderId: id, action: "done", source: "telegram" })
+                : applyTaskAction(store, { tenantId: user.tenantId, actorUserId: user.id, taskId: id, action: "complete", source: "telegram" });
+            console.log(`[task-action] source=telegram actorId=${user.id} ${isReminder ? `reminderId=${id}` : `taskId=${id}`} action=${action} ok=${result.ok}${result.error ? ` error=${result.error}` : ""}`);
+            if (!result.ok) {
+              if (result.error === "task_not_found") return "Задача не найдена.";
+              if (result.error === "reminder_not_found") return "Напоминание не найдено.";
+              if (result.error === "forbidden") return "Нет прав на это действие.";
+              if (result.error === "invalid_state") return "Действие уже недоступно.";
+              return "Не удалось выполнить действие.";
+            }
+            store.appendAudit({
+              tenantId: user.tenantId,
+              userId: user.id,
+              action: action === "snooze" ? "task.snooze" : isReminder ? "reminder.done" : "task.complete",
+              targetType: isReminder ? "reminder" : "task",
+              targetId: id,
+              meta: { source: "telegram", ...(action === "snooze" ? { minutes: 15 } : {}) },
+            });
+            return action === "snooze" ? "Отложено на 15 минут." : "Готово ✓";
+          } catch {
+            return "Не удалось выполнить действие.";
+          } finally {
+            store.close();
+          }
+        },
         runCommandHandler: async (text, ctx) => {
           const match = /^\/(runs|run|pause|resume|cancel|approve|reject)(?:@\w+)?(?:\s+(.*))?$/.exec(text.trim());
           if (!match) return null;

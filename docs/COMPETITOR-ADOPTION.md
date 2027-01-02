@@ -1008,3 +1008,26 @@
 | G5-34 | V5 задача G5-34 | OpenClaw/nanobot/Khoj (см. матрицу) | adopted | PLAN-GRIHA-V5-AUDITED/02-MATRIX.tsv; tests по матрице; commit 2f4ab17 (см. `git show 2f4ab17`) |
 
 Полный отчёт о проверке и известных ограничениях: [PLAN-GRIHA-V5-AUDITED/QA-REPORT.md](../PLAN-GRIHA-V5-AUDITED/QA-REPORT.md). Отклонения от файловых allowlist и незакрытые UI-наблюдения перечислены там же и в `waves/W*-REPORT.md`.
+
+---
+
+## 10. Календарь и задачи v2: заимствования из обзора таск-менеджеров (2027-01-02)
+
+Обзор 22 похожих продуктов: [COMPETITOR-CALENDAR-TASKS.md](COMPETITOR-CALENDAR-TASKS.md). План внедрения и разграничение объёмов: [CALENDAR-TASKS-V2-PLAN.md](CALENDAR-TASKS-V2-PLAN.md). Статусы: `accepted` — входит в v2 (уже в SPEC или в поправках плана §4–§13); `deferred` — v2.1 (план §18); `proposed` — бэклог (план §19); `rejected` — не берём (план §20).
+
+| ID | Практика | Кто так делает | Статус | Куда |
+|---|---|---|---|---|
+| CT-01 | Просрочка отдельным фильтром | Todoist, TickTick, Things | accepted | SPEC §4.1 (`?overdue`), план §7.2 |
+| CT-02 | Кнопки «Готово» / «+15 минут» в уведомлении | Todoist, TickTick, Apple Reminders | accepted | план §10 (Telegram `reply_markup`, PWA actions) |
+| CT-03 | Утренняя сводка дня | Sunsama, Akiflow, Motion | accepted | SPEC §4.5/§5.6, план §11 |
+| CT-04 | Тихие часы | Google Calendar, Reclaim, Todoist | accepted | SPEC §4.5/§5.5, план §9.4 |
+| CT-05 | Повтор одного напоминания, если не сделано | Todoist, TickTick | accepted | SPEC §5.5, план §9.3 |
+| CT-06 | Задачи комнаты видны всем участникам, комнатные права | Asana, Trello, Vikunja | accepted | SPEC §3, план §5 |
+| CT-07 | Фильтр «Сегодня» | Apple Reminders, Microsoft To Do, Sunsama | deferred | план §18 V1 |
+| CT-08 | Напоминание по умолчанию до срока | Google Calendar | deferred | план §18 V2 |
+| CT-09 | Кнопки-ссылки в сводке | Sunsama | deferred | план §18 V3 |
+| CT-10 | Напоминание к событию | Google Calendar, Apple Reminders | deferred | план §18 V4 |
+| CT-11 | Повторяющиеся события | Google Calendar, Outlook | deferred | план §18 V5 |
+| CT-12 | «Дата делать» отдельно от срока | Motion, Things 3 | proposed | план §19.1 |
+| CT-13 | Автотайм-блокинг / командный планировщик | Motion, Reclaim, OpenProject | proposed | план §19.2–19.3 |
+| CT-14 | Подзадачи, наблюдатели, привычки, карма, автоназначение ИИ, гео-напоминания, гантт | Asana, ClickUp, TickTick, Todoist, Motion | rejected | план §20 |

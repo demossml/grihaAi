@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { executeCalendarTaskTool, buildAgendaSnapshot } from "./calendar-tools.js";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -251,6 +252,115 @@ export function nextRecurrence(schedule: ReminderRecord["schedule"], fromIso: st
   return addTimeInTimeZone(fromIso, { months: interval }, timeZone);
 }
 
+
+function tzParts(utcMs: number, tz: string): { year: number; month: number; day: number; hour: number; minute: number; second: number; weekday: string } {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", weekday: "short", hourCycle: "h23" }).formatToParts(new Date(utcMs));
+    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+    const weekdayMap: Record<string, string> = { Mon: "MO", Tue: "TU", Wed: "WE", Thu: "TH", Fri: "FR", Sat: "SA", Sun: "SU" };
+    return {
+      year: Number(get("year")), month: Number(get("month")), day: Number(get("day")),
+      hour: Number(get("hour")) % 24, minute: Number(get("minute")), second: Number(get("second")),
+      weekday: weekdayMap[get("weekday")] ?? "MO",
+    };
+  } catch {
+    const d = new Date(utcMs);
+    const wd = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"][d.getUTCDay()] ?? "MO";
+    return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate(), hour: d.getUTCHours(), minute: d.getUTCMinutes(), second: d.getUTCSeconds(), weekday: wd };
+  }
+}
+
+function localToUtcIso(year: number, month: number, day: number, hour: number, minute: number, second: number, tz: string): string {
+  const target = Date.UTC(year, month - 1, day, hour, minute, second);
+  let guess = target;
+  for (let i = 0; i < 3; i += 1) {
+    const p = tzParts(guess, tz);
+    const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+    const offset = asUtc - guess;
+    guess = target - offset;
+  }
+  return new Date(guess).toISOString();
+}
+
+function lastDayOfMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+/**
+ * Next occurrence with support for BYDAY/BYMONTHDAY while preserving the existing
+ * nextRecurrence behavior for plain DAILY/WEEKLY/MONTHLY rules.
+ */
+export function nextOccurrence(schedule: ReminderRecord["schedule"], fromIso: string, timeZone?: string): string | undefined {
+  if (schedule.kind !== "rrule") return undefined;
+  const parts = Object.fromEntries(schedule.rrule.split(";").map((part) => part.split("=", 2) as [string, string]));
+  const byDay = (parts.BYDAY ?? "").toUpperCase().split(",").map((s) => s.trim()).filter(Boolean);
+  const byMonthDayRaw = parts.BYMONTHDAY;
+  if (byDay.length === 0 && !byMonthDayRaw) return nextRecurrence(schedule, fromIso, timeZone);
+  const freq = (parts.FREQ ?? "").toUpperCase();
+  const interval = Math.max(1, Number(parts.INTERVAL ?? "1") || 1);
+  const tz = timeZone ?? "UTC";
+  const fromMs = Date.parse(fromIso);
+  if (!Number.isFinite(fromMs)) return undefined;
+  const local = tzParts(fromMs, tz);
+  if (freq === "WEEKLY" && byDay.length > 0) {
+    const allowed = new Set(byDay);
+    const anchor = Date.UTC(local.year, local.month - 1, local.day);
+    for (let step = 1; step <= 370; step += 1) {
+      const dayMs = anchor + step * 86_400_000;
+      const d = new Date(dayMs);
+      const wd = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"][d.getUTCDay()] ?? "MO";
+      if (!allowed.has(wd)) continue;
+      const weekIndex = Math.floor((dayMs - anchor) / (7 * 86_400_000));
+      if (weekIndex % interval !== 0) continue;
+      const iso = localToUtcIso(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), local.hour, local.minute, local.second, tz);
+      if (Date.parse(iso) > fromMs) return iso;
+    }
+    return undefined;
+  }
+  if (freq === "MONTHLY" && byMonthDayRaw) {
+    const wanted = Number(byMonthDayRaw);
+    if (!Number.isFinite(wanted) || wanted === 0) return undefined;
+    let year = local.year; let month = local.month;
+    for (let step = 0; step < 240; step += 1) {
+      const last = lastDayOfMonth(year, month);
+      const day = wanted === -1 ? last : Math.min(Math.max(1, wanted), last);
+      const iso = localToUtcIso(year, month, day, local.hour, local.minute, local.second, tz);
+      if (Date.parse(iso) > fromMs) return iso;
+      month += 1;
+      if (month > 12) { month = 1; year += 1; }
+    }
+    return undefined;
+  }
+  return nextRecurrence(schedule, fromIso, timeZone);
+}
+
+function parseHHMM(value: string): number {
+  const [h, m] = value.split(":").map((v) => Number(v));
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return 0;
+  return Math.max(0, Math.min(23, h)) * 60 + Math.max(0, Math.min(59, m));
+}
+
+export function quietDeferUntil(desiredIso: string, timezone: string, quietStart: string, quietEnd: string): string | undefined {
+  const start = parseHHMM(quietStart);
+  const end = parseHHMM(quietEnd);
+  if (start === end) return undefined;
+  const ms = Date.parse(desiredIso);
+  if (!Number.isFinite(ms)) return undefined;
+  const p = tzParts(ms, timezone);
+  const mins = p.hour * 60 + p.minute;
+  const inQuiet = start < end ? (mins >= start && mins < end) : (mins >= start || mins < end);
+  if (!inQuiet) return undefined;
+  let dayOffset = 0;
+  if (start > end && mins >= start) dayOffset = 1;
+  const targetDay = new Date(Date.UTC(p.year, p.month - 1, p.day + dayOffset));
+  const iso = localToUtcIso(targetDay.getUTCFullYear(), targetDay.getUTCMonth() + 1, targetDay.getUTCDate(), Math.floor(end / 60), end % 60, 0, timezone);
+  const deferMs = Date.parse(iso) - ms;
+  if (deferMs <= 0) return new Date(ms + 60_000).toISOString();
+  if (deferMs > 12 * 3600_000) return new Date(ms + 12 * 3600_000).toISOString();
+  return iso;
+}
+
+
 export interface CoffeeSecretRefInput {
   explicitAgentRef?: string;
   hasAgentSecret: boolean;
@@ -308,6 +418,9 @@ export class TurnWorker {
   private readonly evolutionClient: EvolutionClient | undefined = createEvolutionClientFromEnv();
   private lastCleanupAt = 0;
   private lastFeedbackCandidatesAt = 0;
+  private lastReminderSweepAtMs = 0;
+  private lastOverdueSweepAtMs = 0;
+  private lastDigestSweepAtMs = 0;
   private readonly secretVault: AppSecretVault;
   private readonly cliSkills: CliSkillManager;
   private readonly kernel: ApiKernel;
@@ -1000,56 +1113,249 @@ export class TurnWorker {
     return (Number.isFinite(timeout) && timeout > 0 ? timeout : 120_000) + 30_000;
   }
 
+  private reminderChannels(channel: "telegram" | "webpush" | "both"): Array<"telegram" | "webpush"> {
+    return channel === "both" ? ["telegram", "webpush"] : [channel];
+  }
+
+  private quietForUser(userId: string, timezone: string, desiredIso: string): string | undefined {
+    const prefs = this.store.getSchedulePrefs(userId);
+    return quietDeferUntil(desiredIso, timezone, prefs.quietStart, prefs.quietEnd);
+  }
+
   private dispatchDueReminders(): void {
-    const nowIso = this.now().toISOString();
-    const due = this.store.dueReminders(nowIso, 50);
-    for (const reminder of due) {
+    const nowDate = this.now();
+    const nowIso = nowDate.toISOString();
+    const nowMs = nowDate.getTime();
+    const leaseMs = numberEnv("GRIHA_REMINDER_LEASE_MS", 60_000);
+    const staleBefore = new Date(nowMs - leaseMs).toISOString();
+    this.store.requeueStaleReminderClaims(staleBefore);
+    this.store.pauseExhaustedReminders(nowIso);
+    const dueCount = this.store.dueReminders(nowIso, 1).length;
+    const sweepMs = numberEnv("GRIHA_REMINDER_SWEEP_MS", 5_000);
+    if (dueCount === 0 && nowMs - this.lastReminderSweepAtMs < sweepMs) {
+      this.dispatchFollowups(nowIso);
+      this.dispatchOverdue(nowIso, nowMs);
+      this.dispatchDailyDigests(nowDate);
+      return;
+    }
+    this.lastReminderSweepAtMs = nowMs;
+    const claimed = this.store.claimDueReminders(nowIso, staleBefore, 50);
+    for (const reminder of claimed) {
+      const claimToken = reminder.claimToken;
+      if (!claimToken) continue;
       const runAt = reminder.nextRunAt ?? nowIso;
-      let chatIdForNotification: string | undefined;
-      const recipients = new Set<string>([reminder.userId]);
-      if (reminder.scope === "chat" && reminder.conversationId) {
-        const conv = this.store.getConversation(reminder.conversationId);
-        if (conv && conv.tenantId === reminder.tenantId) {
-          chatIdForNotification = conv.chatId;
-          // R-28: idempotent reminder message (a repeated dispatch must not duplicate it).
-          this.store.appendMessage({
-            conversationId: conv.id,
-            role: "assistant",
-            kind: "reminder",
-            authorId: "grisha",
-            content: `⏰ Напоминание: ${reminder.text}`,
-            idempotencyKey: `reminder:${reminder.id}:${runAt}`,
-          });
-          // R-28: fan-out to every member of the chat (GRIHA_REMINDER_FANOUT=0 disables).
-          if (process.env.GRIHA_REMINDER_FANOUT !== "0") {
-            for (const member of this.store.listConversationMembers(conv.id)) {
-              if (member.userId) recipients.add(member.userId);
+      try {
+        const owner = this.store.getUser(reminder.userId);
+        const ownerTz = owner?.timezone ?? "Europe/Moscow";
+        const ownerPrefs = this.store.getNotificationPreferences(reminder.userId);
+        const recipients = new Map<string, { telegramId?: string; chatId?: string }>();
+        if (reminder.scope === "chat" && reminder.conversationId) {
+          const conv = this.store.getConversation(reminder.conversationId);
+          if (conv && conv.tenantId === reminder.tenantId) {
+            this.store.appendMessage({
+              conversationId: conv.id, role: "assistant", kind: "reminder", authorId: "grisha",
+              content: `⏰ Напоминание: ${reminder.text}`,
+              idempotencyKey: `reminder:${reminder.id}:${runAt}`,
+            });
+            if (process.env.GRIHA_REMINDER_FANOUT !== "0") {
+              for (const member of this.store.listConversationMembers(conv.id)) {
+                if (member.userId) recipients.set(member.userId, { ...(conv.chatId ? { chatId: conv.chatId } : {}) });
+              }
             }
           }
         }
+        if (!recipients.has(reminder.userId)) recipients.set(reminder.userId, {});
+        if (ownerPrefs.reminders) {
+          for (const [userId, extra] of recipients) {
+            const u = this.store.getUser(userId);
+            if (!u) continue;
+            const tz = u.timezone ?? "Europe/Moscow";
+            const desired = nowIso;
+            const deferUntil = this.quietForUser(userId, tz, desired);
+            const linkedTask = reminder.taskId ? this.store.getTask(reminder.taskId) : null;
+            const canAct = userId === reminder.userId && (!linkedTask || this.store.canCloseTask(linkedTask, reminder.tenantId, userId));
+            const actions = canAct
+              ? reminder.taskId
+                ? [{ action: "done", title: "Готово" }, { action: "snooze", title: "+15 минут" }]
+                : [{ action: "snooze", title: "+15 минут" }]
+              : undefined;
+            const created = this.store.createNotification({
+              tenantId: reminder.tenantId,
+              userId,
+              kind: "reminder",
+              channels: this.reminderChannels(reminder.channel),
+              payload: {
+                title: "Напоминание",
+                body: reminder.text,
+                ...(reminder.channel !== "webpush" ? { tag: `reminder:${reminder.id}` } : {}),
+                ...(actions ? { actions } : {}),
+                ...(reminder.conversationId || reminder.taskId ? { data: { ...(reminder.conversationId ? { conversationId: reminder.conversationId } : {}), ...(extra.chatId ? { chatId: extra.chatId } : {}), ...(reminder.taskId ? { taskId: reminder.taskId } : {}), reminderId: reminder.id } } : { data: { reminderId: reminder.id } }),
+              },
+              idempotencyKey: userId === reminder.userId ? `reminder:${reminder.id}:${runAt}` : `reminder:${reminder.id}:${runAt}:${userId}`,
+              ...(deferUntil ? { nextAttemptAt: deferUntil } : {}),
+            });
+            void created;
+          }
+        }
+        const next = nextOccurrence(reminder.schedule, runAt, ownerTz);
+        const isOnce = reminder.schedule.kind !== "rrule";
+        const tzPrefs = this.store.getSchedulePrefs(reminder.userId);
+        const supportsFollowup = tzPrefs.followupAfterMin > 0 && (() => {
+          if (!reminder.taskId) return true;
+          const task = this.store.getTask(reminder.taskId);
+          return Boolean(task && (task.status === "open" || task.status === "in_progress"));
+        })();
+        const followupAt = supportsFollowup ? new Date(nowMs + tzPrefs.followupAfterMin * 60_000).toISOString() : null;
+        this.store.finalizeReminder(reminder.id, claimToken, {
+          status: isOnce || !next ? "done" : "active",
+          nextRunAt: !isOnce && next ? next : null,
+          lastRunAt: runAt,
+          followupAt,
+          followupSentAt: null,
+        });
+        this.store.appendAudit({ tenantId: reminder.tenantId, userId: reminder.userId, action: "reminder.sent", targetType: "reminder", targetId: reminder.id });
+      } catch (error) {
+        this.store.failReminderClaim(reminder.id, claimToken, error instanceof Error ? error.message : "reminder_dispatch_failed");
       }
-      for (const userId of recipients) {
+    }
+    this.dispatchFollowups(nowIso);
+    this.dispatchOverdue(nowIso, nowMs);
+    this.dispatchDailyDigests(nowDate);
+    const expiredProposals = this.store.expirePendingProposals(nowIso);
+    if (expiredProposals > 0) console.log(`[proposal] expired count=${expiredProposals}`);
+  }
+
+  private dispatchFollowups(nowIso: string): void {
+    const followups = this.store.listFollowupReminders(nowIso, 50);
+    for (const reminder of followups) {
+      if (reminder.taskId) {
+        const task = this.store.getTask(reminder.taskId);
+        if (!task || task.status === "done" || task.status === "cancelled") {
+          this.store.markReminderFollowup(reminder.id, nowIso);
+          continue;
+        }
+      }
+      const u = this.store.getUser(reminder.userId);
+      const prefs = this.store.getNotificationPreferences(reminder.userId);
+      if (prefs.reminders) {
+        const tz = u?.timezone ?? reminder.timezone ?? "Europe/Moscow";
+        const deferUntil = this.quietForUser(reminder.userId, tz, nowIso);
+        const runAt = reminder.lastRunAt ?? reminder.nextRunAt ?? nowIso;
+        const followupTask = reminder.taskId ? this.store.getTask(reminder.taskId) : null;
+        const followupCanAct = !followupTask || this.store.canCloseTask(followupTask, reminder.tenantId, reminder.userId);
         this.store.createNotification({
           tenantId: reminder.tenantId,
-          userId,
+          userId: reminder.userId,
           kind: "reminder",
-          channels: reminder.channel === "both" ? ["telegram", "webpush"] : [reminder.channel],
+          channels: this.reminderChannels(reminder.channel),
           payload: {
             title: "Напоминание",
-            body: reminder.text,
-            ...(reminder.channel !== "webpush" ? { tag: `reminder:${reminder.id}` } : {}),
-            ...(reminder.conversationId ? { data: { conversationId: reminder.conversationId, ...(chatIdForNotification ? { chatId: chatIdForNotification } : {}) } } : {}),
+            body: `Напоминаю ещё раз: ${reminder.text}`,
+            ...(followupCanAct ? { actions: reminder.taskId ? [{ action: "done", title: "Готово" }, { action: "snooze", title: "+15 минут" }] : [{ action: "snooze", title: "+15 минут" }] } : {}),
+            ...(reminder.taskId || reminder.conversationId ? { data: { ...(reminder.taskId ? { taskId: reminder.taskId } : {}), ...(reminder.conversationId ? { conversationId: reminder.conversationId } : {}), reminderId: reminder.id } } : { data: { reminderId: reminder.id } }),
           },
-          // One key per recipient: the creator's key stays backward compatible.
-          idempotencyKey: userId === reminder.userId ? `reminder:${reminder.id}:${runAt}` : `reminder:${reminder.id}:${runAt}:${userId}`,
+          idempotencyKey: `reminder:${reminder.id}:${runAt}:followup`,
+          ...(deferUntil ? { nextAttemptAt: deferUntil } : {}),
         });
       }
-      const ownerTz = this.store.getUser(reminder.userId)?.timezone;
-      const next = nextRecurrence(reminder.schedule, runAt, ownerTz);
-      this.store.updateReminder(reminder.id, reminder.tenantId, reminder.userId, {
-        lastRunAt: nowIso,
-        ...(next ? { nextRunAt: next } : { status: "done", nextRunAt: undefined }),
-      });
+      this.store.markReminderFollowup(reminder.id, nowIso);
+    }
+  }
+
+  private dispatchOverdue(nowIso: string, nowMs: number): void {
+    const sweepMs = numberEnv("GRIHA_OVERDUE_SWEEP_MS", 5 * 60_000);
+    if (nowMs - this.lastOverdueSweepAtMs < sweepMs) return;
+    this.lastOverdueSweepAtMs = nowMs;
+    const users = this.store.listUsers();
+    const seen = new Set<string>();
+    for (const user of users) {
+      const prefs = this.store.getNotificationPreferences(user.id);
+      if (!prefs.tasks) continue;
+      const tz = user.timezone ?? "Europe/Moscow";
+      const tasks = this.store.listTasks(user.tenantId, user.id).filter((t) => (t.status === "open" || t.status === "in_progress") && t.dueAt && t.dueAt < nowIso);
+      for (const task of tasks) {
+        const recipients = new Set<string>([task.userId]);
+        if (task.assigneeUserId) recipients.add(task.assigneeUserId);
+        if (task.assignedByUserId) recipients.add(task.assignedByUserId);
+        for (const recipientId of recipients) {
+          const key = `overdue:${task.id}:${(task.dueAt ?? "").slice(0, 10)}:${recipientId}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const u = this.store.getUser(recipientId);
+          if (!u) continue;
+          const rPrefs = this.store.getNotificationPreferences(recipientId);
+          if (!rPrefs.tasks) continue;
+          const rTz = u.timezone ?? tz;
+          const deferUntil = this.quietForUser(recipientId, rTz, nowIso);
+          const canAct = this.store.canCloseTask(task, task.tenantId, recipientId);
+          this.store.createNotification({
+            tenantId: task.tenantId,
+            userId: recipientId,
+            kind: "task",
+            channels: this.reminderChannels(this.store.getSchedulePrefs(recipientId).defaultChannel),
+            payload: {
+              title: "Срок прошёл",
+              body: `Просрочено: ${task.title}`,
+              ...(canAct ? { actions: [{ action: "done", title: "Готово" }, { action: "snooze", title: "+15 минут" }] } : {}),
+              data: { taskId: task.id },
+            },
+            idempotencyKey: key,
+            ...(deferUntil ? { nextAttemptAt: deferUntil } : {}),
+          });
+        }
+      }
+    }
+  }
+
+  private dispatchDailyDigests(nowDate: Date): void {
+    const nowMs = nowDate.getTime();
+    const sweepMs = numberEnv("GRIHA_DIGEST_SWEEP_MS", 60_000);
+    if (nowMs - this.lastDigestSweepAtMs < sweepMs) return;
+    this.lastDigestSweepAtMs = nowMs;
+    const nowIso = nowDate.toISOString();
+    for (const user of this.store.listUsers()) {
+      const nprefs = this.store.getNotificationPreferences(user.id);
+      if (!nprefs.digests) continue;
+      const prefs = this.store.getSchedulePrefs(user.id);
+      const tz = user.timezone ?? "Europe/Moscow";
+      const p = tzParts(nowMs, tz);
+      const localDate = `${p.year}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`;
+      if (prefs.digestSentOn === localDate) continue;
+      const mins = p.hour * 60 + p.minute;
+      if (mins < parseHHMM(prefs.digestAt)) continue;
+      const tasks = this.store.listTasks(user.tenantId, user.id).filter((t) => t.status !== "done" && t.status !== "cancelled");
+      const overdue = tasks.filter((t) => t.dueAt && t.dueAt < nowIso);
+      const today = tasks.filter((t) => t.dueAt && tzParts(Date.parse(t.dueAt), tz).day === p.day && tzParts(Date.parse(t.dueAt), tz).month === p.month && tzParts(Date.parse(t.dueAt), tz).year === p.year);
+      const start = localToUtcIso(p.year, p.month, p.day, 0, 0, 0, tz);
+      const end = localToUtcIso(p.year, p.month, p.day, 23, 59, 59, tz);
+      const events = this.store.listCalendarEvents(user.tenantId, user.id, { from: start, to: end });
+      const reminders = this.store.listReminders(user.tenantId, user.id).filter((r) => r.status === "active");
+      const nextReminder = reminders.filter((r) => r.nextRunAt).sort((a, b) => String(a.nextRunAt).localeCompare(String(b.nextRunAt)))[0];
+      const body = `Сегодня: ${today.length} дел, ${events.length} встреч. Просрочено: ${overdue.length}.${nextReminder ? ` Ближайшее: ${nextReminder.text}.` : ""}`;
+      const channels = this.reminderChannels(prefs.defaultChannel);
+      const deferUntil = quietDeferUntil(nowIso, tz, prefs.quietStart, prefs.quietEnd);
+      const hasTelegram = Boolean(user.telegramId);
+      const hasPush = this.store.listPushSubscriptions(user.id).length > 0;
+      const hasContent = today.length > 0 || overdue.length > 0 || events.length > 0 || Boolean(nextReminder);
+      if (!hasContent) {
+        this.store.updateSchedulePrefs(user.id, { digestSentOn: localDate });
+        continue;
+      }
+      if (hasTelegram || hasPush) {
+        const { notification: _n, created } = this.store.createNotification({
+          tenantId: user.tenantId,
+          userId: user.id,
+          kind: "digest",
+          channels,
+          payload: { title: "Сводка дня", body, url: "/?screen=tasks" },
+          idempotencyKey: `digest:${user.id}:${localDate}`,
+          ...(deferUntil ? { nextAttemptAt: deferUntil } : {}),
+        });
+        void created;
+      } else {
+        this.store.appendAudit({ tenantId: user.tenantId, userId: user.id, action: "digest.skipped", targetType: "user", targetId: user.id });
+      }
+      this.store.updateSchedulePrefs(user.id, { digestSentOn: localDate });
     }
   }
 
@@ -2114,25 +2420,8 @@ export class TurnWorker {
         return { ok: false, error: error instanceof Error ? error.message : "skill_read_failed" };
       }
     }
-    if (name === "task_create") {
-      const title = typeof args.title === "string" ? args.title.trim() : "";
-      if (!title) return { ok: false, error: "title_required" };
-      const task = this.store.createTask({
-        tenantId: turn.tenantId,
-        userId: turn.userId,
-        title,
-        ...(typeof args.details === "string" ? { details: args.details } : {}),
-        ...(typeof args.dueAt === "string" ? { dueAt: args.dueAt } : {}),
-        ...(args.priority === "low" || args.priority === "normal" || args.priority === "high" ? { priority: args.priority } : {}),
-        source: "chat",
-        conversationId: turn.conversationId,
-      });
-      return { ok: true, task };
-    }
-    if (name === "task_list") {
-      const status = typeof args.status === "string" ? args.status : undefined;
-      return { ok: true, tasks: this.store.listTasks(turn.tenantId, turn.userId, status) };
-    }
+    const calendarToolResult = executeCalendarTaskTool(this.store, this.now, turn, name, args);
+    if (calendarToolResult !== undefined) return calendarToolResult;
     if (name === "automation_list") {
       if (!user || !hasCapability(user.role, "automation.manage")) return { ok: false, error: "capability_denied" };
       const automations = this.store
@@ -2226,27 +2515,6 @@ export class TurnWorker {
           updatedAt: String(card.updated_at),
         },
       };
-    }
-    if (name === "reminder_create") {
-      const text = typeof args.text === "string" ? args.text.trim() : "";
-      const at = typeof args.at === "string" ? args.at.trim() : "";
-      if (!text || !at || !Number.isFinite(Date.parse(at))) return { ok: false, error: "text_and_iso_at_required" };
-      const conversation = this.store.getConversation(turn.conversationId);
-      const isChatRequest = conversation?.kind === "group" && /в этом чате|в чате|сюда/i.test(text);
-      // R-28: a chat with proactiveReminders=false must not get chat reminders from the tool.
-      if (isChatRequest && conversation?.proactiveReminders === false) {
-        return { ok: false, error: "chat_reminders_disabled" };
-      }
-      const reminder = this.store.createReminder({
-        tenantId: turn.tenantId,
-        userId: turn.userId,
-        createdBy: turn.userId,
-        ...(isChatRequest ? { conversationId: turn.conversationId, scope: "chat" as const } : { scope: "personal" as const }),
-        text,
-        schedule: { kind: "once", at },
-        nextRunAt: at,
-      });
-      return { ok: true, reminder };
     }
     if (name === "render_ui") {
       const rawSpec = args.spec ?? (args.root !== undefined && args.elements !== undefined ? args : undefined);
@@ -4261,6 +4529,57 @@ export class TurnWorker {
     }
   }
 
+  private maybeHandlePendingProposalConfirmation(turn: Turn, user: { tenantId: string; id: string }): boolean {
+    const message = this.currentUserMessage(turn)?.content?.trim() ?? "";
+    if (!message) return false;
+    const nowIso = this.now().toISOString();
+    const pending = this.store.listPendingProposals(turn.tenantId, turn.userId, { conversationId: turn.conversationId, status: "pending" });
+    if (pending.length === 0) return false;
+    const proposal = pending[0]!;
+    if (proposal.expiresAt <= nowIso) {
+      this.store.expirePendingProposals(nowIso);
+      this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "proposal.expired", targetType: "proposal", targetId: proposal.id });
+      return false;
+    }
+    const yes = /^(?:да|ага|угу|ок|окей|подтверждаю|подтверди|верно|yes|y|ok|конечно)[\s!.,]*$/i.test(message);
+    const no = /^(?:нет|не\s*надо|отмена|отмени|no|n|cancel)[\s!.,]*$/i.test(message);
+    if (!yes && !no) return false;
+    const finish = (text: string): void => {
+      this.store.appendEvent(turn.id, "message.delta", { text });
+      const saved = this.store.appendMessage({ conversationId: turn.conversationId, turnId: turn.id, role: "assistant", content: text });
+      this.store.appendEvent(turn.id, "message.completed", { messageId: saved.id, content: text });
+      this.store.appendEvent(turn.id, "done", { status: "completed" });
+      this.store.finishTurn(turn.id, "completed");
+      this.recordAssignmentProgress(turn.id, "completed");
+      if (!this.telemetry) this.evolution?.emit({ event_type: "message_sent", severity: "INFO", conversation_id: turn.conversationId, turn_id: turn.id, channel: "pwa", message_role: "assistant", message_text: text });
+    };
+    if (no) {
+      this.store.declinePendingProposal(proposal.id, turn.userId, nowIso);
+      this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "proposal.declined", targetType: "proposal", targetId: proposal.id, meta: { source: "chat" } });
+      finish("Отменено.");
+      return true;
+    }
+    if (!this.store.consumePendingProposal(proposal.id, turn.userId, nowIso)) {
+      finish("Предложение уже неактуально.");
+      return true;
+    }
+    const payload = proposal.payload;
+    const name = typeof payload.name === "string" ? payload.name : "";
+    const args = payload.args && typeof payload.args === "object" && !Array.isArray(payload.args) ? payload.args as Record<string, unknown> : {};
+    const result = executeCalendarTaskTool(this.store, this.now, { tenantId: turn.tenantId, userId: turn.userId, conversationId: proposal.conversationId }, name, args);
+    if (!result || result.ok !== true) {
+      this.store.resetPendingProposal(proposal.id, turn.userId);
+      const error = result && typeof result.error === "string" ? result.error : "validation_error";
+      console.log(`[proposal] source=chat actorId=${user.id} proposalId=${proposal.id} action=accept ok=false error=${error}`);
+      finish(`Не получилось выполнить предложение: ${error}.`);
+      return true;
+    }
+    this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "proposal.accepted", targetType: "proposal", targetId: proposal.id, meta: { source: "chat", tool: name } });
+    console.log(`[proposal] source=chat actorId=${user.id} proposalId=${proposal.id} action=accept ok=true`);
+    finish("Готово.");
+    return true;
+  }
+
   private async executeTurn(turn: Turn): Promise<void> {
     const startedAt = Date.now();
     const user = this.store.getUser(turn.userId);
@@ -4282,6 +4601,7 @@ export class TurnWorker {
     // personal/chat budget is reported even when no provider is configured.
     if (this.budgetBlocked(turn, user, conversation)) return;
     if (await this.maybeRunEvolutionCommand(turn, user)) return;
+    if (this.maybeHandlePendingProposalConfirmation(turn, user)) return;
     const runtime = this.providers.getRuntime(billingUser);
     if (!runtime) {
       if (groupBilling) {

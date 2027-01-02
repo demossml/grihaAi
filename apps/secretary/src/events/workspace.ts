@@ -3,6 +3,7 @@ import { state } from "../state.js";
 import { draftKey, readDraft, removeDraft } from "../pwa/drafts.js";
 import { clearLoginTokenHref } from "../lib/login-link.js";
 import type { Conversation, DialogueMode, RoomItem, Screen } from "../types.js";
+import { localDateString, shiftCalendarDate } from "../screens/calendar.js";
 
 export interface WorkspaceActionContext {
   apiFetch: <T>(path: string, options?: RequestInit) => Promise<T>;
@@ -26,6 +27,7 @@ export interface WorkspaceActionContext {
   toggleLiveVoice: () => void;
   speak: (text: string) => void;
   loadTasks: () => Promise<void>;
+  loadCalendar: () => Promise<void>;
   createTask: () => Promise<void>;
   createReminder: () => Promise<void>;
   loadMemory: () => Promise<void>;
@@ -61,6 +63,7 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
     toggleLiveVoice,
     speak,
     loadTasks,
+    loadCalendar,
     createTask,
     createReminder,
     loadMemory,
@@ -274,15 +277,152 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
       if (msg) speak(msg.content);
       return true;
     }
+    case "tasks-filter": {
+      state.tasksFilter = el.dataset.filter ?? "all";
+      render();
+      return true;
+    }
+    case "task-accept": {
+      const id = el.dataset.id ?? "";
+      if (!id) return true;
+      try {
+        await apiFetch(`/tasks/${encodeURIComponent(id)}/accept`, { method: "POST", body: "{}" });
+        await Promise.all([loadTasks(), loadCalendar()]);
+        render();
+        toast("Поручение принято");
+      } catch (error) { toast(error instanceof Error ? error.message : "Не удалось принять поручение", "error"); }
+      return true;
+    }
+    case "task-decline": {
+      const id = el.dataset.id ?? "";
+      if (!id) return true;
+      const reason = typeof window !== "undefined" && typeof window.prompt === "function" ? window.prompt("Причина отказа") ?? "" : "";
+      try {
+        await apiFetch(`/tasks/${encodeURIComponent(id)}/decline`, { method: "POST", body: JSON.stringify({ reason }) });
+        await Promise.all([loadTasks(), loadCalendar()]);
+        render();
+        toast("Поручение отклонено");
+      } catch (error) { toast(error instanceof Error ? error.message : "Не удалось отклонить поручение", "error"); }
+      return true;
+    }
+    case "task-reopen": {
+      const id = el.dataset.id ?? "";
+      if (!id) return true;
+      try {
+        await apiFetch(`/tasks/${encodeURIComponent(id)}/reopen`, { method: "POST", body: "{}" });
+        await Promise.all([loadTasks(), loadCalendar()]);
+        render();
+        toast("Задача возвращена");
+      } catch (error) { toast(error instanceof Error ? error.message : "Не удалось вернуть задачу", "error"); }
+      return true;
+    }
+    case "reminder-done": {
+      const id = el.dataset.id ?? "";
+      if (!id) return true;
+      try {
+        await apiFetch(`/reminders/${encodeURIComponent(id)}/done`, { method: "POST", body: "{}" });
+        await Promise.all([loadTasks(), loadCalendar()]);
+        render();
+      } catch (error) { toast(error instanceof Error ? error.message : "Не удалось закрыть напоминание", "error"); }
+      return true;
+    }
+    case "calendar-view": {
+      const next = el.dataset.view;
+      if (next === "week" || next === "day" || next === "month") {
+        state.calendarView = next;
+        await loadCalendar();
+        render();
+      }
+      return true;
+    }
+    case "calendar-prev":
+    case "calendar-next": {
+      state.calendarDate = shiftCalendarDate(state.calendarView, state.calendarDate, action === "calendar-prev" ? -1 : 1);
+      state.calendarSelected = null;
+      await loadCalendar();
+      render();
+      return true;
+    }
+    case "calendar-today": {
+      state.calendarDate = localDateString();
+      state.calendarSelected = null;
+      await loadCalendar();
+      render();
+      return true;
+    }
+    case "calendar-day": {
+      const date = el.dataset.date;
+      if (date) {
+        state.calendarDate = date;
+        state.calendarSelected = null;
+        await loadCalendar();
+        render();
+      }
+      return true;
+    }
+    case "calendar-item-open": {
+      const kind = el.dataset.kind;
+      const id = el.dataset.id;
+      if (id && (kind === "meeting" || kind === "task" || kind === "reminder")) {
+        state.calendarSelected = { kind, id };
+        render();
+      }
+      return true;
+    }
+    case "calendar-open-add": {
+      const details = document.querySelector<HTMLDetailsElement>(".cal-add, .calendar-add");
+      if (details) details.open = true;
+      return true;
+    }
+    case "calendar-close-add": {
+      const details = document.querySelector<HTMLDetailsElement>(".cal-add, .calendar-add");
+      if (details) details.open = false;
+      return true;
+    }
+    case "calendar-reload": {
+      await loadCalendar();
+      render();
+      return true;
+    }
+    case "calendar-reschedule": {
+      const id = el.dataset.id ?? "";
+      if (!id) return true;
+      const raw = typeof window !== "undefined" && typeof window.prompt === "function" ? window.prompt("Новый срок (ГГГГ-ММ-ДД ЧЧ:ММ)", "") : null;
+      if (!raw) return true;
+      const parsed = new Date(raw.replace(" ", "T"));
+      if (!Number.isFinite(parsed.getTime())) { toast("Неверная дата", "error"); return true; }
+      try {
+        await apiFetch(`/tasks/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ dueAt: parsed.toISOString() }) });
+        await Promise.all([loadTasks(), loadCalendar()]);
+        render();
+        toast("Срок перенесён");
+      } catch (error) { toast(error instanceof Error ? error.message : "Не удалось перенести", "error"); }
+      return true;
+    }
+    case "calendar-event-cancel": {
+      const id = el.dataset.id ?? "";
+      if (!id) return true;
+      try {
+        await apiFetch(`/events/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" });
+        await loadCalendar();
+        render();
+        toast("Событие отменено");
+      } catch (error) { toast(error instanceof Error ? error.message : "Не удалось отменить событие", "error"); }
+      return true;
+    }
+    case "calendar-open-chat": {
+      await openScreen("chat");
+      return true;
+    }
     case "task-done": {
       await apiFetch(`/tasks/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "PATCH", body: JSON.stringify({ status: "done" }) });
-      await loadTasks();
+      await Promise.all([loadTasks(), ...(state.screen === "calendar" ? [loadCalendar()] : [])]);
       render();
       return true;
     }
     case "task-delete": {
       await apiFetch(`/tasks/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "DELETE" });
-      await loadTasks();
+      await Promise.all([loadTasks(), ...(state.screen === "calendar" ? [loadCalendar()] : [])]);
       render();
       return true;
     }
@@ -296,13 +436,13 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
     }
     case "reminder-snooze": {
       await apiFetch(`/reminders/${encodeURIComponent(el.dataset.id ?? "")}/snooze`, { method: "POST", body: JSON.stringify({ minutes: 15 }) });
-      await loadTasks();
+      await Promise.all([loadTasks(), ...(state.screen === "calendar" ? [loadCalendar()] : [])]);
       render();
       return true;
     }
     case "reminder-delete": {
       await apiFetch(`/reminders/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "DELETE" });
-      await loadTasks();
+      await Promise.all([loadTasks(), ...(state.screen === "calendar" ? [loadCalendar()] : [])]);
       render();
       return true;
     }

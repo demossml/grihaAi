@@ -71,6 +71,7 @@ const SHELL = [
   "./screens/traces.js",
   "./screens/skills.js",
   "./screens/tasks.js",
+  "./screens/calendar.js",
   "./screens/finance.js",
   "./screens/host.js",
   "./screens/inbox.js",
@@ -275,6 +276,8 @@ self.addEventListener("notificationclick", (event) => {
   const notificationId = typeof event.notification.data?.notificationId === "string" ? event.notification.data.notificationId : "";
   const approvalId = typeof event.notification.data?.approvalId === "string" ? event.notification.data.approvalId : "";
   const actionToken = typeof event.notification.data?.actionToken === "string" ? event.notification.data.actionToken : "";
+  const taskId = typeof event.notification.data?.taskId === "string" ? event.notification.data.taskId : "";
+  const reminderId = typeof event.notification.data?.reminderId === "string" ? event.notification.data.reminderId : "";
   const target = notificationId ? `${base}${base.includes("?") ? "&" : "?"}notificationId=${encodeURIComponent(notificationId)}` : base;
   const clickedBadge = typeof event.notification.data?.badgeCount === "number" ? Math.max(0, event.notification.data.badgeCount - 1) : undefined;
   const scopePath = scopeBasePath();
@@ -314,8 +317,40 @@ self.addEventListener("notificationclick", (event) => {
         body: JSON.stringify({ decision: action }),
       }).then((res) => ({ ok: res.ok, status: res.status })).catch(() => ({ ok: false, status: 0 }))
     : Promise.resolve({ ok: true, status: 0 });
+  const isTaskAction = Boolean((taskId || reminderId) && actionToken && (action === "done" || action === "snooze"));
+  const taskDecide = isTaskAction
+    ? (async () => {
+        try {
+          let url = "";
+          let body;
+          if (action === "done") {
+            url = taskId
+              ? `${scopePath}/api/app/tasks/${encodeURIComponent(taskId)}/complete`
+              : `${scopePath}/api/app/reminders/${encodeURIComponent(reminderId)}/done`;
+          } else if (reminderId) {
+            url = `${scopePath}/api/app/reminders/${encodeURIComponent(reminderId)}/snooze`;
+            body = JSON.stringify({ minutes: 15 });
+          } else {
+            url = `${scopePath}/api/app/tasks/${encodeURIComponent(taskId)}/snooze`;
+            body = JSON.stringify({ minutes: 15 });
+          }
+          const res = await fetch(url, {
+            method: "POST",
+            credentials: "include",
+            headers: {
+              "Content-Type": "application/json",
+              "x-griha-action-token": actionToken,
+            },
+            ...(body ? { body } : {}),
+          });
+          return { ok: res.ok, status: res.status };
+        } catch {
+          return { ok: false, status: 0 };
+        }
+      })()
+    : Promise.resolve({ ok: true, status: 0 });
   event.waitUntil((async () => {
-    const result = await decide;
+    const [result, taskResult] = await Promise.all([decide, taskDecide]);
     try {
       notification.close();
     } catch {
@@ -328,6 +363,13 @@ self.addEventListener("notificationclick", (event) => {
       await self.registration.showNotification("Не удалось отправить решение", {
         body: "Откройте приложение, чтобы одобрить или отклонить запрос.",
         tag: `griha-approval-failed-${approvalId || notificationId || "unknown"}`,
+        data: { url: target },
+      }).catch(() => undefined);
+    }
+    if (!taskResult.ok && typeof self.registration?.showNotification === "function") {
+      await self.registration.showNotification("Не удалось выполнить действие", {
+        body: "Откройте приложение, чтобы завершить дело вручную.",
+        tag: `griha-task-action-failed-${taskId || reminderId || notificationId || "unknown"}`,
         data: { url: target },
       }).catch(() => undefined);
     }
