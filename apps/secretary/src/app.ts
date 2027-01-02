@@ -3887,7 +3887,10 @@ function ensureAllowedScreen(): void {
 const BOTTOM_NAV_SCREENS: ReadonlySet<Screen> = new Set<Screen>(["chat", "rooms", "calendar", "more"]);
 
 function navButtonsHtml(placement: "bottom" | "sidebar" = "bottom"): string {
-  const items = NAV.filter((item) => canUse(item.capability) && (placement !== "bottom" || BOTTOM_NAV_SCREENS.has(item.screen)));
+  const items = NAV.filter((item) => canUse(item.capability) && (placement !== "bottom" || BOTTOM_NAV_SCREENS.has(item.screen))).sort((a, b) => {
+    if (placement !== "bottom") return 0;
+    return (a.screen === "more" ? 1 : 0) - (b.screen === "more" ? 1 : 0);
+  });
   const buttons: Array<{ screen: string; html: string }> = items.map((item) => {
     const peopleActive = item.screen === "rooms" && state.roomsTab === "people" && isTenantAdminUser();
     const active =

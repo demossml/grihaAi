@@ -28,6 +28,14 @@ test("calendar is available by default and old tasks screen still works", async 
   await expect(navButtons.nth(1)).toContainText("Комнаты");
   await expect(navButtons.nth(2)).toContainText("Календарь");
   await expect(navButtons.nth(3)).toContainText("Ещё");
+  const navBoxes = await navButtons.evaluateAll((els) => els.map((el) => {
+    const r = el.getBoundingClientRect();
+    return { left: r.left, width: r.width, right: r.right };
+  }));
+  for (const box of navBoxes) {
+    expect(Math.abs(box.width - navBoxes[0]!.width)).toBeLessThanOrEqual(1.5);
+  }
+  expect(navBoxes[3]!.right).toBeGreaterThan(navBoxes[2]!.right);
   await expect(page.locator('[data-action="tasks-filter"]')).toHaveCount(6);
   await navButtons.nth(3).click();
   await expect(page.locator('.content [data-action="go-screen"][data-screen="tasks"]')).toBeVisible();
