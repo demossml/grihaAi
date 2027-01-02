@@ -92,7 +92,6 @@ test("command palette opens, filters and navigates", async ({ page }) => {
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await loginDev(page);
   await page.locator('[data-action="chat-back"]').click();
-  await page.locator('.bottomnav [data-action="nav"][data-screen="more"]').click();
   await page.locator('.ov-command-trigger').click();
   await expect(page.locator('dialog[data-ui-overlay="command-palette"]')).toBeVisible();
   await page.locator('#command-palette-input').fill("Задачи");
@@ -108,7 +107,6 @@ test("control center screens render and create automation, goal and agent profil
   await page.locator('[data-action="chat-back"]').click();
   await expect(page.locator(".bottomnav")).toBeVisible();
 
-  await page.locator('.bottomnav [data-action="nav"][data-screen="more"]').click();
   const automationLoaded = Promise.all(
     ["/api/app/automations", "/api/app/goals", "/api/app/progress"].map((path) =>
       page.waitForResponse((response) => response.url().includes(path) && response.status() === 200),
@@ -129,7 +127,7 @@ test("control center screens render and create automation, goal and agent profil
   await page.locator('[data-action="control-goal-create"]').click();
   await expect(page.locator(".content")).toContainText("E2E Цель", { timeout: 8000 });
 
-  await page.locator('.bottomnav [data-action="nav"][data-screen="more"]').click();
+  await page.goto("/app/?screen=more");
   const plansLoaded = Promise.all(
     ["/api/app/plans", "/api/app/agent-profiles", "/api/app/workspaces"].map((path) =>
       page.waitForResponse((response) => response.url().includes(path) && response.status() === 200),
@@ -143,7 +141,7 @@ test("control center screens render and create automation, goal and agent profil
   await page.locator('[data-action="control-profile-create"]').click();
   await expect(page.locator(".content")).toContainText("E2E Аналитик", { timeout: 8000 });
 
-  await page.locator('.bottomnav [data-action="nav"][data-screen="more"]').click();
+  await page.goto("/app/?screen=more");
   const governanceLoaded = Promise.all(
     [
       "/api/app/hooks",
@@ -160,7 +158,7 @@ test("control center screens render and create automation, goal and agent profil
   await expect(page.locator("#ctrl-hook-name")).toBeVisible();
   await expect(page.locator("#ctrl-runtime-name")).toBeVisible();
   await expect(page.locator("#ctrl-policy-json")).toBeVisible();
-  await page.locator('.bottomnav [data-action="nav"][data-screen="more"]').click();
+  await page.goto("/app/?screen=more");
   const workspaceLoaded = Promise.all(
     ["/api/app/workspaces", "/api/app/kanban/tasks", "/api/app/watch/rules", "/api/app/qa/runs"].map((path) =>
       page.waitForResponse((response) => response.url().includes(path) && response.status() === 200),
@@ -241,7 +239,6 @@ test("working chats show PWA trace metadata and open the chat", async ({ page })
   await expect(page.locator(".msg.assistant", { hasText: "Привет, покажи трейс PWA" }).last()).toContainText("Mock-ответ", { timeout: 15_000 });
   await page.locator('[data-action="chat-back"]').click();
   await expect(page.locator(".bottomnav")).toBeVisible();
-  await page.locator('.bottomnav [data-action="nav"][data-screen="more"]').click();
   await page.locator('[data-action="go-screen"][data-screen="traces"]').click();
   const card = page.locator(".content .card.flat").filter({ has: page.locator('[data-action="open-trace"]') }).first();
   await expect(card).toBeVisible();
@@ -723,7 +720,7 @@ test("search, daily digest, slash commands and chat menu work", async ({ page })
   await page.locator("#search-input").fill("Проверить поиск E2E");
   await page.locator('[data-action="search-run"]').click();
   await expect(page.locator(".content")).toContainText("Проверить поиск E2E", { timeout: 5000 });
-  await page.locator('.bottomnav [data-action="nav"][data-screen="more"]').click();
+  await page.goto("/app/?screen=more");
   await page.locator('[data-action="go-screen"][data-screen="digest"]').click();
   await expect(page.locator(".content")).toContainText("Сводка дня", { timeout: 5000 });
   await page.locator('.bottomnav [data-action="nav"][data-screen="chat"]').click();

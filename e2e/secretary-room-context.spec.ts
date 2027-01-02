@@ -8,7 +8,6 @@ test("owner can enable and disable secretary cross-room access in settings", asy
   await expect(page.locator(".thread-mode")).toBeVisible();
   await page.locator('[data-action="chat-back"]').click();
   await expect(page.locator(".bottomnav")).toBeVisible();
-  await page.locator('.bottomnav [data-action="nav"][data-screen="more"]').click();
   const loaded = page.waitForResponse((response) => response.url().includes("/api/app/settings/secretary-access") && response.request().method() === "GET" && response.status() === 200);
   await page.locator('.content [data-action="go-screen"][data-screen="settings"]').first().click();
   await loaded;

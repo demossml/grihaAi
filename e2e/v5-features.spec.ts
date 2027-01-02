@@ -91,9 +91,7 @@ test("memory: directives supersede, restore revision and promote unverified", as
   } finally {
     db.close();
   }
-  await page.locator('[data-action="chat-back"]').click();
-  await expect(page.locator(".bottomnav")).toBeVisible();
-  await page.locator('.bottomnav [data-action="nav"][data-screen="memory"]').click();
+  await page.goto("/app/?screen=memory");
   await expect(page.locator(".content")).toContainText("Записи");
   const row = page.locator(".provider-item", { hasText: unverifiedText });
   await expect(row.locator('[data-trust="unverified"]')).toBeVisible();
