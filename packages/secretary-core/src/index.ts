@@ -518,14 +518,59 @@ export interface TaskRecord {
   timezone: string;
   source: string;
   conversationId?: string;
+  /** Комната задачи (conversations.kind='group'); NULL = личная задача. */
+  roomId?: string;
+  assigneeUserId?: string;
+  assignedByUserId?: string;
+  acceptedAt?: string;
+  declineReason?: string;
+  idempotencyKey?: string;
+  version: number;
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
 }
 
+export interface EventRecord {
+  id: string;
+  tenantId: string;
+  userId: string;
+  roomId?: string;
+  conversationId?: string;
+  title: string;
+  details?: string;
+  startsAt: string;
+  endsAt: string;
+  allDay: boolean;
+  timezone: string;
+  location?: string;
+  status: "scheduled" | "cancelled";
+  source: string;
+  idempotencyKey?: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SchedulePrefs {
+  quietStart: string;
+  quietEnd: string;
+  digestAt: string;
+  digestSentOn?: string;
+  defaultChannel: "telegram" | "webpush" | "both";
+  followupAfterMin: number;
+}
+
 export type ReminderSchedule =
   | { kind: "once"; at: string }
   | { kind: "rrule"; rrule: string; dtstart: string };
+
+/** Относительное напоминание: за сколько до срока задачи (только с task_id). */
+export interface ReminderBefore {
+  days?: number;
+  hours?: number;
+  minutes?: number;
+}
 
 export interface ReminderRecord {
   id: string;
@@ -540,8 +585,16 @@ export interface ReminderRecord {
   timezone: string;
   channel: "telegram" | "webpush" | "both";
   status: "active" | "paused" | "done" | "cancelled";
+  kind?: "absolute" | "relative";
+  before?: ReminderBefore;
   nextRunAt?: string;
   lastRunAt?: string;
+  claimedAt?: string;
+  claimToken?: string;
+  attempts?: number;
+  lastError?: string;
+  followupAt?: string;
+  followupSentAt?: string;
   createdAt: string;
   updatedAt: string;
 }

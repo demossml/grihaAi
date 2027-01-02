@@ -15,7 +15,7 @@ export class AppError extends Error {
 export function appErrorResponse(error: unknown): Response {
   if (error instanceof AppError) {
     return new Response(
-      JSON.stringify({ ok: false, error: error.code, ...(error.details ?? {}) }),
+      JSON.stringify({ ok: false, error: error.code, ...(error.details ?? {}), ...(error.details ? { details: error.details } : {}) }),
       { status: error.status, headers: { "Content-Type": "application/json; charset=utf-8" } },
     );
   }

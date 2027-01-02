@@ -40,6 +40,9 @@ import type {
   PushSubscriptionRecord,
   ResourceGrantRecord,
   ReminderRecord,
+  EventRecord,
+  SchedulePrefs,
+  ReminderBefore,
   Room,
   RoomAccessContext,
   RoomInvite,
@@ -681,6 +684,29 @@ CREATE TABLE IF NOT EXISTS reminders (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(status, next_run_at);
+CREATE TABLE IF NOT EXISTS events (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  room_id TEXT,
+  conversation_id TEXT,
+  title TEXT NOT NULL,
+  details TEXT,
+  starts_at TEXT NOT NULL,
+  ends_at TEXT NOT NULL,
+  all_day INTEGER NOT NULL DEFAULT 0,
+  timezone TEXT NOT NULL,
+  location TEXT,
+  status TEXT NOT NULL DEFAULT 'scheduled',
+  source TEXT NOT NULL DEFAULT 'chat',
+  idempotency_key TEXT,
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_range ON events(tenant_id, starts_at, ends_at);
+CREATE INDEX IF NOT EXISTS idx_events_room ON events(tenant_id, room_id, starts_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_events_idem ON events(tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
 CREATE TABLE IF NOT EXISTS notifications (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
@@ -1595,9 +1621,39 @@ function rowToTask(row: Record<string, unknown>): TaskRecord {
     timezone: String(row.timezone),
     source: String(row.source),
     ...(row.conversation_id ? { conversationId: String(row.conversation_id) } : {}),
+    ...(row.room_id ? { roomId: String(row.room_id) } : {}),
+    ...(row.assignee_user_id ? { assigneeUserId: String(row.assignee_user_id) } : {}),
+    ...(row.assigned_by_user_id ? { assignedByUserId: String(row.assigned_by_user_id) } : {}),
+    ...(row.accepted_at ? { acceptedAt: String(row.accepted_at) } : {}),
+    ...(row.decline_reason ? { declineReason: String(row.decline_reason) } : {}),
+    ...(row.idempotency_key ? { idempotencyKey: String(row.idempotency_key) } : {}),
+    version: Number(row.version ?? 1),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     ...(row.completed_at ? { completedAt: String(row.completed_at) } : {}),
+  };
+}
+
+function rowToCalendarEvent(row: Record<string, unknown>): EventRecord {
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    userId: String(row.user_id),
+    ...(row.room_id ? { roomId: String(row.room_id) } : {}),
+    ...(row.conversation_id ? { conversationId: String(row.conversation_id) } : {}),
+    title: String(row.title),
+    ...(row.details ? { details: String(row.details) } : {}),
+    startsAt: String(row.starts_at),
+    endsAt: String(row.ends_at),
+    allDay: Number(row.all_day ?? 0) === 1,
+    timezone: String(row.timezone ?? DEFAULT_TIMEZONE),
+    ...(row.location ? { location: String(row.location) } : {}),
+    status: row.status === "cancelled" ? "cancelled" : "scheduled",
+    source: String(row.source ?? "chat"),
+    ...(row.idempotency_key ? { idempotencyKey: String(row.idempotency_key) } : {}),
+    version: Number(row.version ?? 1),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
   };
 }
 
@@ -1615,8 +1671,16 @@ function rowToReminder(row: Record<string, unknown>): ReminderRecord {
     timezone: String(row.timezone),
     channel: row.channel as ReminderRecord["channel"],
     status: row.status as ReminderRecord["status"],
+    ...(row.kind === "relative" ? { kind: "relative" as const } : { kind: "absolute" as const }),
+    ...(row.before_json ? { before: parseJson(row.before_json as string, undefined) as unknown as ReminderBefore } : {}),
     ...(row.next_run_at ? { nextRunAt: String(row.next_run_at) } : {}),
     ...(row.last_run_at ? { lastRunAt: String(row.last_run_at) } : {}),
+    ...(row.claimed_at ? { claimedAt: String(row.claimed_at) } : {}),
+    ...(row.claim_token ? { claimToken: String(row.claim_token) } : {}),
+    ...(row.attempts !== undefined && row.attempts !== null ? { attempts: Number(row.attempts) } : {}),
+    ...(row.last_error ? { lastError: String(row.last_error) } : {}),
+    ...(row.followup_at ? { followupAt: String(row.followup_at) } : {}),
+    ...(row.followup_sent_at ? { followupSentAt: String(row.followup_sent_at) } : {}),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -2028,9 +2092,37 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     this.ensureColumn("user_settings", "notify_digests", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("user_settings", "notify_invites", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("user_settings", "notify_system", "INTEGER NOT NULL DEFAULT 1");
+    // ---- calendar & tasks v2 (план §4) ----
+    this.ensureColumn("tasks", "room_id", "TEXT");
+    this.ensureColumn("tasks", "assignee_user_id", "TEXT");
+    this.ensureColumn("tasks", "assigned_by_user_id", "TEXT");
+    this.ensureColumn("tasks", "accepted_at", "TEXT");
+    this.ensureColumn("tasks", "decline_reason", "TEXT");
+    this.ensureColumn("tasks", "idempotency_key", "TEXT");
+    this.ensureColumn("tasks", "version", "INTEGER NOT NULL DEFAULT 1");
+    this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_idem ON tasks(tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL");
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(tenant_id, due_at)");
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_tasks_room ON tasks(tenant_id, room_id, status)");
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_tasks_assignee ON tasks(tenant_id, assignee_user_id, status)");
+    this.ensureColumn("reminders", "kind", "TEXT NOT NULL DEFAULT 'absolute'");
+    this.ensureColumn("reminders", "before_json", "TEXT");
+    this.ensureColumn("reminders", "claimed_at", "TEXT");
+    this.ensureColumn("reminders", "claim_token", "TEXT");
+    this.ensureColumn("reminders", "attempts", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("reminders", "last_error", "TEXT");
+    this.ensureColumn("reminders", "followup_at", "TEXT");
+    this.ensureColumn("reminders", "followup_sent_at", "TEXT");
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_reminders_followup ON reminders(followup_at) WHERE followup_at IS NOT NULL");
+    this.ensureColumn("user_settings", "quiet_start", "TEXT NOT NULL DEFAULT '23:00'");
+    this.ensureColumn("user_settings", "quiet_end", "TEXT NOT NULL DEFAULT '08:00'");
+    this.ensureColumn("user_settings", "digest_at", "TEXT NOT NULL DEFAULT '08:00'");
+    this.ensureColumn("user_settings", "digest_sent_on", "TEXT");
+    this.ensureColumn("user_settings", "default_channel", "TEXT NOT NULL DEFAULT 'both'");
+    this.ensureColumn("user_settings", "followup_after_min", "INTEGER NOT NULL DEFAULT 180");
     this.ensureColumn("room_user_state", "notification_mode_explicit", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("conversations", "visibility", "TEXT NOT NULL DEFAULT 'private'");
     this.ensureColumn("conversations", "kind", "TEXT NOT NULL DEFAULT 'personal'");
+    this.backfillTaskRoomIds();
     this.ensureColumn("conversations", "ai_mode", "TEXT NOT NULL DEFAULT 'always'");
     this.ensureColumn("conversations", "passive_context", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("conversations", "proactive_reminders", "INTEGER NOT NULL DEFAULT 1");
@@ -7588,6 +7680,20 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return info.changes > 0;
   }
 
+  /**
+   * v2: старые задачи — room_id = conversation_id ТОЛЬКО для комнат (kind='group');
+   * личный чат остаётся provenance (room_id NULL). Идемпотентно.
+   */
+  backfillTaskRoomIds(): number {
+    return this.db
+      .prepare(
+        `UPDATE tasks SET room_id = conversation_id
+          WHERE room_id IS NULL AND conversation_id IS NOT NULL
+            AND conversation_id IN (SELECT id FROM conversations WHERE kind = 'group')`,
+      )
+      .run().changes;
+  }
+
   // ---------- tasks ----------
   createTask(input: {
     tenantId: string;
@@ -7599,13 +7705,24 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     timezone?: string;
     source?: string;
     conversationId?: string;
+    roomId?: string;
+    assigneeUserId?: string;
+    assignedByUserId?: string;
+    idempotencyKey?: string;
   }): TaskRecord {
+    if (input.idempotencyKey) {
+      const existing = this.db
+        .prepare(`SELECT * FROM tasks WHERE tenant_id = ? AND idempotency_key = ?`)
+        .get(input.tenantId, input.idempotencyKey) as Record<string, unknown> | undefined;
+      if (existing) return rowToTask(existing);
+    }
     const id = shortId("task");
     const ts = this.nowIso;
     this.db
       .prepare(
-        `INSERT INTO tasks (id, tenant_id, user_id, title, details, status, priority, due_at, timezone, source, conversation_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (id, tenant_id, user_id, title, details, status, priority, due_at, timezone, source, conversation_id,
+                            room_id, assignee_user_id, assigned_by_user_id, idempotency_key, version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
       )
       .run(
         id,
@@ -7618,6 +7735,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         input.timezone ?? DEFAULT_TIMEZONE,
         input.source ?? "chat",
         input.conversationId ?? null,
+        input.roomId ?? null,
+        input.assigneeUserId ?? null,
+        input.assignedByUserId ?? null,
+        input.idempotencyKey ?? null,
         ts,
         ts,
       );
@@ -7634,10 +7755,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     // членство в комнате/пространстве), а не legacy-колонкой conversations.visibility='shared'.
     // Предикат тот же, что у listConversations — один источник правды.
     const access = this.conversationAccessSql("c", userId);
-    const params: unknown[] = [tenantId, userId, ...access.params];
+    const params: unknown[] = [tenantId, userId, userId, ...access.params];
     let sql = `SELECT DISTINCT t.* FROM tasks t
       LEFT JOIN conversations c ON c.id = t.conversation_id
-      WHERE t.tenant_id = ? AND (t.user_id = ? OR (t.conversation_id IS NOT NULL AND ${access.sql}))`;
+      WHERE t.tenant_id = ? AND (t.user_id = ? OR t.assignee_user_id = ? OR (t.conversation_id IS NOT NULL AND ${access.sql}))`;
     if (status) {
       sql += ` AND t.status = ?`;
       params.push(status);
@@ -7647,38 +7768,354 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return rows.map(rowToTask);
   }
 
+  /** v2: фильтры задач по scope/статусам/периоду; видимость — личные только владельцу, комнатные — участникам комнаты. */
+  listTasksFiltered(
+    tenantId: string,
+    userId: string,
+    opts: { status?: string[]; scope?: "mine" | "rooms" | "all"; from?: string; to?: string } = {},
+  ): TaskRecord[] {
+    const rows = this.db.prepare(`SELECT * FROM tasks WHERE tenant_id = ?`).all(tenantId) as Array<Record<string, unknown>>;
+    const all = rows.map(rowToTask).filter((task) => {
+      if (task.userId === userId || task.assigneeUserId === userId) return true;
+      if (task.roomId) return this.getConversationRole(task.roomId, userId) !== null;
+      return false;
+    });
+    const scope = opts.scope ?? "all";
+    const statuses = opts.status && opts.status.length > 0 ? new Set(opts.status) : undefined;
+    const fromMs = opts.from ? new Date(opts.from).getTime() : undefined;
+    const toMs = opts.to ? new Date(opts.to).getTime() : undefined;
+    const prio = (p?: string): number => (p === "high" ? 0 : p === "low" ? 2 : 1);
+    return all
+      .filter((task) => {
+        if (statuses && !statuses.has(task.status)) return false;
+        if (scope === "mine") {
+          if (!(task.userId === userId || task.assigneeUserId === userId)) return false;
+        } else if (scope === "rooms") {
+          if (!task.roomId) return false;
+        }
+        if (fromMs !== undefined || toMs !== undefined) {
+          if (!task.dueAt) return false;
+          const ms = new Date(task.dueAt).getTime();
+          if (fromMs !== undefined && ms < fromMs) return false;
+          if (toMs !== undefined && ms > toMs) return false;
+        }
+        return true;
+      })
+      .sort((x, y) => {
+        const xo = x.dueAt ? 0 : 1;
+        const yo = y.dueAt ? 0 : 1;
+        if (xo !== yo) return xo - yo;
+        if (x.dueAt && y.dueAt && x.dueAt !== y.dueAt) return x.dueAt < y.dueAt ? -1 : 1;
+        if (prio(x.priority) !== prio(y.priority)) return prio(x.priority) - prio(y.priority);
+        return x.createdAt < y.createdAt ? 1 : x.createdAt > y.createdAt ? -1 : 0;
+      });
+  }
+
   canEditTask(task: TaskRecord, tenantId: string, userId: string): boolean {
     if (task.tenantId !== tenantId) return false;
     if (task.userId === userId) return true;
-    if (!task.conversationId) return false;
-    const role = this.getConversationRole(task.conversationId, userId);
+    // Комнатная задача: исполнитель, поручивший или owner/editor комнаты.
+    if (task.assigneeUserId && task.assigneeUserId === userId) return true;
+    if (task.assignedByUserId && task.assignedByUserId === userId) return true;
+    const roomId = task.roomId ?? (task.conversationId && this.getConversation(task.conversationId)?.kind === "group" ? task.conversationId : undefined);
+    if (!roomId) return false;
+    const role = this.getConversationRole(roomId, userId);
     return role === "owner" || role === "editor";
   }
 
-  updateTask(id: string, tenantId: string, userId: string, patch: Partial<Pick<TaskRecord, "title" | "details" | "status" | "priority" | "dueAt">>): TaskRecord | null {
+  /** Видимость задачи для актора: личная — владельцу/исполнителю, комнатная — участнику комнаты. */
+  canSeeTask(task: TaskRecord, tenantId: string, userId: string): boolean {
+    if (task.tenantId !== tenantId) return false;
+    if (task.userId === userId || task.assigneeUserId === userId) return true;
+    if (task.roomId) return this.getConversationRole(task.roomId, userId) !== null;
+    return false;
+  }
+
+  updateTask(
+    id: string,
+    tenantId: string,
+    userId: string,
+    patch: Partial<Pick<TaskRecord, "title" | "details" | "status" | "priority" | "dueAt" | "assigneeUserId">> & { version?: number },
+  ): TaskRecord | null {
+    const res = this.updateTaskActor(id, tenantId, userId, patch);
+    return res.ok ? res.task : null;
+  }
+
+  /** v2: ACL → version-check → UPDATE (без условия user_id: право уже проверено ACL). */
+  updateTaskActor(
+    id: string,
+    tenantId: string,
+    actorUserId: string,
+    patch: Partial<Pick<TaskRecord, "title" | "details" | "status" | "priority" | "dueAt" | "assigneeUserId" | "declineReason">> & { version?: number },
+  ): { ok: true; task: TaskRecord } | { ok: false; reason: "not_found" | "forbidden" | "version_conflict"; currentVersion?: number } {
     const cur = this.getTask(id);
-    if (!cur || !this.canEditTask(cur, tenantId, userId)) return null;
+    if (!cur || cur.tenantId !== tenantId) return { ok: false, reason: "not_found" };
+    if (!this.canSeeTask(cur, tenantId, actorUserId)) return { ok: false, reason: "not_found" };
+    if (!this.canEditTask(cur, tenantId, actorUserId)) return { ok: false, reason: "forbidden" };
+    if (patch.version !== undefined && patch.version !== cur.version) return { ok: false, reason: "version_conflict", currentVersion: cur.version };
     const ts = this.nowIso;
     const status = patch.status ?? cur.status;
-    this.db
-      .prepare(`UPDATE tasks SET title = ?, details = ?, status = ?, priority = ?, due_at = ?, updated_at = ?, completed_at = ? WHERE id = ?`)
+    const info = this.db
+      .prepare(
+        `UPDATE tasks SET title = ?, details = ?, status = ?, priority = ?, due_at = ?, assignee_user_id = ?, decline_reason = ?,
+                          updated_at = ?, completed_at = ?, version = version + 1
+          WHERE id = ? AND tenant_id = ? AND version = ?`,
+      )
       .run(
         patch.title ?? cur.title,
         patch.details ?? cur.details ?? null,
         status,
         patch.priority ?? cur.priority ?? null,
         patch.dueAt ?? cur.dueAt ?? null,
+        patch.assigneeUserId ?? cur.assigneeUserId ?? null,
+        patch.declineReason ?? cur.declineReason ?? null,
         ts,
         status === "done" ? cur.completedAt ?? ts : cur.completedAt ?? null,
         id,
+        tenantId,
+        cur.version,
       );
-    return this.getTask(id);
+    if (info.changes === 0) {
+      const fresh = this.getTask(id);
+      if (!fresh) return { ok: false, reason: "not_found" };
+      return { ok: false, reason: "version_conflict", currentVersion: fresh.version };
+    }
+    const task = this.getTask(id)!;
+    if (patch.dueAt !== undefined && patch.dueAt !== cur.dueAt) this.recomputeRelativeReminders(task);
+    return { ok: true, task };
+  }
+
+  /** v2: accept/decline/complete/reopen с ACL по §5 и опциональной version. */
+  taskAction(
+    id: string,
+    tenantId: string,
+    actorUserId: string,
+    action: "accept" | "decline" | "complete" | "reopen",
+    opts: { reason?: string; version?: number } = {},
+  ): { ok: true; task: TaskRecord } | { ok: false; reason: "not_found" | "forbidden" | "version_conflict" | "invalid_state"; currentVersion?: number } {
+    const cur = this.getTask(id);
+    if (!cur || cur.tenantId !== tenantId || !this.canSeeTask(cur, tenantId, actorUserId)) return { ok: false, reason: "not_found" };
+    if (opts.version !== undefined && opts.version !== cur.version) return { ok: false, reason: "version_conflict", currentVersion: cur.version };
+    const ts = this.nowIso;
+    let sql = "";
+    const params: unknown[] = [];
+    const isAssignee = cur.assigneeUserId === actorUserId;
+    const roomRole = cur.roomId ? this.getConversationRole(cur.roomId, actorUserId) : null;
+    const canManage = cur.userId === actorUserId || cur.assignedByUserId === actorUserId || roomRole === "owner" || roomRole === "editor";
+    if (action === "accept") {
+      if (cur.assigneeUserId && !isAssignee) return { ok: false, reason: "forbidden" };
+      if (!isAssignee && !canManage) return { ok: false, reason: "forbidden" };
+      if (cur.status !== "open") return { ok: false, reason: "invalid_state" };
+      sql = `UPDATE tasks SET status = 'in_progress', accepted_at = ?, updated_at = ?, version = version + 1 WHERE id = ? AND tenant_id = ? AND version = ?`;
+      params.push(ts, ts, id, tenantId, cur.version);
+    } else if (action === "decline") {
+      if (cur.assigneeUserId ? !isAssignee : !canManage) return { ok: false, reason: "forbidden" };
+      if (cur.status === "done" || cur.status === "cancelled") return { ok: false, reason: "invalid_state" };
+      sql = `UPDATE tasks SET status = 'cancelled', decline_reason = ?, updated_at = ?, version = version + 1 WHERE id = ? AND tenant_id = ? AND version = ?`;
+      params.push(opts.reason ?? null, ts, id, tenantId, cur.version);
+    } else if (action === "complete") {
+      if (!isAssignee && !canManage) return { ok: false, reason: "forbidden" };
+      if (cur.status === "done") return { ok: true, task: cur };
+      sql = `UPDATE tasks SET status = 'done', completed_at = ?, updated_at = ?, version = version + 1 WHERE id = ? AND tenant_id = ? AND version = ?`;
+      params.push(ts, ts, id, tenantId, cur.version);
+    } else {
+      if (!canManage && !isAssignee) return { ok: false, reason: "forbidden" };
+      sql = `UPDATE tasks SET status = 'open', completed_at = NULL, accepted_at = NULL, updated_at = ?, version = version + 1 WHERE id = ? AND tenant_id = ? AND version = ?`;
+      params.push(ts, id, tenantId, cur.version);
+    }
+    const info = this.db.prepare(sql).run(...params);
+    if (info.changes === 0) {
+      const fresh = this.getTask(id);
+      if (!fresh) return { ok: false, reason: "not_found" };
+      return { ok: false, reason: "version_conflict", currentVersion: fresh.version };
+    }
+    const task = this.getTask(id)!;
+    if (task.status === "done" || task.status === "cancelled") this.closeTaskReminders(task.id);
+    return { ok: true, task };
+  }
+
+  /** Мягкое удаление (v2): status='cancelled', version+1. */
+  cancelTask(id: string, tenantId: string, actorUserId: string, opts: { version?: number } = {}): ReturnType<SecretaryStore["taskAction"]> {
+    return this.taskAction(id, tenantId, actorUserId, "decline", opts);
   }
 
   deleteTask(id: string, tenantId: string, userId: string): boolean {
     const cur = this.getTask(id);
     if (!cur || cur.tenantId !== tenantId || !this.canEditTask(cur, tenantId, userId)) return false;
     return this.db.prepare(`DELETE FROM tasks WHERE id = ? AND tenant_id = ?`).run(id, tenantId).changes > 0;
+  }
+
+  /** При закрытии задачи связанные напоминания → done, next_run_at/followup_at очищаются. */
+  private closeTaskReminders(taskId: string): void {
+    this.db
+      .prepare(`UPDATE reminders SET status = 'done', next_run_at = NULL, followup_at = NULL, updated_at = ? WHERE task_id = ? AND status NOT IN ('done', 'cancelled')`)
+      .run(this.nowIso, taskId);
+  }
+
+  /** При переносе срока задачи пересчитать next_run_at относительных напоминаний. */
+  private recomputeRelativeReminders(task: TaskRecord): void {
+    if (!task.dueAt) return;
+    const rows = this.db.prepare(`SELECT * FROM reminders WHERE task_id = ? AND kind = 'relative' AND status = 'active'`).all(task.id) as Array<Record<string, unknown>>;
+    for (const row of rows) {
+      const r = rowToReminder(row);
+      const before = r.before ?? {};
+      const ms = new Date(task.dueAt).getTime() - ((before.days ?? 0) * 86_400_000 + (before.hours ?? 0) * 3_600_000 + (before.minutes ?? 0) * 60_000);
+      this.db.prepare(`UPDATE reminders SET next_run_at = ?, updated_at = ? WHERE id = ?`).run(new Date(ms).toISOString(), this.nowIso, r.id);
+    }
+  }
+
+  // ---------- events ----------
+  createCalendarEvent(input: {
+    tenantId: string;
+    userId: string;
+    title: string;
+    startsAt: string;
+    endsAt: string;
+    allDay?: boolean;
+    timezone?: string;
+    details?: string;
+    location?: string;
+    roomId?: string;
+    conversationId?: string;
+    source?: string;
+    idempotencyKey?: string;
+  }): EventRecord {
+    if (input.idempotencyKey) {
+      const existing = this.db.prepare(`SELECT * FROM events WHERE tenant_id = ? AND idempotency_key = ?`).get(input.tenantId, input.idempotencyKey) as Record<string, unknown> | undefined;
+      if (existing) return rowToCalendarEvent(existing);
+    }
+    const id = shortId("evt");
+    const ts = this.nowIso;
+    this.db
+      .prepare(
+        `INSERT INTO events (id, tenant_id, user_id, room_id, conversation_id, title, details, starts_at, ends_at, all_day, timezone, location, status, source, idempotency_key, version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, 1, ?, ?)`,
+      )
+      .run(
+        id,
+        input.tenantId,
+        input.userId,
+        input.roomId ?? null,
+        input.conversationId ?? null,
+        input.title,
+        input.details ?? null,
+        input.startsAt,
+        input.endsAt,
+        input.allDay ? 1 : 0,
+        input.timezone ?? DEFAULT_TIMEZONE,
+        input.location ?? null,
+        input.source ?? "chat",
+        input.idempotencyKey ?? null,
+        ts,
+        ts,
+      );
+    return this.getEvent(id)!;
+  }
+
+  getEvent(id: string): EventRecord | null {
+    const row = this.db.prepare(`SELECT * FROM events WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? rowToCalendarEvent(row) : null;
+  }
+
+  canSeeEvent(event: EventRecord, tenantId: string, userId: string): boolean {
+    if (event.tenantId !== tenantId) return false;
+    if (event.userId === userId) return true;
+    if (event.roomId) return this.getConversationRole(event.roomId, userId) !== null;
+    return false;
+  }
+
+  canEditEvent(event: EventRecord, tenantId: string, userId: string): boolean {
+    if (event.tenantId !== tenantId) return false;
+    if (event.userId === userId) return true;
+    if (event.roomId) {
+      const role = this.getConversationRole(event.roomId, userId);
+      return role === "owner" || role === "editor";
+    }
+    return false;
+  }
+
+  /** События, пересекающие [fromIso, toIso]: видимые актору (свои + комнат, где он участник). */
+  listCalendarEvents(tenantId: string, userId: string, fromIso: string, toIso: string): EventRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM events WHERE tenant_id = ? AND status = 'scheduled' AND starts_at <= ? AND ends_at >= ? ORDER BY starts_at ASC`)
+      .all(tenantId, toIso, fromIso) as Array<Record<string, unknown>>;
+    return rows.map(rowToCalendarEvent).filter((e) => this.canSeeEvent(e, tenantId, userId));
+  }
+
+  updateEventActor(
+    id: string,
+    tenantId: string,
+    actorUserId: string,
+    patch: Partial<Pick<EventRecord, "title" | "details" | "startsAt" | "endsAt" | "allDay" | "location" | "status">> & { version?: number },
+  ): { ok: true; event: EventRecord } | { ok: false; reason: "not_found" | "forbidden" | "version_conflict" | "invalid_state"; currentVersion?: number } {
+    const cur = this.getEvent(id);
+    if (!cur || !this.canSeeEvent(cur, tenantId, actorUserId)) return { ok: false, reason: "not_found" };
+    if (!this.canEditEvent(cur, tenantId, actorUserId)) return { ok: false, reason: "forbidden" };
+    if (patch.version !== undefined && patch.version !== cur.version) return { ok: false, reason: "version_conflict", currentVersion: cur.version };
+    const startsAt = patch.startsAt ?? cur.startsAt;
+    const endsAt = patch.endsAt ?? cur.endsAt;
+    if (new Date(endsAt).getTime() < new Date(startsAt).getTime()) return { ok: false, reason: "invalid_state" };
+    const info = this.db
+      .prepare(
+        `UPDATE events SET title = ?, details = ?, starts_at = ?, ends_at = ?, all_day = ?, location = ?, status = ?, updated_at = ?, version = version + 1
+          WHERE id = ? AND tenant_id = ? AND version = ?`,
+      )
+      .run(
+        patch.title ?? cur.title,
+        patch.details ?? cur.details ?? null,
+        startsAt,
+        endsAt,
+        (patch.allDay ?? cur.allDay) ? 1 : 0,
+        patch.location ?? cur.location ?? null,
+        patch.status ?? cur.status,
+        this.nowIso,
+        id,
+        tenantId,
+        cur.version,
+      );
+    if (info.changes === 0) {
+      const fresh = this.getEvent(id);
+      if (!fresh) return { ok: false, reason: "not_found" };
+      return { ok: false, reason: "version_conflict", currentVersion: fresh.version };
+    }
+    return { ok: true, event: this.getEvent(id)! };
+  }
+
+  // ---------- schedule prefs (v2) ----------
+  getSchedulePrefs(userId: string): SchedulePrefs {
+    const row = this.db.prepare(`SELECT * FROM user_settings WHERE user_id = ?`).get(userId) as Record<string, unknown> | undefined;
+    const channel = row?.default_channel;
+    return {
+      quietStart: String(row?.quiet_start ?? "23:00"),
+      quietEnd: String(row?.quiet_end ?? "08:00"),
+      digestAt: String(row?.digest_at ?? "08:00"),
+      ...(row?.digest_sent_on ? { digestSentOn: String(row.digest_sent_on) } : {}),
+      defaultChannel: channel === "telegram" || channel === "webpush" ? channel : "both",
+      followupAfterMin: Number(row?.followup_after_min ?? 180),
+    };
+  }
+
+  updateSchedulePrefs(userId: string, patch: Partial<Omit<SchedulePrefs, "digestSentOn">>): SchedulePrefs {
+    const ts = this.nowIso;
+    this.db.prepare(`INSERT OR IGNORE INTO user_settings (user_id, updated_at) VALUES (?, ?)`).run(userId, ts);
+    const cur = this.getSchedulePrefs(userId);
+    this.db
+      .prepare(`UPDATE user_settings SET quiet_start = ?, quiet_end = ?, digest_at = ?, default_channel = ?, followup_after_min = ?, updated_at = ? WHERE user_id = ?`)
+      .run(
+        patch.quietStart ?? cur.quietStart,
+        patch.quietEnd ?? cur.quietEnd,
+        patch.digestAt ?? cur.digestAt,
+        patch.defaultChannel ?? cur.defaultChannel,
+        patch.followupAfterMin ?? cur.followupAfterMin,
+        ts,
+        userId,
+      );
+    return this.getSchedulePrefs(userId);
+  }
+
+  markDigestSent(userId: string, ymd: string): void {
+    this.db.prepare(`INSERT OR IGNORE INTO user_settings (user_id, updated_at) VALUES (?, ?)`).run(userId, this.nowIso);
+    this.db.prepare(`UPDATE user_settings SET digest_sent_on = ?, updated_at = ? WHERE user_id = ?`).run(ymd, this.nowIso, userId);
   }
 
   // ---------- reminders ----------
@@ -7694,14 +8131,16 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     conversationId?: string;
     scope?: "personal" | "chat";
     createdBy?: string;
+    kind?: "absolute" | "relative";
+    before?: ReminderBefore;
   }): ReminderRecord {
     const id = shortId("rem");
     const ts = this.nowIso;
     const nextRunAt = input.nextRunAt ?? (input.schedule.kind === "once" ? input.schedule.at : input.schedule.dtstart);
     this.db
       .prepare(
-        `INSERT INTO reminders (id, tenant_id, user_id, task_id, conversation_id, scope, created_by, text, schedule_json, timezone, channel, status, next_run_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+        `INSERT INTO reminders (id, tenant_id, user_id, task_id, conversation_id, scope, created_by, text, schedule_json, timezone, channel, status, next_run_at, kind, before_json, attempts, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, 0, ?, ?)`,
       )
       .run(
         id,
@@ -7716,6 +8155,8 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         input.timezone ?? DEFAULT_TIMEZONE,
         input.channel ?? "both",
         nextRunAt ?? null,
+        input.kind ?? "absolute",
+        input.before ? JSON.stringify(input.before) : null,
         ts,
         ts,
       );
@@ -7777,6 +8218,157 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     return rows.map(rowToReminder);
   }
 
+  /** v2: POST /reminders/:id/done — завершить напоминание вручную. */
+  completeReminder(id: string, tenantId: string, userId: string): ReminderRecord | null {
+    const cur = this.getReminder(id);
+    if (!cur || cur.tenantId !== tenantId || cur.userId !== userId) return null;
+    this.db
+      .prepare(`UPDATE reminders SET status = 'done', next_run_at = NULL, followup_at = NULL, claimed_at = NULL, claim_token = NULL, updated_at = ? WHERE id = ?`)
+      .run(this.nowIso, id);
+    return this.getReminder(id);
+  }
+
+  /** v2: snooze — поднять напоминание через minutes; слот follow-up сбрасывается. */
+  snoozeReminder(id: string, tenantId: string, userId: string, minutes: number): ReminderRecord | null {
+    const cur = this.getReminder(id);
+    if (!cur || cur.tenantId !== tenantId || cur.userId !== userId) return null;
+    const nextRunAt = new Date(new Date(this.nowIso).getTime() + minutes * 60_000).toISOString();
+    this.db
+      .prepare(`UPDATE reminders SET status = 'active', next_run_at = ?, followup_at = NULL, followup_sent_at = NULL, claimed_at = NULL, claim_token = NULL, updated_at = ? WHERE id = ?`)
+      .run(nextRunAt, this.nowIso, id);
+    return this.getReminder(id);
+  }
+
+  /**
+   * v2: lease-claim (план §9.2). attempts — число захватов ПОДРЯД без успешной финализации;
+   * захват только при attempts < 5; next_run_at НЕ обнуляется (маркер «пора»).
+   */
+  claimDueReminders(nowIso: string, limit = 50, leaseMs = 60_000): ReminderRecord[] {
+    const cutoff = new Date(new Date(nowIso).getTime() - leaseMs).toISOString();
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM reminders
+          WHERE status = 'active' AND next_run_at IS NOT NULL AND next_run_at <= ? AND attempts < 5
+            AND (claimed_at IS NULL OR claimed_at <= ?)
+          ORDER BY next_run_at ASC LIMIT ?`,
+      )
+      .all(nowIso, cutoff, limit) as Array<Record<string, unknown>>;
+    const claimed: ReminderRecord[] = [];
+    const stmt = this.db.prepare(
+      `UPDATE reminders SET claimed_at = ?, claim_token = ?, attempts = attempts + 1
+        WHERE id = ? AND status = 'active' AND next_run_at = ? AND attempts < 5
+          AND (claimed_at IS NULL OR claimed_at <= ?)`,
+    );
+    for (const row of rows) {
+      const token = shortId("clm") + randomBytes(4).toString("hex");
+      const info = stmt.run(nowIso, token, String(row.id), String(row.next_run_at), cutoff);
+      if (info.changes === 1) {
+        const fresh = this.getReminder(String(row.id))!;
+        claimed.push({ ...fresh, claimToken: token });
+      }
+    }
+    return claimed;
+  }
+
+  /** v2: успешная финализация — сбрасывает attempts=0 и снимает claim. */
+  finalizeReminder(
+    id: string,
+    claimToken: string,
+    next: { status: "active" | "done"; nextRunAt?: string | null; followupAt?: string | null; followupSentAt?: string | null; lastRunAt: string },
+  ): boolean {
+    const info = this.db
+      .prepare(
+        `UPDATE reminders
+            SET claimed_at = NULL, claim_token = NULL, last_error = NULL, attempts = 0,
+                last_run_at = ?, status = ?, next_run_at = ?, followup_at = ?, followup_sent_at = ?, updated_at = ?
+          WHERE id = ? AND claim_token = ?`,
+      )
+      .run(
+        next.lastRunAt,
+        next.status,
+        next.nextRunAt ?? null,
+        next.followupAt ?? null,
+        next.followupSentAt ?? null,
+        this.nowIso,
+        id,
+        claimToken,
+      );
+    return info.changes > 0;
+  }
+
+  /** v2: сорванный захват/ошибка — last_error, claim снимается, attempts остаётся (считает сорванную попытку). */
+  failReminderClaim(id: string, claimToken: string, error: string): void {
+    this.db
+      .prepare(`UPDATE reminders SET claimed_at = NULL, claim_token = NULL, last_error = ?, updated_at = ? WHERE id = ? AND claim_token = ?`)
+      .run(error.slice(0, 300), this.nowIso, id, claimToken);
+  }
+
+  /** v2: requeue «зависших» claim после падения процесса (next_run_at остаётся, дублей не будет). */
+  requeueStaleReminderClaims(nowIso: string, leaseMs = 60_000): number {
+    const cutoff = new Date(new Date(nowIso).getTime() - leaseMs).toISOString();
+    return this.db
+      .prepare(`UPDATE reminders SET claimed_at = NULL, claim_token = NULL, updated_at = ? WHERE claimed_at IS NOT NULL AND claimed_at <= ?`)
+      .run(nowIso, cutoff).changes;
+  }
+
+  /** v2: пауза после 5 сорванных подряд захватов. */
+  pauseExhaustedReminders(nowIso: string): ReminderRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM reminders WHERE status = 'active' AND claimed_at IS NULL AND attempts >= 5 AND next_run_at IS NOT NULL AND next_run_at <= ?`)
+      .all(nowIso) as Array<Record<string, unknown>>;
+    for (const row of rows) {
+      this.db
+        .prepare(`UPDATE reminders SET status = 'paused', last_error = 'claim_lease_expired', followup_at = NULL, updated_at = ? WHERE id = ?`)
+        .run(this.nowIso, String(row.id));
+    }
+    return rows.map((row) => rowToReminder(row));
+  }
+
+  /** v2: напоминания, у которых наступил follow-up (не зависит от status, кроме cancelled/paused). */
+  dueFollowups(nowIso: string, limit = 50): ReminderRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM reminders
+          WHERE followup_at IS NOT NULL AND followup_sent_at IS NULL AND followup_at <= ?
+            AND status NOT IN ('cancelled', 'paused')
+          ORDER BY followup_at ASC LIMIT ?`,
+      )
+      .all(nowIso, limit) as Array<Record<string, unknown>>;
+    return rows.map(rowToReminder);
+  }
+
+  markFollowupSent(id: string, nowIso: string): void {
+    this.db.prepare(`UPDATE reminders SET followup_sent_at = ?, followup_at = NULL, updated_at = ? WHERE id = ?`).run(nowIso, this.nowIso, id);
+  }
+
+  clearFollowup(id: string): void {
+    this.db.prepare(`UPDATE reminders SET followup_at = NULL, updated_at = ? WHERE id = ?`).run(this.nowIso, id);
+  }
+
+  /** v2: пауза/возврат в работу — сбрасывает attempts и слот follow-up. */
+  setReminderStatus(id: string, tenantId: string, userId: string, status: "active" | "paused" | "done" | "cancelled"): ReminderRecord | null {
+    const cur = this.getReminder(id);
+    if (!cur || cur.tenantId !== tenantId || cur.userId !== userId) return null;
+    if (status === "active") {
+      this.db
+        .prepare(`UPDATE reminders SET status = 'active', attempts = 0, claimed_at = NULL, claim_token = NULL, followup_at = NULL, followup_sent_at = NULL, updated_at = ? WHERE id = ?`)
+        .run(this.nowIso, id);
+    } else if (status === "paused") {
+      this.db.prepare(`UPDATE reminders SET status = 'paused', followup_at = NULL, updated_at = ? WHERE id = ?`).run(this.nowIso, id);
+    } else if (status === "done") {
+      this.db.prepare(`UPDATE reminders SET status = 'done', next_run_at = NULL, followup_at = NULL, updated_at = ? WHERE id = ?`).run(this.nowIso, id);
+    } else {
+      this.db.prepare(`UPDATE reminders SET status = 'cancelled', next_run_at = NULL, followup_at = NULL, updated_at = ? WHERE id = ?`).run(this.nowIso, id);
+    }
+    return this.getReminder(id);
+  }
+
+  /** v2: активные remind'еры для задачи (relative) — для пересчёта/проверок. */
+  getTaskById(id: string, tenantId: string): TaskRecord | null {
+    const t = this.getTask(id);
+    return t && t.tenantId === tenantId ? t : null;
+  }
+
   // ---------- notifications/push ----------
   /** Notify every owner (except the new member) that an invite was claimed. */
   notifyInviteClaimed(input: {
@@ -7834,6 +8426,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     channels: NotificationRecord["channels"];
     payload: NotificationRecord["payload"];
     idempotencyKey: string;
+    nextAttemptAt?: string;
   }): { notification: NotificationRecord; created: boolean } {
     const existing = this.db
       .prepare(`SELECT * FROM notifications WHERE tenant_id = ? AND idempotency_key = ?`)
@@ -7844,10 +8437,10 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const messageId = typeof input.payload.data?.messageId === "string" ? input.payload.data.messageId : null;
     this.db
       .prepare(
-        `INSERT INTO notifications (id, tenant_id, user_id, kind, channels_json, payload_json, status, attempts, idempotency_key, room_id, message_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)`,
+        `INSERT INTO notifications (id, tenant_id, user_id, kind, channels_json, payload_json, status, attempts, idempotency_key, room_id, message_id, next_attempt_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?)`,
       )
-      .run(id, input.tenantId, input.userId, input.kind, JSON.stringify(input.channels), JSON.stringify(input.payload), input.idempotencyKey, roomId, messageId, this.nowIso);
+      .run(id, input.tenantId, input.userId, input.kind, JSON.stringify(input.channels), JSON.stringify(input.payload), input.idempotencyKey, roomId, messageId, input.nextAttemptAt ?? null, this.nowIso);
     const row = this.db.prepare(`SELECT * FROM notifications WHERE id = ?`).get(id) as Record<string, unknown>;
     return { notification: rowToNotification(row), created: true };
   }

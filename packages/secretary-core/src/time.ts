@@ -108,3 +108,162 @@ export function addTimeInTimeZone(
   const offset2 = tzOffsetMs(new Date(naive - offset1), timeZone);
   return new Date(naive - offset2).toISOString();
 }
+
+/** Local wall-clock parts of an instant in a timezone. */
+export function zonedParts(iso: string, timeZone: string): { year: number; month: number; day: number; hour: number; minute: number; second: number } {
+  return localParts(new Date(iso), timeZone);
+}
+
+/** "HH:MM" in the given timezone. */
+export function localHHMM(iso: string, timeZone: string): string {
+  const p = localParts(new Date(iso), timeZone);
+  return `${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`;
+}
+
+/** "YYYY-MM-DD" in the given timezone. */
+export function localYMD(iso: string, timeZone: string): string {
+  const p = localParts(new Date(iso), timeZone);
+  return `${p.year}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`;
+}
+
+/** Local wall-clock date+time in a timezone → UTC ISO instant (two-pass, DST-safe). */
+export function zonedDateTimeToIso(ymd: string, hhmm: string, timeZone: string): string {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const [hh, mm] = hhmm.split(":").map(Number);
+  const naive = Date.UTC(y, (m ?? 1) - 1, d ?? 1, hh ?? 0, mm ?? 0, 0);
+  const off1 = tzOffsetMs(new Date(naive), timeZone);
+  const off2 = tzOffsetMs(new Date(naive - off1), timeZone);
+  return new Date(naive - off2).toISOString();
+}
+
+function hhmmToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(":").map(Number);
+  return (h || 0) * 60 + (m || 0);
+}
+
+/**
+ * Тихие часы: если локальное время получателя внутри [quietStart, quietEnd) (окно может
+ * переходить полночь) — вернуть момент, когда доставка снова разрешена (quietEnd в TZ),
+ * не позже чем через 12 часов. Если тихих часов сейчас нет — undefined.
+ */
+export function quietDeferUntil(nowIso: string, timeZone: string, quietStart: string, quietEnd: string): string | undefined {
+  const start = hhmmToMinutes(quietStart);
+  const end = hhmmToMinutes(quietEnd);
+  if (start === end) return undefined;
+  const p = localParts(new Date(nowIso), timeZone);
+  const cur = p.hour * 60 + p.minute;
+  const inQuiet = start < end ? cur >= start && cur < end : cur >= start || cur < end;
+  if (!inQuiet) return undefined;
+  // Дата, когда заканчивается окно: сегодня, если конец позже «сейчас» и окно не переходит полночь; иначе завтра.
+  const wraps = start > end;
+  const endMinuteCandidate = end;
+  const endIsTomorrow = wraps && cur >= start ? true : endMinuteCandidate <= cur;
+  const dayShift = endIsTomorrow ? 1 : 0;
+  const dayNaive = new Date(Date.UTC(p.year, p.month - 1, p.day + dayShift));
+  const ymd = `${dayNaive.getUTCFullYear()}-${String(dayNaive.getUTCMonth() + 1).padStart(2, "0")}-${String(dayNaive.getUTCDate()).padStart(2, "0")}`;
+  let candidate = zonedDateTimeToIso(ymd, quietEnd, timeZone);
+  const maxDefer = new Date(nowIso).getTime() + 12 * 60 * 60 * 1000;
+  if (new Date(candidate).getTime() > maxDefer) candidate = new Date(maxDefer).toISOString();
+  return candidate;
+}
+
+const WEEKDAY_BY_CODE: Record<string, number> = { MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6, SU: 0 };
+
+/**
+ * Следующее срабатывание RRULE-напоминания после `afterIso` (строго позже).
+ * Поддерживает FREQ=DAILY/WEEKLY/MONTHLY, INTERVAL, BYDAY, BYMONTHDAY (1..31 и -1).
+ * Без BYDAY/BYMONTHDAY поведение совпадает с прежним nextRecurrence (DAILY +n дней,
+ * WEEKLY +7n дней, MONTHLY +n месяцев с клампингом числа).
+ */
+export function nextOccurrence(schedule: { kind: string; rrule?: string; dtstart?: string }, afterIso: string, timeZone: string = appTimeZone()): string | undefined {
+  if (schedule.kind !== "rrule" || !schedule.rrule) return undefined;
+  const parts: Record<string, string> = {};
+  for (const part of schedule.rrule.split(";")) {
+    const [k, v] = part.split("=", 2);
+    if (k && v !== undefined) parts[k.trim().toUpperCase()] = v.trim();
+  }
+  const freq = (parts.FREQ ?? "").toUpperCase();
+  const interval = Math.max(1, Number(parts.INTERVAL ?? "1") || 1);
+  if (freq !== "DAILY" && freq !== "WEEKLY" && freq !== "MONTHLY") return undefined;
+  const after = new Date(afterIso);
+  if (!Number.isFinite(after.getTime())) return undefined;
+  const byday = (parts.BYDAY ?? "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean);
+  const bymonthday = (parts.BYMONTHDAY ?? "").split(",").map((x) => Number(x.trim())).filter((n) => Number.isFinite(n) && n !== 0);
+  if (byday.length === 0 && bymonthday.length === 0) {
+    if (freq === "DAILY") return addTimeInTimeZone(afterIso, { days: interval }, timeZone);
+    if (freq === "WEEKLY") return addTimeInTimeZone(afterIso, { days: 7 * interval }, timeZone);
+    return addTimeInTimeZone(afterIso, { months: interval }, timeZone);
+  }
+  const dtstartIso = schedule.dtstart && Number.isFinite(new Date(schedule.dtstart).getTime()) ? schedule.dtstart : afterIso;
+  const st = localParts(new Date(dtstartIso), timeZone);
+  const hhmm = `${String(st.hour).padStart(2, "0")}:${String(st.minute).padStart(2, "0")}`;
+  const second = st.second;
+  const ymdToIso = (y: number, m: number, d: number): string => {
+    const naive = Date.UTC(y, m - 1, d, st.hour, st.minute, second);
+    const off1 = tzOffsetMs(new Date(naive), timeZone);
+    const off2 = tzOffsetMs(new Date(naive - off1), timeZone);
+    return new Date(naive - off2).toISOString();
+  };
+  const afterMs = after.getTime();
+
+  if (freq === "WEEKLY" && byday.length > 0) {
+    const days = new Set(byday.map((c) => WEEKDAY_BY_CODE[c]).filter((n) => n !== undefined));
+    const startDay = Date.UTC(st.year, st.month - 1, st.day);
+    // Понедельник недели dtstart — для учёта INTERVAL.
+    const startWeekday = new Date(startDay).getUTCDay();
+    const mondayOffset = (startWeekday + 6) % 7;
+    const startMonday = startDay - mondayOffset * 86_400_000;
+    const cur = localParts(after, timeZone);
+    let cursor = Date.UTC(cur.year, cur.month - 1, cur.day) + 86_400_000; // начинаем со следующего дня
+    for (let i = 0; i < 400; i++, cursor += 86_400_000) {
+      const wd = new Date(cursor).getUTCDay();
+      if (!days.has(wd)) continue;
+      const weeksSince = Math.round((cursor - ((wd + 6) % 7) * 86_400_000 - startMonday) / (7 * 86_400_000));
+      if (weeksSince % interval !== 0) continue;
+      const c = new Date(cursor);
+      const iso = ymdToIso(c.getUTCFullYear(), c.getUTCMonth() + 1, c.getUTCDate());
+      if (new Date(iso).getTime() > afterMs) return iso;
+    }
+    return undefined;
+  }
+
+  if (freq === "MONTHLY" && bymonthday.length > 0) {
+    const cur = localParts(after, timeZone);
+    let y = cur.year;
+    let m = cur.month;
+    const startIndex = st.year * 12 + (st.month - 1);
+    for (let i = 0; i < 60; i++) {
+      const idx = y * 12 + (m - 1);
+      if ((idx - startIndex) % interval === 0) {
+        const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+        const targets = bymonthday
+          .map((d) => (d < 0 ? daysInMonth + 1 + d : Math.min(d, daysInMonth)))
+          .filter((d) => d >= 1 && d <= daysInMonth)
+          .sort((a, b) => a - b);
+        for (const d of targets) {
+          const iso = ymdToIso(y, m, d);
+          if (new Date(iso).getTime() > afterMs) return iso;
+        }
+      }
+      m += 1;
+      if (m > 12) { m = 1; y += 1; }
+    }
+    return undefined;
+  }
+
+  // DAILY с BYDAY: ограничение на дни недели.
+  if (freq === "DAILY" && byday.length > 0) {
+    const days = new Set(byday.map((c) => WEEKDAY_BY_CODE[c]).filter((n) => n !== undefined));
+    const cur = localParts(after, timeZone);
+    let cursor = Date.UTC(cur.year, cur.month - 1, cur.day);
+    for (let i = 0; i < 400; i++, cursor += 86_400_000) {
+      const c = new Date(cursor);
+      if (!days.has(c.getUTCDay())) continue;
+      const iso = ymdToIso(c.getUTCFullYear(), c.getUTCMonth() + 1, c.getUTCDate());
+      if (new Date(iso).getTime() > afterMs) return iso;
+    }
+    return undefined;
+  }
+  void hhmm;
+  return undefined;
+}
