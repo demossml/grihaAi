@@ -120,24 +120,24 @@ describe("send_widget tool", () => {
     delete process.env.GRIHA_MINI_APP_URL;
   });
 
-  it("при выключенном флаге не отправляет", async () => {
+  it("отправляет без env-флага (флаги удалены)", async () => {
     delete process.env.GRIHA_TG_WIDGETS;
     setSessionContext("sess-widget", { chatId: "5700958253", userId: "5700958253" });
     let calls = 0;
     setTelegramWidgetRawCall(() => async () => {
       calls++;
-      return { message_id: 1 };
+      return { message_id: 7 };
     });
 
     const res = await loadTool().execute(
       "tc1",
-      { html: "<!doctype html><html><body>off</body></html>" },
+      { html: "<!doctype html><html><body>always on</body></html>" },
       null,
       null,
       ctx,
     );
 
-    assert.equal(calls, 0);
-    assert.match(res.content[0].text ?? "", /отключены/);
+    assert.equal(calls, 1);
+    assert.match(res.content[0].text ?? "", /message_id=7/);
   });
 });

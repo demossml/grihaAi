@@ -1,111 +1,113 @@
 /**
- * Telegram V2 rollout flags. Default OFF: legacy behavior stays unchanged
- * until the server explicitly opts in.
+ * Telegram-возможности включены всегда: rollout-флаги удалены.
+ * Функции оставлены как именованные точки входа для существующих вызовов.
  */
-export function isTelegramV2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TELEGRAM_V2 === "1";
+export function isTelegramV2Enabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-export function isGroupSharedSessionEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TELEGRAM_GROUP_SHARED === "1";
+export function isGroupSharedSessionEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Native Telegram UX (drafts/rich/ephemeral); default OFF. */
-export function isTelegramNativeUxEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TELEGRAM_NATIVE_UX === "1";
+export function isTelegramNativeUxEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Group memory/decision ledger (Stage 4); default OFF. */
-export function isGroupMemoryV2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_GROUP_MEMORY_V2 === "1";
+export function isGroupMemoryV2Enabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Moderation review queue (Stage 7); default OFF (dry-run previews only). */
-export function isTelegramModerationEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TELEGRAM_MODERATION === "1";
+export function isTelegramModerationEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Group insights/analytics tools (Stage 7); default OFF. */
-export function isTelegramInsightsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TELEGRAM_INSIGHTS === "1";
+export function isTelegramInsightsEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Handoff/escalation queue (Stage 7); default OFF. */
-export function isTelegramHandoffEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TELEGRAM_HANDOFF === "1";
+export function isTelegramHandoffEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Telegram Business Mode updates (Stage 8); default OFF. */
-export function isTelegramBusinessModeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TELEGRAM_BUSINESS_MODE === "1";
+export function isTelegramBusinessModeEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Telegram Guest Mode replies (Stage 8); default OFF. */
-export function isTelegramGuestModeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TELEGRAM_GUEST_MODE === "1";
+export function isTelegramGuestModeEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Telegram Communities events (Stage 8); default OFF. */
-export function isTelegramCommunitiesEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TELEGRAM_COMMUNITIES === "1";
+export function isTelegramCommunitiesEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Managed/white-label bots (Stage 8); default OFF. */
-export function isTelegramManagedBotsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TELEGRAM_MANAGED_BOTS === "1";
+export function isTelegramManagedBotsEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** HTML widgets (Bot API 10.4); default OFF. */
-export function isTelegramWidgetsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TG_WIDGETS === "1";
+export function isTelegramWidgetsEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Rich messages v2 (rich HTML/blocks/buttons); default OFF. */
-export function isTelegramRichV2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TG_RICH_V2 === "1";
+export function isTelegramRichV2Enabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Native draft stop generation; default OFF. */
-export function isTelegramStreamStopEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TG_STREAM_STOP === "1";
+export function isTelegramStreamStopEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Ephemeral 10.3+ parameters/callback replies; default OFF. */
-export function isTelegramEphemeralV2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TG_EPHEMERAL_V2 === "1";
+export function isTelegramEphemeralV2Enabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Owner-only setMySettings / topics / invite commands; default OFF. */
-export function isTelegramSettingsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TG_SETTINGS === "1";
+export function isTelegramSettingsEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Polls 2.0; default OFF. */
-export function isTelegramPollsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TG_POLLS === "1";
+export function isTelegramPollsEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Live Business Mode replies; default OFF. */
-export function isTelegramBusinessLiveEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TG_BUSINESS_LIVE === "1";
+export function isTelegramBusinessLiveEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Live Guest Mode agent replies; default OFF. */
-export function isTelegramGuestLiveEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TG_GUEST_LIVE === "1";
+export function isTelegramGuestLiveEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Community-scoped memory/digest; default OFF. */
-export function isTelegramCommunitiesLiveEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TG_COMMUNITIES_LIVE === "1";
+export function isTelegramCommunitiesLiveEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Managed bot runtime pool; default OFF. */
-export function isTelegramManagedLiveEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TG_MANAGED_LIVE === "1";
+export function isTelegramManagedLiveEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
 
-/** Native extras (reactions cleanup, live photo); default OFF. */
-export function isTelegramExtraNativeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.GRIHA_TG_EXTRA_NATIVE === "1";
+export function isTelegramExtraNativeEnabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  void _env;
+  return true;
 }
