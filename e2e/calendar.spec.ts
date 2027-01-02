@@ -12,7 +12,8 @@ test.describe("Calendar 2027", () => {
     await loginDev(page);
     await page.locator('.side-nav [data-screen="calendar"]').click();
     await expect(page.locator(".calendar-screen h1")).toContainText("Календарь");
-    const cells = page.locator(".ph-days [data-action='calendar-day']");
+    // Десктопный каркас рендерит ленту дней как .daystrip (мобильная .ph-days — только при mobile-раскладке).
+    const cells = page.locator(".daystrip [data-action='calendar-day']");
     await expect(cells).toHaveCount(7);
     await cells.nth(2).click();
     await expect(cells.nth(2)).toHaveAttribute("aria-pressed", "true");
