@@ -5,7 +5,6 @@
  * Источник данных экранируется: наружу уходят только span'ы с нашими классами.
  */
 import { esc } from "../lib/html.js";
-import { isFlagEnabled } from "../lib/flags.js";
 
 export type HighlightLang = "ts" | "js" | "json" | "bash" | "python" | "sql" | "html" | "css" | "text";
 
@@ -65,10 +64,9 @@ export function highlightedCodeBlock(code: string, lang: string): string {
 
 /**
  * Рендер текста сообщения с поддержкой ```-блоков кода.
- * При выключенном флаге shikiCode (по умолчанию) возвращает обычный экранированный текст.
  */
 export function messageTextHtml(text: string): string {
-  if (!isFlagEnabled("shikiCode") || !text.includes("```")) return esc(text);
+  if (!text.includes("```")) return esc(text);
   const parts: string[] = [];
   const fence = /```([\w+-]*)\n([\s\S]*?)```/g;
   let lastIndex = 0;

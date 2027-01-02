@@ -75,7 +75,6 @@ describe("Calendar & Tasks v2 API", () => {
   });
 
   after(() => {
-    delete process.env.GRIHA_CALENDAR_TASKS_DISABLED;
     runtime.store.close();
     fs.rmSync(home, { recursive: true, force: true });
   });
@@ -196,17 +195,6 @@ describe("Calendar & Tasks v2 API", () => {
     assert.equal(patchPrefs.status, 200);
     assert.equal(((await patchPrefs.json()) as { prefs: { quietStart: string; followupAfterMin: number } }).prefs.quietStart, "22:30");
 
-    process.env.GRIHA_CALENDAR_TASKS_DISABLED = "1";
-    try {
-      const disabled = await req(ownerCookie, "/api/app/calendar?from=2026-12-19T21:00:00.000Z&to=2026-12-20T20:59:59.000Z");
-      assert.equal(disabled.status, 404);
-      assert.equal(((await disabled.json()) as { error: string }).error, "feature_disabled");
-      const disabledProposals = await req(ownerCookie, "/api/app/proposals");
-      assert.equal(disabledProposals.status, 404);
-      assert.equal(((await disabledProposals.json()) as { error: string }).error, "feature_disabled");
-    } finally {
-      delete process.env.GRIHA_CALENDAR_TASKS_DISABLED;
-    }
   });
 
   it("recalculates relative reminders and supports snooze/done", async () => {

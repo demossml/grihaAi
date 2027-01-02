@@ -7,13 +7,9 @@ async function login(page: Page, query = ""): Promise<void> {
 }
 
 async function openScreen(page: Page, screen: string): Promise<void> {
-  const back = page.locator('.thread-appbar [data-action="chat-back"]:visible');
-  if (await back.count()) {
-    await back.click();
-    await expect(page.locator(".thread-mode")).toHaveCount(0);
-  }
-  const nav = page.locator(`.bottomnav [data-action="nav"][data-screen="${screen}"]:visible, .side-nav [data-action="nav"][data-screen="${screen}"]:visible`).first();
-  await nav.click();
+  await page.goto(`/app/?screen=${screen}`);
+  await expect(page.locator(".thread-mode")).toHaveCount(0);
+  await expect(page.locator(".topbar h1")).toBeVisible();
 }
 
 function localInput(date: Date): string {
@@ -21,16 +17,18 @@ function localInput(date: Date): string {
   return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}T${p(date.getHours())}:${p(date.getMinutes())}`;
 }
 
-test("calendar is hidden when the flag is off and old tasks screen still works", async ({ page }) => {
+test("calendar is available by default and old tasks screen still works", async ({ page }) => {
   await login(page);
-  await expect(page.locator('[data-action="nav"][data-screen="calendar"]')).toHaveCount(0);
   await openScreen(page, "tasks");
   await expect(page.locator(".topbar h1")).toContainText("Задачи");
+  await expect(page.locator(".bottomnav [data-action='nav'][data-screen='calendar']")).toBeVisible();
   await expect(page.locator('[data-action="tasks-filter"]')).toHaveCount(6);
+  await openScreen(page, "calendar");
+  await expect(page.locator(".topbar h1")).toContainText("Календарь");
 });
 
 test("calendar screen shows week/day/month views and navigation", async ({ page }) => {
-  await login(page, "?ff=calendarTasksV2:1");
+  await login(page);
   await openScreen(page, "calendar");
   await expect(page.locator(".topbar h1")).toContainText("Календарь");
   await expect(page.locator(".cal-week-grid .cal-day-cell")).toHaveCount(7);
@@ -46,7 +44,7 @@ test("calendar screen shows week/day/month views and navigation", async ({ page 
 });
 
 test("creates a task and a valid event from the calendar form; past-end event is rejected", async ({ page }) => {
-  await login(page, "?ff=calendarTasksV2:1");
+  await login(page);
   await openScreen(page, "calendar");
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
@@ -82,11 +80,12 @@ test("creates a task and a valid event from the calendar form; past-end event is
   await page.locator("#cal-start").fill(localInput(tomorrow));
   await page.locator("#cal-end").fill(localInput(later));
   await page.locator('#calendar-create-form button[type="submit"]').click();
+  await page.locator(`[data-action="calendar-day"][data-date="${tomorrowKey}"]`).click();
   await expect(page.locator(".cal-row", { hasText: eventTitle }).first()).toBeVisible();
 });
 
 test("tasks filters surface overdue first and filters work", async ({ page }) => {
-  await login(page, "?ff=calendarTasksV2:1");
+  await login(page);
   const overdueTitle = `E2E просрочено ${Date.now()}`;
   await page.evaluate(async (title) => {
     await fetch("/api/app/tasks", {

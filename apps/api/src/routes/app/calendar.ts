@@ -92,13 +92,6 @@ function resolveEventRoom(store: SecretaryStore, user: { tenantId: string; id: s
 export function createCalendarRoutes(store: SecretaryStore): Hono {
   const app = new Hono();
 
-  app.use("*", async (c, next) => {
-    if (process.env.GRIHA_CALENDAR_TASKS_DISABLED === "1") {
-      return c.json({ ok: false, error: "feature_disabled" }, 404);
-    }
-    await next();
-  });
-
   app.get("/events", (c) => {
     try {
       const user = appUser(c);

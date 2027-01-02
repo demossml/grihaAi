@@ -14,7 +14,7 @@ test("fmtRelative: свежие даты — относительные, ста�
   assert.equal(fmtRelative("not-a-date", NOW), "not-a-date");
 });
 
-test("fmtSmartDate: флаг relativeTime (on) даёт относительное время", async () => {
+test("fmtSmartDate: даёт относительное время для свежих дат", async () => {
   const { fmtSmartDate } = await import("./html.js");
   assert.equal(fmtSmartDate("2026-12-31T11:55:00Z", NOW), "5 минут назад");
 });

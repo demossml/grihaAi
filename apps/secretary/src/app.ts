@@ -114,7 +114,6 @@ import {
   type InstallPromptController,
 } from "./pwa/lifecycle.js";
 import { transitionDirection, withViewTransition } from "./ui/view-transition.js";
-import { isFlagEnabled } from "./lib/flags.js";
 import { installTrustedTypesPolicy } from "./lib/trusted-types.js";
 import { yieldToMain } from "./lib/scheduler.js";
 import { createNavigationAdapter, navigationApiEnabled, routeToUrl, screenFromUrl } from "./lib/router.js";
@@ -511,17 +510,14 @@ const navigationAdapter = createNavigationAdapter();
 let routeNavigationDepth = 0;
 
 function syncRouteForScreen(screen: Screen, opts: { fromHistory?: boolean } = {}): void {
-  if (isFlagEnabled("historyRouting")) {
-    const url = routeToUrl({ name: screen, params: {} });
-    if (typeof history !== "undefined") {
-      const entry = { screen, scrollY: 0 };
-      if (opts.fromHistory) history.replaceState(entry, "", url);
-      else history.pushState(entry, "", url);
-    }
+  const url = routeToUrl({ name: screen, params: {} });
+  if (typeof history !== "undefined") {
+    const entry = { screen, scrollY: 0 };
+    if (opts.fromHistory) history.replaceState(entry, "", url);
+    else history.pushState(entry, "", url);
     return;
   }
   if (!navigationApiEnabled(navigationAdapter) || routeNavigationDepth > 0) return;
-  const url = routeToUrl({ name: screen, params: {} });
   routeNavigationDepth += 1;
   void navigationAdapter
     .navigate({ name: screen, params: {}, url }, { replace: true })
@@ -532,7 +528,6 @@ function syncRouteForScreen(screen: Screen, opts: { fromHistory?: boolean } = {}
 
 /** F1: аппаратная/жестовая «Назад» возвращает на предыдущий экран, а не выходит из PWA. */
 function setupHistoryRouting(): void {
-  if (!isFlagEnabled("historyRouting")) return;
   if (typeof window === "undefined") return;
   window.addEventListener("popstate", (event) => {
     const target = screenFromUrl(`${location.pathname}${location.search}`, location.origin);
@@ -569,7 +564,7 @@ function setupDensity(): void {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
   const mq = window.matchMedia("(min-width: 1280px)");
   const apply = (): void => {
-    if (isFlagEnabled("densityCompact") && mq.matches) document.documentElement.dataset.density = "compact";
+    if (mq.matches) document.documentElement.dataset.density = "compact";
     else delete document.documentElement.dataset.density;
   };
   apply();
@@ -580,7 +575,6 @@ function setupDensity(): void {
 function setupShortcuts(): void {
   if (typeof window === "undefined") return;
   window.addEventListener("keydown", (event) => {
-    if (!isFlagEnabled("shortcutsExt")) return;
     const target = event.target as HTMLElement | null;
     const typing = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable === true);
     const mod = event.metaKey || event.ctrlKey;
@@ -620,13 +614,6 @@ async function boot(): Promise<void> {
   setupScrollPerf();
   setupDensity();
   setupShortcuts();
-  if (navigationApiEnabled(navigationAdapter)) {
-    navigationAdapter.onIntercept(async (entry) => {
-      if (routeNavigationDepth > 0) return;
-      if (entry.name === "room" || entry.name === "thread" || entry.name === "login" || entry.name === "invite") return;
-      if (entry.name !== state.screen) await openScreen(entry.name);
-    });
-  }
   // AUTH-06 / FU-A-01: прочитать токен и синхронно вычистить URL до первого await —
   // токен живёт только в локальной переменной, не в адресной строке и истории.
   const reentryToken = readLoginToken("reentry").value ?? "";
@@ -811,6 +798,9 @@ async function boot(): Promise<void> {
       state.roomAccess = null;
       state.conversationId = deepConversation;
       state.chatPinnedToBottom = true;
+    } else {
+      const initialScreen = screenFromUrl(`${location.pathname}${location.search}`, location.origin);
+      if (initialScreen) state.screen = initialScreen;
     }
     ensureAllowedScreen();
     await loadCurrent();
@@ -869,10 +859,9 @@ function syncActionCenterSubscription(): void {
 }
 
 async function openScreen(screen: Screen, opts: { fromHistory?: boolean } = {}): Promise<void> {
-  if (!opts.fromHistory && isFlagEnabled("historyRouting") && typeof history !== "undefined" && history.state && typeof history.state.scrollY === "number" && state.screen) {
+  if (!opts.fromHistory && typeof history !== "undefined" && history.state && typeof history.state.scrollY === "number" && state.screen) {
     history.replaceState({ ...history.state, scrollY: window.scrollY }, "", location.href);
   }
-  if (screen === "calendar" && !isFlagEnabled("calendarTasksV2")) screen = "tasks";
   const navItem = NAV.find((item) => item.screen === screen);
   if (navItem && !canUse(navItem.capability)) {
     toast("Недоступно для вашей роли", "error");
@@ -930,7 +919,7 @@ async function openScreen(screen: Screen, opts: { fromHistory?: boolean } = {}):
   // screens render once after load to avoid wiping user input.
   if (screen === "chat" || screen === "more") render();
   await loadCurrent();
-  if (isFlagEnabled("schedulerYield")) await yieldToMain("render-list");
+  await yieldToMain("render-list");
   syncRouteForScreen(screen, opts);
   await withViewTransition(() => render(), { types: [direction] });
   if (!opts.fromHistory) {
@@ -1184,6 +1173,7 @@ async function openRoom(roomId: string): Promise<void> {
   state.roomTelegram = null;
   resetComposerForContext();
   state.screen = "chat";
+  syncRouteForScreen("chat");
   render();
   await loadActiveRoom();
   render();
@@ -3895,7 +3885,7 @@ function ensureAllowedScreen(): void {
 }
 
 function navButtonsHtml(placement: "bottom" | "sidebar" = "bottom"): string {
-  const items = NAV.filter((item) => canUse(item.capability) && (item.screen !== "calendar" || isFlagEnabled("calendarTasksV2")));
+  const items = NAV.filter((item) => canUse(item.capability));
   const buttons: Array<{ screen: string; html: string }> = items.map((item) => {
     const peopleActive = item.screen === "rooms" && state.roomsTab === "people" && isTenantAdminUser();
     const active =
@@ -4427,7 +4417,7 @@ function renderThread(app: HTMLElement): void {
       ${offlineBannerHtml()}
       ${bulkUndoBanner}
       <div data-popover="room-panel">${roomPanelScreenHtml(roomPanelModel())}</div>
-      <main id="thread-scroll" tabindex="-1" class="thread-scroll${isFlagEnabled("contentVisibility") ? " cv-on" : ""}">${body}</main>
+      <main id="thread-scroll" tabindex="-1" class="thread-scroll cv-on">${body}</main>
       ${roomThreadScreenHtml(roomThreadModel())}
       <button class="scroll-bottom-btn" id="scroll-bottom" type="button" data-action="scroll-bottom" hidden aria-label="Вниз">↓</button>
       ${state.booting ? "" : threadComposerScreenHtml(threadComposerModel())}

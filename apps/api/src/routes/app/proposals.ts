@@ -29,13 +29,6 @@ function proposalErrorStatus(code: string): number {
 export function createProposalRoutes(store: SecretaryStore, now: () => Date = () => new Date()): Hono {
   const app = new Hono();
 
-  app.use("*", async (c, next) => {
-    if (process.env.GRIHA_CALENDAR_TASKS_DISABLED === "1") {
-      return c.json({ ok: false, error: "feature_disabled" }, 404);
-    }
-    await next();
-  });
-
   app.get("/proposals", (c) => {
     try {
       const user = appUser(c);

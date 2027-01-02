@@ -1,4 +1,4 @@
-/** Calendar screen (Calendar & Tasks v2, flag calendarTasksV2). Old PWA styling, no design-2027. */
+/** Calendar screen (Calendar & Tasks v2). Old PWA styling, no design-2027. */
 import { esc, fmtDate } from "../lib/html.js";
 
 export type CalendarView = "week" | "day" | "month";

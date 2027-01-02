@@ -1,7 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { highlightCode, highlightedCodeBlock, messageTextHtml } from "./code-highlight.js";
-import { resetFlagsForTests } from "../lib/flags.js";
 
 describe("code highlight", () => {
   it("highlights keywords, strings and numbers", () => {
@@ -35,8 +34,9 @@ describe("code highlight", () => {
 });
 
 describe("message text with code fences", () => {
-  it("returns escaped text when flag is off (default)", () => {
-    resetFlagsForTests();
-    assert.equal(messageTextHtml("hi <b>```ts\nconst x = 1\n```"), "hi &lt;b&gt;```ts\nconst x = 1\n```");
+  it("escapes markup and highlights fenced code blocks", () => {
+    const html = messageTextHtml("hi <b>```ts\nconst x = 1\n```");
+    assert.match(html, /^hi &lt;b&gt;<pre class="code-block"><code class="lang-ts">/);
+    assert.match(html, /hl-keyword">const<\/span> x = <span class="hl-number">1<\/span>/);
   });
 });

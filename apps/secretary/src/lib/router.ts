@@ -4,7 +4,6 @@
  * URL-схема: текущий путь + `?screen=<screen>` (совместимо с deep-link ?room=&space=…).
  */
 import type { Screen } from "../types.js";
-import { isFlagEnabled } from "./flags.js";
 
 export type RouteName = Screen | "room" | "thread" | "login" | "invite";
 
@@ -43,7 +42,7 @@ export interface NavigationAdapter {
 }
 
 const KNOWN_ROUTES: readonly string[] = [
-  "chat", "rooms", "tasks", "memory", "providers", "widgets", "approvals", "inbox", "jobs", "connectors",
+  "chat", "rooms", "calendar", "tasks", "memory", "providers", "widgets", "approvals", "inbox", "jobs", "connectors",
   "environments", "skills", "finance", "members", "assignments", "search", "digest", "host", "devices",
   "workflows", "traces", "automations", "plans", "governance", "workspace-ops", "action-center", "run-detail",
   "artifacts", "more", "settings", "room", "thread", "login", "invite",
@@ -156,7 +155,7 @@ export function createNavigationAdapter(): NavigationAdapter {
   };
 }
 
-/** Включён ли Navigation API-путь (флаг + поддержка). */
+/** Доступен ли Navigation API-путь (только по поддержке браузера). */
 export function navigationApiEnabled(adapter: NavigationAdapter): boolean {
-  return adapter.supported && isFlagEnabled("navigationApi");
+  return adapter.supported;
 }

@@ -1,6 +1,5 @@
 /** Shared HTML/formatting helpers for the Secretary PWA. */
 import { toTrustedHtml } from "./trusted-types.js";
-import { isFlagEnabled } from "./flags.js";
 
 export function esc(value: unknown): string {
   return String(value ?? "")
@@ -45,9 +44,9 @@ export function fmtRelative(iso?: string, now: number = Date.now()): string {
   return fmtDate(iso);
 }
 
-/** F14: дата сообщения — относительная при включённом флаге relativeTime, иначе старая fmtDate. */
+/** F14: дата сообщения — относительная для свежих дат, иначе дата. */
 export function fmtSmartDate(iso?: string, now: number = Date.now()): string {
-  return isFlagEnabled("relativeTime") ? fmtRelative(iso, now) : fmtDate(iso);
+  return fmtRelative(iso, now);
 }
 
 export function fmtDate(iso?: string): string {

@@ -49,7 +49,6 @@ const SHELL = [
   "./ui/highlights.js",
   "./ui/virtual-transcript.js",
   "./ui/code-highlight.js",
-  "./lib/flags.js",
   "./lib/scheduler.js",
   "./lib/trusted-types.js",
   "./lib/router.js",
