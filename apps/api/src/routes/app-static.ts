@@ -85,7 +85,7 @@ export function appStaticRoutes(): Hono {
       headers: {
         "Content-Type": contentType,
         // AUTH-06/A9-03: shell must never be cached or leak its fragment token via Referer.
-        "Cache-Control": requested === "index.html" ? "no-store" : requested === "sw.js" ? "no-cache" : "public, max-age=300",
+        "Cache-Control": requested === "index.html" ? "no-store" : "no-cache",
         // R-31: strict CSP for the PWA shell (scripts come from external app.js only) + hardening headers.
         "Content-Security-Policy": CONTENT_SECURITY_POLICY,
         "X-Content-Type-Options": "nosniff",
