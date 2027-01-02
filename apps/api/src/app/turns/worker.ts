@@ -1065,7 +1065,7 @@ export class TurnWorker {
               content: `⏰ Напоминание: ${reminder.text}`,
               idempotencyKey: `reminder:${reminder.id}:${runAt}`,
             });
-            // R-28: fan-out участникам чата (GRIHA_REMINDER_FANOUT=0 отключает).
+            // R-28: fan-out участникам чата (GRIHA_REMINDER_FANOUT=0 отключает — контракт reminders.test.ts).
             if (process.env.GRIHA_REMINDER_FANOUT !== "0") {
               for (const member of this.store.listConversationMembers(conv.id)) {
                 if (member.userId) recipients.add(member.userId);

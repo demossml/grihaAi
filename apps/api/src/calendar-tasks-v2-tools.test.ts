@@ -54,7 +54,7 @@ describe("W4: предложения и инструменты", () => {
       const ada = ctx.store.createUser({ tenantId: ctx.owner.tenantId, displayName: "Ада", role: "employee" });
       const stranger = ctx.store.createUser({ tenantId: ctx.owner.tenantId, displayName: "Посторонний", role: "employee" });
       const space = ctx.store.ensureDefaultSpaceForTenant(ctx.owner.tenantId)!;
-      const room = ctx.store.createRoom({ tenantId: ctx.owner.tenantId, spaceId: space.id, creatorId: ctx.owner.id, title: "Склад", visibility: "private", memberIds: [ada.id] });
+      const room = ctx.store.createRoom({ tenantId: ctx.owner.tenantId, spaceId: space.id, creatorId: ctx.owner.id, title: "Склад", visibility: "members", memberIds: [ada.id] });
       const prop = ctx.worker.createProposal({
         tenantId: ctx.owner.tenantId,
         userId: ctx.owner.id,
