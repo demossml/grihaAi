@@ -60,11 +60,6 @@ import type {
   SpaceRole,
   ReminderSchedule,
   TaskRecord,
-  TaskEventRecord,
-  TaskEventType,
-  CalendarEventRecord,
-  CalendarEventAttendee,
-  MessageReceiptRecord,
   TranscriptStatus,
   Turn,
   TurnEvent,
@@ -1603,54 +1598,6 @@ function rowToTask(row: Record<string, unknown>): TaskRecord {
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     ...(row.completed_at ? { completedAt: String(row.completed_at) } : {}),
-    ...(row.kind ? { kind: String(row.kind) as TaskRecord["kind"] } : {}),
-    ...(row.space_id ? { spaceId: String(row.space_id) } : {}),
-    ...(row.room_id ? { roomId: String(row.room_id) } : {}),
-    ...(row.assignee_id ? { assigneeId: String(row.assignee_id) } : {}),
-    ...(row.assigner_id ? { assignerId: String(row.assigner_id) } : {}),
-    ...(row.visibility ? { visibility: String(row.visibility) as TaskRecord["visibility"] } : {}),
-    ...(row.source_message_id ? { sourceMessageId: String(row.source_message_id) } : {}),
-    ...(row.due_date ? { dueDate: String(row.due_date) } : {}),
-    ...(row.all_day ? { allDay: true } : {}),
-    ...(row.accepted_at ? { acceptedAt: String(row.accepted_at) } : {}),
-    ...(row.declined_at ? { declinedAt: String(row.declined_at) } : {}),
-    ...(row.decline_reason ? { declineReason: String(row.decline_reason) } : {}),
-    ...(row.recurrence_json ? { recurrence: JSON.parse(String(row.recurrence_json)) as TaskRecord["recurrence"] } : {}),
-  };
-}
-
-function rowToTaskEvent(row: Record<string, unknown>): TaskEventRecord {
-  return {
-    id: String(row.id),
-    taskId: String(row.task_id),
-    tenantId: String(row.tenant_id),
-    ...(row.actor_id ? { actorId: String(row.actor_id) } : {}),
-    type: String(row.type) as TaskEventType,
-    ...(row.payload_json ? { payload: JSON.parse(String(row.payload_json)) as Record<string, unknown> } : {}),
-    createdAt: String(row.created_at),
-  };
-}
-
-function rowToCalendarEvent(row: Record<string, unknown>): CalendarEventRecord {
-  return {
-    id: String(row.id),
-    tenantId: String(row.tenant_id),
-    ownerId: String(row.owner_id),
-    ...(row.room_id ? { roomId: String(row.room_id) } : {}),
-    title: String(row.title),
-    ...(row.notes ? { notes: String(row.notes) } : {}),
-    startsAt: String(row.starts_at),
-    endsAt: String(row.ends_at),
-    allDay: Boolean(row.all_day),
-    timezone: String(row.timezone),
-    ...(row.location ? { location: String(row.location) } : {}),
-    ...(row.meet_link ? { meetLink: String(row.meet_link) } : {}),
-    status: String(row.status) as CalendarEventRecord["status"],
-    source: String(row.source) as CalendarEventRecord["source"],
-    ...(row.source_ref ? { sourceRef: String(row.source_ref) } : {}),
-    ...(row.edit_key ? { editKey: String(row.edit_key) } : {}),
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
   };
 }
 
@@ -2202,7 +2149,6 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     );
     const roomsMigrated = this.db.prepare(`SELECT value FROM schema_meta WHERE key = 'migration.rooms_spaces_v1'`).get() as { value?: string } | undefined;
     if (roomsMigrated?.value !== "done") this.migrateRoomsV1();
-    this.migrateCalendarTasksV1();
     this.migrateRoomAccessV1();
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_conversations_space_room_key ON conversations(tenant_id, space_id, room_key) WHERE room_key IS NOT NULL");
     this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_conversations_active_direct ON conversations(tenant_id, space_id, direct_key) WHERE kind = 'group' AND room_type = 'direct' AND archived_at IS NULL");
@@ -3788,73 +3734,6 @@ this.ensureColumn("messages", "ui_json", "TEXT");
   }
 
   /** Idempotently create the default space for a tenant and add every tenant user to it. */
-  private migrateCalendarTasksV1(): void {
-    const marker = this.db
-      .prepare(`SELECT value FROM schema_meta WHERE key = 'migration.calendar_tasks_v1'`)
-      .get() as { value?: string } | undefined;
-    const columns = this.db.prepare(`PRAGMA table_info(tasks)`).all() as Array<{ name?: string }>;
-    const has = (name: string): boolean => columns.some((c) => c.name === name);
-    const add = (name: string, ddl: string): void => {
-      if (!has(name)) this.db.exec(`ALTER TABLE tasks ADD COLUMN ${ddl}`);
-    };
-    add("kind", "kind TEXT NOT NULL DEFAULT 'task'");
-    add("space_id", "space_id TEXT");
-    add("room_id", "room_id TEXT");
-    add("assignee_id", "assignee_id TEXT");
-    add("assigner_id", "assigner_id TEXT");
-    add("visibility", "visibility TEXT NOT NULL DEFAULT 'private'");
-    add("source_message_id", "source_message_id TEXT");
-    add("due_date", "due_date TEXT");
-    add("all_day", "all_day INTEGER NOT NULL DEFAULT 0");
-    add("accepted_at", "accepted_at TEXT");
-    add("declined_at", "declined_at TEXT");
-    add("decline_reason", "decline_reason TEXT");
-    add("recurrence_json", "recurrence_json TEXT");
-    this.db.exec("CREATE INDEX IF NOT EXISTS idx_tasks_room ON tasks(tenant_id, room_id, status, due_at)");
-    this.db.exec("CREATE INDEX IF NOT EXISTS idx_tasks_assignee ON tasks(tenant_id, assignee_id, status, due_at)");
-    this.db.exec("CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(tenant_id, status, due_at)");
-    this.db.exec(
-      "CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_source_msg ON tasks(tenant_id, room_id, source_message_id) WHERE source_message_id IS NOT NULL",
-    );
-    this.db.exec(`CREATE TABLE IF NOT EXISTS task_events (
-      id TEXT PRIMARY KEY, task_id TEXT NOT NULL, tenant_id TEXT NOT NULL,
-      actor_id TEXT, type TEXT NOT NULL, payload_json TEXT, created_at TEXT NOT NULL
-    )`);
-    this.db.exec("CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, created_at)");
-    this.db.exec(`CREATE TABLE IF NOT EXISTS calendar_events (
-      id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL,
-      owner_id TEXT NOT NULL, room_id TEXT, title TEXT NOT NULL, notes TEXT,
-      starts_at TEXT NOT NULL, ends_at TEXT NOT NULL, all_day INTEGER NOT NULL DEFAULT 0,
-      timezone TEXT NOT NULL, location TEXT, meet_link TEXT,
-      status TEXT NOT NULL DEFAULT 'confirmed', source TEXT NOT NULL DEFAULT 'grisha',
-      source_ref TEXT, edit_key TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-    )`);
-    this.db.exec("CREATE INDEX IF NOT EXISTS idx_cal_events_range ON calendar_events(tenant_id, starts_at, ends_at)");
-    this.db.exec(`CREATE TABLE IF NOT EXISTS calendar_event_attendees (
-      event_id TEXT NOT NULL, user_id TEXT NOT NULL, rsvp TEXT NOT NULL DEFAULT 'needs_action',
-      PRIMARY KEY (event_id, user_id)
-    )`);
-    this.db.exec(`CREATE TABLE IF NOT EXISTS calendar_connections (
-      id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, user_id TEXT NOT NULL,
-      provider TEXT NOT NULL, config_encrypted TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
-      last_sync_at TEXT, error TEXT, created_at TEXT NOT NULL
-    )`);
-    this.db.exec(`CREATE TABLE IF NOT EXISTS calendar_sync_log (
-      id TEXT PRIMARY KEY, connection_id TEXT NOT NULL, direction TEXT NOT NULL,
-      entity_ref TEXT, ok INTEGER NOT NULL, error TEXT, created_at TEXT NOT NULL
-    )`);
-    this.db.exec(`CREATE TABLE IF NOT EXISTS message_receipts (
-      message_id TEXT NOT NULL, user_id TEXT NOT NULL, read_at TEXT NOT NULL,
-      PRIMARY KEY (message_id, user_id)
-    )`);
-    this.db.exec("CREATE INDEX IF NOT EXISTS idx_receipts_user ON message_receipts(user_id, read_at)");
-    if (marker?.value !== "done") {
-      this.db
-        .prepare(`INSERT OR IGNORE INTO schema_meta (key, value, updated_at) VALUES ('migration.calendar_tasks_v1', 'done', ?)`)
-        .run(this.nowIso);
-    }
-  }
-
   ensureDefaultSpaceForTenant(tenantId: string): Space | null {
     const users = this.db
       .prepare(`SELECT id, role, display_name, telegram_id FROM users WHERE tenant_id = ? ORDER BY created_at ASC`)
@@ -7720,25 +7599,13 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     timezone?: string;
     source?: string;
     conversationId?: string;
-    kind?: TaskRecord["kind"];
-    spaceId?: string;
-    roomId?: string;
-    assigneeId?: string;
-    assignerId?: string;
-    visibility?: TaskRecord["visibility"];
-    sourceMessageId?: string;
-    dueDate?: string;
-    allDay?: boolean;
-    recurrence?: TaskRecord["recurrence"];
   }): TaskRecord {
     const id = shortId("task");
     const ts = this.nowIso;
-    const roomId = input.roomId ?? input.conversationId ?? null;
     this.db
       .prepare(
-        `INSERT INTO tasks (id, tenant_id, user_id, title, details, status, priority, due_at, timezone, source, conversation_id,
-           kind, space_id, room_id, assignee_id, assigner_id, visibility, source_message_id, due_date, all_day, recurrence_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (id, tenant_id, user_id, title, details, status, priority, due_at, timezone, source, conversation_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -7750,17 +7617,7 @@ this.ensureColumn("messages", "ui_json", "TEXT");
         input.dueAt ?? null,
         input.timezone ?? DEFAULT_TIMEZONE,
         input.source ?? "chat",
-        input.conversationId ?? input.roomId ?? null,
-        input.kind ?? "task",
-        input.spaceId ?? null,
-        roomId,
-        input.assigneeId ?? null,
-        input.assignerId ?? null,
-        input.visibility ?? (input.roomId ? "room" : "private"),
-        input.sourceMessageId ?? null,
-        input.dueDate ?? null,
-        input.allDay ? 1 : 0,
-        input.recurrence ? JSON.stringify(input.recurrence) : null,
+        input.conversationId ?? null,
         ts,
         ts,
       );
@@ -7822,321 +7679,6 @@ this.ensureColumn("messages", "ui_json", "TEXT");
     const cur = this.getTask(id);
     if (!cur || cur.tenantId !== tenantId || !this.canEditTask(cur, tenantId, userId)) return false;
     return this.db.prepare(`DELETE FROM tasks WHERE id = ? AND tenant_id = ?`).run(id, tenantId).changes > 0;
-  }
-
-  // ---------- task events / calendar / receipts ----------
-  addTaskEvent(input: { taskId: string; tenantId: string; actorId?: string; type: TaskEventType; payload?: Record<string, unknown> }): TaskEventRecord {
-    const id = shortId("tevt");
-    const ts = this.nowIso;
-    this.db
-      .prepare(`INSERT INTO task_events (id, task_id, tenant_id, actor_id, type, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, input.taskId, input.tenantId, input.actorId ?? null, input.type, input.payload ? JSON.stringify(input.payload) : null, ts);
-    const row = this.db.prepare(`SELECT * FROM task_events WHERE id = ?`).get(id) as Record<string, unknown>;
-    return rowToTaskEvent(row);
-  }
-
-  listTaskEvents(taskId: string): TaskEventRecord[] {
-    const rows = this.db.prepare(`SELECT * FROM task_events WHERE task_id = ? ORDER BY created_at ASC, rowid ASC`).all(taskId) as Array<Record<string, unknown>>;
-    return rows.map(rowToTaskEvent);
-  }
-
-  /** Расширенное обновление задачи (patch полей поручения/календаря). */
-  updateTaskFields(
-    id: string,
-    tenantId: string,
-    actorId: string,
-    patch: Partial<Pick<TaskRecord, "title" | "details" | "status" | "priority" | "dueAt" | "dueDate" | "allDay" | "assigneeId">> & {
-      acceptedAt?: string | null;
-      declinedAt?: string | null;
-      declineReason?: string | null;
-    },
-  ): TaskRecord | null {
-    const cur = this.getTask(id);
-    if (!cur || cur.tenantId !== tenantId) return null;
-    const can = this.canManageTask(cur, tenantId, actorId);
-    if (!can) return null;
-    const ts = this.nowIso;
-    const status = patch.status ?? cur.status;
-    this.db
-      .prepare(
-        `UPDATE tasks SET title = ?, details = ?, status = ?, priority = ?, due_at = ?, due_date = ?, all_day = ?, assignee_id = ?,
-           accepted_at = ?, declined_at = ?, decline_reason = ?, updated_at = ?, completed_at = ? WHERE id = ?`,
-      )
-      .run(
-        patch.title ?? cur.title,
-        patch.details ?? cur.details ?? null,
-        status,
-        patch.priority ?? cur.priority ?? null,
-        patch.dueAt ?? cur.dueAt ?? null,
-        patch.dueDate ?? cur.dueDate ?? null,
-        (patch.allDay ?? cur.allDay ?? false) ? 1 : 0,
-        patch.assigneeId ?? cur.assigneeId ?? null,
-        patch.acceptedAt === null ? null : patch.acceptedAt ?? cur.acceptedAt ?? null,
-        patch.declinedAt === null ? null : patch.declinedAt ?? cur.declinedAt ?? null,
-        patch.declineReason === null ? null : patch.declineReason ?? cur.declineReason ?? null,
-        ts,
-        status === "done" ? cur.completedAt ?? ts : cur.completedAt ?? null,
-        id,
-      );
-    return this.getTask(id);
-  }
-
-  canManageTask(task: TaskRecord, tenantId: string, userId: string): boolean {
-    if (task.tenantId !== tenantId) return false;
-    if (task.userId === userId || task.assignerId === userId || task.assigneeId === userId) return true;
-    if (!task.roomId && !task.conversationId) return false;
-    const roomId = task.roomId ?? task.conversationId ?? "";
-    const role = this.getConversationRole(roomId, userId);
-    return role === "owner" || role === "editor";
-  }
-
-  findTaskBySourceMessage(tenantId: string, roomId: string, sourceMessageId: string): TaskRecord | null {
-    const row = this.db
-      .prepare(`SELECT * FROM tasks WHERE tenant_id = ? AND room_id = ? AND source_message_id = ?`)
-      .get(tenantId, roomId, sourceMessageId) as Record<string, unknown> | undefined;
-    return row ? rowToTask(row) : null;
-  }
-
-  /** W12.3: все активные задачи со сроком (для фоновой проверки due_soon/overdue). */
-  listAllActiveTasksWithDue(): TaskRecord[] {
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM tasks
-         WHERE status IN ('open', 'accepted', 'in_progress')
-           AND (due_at IS NOT NULL OR due_date IS NOT NULL)
-         ORDER BY COALESCE(due_at, due_date) ASC`,
-      )
-      .all() as Array<Record<string, unknown>>;
-    return rows.map((row) => rowToTask(row));
-  }
-
-  listTasksForRange(tenantId: string, userId: string, from: string, to: string): TaskRecord[] {
-    // from/to — UTC ISO; берём с запасом по датам (all-day задачи хранят due_date)
-    const fromDate = from.slice(0, 10);
-    const toDate = to.slice(0, 10);
-    const access = this.conversationAccessSql("c", userId);
-    const rows = this.db
-      .prepare(
-        `SELECT DISTINCT t.* FROM tasks t
-         LEFT JOIN conversations c ON c.id = COALESCE(t.room_id, t.conversation_id)
-         WHERE t.tenant_id = ?
-           AND (t.user_id = ? OR t.assignee_id = ? OR (t.room_id IS NOT NULL AND ${access.sql}))
-           AND (
-             (t.due_at IS NOT NULL AND t.due_at >= ? AND t.due_at <= ?)
-             OR (t.due_date IS NOT NULL AND t.due_date >= ? AND t.due_date <= ?)
-           )
-         ORDER BY COALESCE(t.due_at, t.due_date) ASC, t.created_at ASC`,
-      )
-      .all(tenantId, userId, userId, ...access.params, from, to, fromDate, toDate) as Array<Record<string, unknown>>;
-    return rows.map(rowToTask);
-  }
-
-  createCalendarEvent(input: {
-    tenantId: string;
-    ownerId: string;
-    title: string;
-    startsAt: string;
-    endsAt: string;
-    timezone?: string;
-    allDay?: boolean;
-    notes?: string;
-    roomId?: string;
-    location?: string;
-    meetLink?: string;
-    attendeeIds?: string[];
-    source?: CalendarEventRecord["source"];
-    sourceRef?: string;
-  }): CalendarEventRecord {
-    const id = shortId("cevt");
-    const ts = this.nowIso;
-    this.db
-      .prepare(
-        `INSERT INTO calendar_events (id, tenant_id, owner_id, room_id, title, notes, starts_at, ends_at, all_day, timezone, location, meet_link, status, source, source_ref, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?)`,
-      )
-      .run(
-        id,
-        input.tenantId,
-        input.ownerId,
-        input.roomId ?? null,
-        input.title,
-        input.notes ?? null,
-        input.startsAt,
-        input.endsAt,
-        input.allDay ? 1 : 0,
-        input.timezone ?? DEFAULT_TIMEZONE,
-        input.location ?? null,
-        input.meetLink ?? null,
-        input.source ?? "grisha",
-        input.sourceRef ?? null,
-        ts,
-        ts,
-      );
-    for (const userId of new Set([input.ownerId, ...(input.attendeeIds ?? [])])) {
-      this.db
-        .prepare(`INSERT OR IGNORE INTO calendar_event_attendees (event_id, user_id, rsvp) VALUES (?, ?, ?)`)
-        .run(id, userId, userId === input.ownerId ? "accepted" : "needs_action");
-    }
-    return this.getCalendarEvent(id)!;
-  }
-
-  /** W13: внешние календари — подключения и дедуп событий по source_ref. */
-  findCalendarEventBySourceRef(tenantId: string, sourceRef: string): CalendarEventRecord | null {
-    const row = this.db.prepare(`SELECT * FROM calendar_events WHERE tenant_id = ? AND source_ref = ? LIMIT 1`).get(tenantId, sourceRef) as Record<string, unknown> | undefined;
-    return row ? rowToCalendarEvent(row) : null;
-  }
-
-  createCalendarConnection(input: { tenantId: string; userId: string; provider: string; name: string; url: string; auth?: { username: string; password: string } }): { id: string; name: string; url: string; status: string; lastSyncAt: string | null } {
-    const id = shortId("ccal");
-    const config = JSON.stringify({ name: input.name, url: input.url, ...(input.auth ? { auth: input.auth } : {}) });
-    this.db
-      .prepare(`INSERT INTO calendar_connections (id, tenant_id, user_id, provider, config_encrypted, status, created_at) VALUES (?, ?, ?, ?, ?, 'active', ?)`)
-      .run(id, input.tenantId, input.userId, input.provider, config, this.nowIso);
-    return { id, name: input.name, url: input.url, status: "active", lastSyncAt: null };
-  }
-
-  listCalendarConnections(tenantId: string, userId: string): Array<{ id: string; provider: string; name: string; url: string; status: string; lastSyncAt: string | null; error: string | null }> {
-    const rows = this.db
-      .prepare(`SELECT * FROM calendar_connections WHERE tenant_id = ? AND user_id = ? ORDER BY created_at ASC`)
-      .all(tenantId, userId) as Array<Record<string, unknown>>;
-    return rows.map((row) => {
-      let config: { name?: string; url?: string } = {};
-      try {
-        config = JSON.parse(String(row.config_encrypted ?? "{}")) as { name?: string; url?: string };
-      } catch {
-        config = {};
-      }
-      return {
-        id: String(row.id),
-        provider: String(row.provider),
-        name: config.name ?? "Календарь",
-        url: config.url ?? "",
-        status: String(row.status ?? "active"),
-        lastSyncAt: row.last_sync_at ? String(row.last_sync_at) : null,
-        error: row.error ? String(row.error) : null,
-      };
-    });
-  }
-
-  /** Q5: логин/пароль CalDAV-подключения (только для серверного синка, наружу не отдаётся). */
-  getCalendarConnectionAuth(id: string, tenantId: string, userId: string): { username: string; password: string } | null {
-    const row = this.db.prepare(`SELECT config_encrypted FROM calendar_connections WHERE id = ? AND tenant_id = ? AND user_id = ?`).get(id, tenantId, userId) as Record<string, unknown> | undefined;
-    if (!row) return null;
-    try {
-      const config = JSON.parse(String(row.config_encrypted ?? "{}")) as { auth?: { username?: string; password?: string } };
-      if (config.auth?.username && config.auth?.password) return { username: config.auth.username, password: config.auth.password };
-    } catch {
-      // повреждённый конфиг — считаем, что кредов нет
-    }
-    return null;
-  }
-
-  deleteCalendarConnection(id: string, tenantId: string, userId: string): boolean {
-    const result = this.db.prepare(`DELETE FROM calendar_connections WHERE id = ? AND tenant_id = ? AND user_id = ?`).run(id, tenantId, userId);
-    return Number(result.changes ?? 0) > 0;
-  }
-
-  touchCalendarConnection(id: string, patch: { status?: string; error?: string | null; lastSyncAt?: string }): void {
-    this.db
-      .prepare(`UPDATE calendar_connections SET status = COALESCE(?, status), error = ?, last_sync_at = COALESCE(?, last_sync_at) WHERE id = ?`)
-      .run(patch.status ?? null, patch.error ?? null, patch.lastSyncAt ?? null, id);
-  }
-
-  logCalendarSync(input: { connectionId: string; direction: string; ok: boolean; entityRef?: string; error?: string }): void {
-    this.db
-      .prepare(`INSERT INTO calendar_sync_log (id, connection_id, direction, entity_ref, ok, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-      .run(shortId("csync"), input.connectionId, input.direction, input.entityRef ?? null, input.ok ? 1 : 0, input.error ?? null, this.nowIso);
-  }
-
-  getCalendarEvent(id: string): CalendarEventRecord | null {
-    const row = this.db.prepare(`SELECT * FROM calendar_events WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
-    return row ? rowToCalendarEvent(row) : null;
-  }
-
-  listEventAttendees(eventId: string): CalendarEventAttendee[] {
-    const rows = this.db.prepare(`SELECT event_id, user_id, rsvp FROM calendar_event_attendees WHERE event_id = ?`).all(eventId) as Array<Record<string, unknown>>;
-    return rows.map((r) => ({ eventId: String(r.event_id), userId: String(r.user_id), rsvp: String(r.rsvp) as CalendarEventAttendee["rsvp"] }));
-  }
-
-  setEventRsvp(eventId: string, userId: string, rsvp: CalendarEventAttendee["rsvp"]): boolean {
-    const info = this.db
-      .prepare(`UPDATE calendar_event_attendees SET rsvp = ? WHERE event_id = ? AND user_id = ?`)
-      .run(rsvp, eventId, userId);
-    return info.changes > 0;
-  }
-
-  listCalendarEventsForUser(tenantId: string, userId: string, fromIso: string, toIso: string): CalendarEventRecord[] {
-    const rows = this.db
-      .prepare(
-        `SELECT DISTINCT e.* FROM calendar_events e
-         LEFT JOIN calendar_event_attendees a ON a.event_id = e.id
-         WHERE e.tenant_id = ? AND e.status != 'cancelled'
-           AND (e.owner_id = ? OR a.user_id = ?)
-           AND e.starts_at <= ? AND e.ends_at >= ?
-         ORDER BY e.starts_at ASC`,
-      )
-      .all(tenantId, userId, userId, toIso, fromIso) as Array<Record<string, unknown>>;
-    return rows.map(rowToCalendarEvent);
-  }
-
-  updateCalendarEvent(
-    id: string,
-    tenantId: string,
-    userId: string,
-    patch: Partial<Pick<CalendarEventRecord, "title" | "notes" | "startsAt" | "endsAt" | "allDay" | "location" | "meetLink" | "status">>,
-  ): CalendarEventRecord | null {
-    const cur = this.getCalendarEvent(id);
-    if (!cur || cur.tenantId !== tenantId) return null;
-    if (cur.ownerId !== userId) {
-      const roomRole = cur.roomId ? this.getConversationRole(cur.roomId, userId) : null;
-      if (roomRole !== "owner" && roomRole !== "editor") return null;
-    }
-    const ts = this.nowIso;
-    this.db
-      .prepare(
-        `UPDATE calendar_events SET title = ?, notes = ?, starts_at = ?, ends_at = ?, all_day = ?, location = ?, meet_link = ?, status = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`,
-      )
-      .run(
-        patch.title ?? cur.title,
-        patch.notes ?? cur.notes ?? null,
-        patch.startsAt ?? cur.startsAt,
-        patch.endsAt ?? cur.endsAt,
-        (patch.allDay ?? cur.allDay) ? 1 : 0,
-        patch.location ?? cur.location ?? null,
-        patch.meetLink ?? cur.meetLink ?? null,
-        patch.status ?? cur.status,
-        ts,
-        id,
-        tenantId,
-      );
-    return this.getCalendarEvent(id);
-  }
-
-  markMessageRead(messageId: string, userId: string): string {
-    const ts = this.nowIso;
-    this.db
-      .prepare(`INSERT OR IGNORE INTO message_receipts (message_id, user_id, read_at) VALUES (?, ?, ?)`)
-      .run(messageId, userId, ts);
-    const row = this.db.prepare(`SELECT read_at FROM message_receipts WHERE message_id = ? AND user_id = ?`).get(messageId, userId) as { read_at?: string } | undefined;
-    return row?.read_at ?? ts;
-  }
-
-  listMessageReceipts(tenantId: string, conversationId: string, limit = 50): Record<string, MessageReceiptRecord[]> {
-    const rows = this.db
-      .prepare(
-        `SELECT r.message_id, r.user_id, r.read_at FROM message_receipts r
-         JOIN messages m ON m.id = r.message_id
-         JOIN conversations c ON c.id = m.conversation_id
-         WHERE m.conversation_id = ? AND c.tenant_id = ?
-         ORDER BY m.created_at DESC LIMIT ?`,
-      )
-      .all(conversationId, tenantId, limit) as Array<Record<string, unknown>>;
-    const out: Record<string, MessageReceiptRecord[]> = {};
-    for (const r of rows) {
-      const messageId = String(r.message_id);
-      (out[messageId] ??= []).push({ messageId, userId: String(r.user_id), readAt: String(r.read_at) });
-    }
-    return out;
   }
 
   // ---------- reminders ----------

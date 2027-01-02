@@ -10,8 +10,6 @@ export interface WorkspaceActionContext {
   toast: (text: string, kind?: "ok" | "error") => void;
   readValue: (id: string) => string;
   openScreen: (screen: Screen) => Promise<void>;
-  /** AUD-06: «Поиск и команды» открывает модальную палитру поверх текущего экрана. */
-  openCommandPalette: () => void;
   openRoom: (id: string) => Promise<void>;
   activeConversation: () => Conversation | undefined;
   setComposerText: (text: string) => void;
@@ -47,7 +45,6 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
     toast,
     readValue,
     openScreen,
-    openCommandPalette,
     openRoom,
     activeConversation,
     setComposerText,
@@ -117,21 +114,6 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
       render();
       return true;
     }
-    case "paste-pair-code": {
-      try {
-        const text = (await navigator.clipboard.readText()).trim();
-        const input = document.getElementById("pair-code") as HTMLInputElement | null;
-        if (input && text) {
-          input.value = text;
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-          input.focus();
-        }
-      } catch {
-        const input = document.getElementById("pair-code") as HTMLInputElement | null;
-        input?.focus();
-      }
-      return true;
-    }
     case "pair-claim": {
       const code = readValue("pair-code");
       if (!code) return true;
@@ -167,7 +149,7 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
       return true;
     }
     case "open-search": {
-      openCommandPalette();
+      await openScreen("search");
       return true;
     }
     case "chat-menu": {
@@ -319,24 +301,7 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
       return true;
     }
     case "reminder-delete": {
-      const id = el.dataset.id ?? "";
-      if (!id) return true;
-      state.confirm = {
-        title: "Удалить напоминание?",
-        text: "Гриша больше не напомнит об этом событии.",
-        confirmLabel: "Удалить",
-        action: "reminder-delete-confirm",
-        payload: { id },
-        tone: "danger",
-      };
-      render();
-      return true;
-    }
-    case "reminder-delete-confirm": {
-      const id = el.dataset.id ?? "";
-      state.confirm = null;
-      if (!id) return true;
-      await apiFetch(`/reminders/${encodeURIComponent(id)}`, { method: "DELETE" });
+      await apiFetch(`/reminders/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "DELETE" });
       await loadTasks();
       render();
       return true;

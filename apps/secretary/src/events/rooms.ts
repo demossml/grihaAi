@@ -601,11 +601,6 @@ export async function handleRoomsAction(action: string, el: HTMLElement, ctx: Ro
       input?.click();
       return true;
     }
-    case "composer-tools": {
-      const tools = document.querySelector<HTMLDetailsElement>(".composer-tools");
-      if (tools) tools.open = !tools.open;
-      return true;
-    }
     case "remove-attachment": {
       const id = el.dataset.id ?? "";
       state.pendingAttachments = state.pendingAttachments.filter((item) => item.id !== id);

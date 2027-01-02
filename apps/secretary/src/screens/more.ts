@@ -1,60 +1,63 @@
 /** "More" screen: everyday tools for everyone, admin console for owners/admins. */
-import { esc, icon } from "../lib/html.js";
+
+const buttonClass =
+  "inline-flex min-h-11 w-full items-center justify-start gap-2 rounded-xl border border-border bg-card px-3 py-2 text-left text-[13px] font-semibold text-card-foreground shadow-sm transition-all hover:-translate-y-px hover:border-primary/30 hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50";
+
+const sectionClass = "rounded-2xl border border-border bg-card p-4 shadow-sm";
+const headingClass = "mb-3 flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground";
 
 export function moreScreenHtml(input: { canUse: (capability?: string) => boolean; isOwner: boolean; isAdmin: boolean }): string {
-  const ic = (name: string): string => `<span class="ic" aria-hidden="true">${icon(name).replace("<svg ", '<svg width="14" height="14" ')}</span>`;
-  const button = (capability: string | undefined, attrs: string, label: string, iconName = "grid"): string =>
+  const button = (capability: string | undefined, attrs: string, label: string, dot = "•"): string =>
     input.canUse(capability)
-      ? `<button class="btn sec more-item" ${attrs}>${ic(iconName)}<span>${esc(label)}</span></button>`
+      ? `<button class="${buttonClass}" ${attrs}><span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-[11px] text-primary" aria-hidden="true">${dot}</span><span>${label}</span></button>`
       : "";
-  const adminButton = (capability: string | undefined, attrs: string, label: string, iconName = "grid"): string =>
-    input.isAdmin ? button(capability, attrs, label, iconName) : "";
+  const adminButton = (capability: string | undefined, attrs: string, label: string, dot = "•"): string =>
+    input.isAdmin ? button(capability, attrs, label, dot) : "";
   const section = (title: string, items: string[], note = ""): string => {
     const visible = items.filter(Boolean);
     return visible.length
-      ? `<section class="more-section"><div class="lbl section-title">${esc(title)}</div>${note ? `<p class="tiny muted">${esc(note)}</p>` : ""}<div class="more-grid">${visible.join("")}</div></section>`
+      ? `<section class="${sectionClass}"><h2 class="${headingClass}">${title}</h2>${note ? `<p class="mb-3 text-xs leading-relaxed text-muted-foreground">${note}</p>` : ""}<div class="grid gap-2 sm:grid-cols-2">${visible.join("")}</div></section>`
       : "";
   };
-  return `<div class="screen more-screen">
-    <div class="card more-hero">
-      <div class="lbl">AI workspace</div>
-      <h2 class="more-title">Возможности Гриши</h2>
-      <p class="tiny muted">Чат, голос, задачи, память и подключения — в одном установленном приложении.</p>
-      <button class="btn sec" data-action="open-command-palette">${ic("search")}<span>Поиск и команды</span> <kbd>⌘K</kbd></button>
+  return `
+    <div class="mx-auto flex max-w-4xl flex-col gap-3">
+      <div class="overflow-hidden rounded-2xl border border-primary/20 bg-gradient-to-br from-primary/12 via-card to-warning/10 p-5 shadow-sm">
+        <div class="text-[10px] font-bold uppercase tracking-[0.16em] text-primary/80">AI workspace</div>
+        <h1 class="mt-1 text-xl font-bold tracking-[-0.04em] text-foreground">Возможности Гриши</h1>
+        <p class="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">Чат, голос, задачи, память и подключения — в одном установленном приложении.</p>
+        <button class="mt-4 inline-flex min-h-11 items-center gap-2 rounded-xl border border-primary/30 bg-card px-3 text-sm font-semibold text-foreground shadow-sm transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-action="open-command-palette"><span class="text-primary">⌘</span> Поиск и команды <kbd class="ml-1 rounded-md border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">⌘K</kbd></button>
+      </div>
+      ${section("Инструменты", [
+        button("widgets.read", 'data-action="go-screen" data-screen="widgets"', "Мои страницы", "▣"),
+        button("integrations", 'data-action="go-screen" data-screen="connectors"', "Календарь и почта", "⇄"),
+        button("finance.read", 'data-action="go-screen" data-screen="finance"', "Финансы", "₽"),
+        button("tasks", 'data-action="go-screen" data-screen="digest"', "Сводка дня", "☀"),
+        button("chat", 'data-action="go-screen" data-screen="action-center"', "Центр действий", "◉"),
+        button("chat", 'data-action="go-screen" data-screen="inbox"', "Входящие запросы", "✉"),
+        button("chat", 'data-action="open-search"', "Поиск по всему", "⌕"),
+        button("chat", 'data-action="new-shared-chat"', "Создать общий чат", "＋"),
+      ])}
+      ${section("Пульт администратора", [
+        adminButton("automation.manage", 'data-action="go-screen" data-screen="automations"', "Автоматизации и цели", "↻"),
+        adminButton("plan.approve", 'data-action="go-screen" data-screen="plans"', "Планы и профили агентов", "◈"),
+        adminButton("hooks.manage", 'data-action="go-screen" data-screen="governance"', "Безопасность и правила", "⚙"),
+        adminButton("kanban.manage", 'data-action="go-screen" data-screen="workspace-ops"', "Workspace: Kanban, watch, QA", "▦"),
+        adminButton("providers.read", 'data-action="go-screen" data-screen="providers"', "Модель Гриши и API-ключи", "✦"),
+        adminButton("remote.control", 'data-action="go-screen" data-screen="environments"', "Окружения и MCP", "◌"),
+        adminButton("chat", 'data-action="go-screen" data-screen="skills"', "Скиллы", "◇"),
+        adminButton("chat", 'data-action="go-screen" data-screen="workflows"', "Workflows", "⇢"),
+        adminButton("usage.read", 'data-action="go-screen" data-screen="traces"', "Рабочие чаты и трейсы", "⌁"),
+        adminButton("jobs.read", 'data-action="go-screen" data-screen="jobs"', "Фоновые задачи", "⏱"),
+        adminButton("approvals.read", 'data-action="go-screen" data-screen="approvals"', "Подтверждения", "✓"),
+        adminButton("remote.control", 'data-action="go-screen" data-screen="members"', "Участники и права", "♙"),
+        adminButton("assignments.read", 'data-action="go-screen" data-screen="assignments"', "Поручения сотрудникам", "↗"),
+        adminButton("remote.control", 'data-action="go-screen" data-screen="devices"', "Устройства и pairing", "▯"),
+        input.isOwner ? adminButton("chat", 'data-action="go-screen" data-screen="host"', "Доступ к машине / self-changes", "⌘") : "",
+      ], "Для владельца и администратора: автоматизации, доступы, разработка и диагностика.")}
+      ${section("Система", [
+        `<button class="${buttonClass}" data-action="go-screen" data-screen="settings"><span class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-[11px] text-primary" aria-hidden="true">☼</span><span>Настройки</span></button>`,
+      ])}
+      <div class="rounded-2xl border border-border bg-muted/60 px-4 py-3 text-xs leading-relaxed text-muted-foreground">Гриша-Секретарь: чат, голос, задачи, память, BYOK. Тот же агент, что в Telegram.</div>
     </div>
-    ${section("Инструменты", [
-      button("widgets.read", 'data-action="go-screen" data-screen="widgets"', "Мои страницы", "grid"),
-      button("integrations", 'data-action="go-screen" data-screen="connectors"', "Календарь и почта", "link"),
-      button("finance.read", 'data-action="go-screen" data-screen="finance"', "Финансы", "wallet"),
-      button("tasks", 'data-action="go-screen" data-screen="digest"', "Сводка дня", "sun"),
-      button("chat", 'data-action="go-screen" data-screen="action-center"', "Центр действий", "sparkles"),
-      button("chat", 'data-action="go-screen" data-screen="inbox"', "Входящие запросы", "message"),
-      button("chat", 'data-action="go-screen" data-screen="search"', "Поиск по всему", "search"),
-      button("chat", 'data-action="go-screen" data-screen="artifacts"', "Артефакты", "file"),
-      button("rooms", 'data-action="go-screen" data-screen="rooms"', "Комнаты", "users"),
-      button("chat", 'data-action="new-shared-chat"', "Создать общий чат", "plus"),
-      button("chat", 'data-action="go-screen" data-screen="design"', "Дизайн-система 2027", "edit"),
-    ])}
-    ${section("Пульт администратора", [
-      adminButton("automation.manage", 'data-action="go-screen" data-screen="automations"', "Автоматизации и цели", "retry"),
-      adminButton("plan.approve", 'data-action="go-screen" data-screen="plans"', "Планы и профили агентов", "tasks"),
-      adminButton("hooks.manage", 'data-action="go-screen" data-screen="governance"', "Безопасность и правила", "shield"),
-      adminButton("kanban.manage", 'data-action="go-screen" data-screen="workspace-ops"', "Workspace: Kanban, watch, QA", "grid"),
-      adminButton("providers.read", 'data-action="go-screen" data-screen="providers"', "Модель Гриши и API-ключи", "sparkles"),
-      adminButton("remote.control", 'data-action="go-screen" data-screen="environments"', "Окружения и MCP", "link"),
-      adminButton("chat", 'data-action="go-screen" data-screen="skills"', "Скиллы", "book"),
-      adminButton("chat", 'data-action="go-screen" data-screen="workflows"', "Workflows", "branch"),
-      adminButton("usage.read", 'data-action="go-screen" data-screen="traces"', "Рабочие чаты и трейсы", "chat"),
-      adminButton("jobs.read", 'data-action="go-screen" data-screen="jobs"', "Фоновые задачи", "clock"),
-      adminButton("approvals.read", 'data-action="go-screen" data-screen="approvals"', "Подтверждения", "select"),
-      adminButton("remote.control", 'data-action="go-screen" data-screen="members"', "Участники и права", "users"),
-      adminButton("assignments.read", 'data-action="go-screen" data-screen="assignments"', "Поручения сотрудникам", "userPlus"),
-      adminButton("remote.control", 'data-action="go-screen" data-screen="devices"', "Устройства и pairing", "smartphone"),
-      input.isOwner ? adminButton("chat", 'data-action="go-screen" data-screen="host"', "Доступ к машине / self-changes", "shield") : "",
-    ], "Для владельца и администратора: автоматизации, доступы, разработка и диагностика.")}
-    ${section("Система", [
-      `<button class="btn sec more-item" data-action="go-screen" data-screen="settings">${ic("settings")}<span>Настройки</span></button>`,
-    ])}
-    <div class="card"><small>Гриша-Секретарь: чат, голос, задачи, память, BYOK. Тот же агент, что в Telegram.</small></div>
-  </div>`;
+  `;
 }

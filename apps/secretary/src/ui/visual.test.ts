@@ -25,9 +25,8 @@ describe("visual redesign contracts", () => {
     assert.match(app, /ov-command-trigger/);
     assert.match(app, /data-action="open-command-palette"/);
     assert.match(app, /screenSubtitle\(\)/);
-    assert.match(more, /more-screen/);
-    assert.match(more, /more-grid/);
-    assert.match(more, /btn sec more-item/);
+    assert.match(more, /inline-flex min-h-11/);
+    assert.match(more, /bg-card/);
   });
 
   it("uses thumbnails in chat while keeping full image for lightbox", () => {

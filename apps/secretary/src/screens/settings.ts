@@ -54,7 +54,6 @@ export interface SettingsModel {
   builtinAi?: { prompt: boolean; summarizer: boolean; translator: boolean; languageDetector: boolean };
   assistantStyle?: AssistantStyle | null;
   canEditAssistantStyle?: boolean;
-  design2027?: boolean;
   installAvailable?: boolean;
   themePreference?: "light" | "dark" | "system";
 }
@@ -324,7 +323,6 @@ function appearanceCard(input: SettingsModel): string {
       <div class="card-title">Внешний вид и приложение</div>
       <label class="field-label">Тема</label>
       <div class="btn-row">${themeButtons}</div>
-      <div class="kv-line" style="margin-top:10px"><span>Дизайн 2027 (бета)</span><button class="btn small ${input.design2027 ? "" : "sec"}" type="button" data-action="design-toggle" aria-pressed="${input.design2027 ? "true" : "false"}">${input.design2027 ? "Включён" : "Выключен"}</button></div>
       <div class="kv-line" style="margin-top:10px"><span>Версия</span><span>${esc(input.meta?.version ?? "")}</span></div>
       ${
         input.installAvailable

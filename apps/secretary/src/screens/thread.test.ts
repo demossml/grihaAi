@@ -54,8 +54,8 @@ describe("thread image rendering", () => {
         { id: "m2", role: "user", content: "Привет!", createdAt: "2026-01-01T00:00:01.000Z", authorId: "u2" },
       ],
     });
-    assert.match(timeline, /class="rav" title="Алиса" aria-label="Алиса">А</);
-    assert.match(timeline, /class="rav" title="Без имени" aria-label="Без имени">Б</);
+    assert.match(timeline, /class="msg-author">Алиса</);
+    assert.match(timeline, /class="msg-author">Без имени</);
     assert.equal(timeline.includes("Сотрудник"), false);
     assert.equal(timeline.includes("color:var(--muted-foreground)"), false);
 

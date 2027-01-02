@@ -1,29 +1,6 @@
 # STATUS
 
-## W9–W16 (завершение 2027, 2026-12-31)
-
-- W9: оболочка 2027 в `app.ts` — `shellClasses`/`ph-chats`/`ph-nav`, колонка чатов (`lib/chat-list.ts`), нижний бар (`ui/mobile-nav-state.ts`), док и попап агенды (`ui/caldock-pop.ts`), deep-links (`lib/app-links.ts`), тумблер дизайна в настройках, `FLAG_NAMES` дополнены 7 флагами.
-- W10: `ui/thread-shell.ts` (ключ каркаса), `ui/thread-diff.ts` (ключевой дифф), якорный скролл `planScrollAfterMutation` в `afterThreadRender`, плашка новых сообщений, стрим не рисуется на скрытой вкладке, резерв размеров медиа/карточек.
-- W11: инструменты `room_task_create`/`task_update`/`event_create`/`calendar_list` в `worker.ts`, общий сервис `apps/api/src/app/room-tasks.ts`, `task_card` ui_json (`ui/task-card.ts`), 12 golden-evals (`evals/design-2027.jsonl`).
-- W12: `apps/api/src/app/task-notify.ts` — идемпотентные уведомления о задачах, `runTasksTick` (due_soon/overdue) каждые 5 минут в воркере.
-- W13: `.ics`-подписка (`calendar-ics.ts`: SSRF-guard, парсер VEVENT, импорт с дедупом по `source_ref`), `VALARM` в экспорте, `/calendar/sources` с подключениями и Google-заглушкой.
-- W14: e2e-спеки `design-2027-shell`, `calendar`, `room-tasks`, `scroll-stability`, `design-2027-visual`, `design-2027-a11y` (локально не запускались — нет браузера; `playwright test --list` ок).
-- W15: `app-flags-parity.test.ts`, `docs/FEATURE-FLAGS.md`, обновлённые docs; SW v45.
-
-## W-P1–W-P8 (паритет с визуальным концептом v9, 2026-12-31)
-
-- W-P1: колонка «Чаты» — поиск `data-input="chat-query"` с фильтром по названию/превью (`ui/chats-column.ts`), пустой результат, подвал «+ Новая комната» (`open-create-room`).
-- W-P2: календарь — сегмент `Неделя/День/Месяц` (`calendar-view.ts: calendarViewToggleHtml`, `monthGridHtml`), плитки статистики (`ui/calendar-stats.ts`), рабочая карточка источников (`ui/calendar-sources.ts`: `.ics` подключение/синхронизация/удаление через API W13, Google OAuth-коннектор), подпись под агендой, мобильная FAB.
-- W-P3: кнопка «Копировать» в код-блоках (`code-copy`), полоса прогресса прокрутки (`#scroll-progress-bar`, JS + scroll-driven фолбэк), стили таблиц, `.typing-dots`, `field-sizing: content`.
-- W-P4: инспектор — «Сводка дня / Последние действия / Контекст» (`ui/inspector.ts`), `state.recentActions` из toast.
-- W-P5: диалог подтверждения (`ui/confirm-dialog.ts`, применён к удалению .ics), CSS-табы «Обзор/Активность/Файлы» (`ui/tabs.ts` в run-detail), тултипы `[data-tip]`, чипы.
-- W-P6: поиск по комнатам (`data-input="rooms-query"`, `filterRooms`, `refreshRoomsList`), шапка комнаты с числом участников.
-- W-P7: прогрессивные приёмы с фолбэками — `@supports (anchor-name)`, `@supports (animation-timeline: scroll())`, `@supports (field-sizing)`, `@starting-style`.
-- W-P8: e2e `e2e/design-2027-concepts.spec.ts` (5 экранов × 2 темы + 2 мобильных, допуск 0.5%); флип дефолтов 7 флагов в `true`; SW v46.
-
 ## Current
-
-- Design 2027 + Rooms/Calendar/Tasks (2026-12-31): дизайн-токены `styles/tokens.css` + `styles/design-2027.css` (`data-design="2027"`, флаг `design2027`); календарь как проекция `tasks ∪ calendar_events ∪ reminders` (`GET /api/app/calendar`, `/calendar/day`, события CRUD + rsvp, `/calendar/export.ics`, `/calendar/sources`); поручения в комнатах (`tasks.kind='order'`, `POST /api/app/rooms/:id/tasks`, accept/decline/status/comments), `task_events`, `message_receipts` (`POST /api/app/messages/:id/read`, `/conversations/:id/receipts`); UI-рендеры `ui/calendar-view.ts`, экран `screens/calendar.ts`, маршрут `calendar`; плавность — `planScrollAfterMutation`/`isPinnedToBottom`/`createStreamBuffer` в `lib/thread-scroll.ts`; инструменты `room_task_create`, `task_update`, `event_create` в tool-catalog. Доки: `docs/CALENDAR-AND-TASKS.md`, `docs/ROOMS-TASKS.md`.
 
 - Telegram CLI (2026-12-23): интеграция tgcli/GramJS через диалог с Гришей: `tgcli_status/auth_start/auth_code/auth_password/logout/chats/messages/search/send`, шифрованное хранение api_id/api_hash/session в `app_secrets`, PWA worker и Telegram-расширение, approval для отправки; см. `docs/TGCLI.md`.
 - Tools hardening (2026-12-23): единый `@griha/tool-catalog`, `web_fetch`/`web_search` (Readability/SSRF/cache), PWA `coffee_timesheet_*`, одноразовые секреты (`usage_mode=single_use`, `claimForRequest`), обещанные tool-call повторы, sanitized-лог аргументов инструментов, ошибки провайдера с `causeCode`, Evolution `GROUP_COLUMNS.error_message`. Обновлены системные промпты и docs/SECRETARY-PWA.md / docs/EXTERNAL-API-SECRETS.md.

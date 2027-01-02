@@ -14,7 +14,7 @@ import type { ActionCenterArtifact, ActionCenterSnapshot, RunDetail } from "./li
 
 export type { OutboxItem, TraceStepRecord, WorkingChatSummary, WorkingTrace, SkillImportPreview, SkillPack, SkillSummary, TaskItem, ReminderItem, FinanceCurrencySummary, FinanceExpenseItem, FinanceInvoiceItem, MemoryItem, ProviderPublic, WidgetDetail, WidgetSummary, ConnectorResult, ConnectorSummary, EnvironmentSummary, McpToolSummary, AssignmentEvent, AssignmentSummary, MemberSummary, AssistantStyle, NotificationPreferences, UsageSummary, ControlState };
 
-export type Screen = "chat" | "rooms" | "calendar" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "inbox" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "host" | "devices" | "workflows" | "traces" | "automations" | "plans" | "governance" | "workspace-ops" | "action-center" | "run-detail" | "artifacts" | "more" | "settings" | "design";
+export type Screen = "chat" | "rooms" | "tasks" | "memory" | "providers" | "widgets" | "approvals" | "inbox" | "jobs" | "connectors" | "environments" | "skills" | "finance" | "members" | "assignments" | "search" | "digest" | "host" | "devices" | "workflows" | "traces" | "automations" | "plans" | "governance" | "workspace-ops" | "action-center" | "run-detail" | "artifacts" | "more" | "settings";
 export type LiveVoiceStatus = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "waiting_approval" | "reconnecting" | "error";
 export interface RoomAgentExample {
   when: string;
@@ -291,24 +291,6 @@ export interface AppState {
   conversationEvents: EventSource | null;
   replyTo: { id: string; preview: string } | null;
   tasks: TaskItem[];
-  taskFocusId: string | null;
-  taskDetailId: string | null;
-  taskDetailTab: import("./ui/task-detail.js").TaskDetailTab;
-  chatQuery: string;
-  roomsQuery: string;
-  recentActions: Array<{ text: string; at: string }>;
-  confirm: { title: string; text: string; confirmLabel: string; cancelLabel?: string; action: string; payload?: Record<string, string>; tone?: "danger" | "normal" } | null;
-  calendarView: "week" | "day" | "month";
-  calendarEventForm: import("./ui/calendar-event.js").CalendarEventFormState;
-  calendarDetailId: string | null;
-  roomReceipts: Record<string, Array<{ userId: string; readAt: string }>>;
-  roomTasks: Array<{ id: string; title: string; status: string; dueDate?: string; assigneeName?: string }>;
-  calendarSources: { ics: Array<{ id: string; name: string; status: string; lastSyncAt?: string | null; error?: string | null }>; google: { configured: boolean; connected: boolean } } | null;
-  calendarSourcesForm: import("./ui/calendar-sources.js").CalendarSourcesForm;
-  caldockPop: { open: boolean; date: string } | null;
-  keyboardOpen: boolean;
-  newMessagesCount: number;
-  calendar: { from: string; to: string; tz: string; days: Array<{ date: string; items: Array<Record<string, unknown>>; counts: Record<string, number> }>; selected: string; today: string; loading?: boolean; error?: string } | null;
   reminders: ReminderItem[];
   memory: MemoryItem[];
   memoryQuery: string;

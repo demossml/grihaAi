@@ -80,11 +80,6 @@ describe("PWA icon versioning (auto-update on build)", () => {
       assert.match(fs.readFileSync(path.join(dist, "manifest.webmanifest"), "utf8"), new RegExp(`chat\\.v${versionB}\\.png`));
       assert.match(fs.readFileSync(path.join(dist, "index.html"), "utf8"), new RegExp(`manifest\\.webmanifest\\?v=${versionB}`));
       assert.match(fs.readFileSync(path.join(dist, "sw.js"), "utf8"), new RegExp(`griha-secretary-v36-${versionB}`));
-      // A-01: повторная сборка не размножает уже версионированные файлы.
-      assert.equal(fs.readdirSync(path.join(dist, "screenshots")).filter((name) => name.startsWith("chat")).length, 2);
-      applyIconVersionToDist({ distDir: dist, version: versionB });
-      assert.deepEqual(fs.readdirSync(path.join(dist, "screenshots")).sort(), ["chat.png", `chat.v${versionB}.png`]);
-      assert.equal(fs.readdirSync(path.join(dist, "icons")).filter((name) => name.startsWith("icon-192")).length, 2);
     } finally {
       fs.rmSync(temp, { recursive: true, force: true });
     }

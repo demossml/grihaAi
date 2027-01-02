@@ -23,20 +23,3 @@ test("F6: paletteRowsHtml размечает активную строку дл�
   assert.match(html, /role="option"/);
   assert.match(html, /ui-palette-item active/);
 });
-
-test("AUD-06: resolvePaletteSelection — активная строка важнее запроса, «Спросить Гришу» уступает совпадению", async () => {
-  const { resolvePaletteSelection, filterPaletteCommands, navigationPaletteCommands } = await import("./command-palette.js");
-  const commands = navigationPaletteCommands(() => true);
-  const row = (query: string) => [{ id: "ai:ask", label: `Спросить Гришу: ${query}`, group: "ai" as const }, ...filterPaletteCommands(commands, query)];
-  // Активная строка — навигация: запрос игнорируется.
-  assert.deepEqual(resolvePaletteSelection(commands, row("задачи"), 1, "задачи"), { kind: "screen", screen: "tasks" });
-  // «Комнаты» — особый случай (переключение вкладки).
-  const rooms = row("комнаты");
-  assert.deepEqual(resolvePaletteSelection(commands, rooms, 1, "комнаты"), { kind: "rooms" });
-  // Активна строка ai:ask, но есть совпадение по запросу — уходим на него.
-  assert.deepEqual(resolvePaletteSelection(commands, row("память"), 0, "память"), { kind: "screen", screen: "memory" });
-  // Совпадений нет — запрос уходит в чат (none + непустой текст).
-  assert.deepEqual(resolvePaletteSelection(commands, row("нечто"), 0, "нечто"), { kind: "none" });
-  // Пустой запрос и активный ai:ask — ничего не делаем.
-  assert.deepEqual(resolvePaletteSelection(commands, row(""), 0, "   "), { kind: "none" });
-});

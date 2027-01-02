@@ -115,54 +115,6 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
     { domain: "task", toolset: "tasks", risk: "low", write: false, channels: [...PWA], availability: ["always"] },
   ),
   tool(
-    "room_task_create",
-    "Поручить задачу участнику комнаты: исполнитель, срок, описание. Создаёт поручение (order) в комнате и уведомляет исполнителя.",
-    {
-      type: "object",
-      properties: {
-        title: { type: "string" },
-        details: { type: "string" },
-        assignee: { type: "string", description: "Имя или @nick участника комнаты" },
-        date: { type: "string", description: "YYYY-MM-DD | today | tomorrow" },
-        time: { type: "string", description: "HH:MM (опционально)" },
-        sourceMessageId: { type: "string" },
-      },
-      required: ["title", "assignee"],
-    },
-    { domain: "task", toolset: "tasks", risk: "medium", write: true, channels: [...PWA], availability: ["always"] },
-  ),
-  tool(
-    "task_update",
-    "Изменить задачу или поручение: перенести срок, сменить статус, переоткрыть.",
-    {
-      type: "object",
-      properties: {
-        id: { type: "string" },
-        status: { type: "string", enum: ["open", "accepted", "in_progress", "done", "cancelled"] },
-        dueDate: { type: "string", description: "YYYY-MM-DD" },
-        title: { type: "string" },
-      },
-      required: ["id"],
-    },
-    { domain: "task", toolset: "tasks", risk: "medium", write: true, channels: [...PWA], availability: ["always"] },
-  ),
-  tool(
-    "event_create",
-    "Назначить встречу или событие в календаре (с участниками комнаты).",
-    {
-      type: "object",
-      properties: {
-        title: { type: "string" },
-        startsAt: { type: "string", description: "ISO 8601" },
-        endsAt: { type: "string", description: "ISO 8601" },
-        roomId: { type: "string" },
-        attendeeIds: { type: "array", items: { type: "string" } },
-      },
-      required: ["title", "startsAt", "endsAt"],
-    },
-    { domain: "calendar", toolset: "calendar", risk: "medium", write: true, channels: [...PWA], availability: ["always"] },
-  ),
-  tool(
     "reminder_create",
     "Создать напоминание на конкретное время (ISO 8601).",
     {

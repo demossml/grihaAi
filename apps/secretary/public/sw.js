@@ -1,4 +1,4 @@
-const CACHE = "griha-secretary-v49";
+const CACHE = "griha-secretary-v41";
 const SHELL = [
   "./",
   "./index.html",
@@ -56,30 +56,6 @@ const SHELL = [
   "./pwa/background-sync.js",
   "./ui/webmcp.js",
   "./ui/states.js",
-  "./ui/calendar-view.js",
-  "./ui/calendar-event.js",
-  "./screens/calendar.js",
-  "./lib/chat-list.js",
-  "./lib/app-links.js",
-  "./ui/mobile-nav-state.js",
-  "./ui/caldock-pop.js",
-  "./ui/shell.js",
-  "./ui/chats-column.js",
-  "./ui/calendar-stats.js",
-  "./ui/calendar-sources.js",
-  "./ui/inspector.js",
-  "./ui/confirm-dialog.js",
-  "./ui/tabs.js",
-  "./ui/thread-shell.js",
-  "./ui/thread-diff.js",
-  "./ui/task-card.js",
-  "./ui/tool-card.js",
-  "./screens/design.js",
-  "./ui/markdown-lite.js",
-  "./ui/suggestions.js",
-  "./ui/day-divider.js",
-  "./ui/room-panel.js",
-  "./ui/task-detail.js",
   "./ui/table.js",
   "./state.js",
   "./types.js",
@@ -121,12 +97,13 @@ const SHELL = [
 
 function applyBadgeCount(count) {
   const value = Math.max(0, Math.floor(Number(count) || 0));
-  // Badging API (navigator.setAppBadge) существует только в Window. Вызов из service worker
-  // роняет рендерер («No binder found for interface blink.mojom.BadgeService»), поэтому
-  // пересылаем счётчик открытым окнам — они обновят бейдж сами.
-  return self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
-    for (const client of clients) client.postMessage({ type: "griha-badge", badgeCount: value });
-  }).catch(() => undefined);
+  try {
+    if (value > 0) self.navigator?.setAppBadge?.(value);
+    else if (self.navigator?.clearAppBadge) self.navigator.clearAppBadge();
+    else self.navigator?.setAppBadge?.(0);
+  } catch {
+    /* Badging API is optional */
+  }
 }
 
 function scopeBasePath() {
@@ -157,8 +134,6 @@ async function postPushTelemetry(base, payload) {
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));
-  // Новая версия применяется сразу: не ждём закрытия вкладок и кнопки «⟳».
-  self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
@@ -174,7 +149,7 @@ self.addEventListener("message", (event) => {
     event.waitUntil(self.registration.getNotifications({ tag }).then((items) => items.forEach((item) => item.close())).catch(() => undefined));
   }
   if (event.data?.type === "griha-badge-update" && typeof event.data.badgeCount === "number") {
-    event.waitUntil(applyBadgeCount(event.data.badgeCount));
+    applyBadgeCount(event.data.badgeCount);
   }
 });
 
@@ -230,8 +205,8 @@ self.addEventListener("push", (event) => {
       : undefined;
   const tagValue = typeof data.tag === "string" && data.tag ? data.tag : notificationId || "griha";
   const renotify = (data.renotify === true || data.reminder === true || data.data?.reminder === true) && Boolean(tagValue);
+  if (typeof badgeCount === "number") applyBadgeCount(badgeCount);
   event.waitUntil(Promise.all([
-    ...(typeof badgeCount === "number" ? [applyBadgeCount(badgeCount)] : []),
     self.registration.showNotification(data.title, {
       body: data.body,
       icon: "./icons/icon-192.png",

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { filterRooms, roomsListHtml, roomsScreenHtml, type RoomsScreenModel } from "./rooms.js";
+import { roomsScreenHtml, type RoomsScreenModel } from "./rooms.js";
 
 function model(overrides: Partial<RoomsScreenModel> = {}): RoomsScreenModel {
   return {
@@ -29,7 +29,7 @@ describe("rooms screen", () => {
   it("shows only the room list and plus before opening the create sheet", () => {
     const html = roomsScreenHtml(model());
     assert.match(html, /data-action="open-create-room"/);
-    assert.match(html, /class="chat-item room-card"/);
+    assert.match(html, /class="room-card"/);
     assert.equal(html.includes('id="room-title"'), false);
     assert.equal(html.includes('id="space-name"'), false);
     assert.equal(html.includes('data-action="create-room-templates"'), false);
@@ -69,26 +69,5 @@ describe("rooms screen", () => {
     assert.equal(html.includes('id="direct-user"'), false);
     assert.equal(html.includes('id="space-name"'), false);
     assert.equal(html.includes("Employee"), false);
-  });
-});
-
-describe("W-P6: поиск по комнатам", () => {
-  it("фильтр по названию/описанию без учёта регистра и ё", () => {
-    const rooms = [
-      { id: "r1", title: "Ёлка", type: "group", postingMode: "all_members", updatedAt: "2026-01-01T00:00:00.000Z", description: "Новый год" },
-      { id: "r2", title: "Barista", type: "group", postingMode: "all_members", updatedAt: "2026-01-02T00:00:00.000Z", lastMessage: { preview: "Смена открыта" } },
-    ] as unknown as RoomsScreenModel["rooms"];
-    assert.deepEqual(filterRooms(rooms, "елка").map((r) => r.id), ["r1"]);
-    assert.deepEqual(filterRooms(rooms, "смена").map((r) => r.id), ["r2"]);
-    assert.equal(filterRooms(rooms, "").length, 2);
-  });
-  it("экран рендерит поле поиска, список и пустой результат", () => {
-    const html = roomsScreenHtml(model({ query: "zzz" }));
-    assert.match(html, /data-input="rooms-query"/);
-    assert.match(html, /placeholder="Поиск по комнатам"/);
-    assert.match(html, /id="rooms-list-2027"/);
-    assert.match(html, /Ничего не найдено/);
-    assert.match(roomsScreenHtml(model({ query: "bar" })), /Barista/);
-    assert.doesNotMatch(roomsListHtml([]), /room-card/);
   });
 });

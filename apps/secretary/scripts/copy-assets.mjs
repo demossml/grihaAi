@@ -13,7 +13,6 @@ for (const file of ["index.html", "public/manifest.webmanifest", "public/sw.js",
 }
 const iconsSrc = path.join(root, "public/icons");
 const iconsDst = path.join(dist, "icons");
-fs.rmSync(iconsDst, { recursive: true, force: true });
 fs.mkdirSync(iconsDst, { recursive: true });
 for (const file of fs.readdirSync(iconsSrc)) {
   fs.copyFileSync(path.join(iconsSrc, file), path.join(iconsDst, file));

@@ -58,9 +58,6 @@ export function openOverlay(options: OverlayOptions): HTMLDialogElement {
   dialog.className = `ui-${kind} ${options.className ?? ""}`.trim();
   dialog.dataset.uiOverlay = options.id;
   dialog.setAttribute("aria-labelledby", `ui-overlay-title-${options.id}`);
-  // AUD-06: модальный оверлей объявляется диалогом для скринридеров.
-  dialog.setAttribute("role", "dialog");
-  dialog.setAttribute("aria-modal", String(kind === "dialog"));
   dialog.setAttribute("closedby", "any");
   setInnerHtml(dialog, `
     <div class="ui-overlay-head">
@@ -90,9 +87,6 @@ export function openOverlay(options: OverlayOptions): HTMLDialogElement {
       if (index >= 0) openStack.splice(index, 1);
       options.onClose?.();
       restoreFocus(trigger);
-      // AUD-06: закрытый оверлей убираем из DOM, чтобы [role=dialog] не оставался в дереве
-      // и проверки «оверлей закрыт» / скринридеры не видели призрачный диалог.
-      dialog.remove();
     });
   }
   document.body.appendChild(dialog);

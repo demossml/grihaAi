@@ -7,11 +7,10 @@ export const TT_POLICY_NAME = "griha-secretary";
 
 interface TrustedTypePolicyLike {
   createHTML(input: string): unknown;
-  createScriptURL?(input: string): unknown;
 }
 
 interface TrustedTypesLike {
-  createPolicy(name: string, rules: { createHTML(input: string): string; createScriptURL?(input: string): string }): TrustedTypePolicyLike;
+  createPolicy(name: string, rules: { createHTML(input: string): string }): TrustedTypePolicyLike;
 }
 
 export function trustedTypesSupported(): boolean {
@@ -37,9 +36,6 @@ export function installTrustedTypesPolicy(): boolean {
       createHTML(input: string): string {
         return input;
       },
-      createScriptURL(input: string): string {
-        return input;
-      },
     });
     return true;
   } catch {
@@ -57,17 +53,6 @@ export function toTrustedHtml(html: string): string {
     return policy.createHTML(html) as string;
   } catch {
     return html;
-  }
-}
-
-/** URL скрипта/ворклета через политику (нужен для audioWorklet.addModule под require-trusted-types-for 'script'). */
-export function toTrustedScriptUrl(url: string): string {
-  if (!installed) installTrustedTypesPolicy();
-  if (!policy || typeof policy.createScriptURL !== "function") return url;
-  try {
-    return policy.createScriptURL(url) as string;
-  } catch {
-    return url;
   }
 }
 

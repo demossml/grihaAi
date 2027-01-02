@@ -84,7 +84,7 @@ export default defineConfig({
     },
   },
   webServer: {
-    command: "npm run build -w apps/api && node e2e/fixture-server.mjs",
+    command: "node e2e/fixture-server.mjs",
     url: "http://127.0.0.1:8795/api/app/meta",
     reuseExistingServer: false,
     timeout: 30_000,

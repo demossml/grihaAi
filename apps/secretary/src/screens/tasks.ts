@@ -1,5 +1,5 @@
 /** Tasks and reminders screen (pure renderer). */
-import { esc, fmtDate, icon } from "../lib/html.js";
+import { esc, fmtDate } from "../lib/html.js";
 import { programsSectionHtml } from "./panels.js";
 import type { StandingOrderItem } from "../types.js";
 
@@ -26,55 +26,52 @@ export interface ReminderItem {
 export function tasksScreenHtml(input: { tasks: TaskItem[]; reminders: ReminderItem[]; programs?: { orders: StandingOrderItem[]; loading: boolean } }): string {
   const tasks = input.tasks.length
     ? input.tasks
-        .map((t) => {
-          const status = t.status === "done" ? "ok" : t.status === "declined" || t.status === "cancelled" ? "err" : "warn";
-          return `<div class="gcard task-card" data-task-id="${esc(t.id)}">
-            <div class="ghead"><span class="orb" aria-hidden="true"></span><span>Задача</span></div>
-            <b>${esc(t.title)}</b>
-            ${t.details ? `<small>${esc(t.details)}</small>` : ""}
-            ${t.dueAt ? `<small>Срок: ${esc(fmtDate(t.dueAt))}</small>` : ""}
-            <div class="grow-row"><span class="pill ${status}">${esc(t.status)}</span>
-              <button class="btn sec" type="button" data-action="task-open" data-task-id="${esc(t.id)}">Открыть</button>
-              ${t.status !== "done" ? `<button class="btn sec" type="button" data-action="task-done" data-id="${esc(t.id)}">Готово</button>` : ""}
-              <button class="btn ghost" type="button" data-action="task-delete" data-id="${esc(t.id)}">Удалить</button>
+        .map(
+          (t) => `<div class="provider-item">
+            <div class="row between"><b>${esc(t.title)}</b><span class="chip ${t.status === "done" ? "ok" : "warn"}">${esc(t.status)}</span></div>
+            ${t.dueAt ? `<div class="tiny">Срок: ${esc(fmtDate(t.dueAt))}</div>` : ""}
+            <div class="row-actions">
+              ${t.status !== "done" ? `<button class="btn small sec" data-action="task-done" data-id="${esc(t.id)}">Готово</button>` : ""}
+              <button class="btn small sec" data-action="task-delete" data-id="${esc(t.id)}">Удалить</button>
             </div>
-          </div>`;
-        })
+          </div>`,
+        )
         .join("")
-    : `<div class="emptybox"><span class="orb" aria-hidden="true"></span><b>Задач пока нет</b><small>Добавьте задачу или попросите Гришу поставить её из чата.</small></div>`;
+    : `<div class="empty"><div class="tiny">Задач пока нет</div></div>`;
   const reminders = input.reminders.length
     ? input.reminders
-        .map((r) => `<div class="gcard task-card" data-reminder-id="${esc(r.id)}">
-          <div class="ghead"><span class="orb" aria-hidden="true"></span><span>Напоминание</span></div>
-          <b>${esc(r.text)}</b>
-          <small>${r.nextRunAt ? esc(fmtDate(r.nextRunAt)) : ""} · ${esc(r.channel)}</small>
-          <div class="grow-row"><span class="pill ${r.status === "active" ? "ok" : "neu"}">${esc(r.status)}</span>
-            <button class="btn sec" type="button" data-action="reminder-snooze" data-id="${esc(r.id)}">+15 мин</button>
-            <button class="btn ghost" type="button" data-action="reminder-delete" data-id="${esc(r.id)}">Удалить</button>
-          </div>
-        </div>`)
+        .map(
+          (r) => `<div class="provider-item">
+            <div class="row between"><b>${esc(r.text)}</b><span class="chip ${r.status === "active" ? "ok" : ""}">${esc(r.status)}</span></div>
+            <div class="tiny">${r.nextRunAt ? esc(fmtDate(r.nextRunAt)) : ""} · ${esc(r.channel)}</div>
+            <div class="row-actions">
+              <button class="btn small sec" data-action="reminder-snooze" data-id="${esc(r.id)}">+15 мин</button>
+              <button class="btn small sec" data-action="reminder-delete" data-id="${esc(r.id)}">Удалить</button>
+            </div>
+          </div>`,
+        )
         .join("")
-    : `<div class="emptybox"><span class="orb" aria-hidden="true"></span><b>Напоминаний пока нет</b><small>Попросите Гришу напомнить о важном.</small></div>`;
-  return `<div class="screen tasks-screen">
-    <div class="row tasks-forms">
-      <div class="card">
-        <b>Новая задача</b>
-        <label class="field"><span>Что сделать?</span><input id="task-title" type="text" placeholder="Что сделать?" /></label>
-        <label class="field"><span>Срок</span><input id="task-due" type="datetime-local" /></label>
-        <div class="btn-row"><button class="btn pri" type="button" data-action="create-task">${icon("plus")}<span>Добавить задачу</span></button></div>
-      </div>
-      <div class="card">
-        <b>Новое напоминание</b>
-        <label class="field"><span>О чём напомнить?</span><input id="reminder-text" type="text" placeholder="О чём напомнить?" /></label>
-        <label class="field"><span>Когда</span><input id="reminder-at" type="datetime-local" /></label>
-        <div class="btn-row"><button class="btn pri" type="button" data-action="create-reminder">${icon("plus")}<span>Добавить напоминание</span></button></div>
-        <small class="muted">Напоминания доставляются в Telegram/Web Push после настройки канала.</small>
-      </div>
+    : `<div class="empty"><div class="tiny">Напоминаний пока нет</div></div>`;
+  return `
+    <div class="card">
+      <div class="card-title">Новая задача</div>
+      <input id="task-title" type="text" placeholder="Что сделать?" />
+      <div style="height:6px"></div>
+      <input id="task-due" type="datetime-local" />
+      <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="create-task">Добавить задачу</button></div>
+    </div>
+    <div class="card">
+      <div class="card-title">Новое напоминание</div>
+      <input id="reminder-text" type="text" placeholder="О чём напомнить?" />
+      <div style="height:6px"></div>
+      <input id="reminder-at" type="datetime-local" />
+      <div class="btn-row" style="margin-top:8px"><button class="btn small" data-action="create-reminder">Добавить напоминание</button></div>
+      <div class="tiny" style="margin-top:6px">Напоминания доставляются в Telegram/Web Push после настройки канала.</div>
     </div>
     <div class="section-title">Задачи (${input.tasks.length})</div>
-    <div class="cards-list tasks-list">${tasks}</div>
+    <div class="card">${tasks}</div>
     <div class="section-title">Напоминания (${input.reminders.length})</div>
-    <div class="cards-list reminders-list">${reminders}</div>
+    <div class="card">${reminders}</div>
     ${input.programs ? programsSectionHtml(input.programs) : ""}
-  </div>`;
+  `;
 }

@@ -9,7 +9,7 @@ const sw = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.u
 
 function loadServiceWorker(fetchImpl: (url: string, init?: RequestInit) => Promise<unknown>) {
   const listeners: Record<string, (event: Record<string, unknown>) => void> = {};
-  const badges: number[] = [];
+  const badges: Array<number | "clear"> = [];
   const context = {
     self: {
       addEventListener(type: string, fn: (event: Record<string, unknown>) => void) {
@@ -20,9 +20,16 @@ function loadServiceWorker(fetchImpl: (url: string, init?: RequestInit) => Promi
         showNotification: async () => undefined,
         getNotifications: async () => [],
       },
-      clients: {
-        matchAll: async () => [{ postMessage: (msg: { type: string; badgeCount?: number }) => { if (msg.type === "griha-badge" && typeof msg.badgeCount === "number") badges.push(msg.badgeCount); } }],
-        openWindow: async () => null,
+      clients: { matchAll: async () => [], openWindow: async () => null },
+      navigator: {
+        setAppBadge: (value?: number) => {
+          badges.push(typeof value === "number" ? value : 0);
+          return Promise.resolve();
+        },
+        clearAppBadge: () => {
+          badges.push("clear");
+          return Promise.resolve();
+        },
       },
       location: { origin: "https://app.example", href: "https://app.example/app/" },
       skipWaiting: () => undefined,
@@ -72,7 +79,7 @@ describe("PWA badge sync on notification click", () => {
       return { ok: true, status: 200 };
     });
     await harness.click({ url: "https://app.example/app/", notificationId: "n2", badgeCount: 1 });
-    assert.deepEqual(harness.badges, [0]);
+    assert.deepEqual(harness.badges, ["clear"]);
   });
 
   it("falls back to decrementing the pushed badgeCount when summary is unavailable", async () => {
@@ -83,15 +90,16 @@ describe("PWA badge sync on notification click", () => {
 
   it("applies badge updates from the page message", async () => {
     const listeners: Record<string, (event: Record<string, unknown>) => void> = {};
-    const badges: number[] = [];
+    const badges: Array<number | "clear"> = [];
     const context = {
       self: {
         addEventListener(type: string, fn: (event: Record<string, unknown>) => void) {
           listeners[type] = fn;
         },
         registration: { scope: "https://app.example/app/", getNotifications: async () => [] },
-        clients: {
-          matchAll: async () => [{ postMessage: (msg: { type: string; badgeCount?: number }) => { if (msg.type === "griha-badge" && typeof msg.badgeCount === "number") badges.push(msg.badgeCount); } }],
+        navigator: {
+          setAppBadge: (value?: number) => { badges.push(value ?? 0); return Promise.resolve(); },
+          clearAppBadge: () => { badges.push("clear"); return Promise.resolve(); },
         },
       },
       caches: { open: async () => ({ addAll: async () => undefined }), keys: async () => [], delete: async () => true },
@@ -101,6 +109,6 @@ describe("PWA badge sync on notification click", () => {
     let waited: Promise<unknown> | undefined;
     listeners.message!({ data: { type: "griha-badge-update", badgeCount: 0 }, waitUntil: (p: Promise<unknown>) => { waited = p; } });
     if (waited) await waited;
-    assert.deepEqual(badges, [0]);
+    assert.deepEqual(badges, ["clear"]);
   });
 });

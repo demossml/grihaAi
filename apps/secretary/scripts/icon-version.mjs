@@ -23,8 +23,6 @@ export function computeIconVersion(iconsDir) {
   return hash.digest("hex").slice(0, 10);
 }
 
-const VERSIONED_PNG_RE = /\.v[0-9a-f]{10}\.png$/i;
-
 export function versionedIconName(name, version) {
   if (!/\.png$/i.test(name)) return name;
   return name.replace(/\.png$/i, `.v${version}.png`);
@@ -78,13 +76,13 @@ export function rewriteServiceWorker(sw, version) {
 export function applyIconVersionToDist({ distDir, version }) {
   const iconsDst = path.join(distDir, "icons");
   fs.mkdirSync(iconsDst, { recursive: true });
-  for (const name of fs.readdirSync(iconsDst).filter((entry) => entry.toLowerCase().endsWith(".png") && !VERSIONED_PNG_RE.test(entry))) {
+  for (const name of fs.readdirSync(iconsDst).filter((entry) => entry.toLowerCase().endsWith(".png"))) {
     const source = path.join(iconsDst, name);
     if (fs.statSync(source).isFile()) fs.copyFileSync(source, path.join(iconsDst, versionedIconName(name, version)));
   }
   const screenshotsDst = path.join(distDir, "screenshots");
   if (fs.existsSync(screenshotsDst)) {
-    for (const name of fs.readdirSync(screenshotsDst).filter((entry) => entry.toLowerCase().endsWith(".png") && !VERSIONED_PNG_RE.test(entry))) {
+    for (const name of fs.readdirSync(screenshotsDst).filter((entry) => entry.toLowerCase().endsWith(".png"))) {
       const source = path.join(screenshotsDst, name);
       if (fs.statSync(source).isFile()) fs.copyFileSync(source, path.join(screenshotsDst, versionedIconName(name, version)));
     }

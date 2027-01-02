@@ -6,7 +6,6 @@
  */
 import { esc } from "../lib/html.js";
 import { isFlagEnabled } from "../lib/flags.js";
-import { markdownLiteHtml } from "./markdown-lite.js";
 
 export type HighlightLang = "ts" | "js" | "json" | "bash" | "python" | "sql" | "html" | "css" | "text";
 
@@ -58,11 +57,10 @@ export function highlightCode(code: string, lang: string): CodeHighlightResult {
   return { html, lang: normalized };
 }
 
-/** W-P3: оборачивает результат в `<pre><code>` с классом языка и кнопкой «Копировать». */
+/** Оборачивает результат в `<pre><code>` с классом языка. */
 export function highlightedCodeBlock(code: string, lang: string): string {
   const result = highlightCode(code, lang);
-  const langChip = isFlagEnabled("design2027") ? `<span class="lang-chip lang">${esc(result.lang)}</span>` : "";
-  return `<div class="code-wrap code"><div class="code-head chead">${langChip}<button class="code-copy copy" type="button" data-action="code-copy" aria-label="Копировать код">Копировать</button></div><pre class="code-block"><code class="lang-${result.lang}">${result.html}</code></pre></div>`;
+  return `<pre class="code-block"><code class="lang-${result.lang}">${result.html}</code></pre>`;
 }
 
 /**
@@ -70,22 +68,18 @@ export function highlightedCodeBlock(code: string, lang: string): string {
  * При выключенном флаге shikiCode (по умолчанию) возвращает обычный экранированный текст.
  */
 export function messageTextHtml(text: string): string {
-  const designed = isFlagEnabled("design2027");
-  const fences = isFlagEnabled("shikiCode") || designed;
-  if (!fences) return esc(text);
-  const prose = (chunk: string): string => (designed ? markdownLiteHtml(chunk) : esc(chunk));
-  if (!text.includes("```")) return prose(text);
+  if (!isFlagEnabled("shikiCode") || !text.includes("```")) return esc(text);
   const parts: string[] = [];
   const fence = /```([\w+-]*)\n([\s\S]*?)```/g;
   let lastIndex = 0;
   for (const match of text.matchAll(fence)) {
     const index = match.index ?? 0;
-    if (index > lastIndex) parts.push(prose(text.slice(lastIndex, index)));
+    if (index > lastIndex) parts.push(esc(text.slice(lastIndex, index)));
     const lang = match[1] ?? "";
     const code = (match[2] ?? "").replace(/\n$/, "");
     parts.push(highlightedCodeBlock(code, lang));
     lastIndex = index + match[0].length;
   }
-  if (lastIndex < text.length) parts.push(prose(text.slice(lastIndex)));
-  return parts.length > 0 ? parts.join("") : prose(text);
+  if (lastIndex < text.length) parts.push(esc(text.slice(lastIndex)));
+  return parts.length > 0 ? parts.join("") : esc(text);
 }

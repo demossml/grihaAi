@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json && npm run build:css && node scripts/copy-assets.mjs && node scripts/build-runtime.mjs",
-    "build:css": "tailwindcss -i ./src/styles.css -o ./dist/styles.base.css --minify && tailwindcss -i ./src/styles-2027.css -o ./dist/styles.p27.css --minify && node ./scripts/concat-css.mjs",
+    "build:css": "tailwindcss -i ./src/styles.css -o ./dist/styles.css --minify",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsx --test \"src/**/*.test.ts\""
   },

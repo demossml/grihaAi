@@ -505,9 +505,7 @@ export interface ProviderConfigPublic extends Omit<ProviderConfig, "apiKeyEncryp
   legacyModels?: string[];
 }
 
-export type TaskStatus = "open" | "accepted" | "in_progress" | "done" | "declined" | "cancelled";
-export type TaskKind = "task" | "order";
-export type TaskVisibility = "private" | "room";
+export type TaskStatus = "open" | "in_progress" | "done" | "cancelled";
 export interface TaskRecord {
   id: string;
   tenantId: string;
@@ -520,114 +518,9 @@ export interface TaskRecord {
   timezone: string;
   source: string;
   conversationId?: string;
-  /** task | order (поручение в комнате) */
-  kind?: TaskKind;
-  spaceId?: string;
-  roomId?: string;
-  assigneeId?: string;
-  assignerId?: string;
-  visibility?: TaskVisibility;
-  sourceMessageId?: string;
-  /** YYYY-MM-DD в локальной таймзоне постановщика */
-  dueDate?: string;
-  allDay?: boolean;
-  acceptedAt?: string;
-  declinedAt?: string;
-  declineReason?: string;
-  recurrence?: { freq: "daily" | "weekly" | "monthly"; until?: string };
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
-}
-
-export type TaskEventType =
-  | "created"
-  | "assigned"
-  | "accepted"
-  | "declined"
-  | "status_changed"
-  | "commented"
-  | "completed"
-  | "reopened"
-  | "cancelled"
-  | "edited"
-  | "overdue";
-
-export interface TaskEventRecord {
-  id: string;
-  taskId: string;
-  tenantId: string;
-  actorId?: string;
-  type: TaskEventType;
-  payload?: Record<string, unknown>;
-  createdAt: string;
-}
-
-export type CalendarItemKind = "meeting" | "task" | "order" | "reminder";
-export type CalendarItemAction = "complete" | "accept" | "decline" | "open" | "reschedule";
-export interface CalendarItem {
-  id: string;
-  kind: CalendarItemKind;
-  title: string;
-  date: string;
-  startsAt: string | null;
-  endsAt: string | null;
-  allDay: boolean;
-  status: TaskStatus | "overdue" | "confirmed" | "tentative" | "active" | "paused";
-  roomId: string | null;
-  roomName: string | null;
-  assigneeId: string | null;
-  assignerId: string | null;
-  priority: "low" | "normal" | "high" | null;
-  source: { type: "task" | "event" | "reminder"; id: string };
-  actions: CalendarItemAction[];
-  notes?: string;
-  location?: string;
-  meetLink?: string;
-}
-export interface CalendarDay {
-  date: string;
-  items: CalendarItem[];
-  counts: { meeting: number; task: number; order: number; reminder: number };
-}
-export interface CalendarRange {
-  from: string;
-  to: string;
-  tz: string;
-  days: CalendarDay[];
-}
-
-export interface CalendarEventRecord {
-  id: string;
-  tenantId: string;
-  ownerId: string;
-  roomId?: string;
-  title: string;
-  notes?: string;
-  startsAt: string;
-  endsAt: string;
-  allDay: boolean;
-  timezone: string;
-  location?: string;
-  meetLink?: string;
-  status: "confirmed" | "tentative" | "cancelled";
-  source: "grisha" | "room" | "ics" | "google" | "caldav";
-  sourceRef?: string;
-  editKey?: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface CalendarEventAttendee {
-  eventId: string;
-  userId: string;
-  rsvp: "accepted" | "declined" | "tentative" | "needs_action";
-}
-
-export interface MessageReceiptRecord {
-  messageId: string;
-  userId: string;
-  readAt: string;
 }
 
 export type ReminderSchedule =
@@ -1035,6 +928,3 @@ export function detectGrishaAddress(text: string): { addressed: boolean; cleaned
   return { addressed: true, cleaned: cleaned || trimmed };
 }
 export * from "@griha/core";
-
-export * from "./calendar.js";
-export * from "./tasks.js";

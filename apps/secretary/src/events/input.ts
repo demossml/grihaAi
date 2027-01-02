@@ -17,13 +17,10 @@ export interface InputEventContext {
   uploadAttachmentFiles: (files: FileList | null) => Promise<void>;
   autoGrowComposer: (el: HTMLTextAreaElement) => void;
   updateComposerControlsDOM: () => void;
-  refreshChatColumn: () => void;
-  refreshRoomsList: () => void;
   sendMessage: () => Promise<unknown>;
   loadMemory: () => Promise<void>;
   loadSearch: () => Promise<void>;
   openScreen: (screen: Screen) => Promise<void>;
-  openCommandPalette: () => void;
   updatePersonRooms: (userId: string, roomIds: string[]) => Promise<void>;
   setPersonChatAccess: (userId: string, enabled: boolean) => Promise<void>;
 }
@@ -175,7 +172,7 @@ export function handleChangeElement(
 
 export function handleInputElement(
   el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement,
-  ctx: Pick<InputEventContext, "autoGrowComposer" | "updateComposerControlsDOM" | "refreshChatColumn" | "refreshRoomsList">,
+  ctx: Pick<InputEventContext, "autoGrowComposer" | "updateComposerControlsDOM">,
 ): void {
   const kind = el.dataset.input;
   if (kind === "composer") {
@@ -183,20 +180,6 @@ export function handleInputElement(
     writeDraft(draftKey(state.conversationId, state.activeRoomId), el.value);
     if (el instanceof HTMLTextAreaElement) ctx.autoGrowComposer(el);
     ctx.updateComposerControlsDOM();
-  } else if (kind === "calendar-ics-url") {
-    state.calendarSourcesForm = { ...state.calendarSourcesForm, url: el.value, error: "" };
-  } else if (kind === "calendar-ics-name") {
-    state.calendarSourcesForm = { ...state.calendarSourcesForm, name: el.value };
-  } else if (kind === "calendar-caldav-username") {
-    state.calendarSourcesForm = { ...state.calendarSourcesForm, username: el.value, error: "" };
-  } else if (kind === "calendar-caldav-password") {
-    state.calendarSourcesForm = { ...state.calendarSourcesForm, password: el.value, error: "" };
-  } else if (kind === "rooms-query") {
-    state.roomsQuery = el.value;
-    ctx.refreshRoomsList();
-  } else if (kind === "chat-query") {
-    state.chatQuery = el.value;
-    ctx.refreshChatColumn();
   } else if (kind === "memory-query") {
     state.memoryQuery = el.value;
   } else if (kind === "search-query") {
@@ -229,40 +212,9 @@ export function handleInputElement(
 }
 
 export function handleKeydownEvent(event: KeyboardEvent, ctx: InputEventContext): void {
-  if (event.key === "Escape" && typeof document !== "undefined") {
-    const openProfile = document.querySelectorAll<HTMLDetailsElement>("details.side-profile[open]");
-    if (openProfile.length > 0) {
-      event.preventDefault();
-      openProfile.forEach((details) => {
-        details.open = false;
-        details.querySelector<HTMLElement>("summary")?.focus();
-      });
-      return;
-    }
-  }
   if (event.key === "Escape" && (state.imagePreview || state.pdfPreview)) {
     state.imagePreview = null;
     state.pdfPreview = null;
-    ctx.render();
-    return;
-  }
-  if (event.key === "Escape" && state.calendarEventForm?.open) {
-    state.calendarEventForm = { ...state.calendarEventForm, open: false, busy: false, error: "" };
-    ctx.render();
-    return;
-  }
-  if (event.key === "Escape" && state.calendarDetailId) {
-    state.calendarDetailId = null;
-    ctx.render();
-    return;
-  }
-  if (event.key === "Escape" && state.taskDetailId) {
-    state.taskDetailId = null;
-    ctx.render();
-    return;
-  }
-  if (event.key === "Escape" && state.caldockPop?.open) {
-    state.caldockPop = { open: false, date: state.caldockPop.date };
     ctx.render();
     return;
   }
@@ -317,7 +269,10 @@ export function handleKeydownEvent(event: KeyboardEvent, ctx: InputEventContext)
   }
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
-    ctx.openCommandPalette();
+    void ctx.openScreen("search").then(() => {
+      const input = document.getElementById("search-input") as HTMLInputElement | null;
+      input?.focus();
+    });
   }
   if (event.key === "Escape" && (state.chatMenuOpen || state.slashHelp)) {
     state.chatMenuOpen = false;

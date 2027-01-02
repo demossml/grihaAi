@@ -118,8 +118,7 @@ describe("PWA installable contract", () => {
 
   it("controls service worker updates and supports notification actions", () => {
     assert.match(sw, /SKIP_WAITING/);
-    // Контракт изменён намеренно: новая версия активируется сама, без кнопки «⟳» и закрытия вкладок.
-    assert.match(sw, /install[\s\S]{0,200}skipWaiting\(\)/);
+    assert.doesNotMatch(sw, /install[\s\S]{0,160}skipWaiting\(\)/);
     assert.match(sw, /self\.addEventListener\("message"/);
     assert.match(sw, /actions/);
     assert.match(sw, /notificationclick/);

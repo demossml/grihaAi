@@ -43,13 +43,13 @@ export interface NavigationAdapter {
 }
 
 const KNOWN_ROUTES: readonly string[] = [
-  "chat", "rooms", "calendar", "tasks", "memory", "providers", "widgets", "approvals", "inbox", "jobs", "connectors",
+  "chat", "rooms", "tasks", "memory", "providers", "widgets", "approvals", "inbox", "jobs", "connectors",
   "environments", "skills", "finance", "members", "assignments", "search", "digest", "host", "devices",
   "workflows", "traces", "automations", "plans", "governance", "workspace-ops", "action-center", "run-detail",
-  "artifacts", "more", "settings", "design", "room", "thread", "login", "invite",
+  "artifacts", "more", "settings", "room", "thread", "login", "invite",
 ];
 
-export const SCREEN_NAMES: readonly string[] = KNOWN_ROUTES.filter((name) => !["room", "thread", "login", "invite"].includes(name));
+const SCREEN_NAMES: readonly string[] = KNOWN_ROUTES.filter((name) => !["room", "thread", "login", "invite"].includes(name));
 
 /** Возвращает Screen из URL (только экраны приложения, не room/thread/login/invite); null — иначе. */
 export function screenFromUrl(input: string, base: string = "http://local"): Screen | null {
@@ -62,29 +62,6 @@ export function screenFromUrl(input: string, base: string = "http://local"): Scr
   const screen = parsed.searchParams.get("screen");
   if (!screen || !SCREEN_NAMES.includes(screen)) return null;
   return screen as Screen;
-}
-
-/**
- * AUD-01/02: экран при загрузке страницы (boot) — `?screen=<name>` или `/app/<name>`.
- * Чистая функция: не читает location. null — маршрут не задаёт экран (остаётся дефолт/ensureAllowedScreen).
- */
-export function resolveBootScreen(pathname: string, search: string, hash: string = ""): Screen | null {
-  const fromQuery = screenFromUrl(`${pathname}${search}`);
-  if (fromQuery) return fromQuery;
-  const hashPath = hash.startsWith("#/") ? hash.slice(1) : "";
-  const source = hashPath || pathname || "";
-  const [pathPart] = source.split("?");
-  const segments = pathPart.split("/").filter(Boolean).map((part) => {
-    try {
-      return decodeURIComponent(part);
-    } catch {
-      return "";
-    }
-  });
-  // приложение смонтировано под `/app/` — срезаем базовый префикс.
-  const rest = segments[0] === "app" ? segments.slice(1) : segments;
-  if (rest.length !== 1) return null;
-  return SCREEN_NAMES.includes(rest[0]) ? (rest[0] as Screen) : null;
 }
 
 export function isRouteName(value: string): value is RouteName {

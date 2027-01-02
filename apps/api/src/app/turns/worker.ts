@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { getConfigDir } from "@griha/config";
 import { BoundaryGuard } from "@griha/core";
 import { recordBoundaryAudit } from "./boundary-audit.js";
-import { actionHash, addTimeInTimeZone, addDays, applyTaskAction, assignmentAppliesToConversation, buildCalendarRange, capToolResultContent, dateInTimeZone, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, prepareToolMessagesForCall, resolveToolOutputPolicy, resolveToolSwitches, taskPermissions, toolApprovalDecision, type BackgroundJob, type Conversation, type PermissionMode, type ReminderRecord, type TaskAction, type Turn, type User } from "@griha/secretary-core";
+import { actionHash, addTimeInTimeZone, assignmentAppliesToConversation, capToolResultContent, detectGrishaAddress, extractMemoryCandidates, hasCapability, isToolAllowedForUser, looksLikeSecretText, prepareToolMessagesForCall, resolveToolOutputPolicy, resolveToolSwitches, toolApprovalDecision, type BackgroundJob, type Conversation, type PermissionMode, type ReminderRecord, type Turn, type User } from "@griha/secretary-core";
 import { AppSecretError, AppSecretVault, SqliteSecretaryMemoryPort, buildFeedbackCandidates, type SecretaryStore, type TurnFeedbackCandidateRecord } from "@griha/secretary-data";
 import {
   ProviderError,
@@ -27,10 +27,6 @@ import { cancelRegistry } from "./cancellation.js";
 import { createEvolutionClientFromEnv, createPwaToolRegistry, DEFAULT_DELEGATION_LIMITS, DEFAULT_SUBAGENT_LIMITS, emptyResponseText, evaluateToolPolicy, EvolutionTelemetry, MAX_DELEGATION_PROMPT_CHARS, parseEvolutionCommand, requiredHostScope, resolveHostPath as resolvePolicyHostPath, sanitizeHostEnv, scopeAllowsHostTool, runTurnLoop, SubagentLimitManager, type EvolutionClient, type EvolutionSink, type SubagentLimits, type TelemetryCorrelation } from "@griha/core";
 import { enforceDecisionRouter, isForbiddenModelTool, toolManifestFor } from "@griha/decision-core";
 import { TOOL_CATALOG } from "@griha/tool-catalog";
-import { createRoomTask, resolveRoomAssignee } from "../room-tasks.js";
-import { notifyTaskEvent, runTasksTick } from "../task-notify.js";
-
-let tasksTickTimer: ReturnType<typeof setInterval> | null = null;
 import { HttpToolError, SERVER_TRUSTED_SECRET_REF, createHttpToolClientFromEnv, type HttpRequestInput, type HttpSecretResolver } from "@griha/http-client";
 import { createWebFetchService, createWebSearchService, loadWebToolsConfig } from "@griha/web-tools";
 import { createTgCliService, createTgCliVaultStore } from "@griha/tgcli";
@@ -417,17 +413,6 @@ export class TurnWorker {
       void this.tick().catch((err: unknown) => console.error("[app-worker]", err instanceof Error ? err.message : String(err)));
     }, intervalMs);
     this.timer.unref?.();
-    if (!tasksTickTimer) {
-      const tickMs = Math.max(60_000, Number(process.env.GRIHA_TASKS_TICK_MS ?? 300_000) || 300_000);
-      tasksTickTimer = setInterval(() => {
-        try {
-          runTasksTick(this.store);
-        } catch (err) {
-          console.error("[tasks-tick]", err instanceof Error ? err.message : String(err));
-        }
-      }, tickMs);
-      tasksTickTimer.unref?.();
-    }
   }
 
   isStarted(): boolean {
@@ -2146,157 +2131,7 @@ export class TurnWorker {
     }
     if (name === "task_list") {
       const status = typeof args.status === "string" ? args.status : undefined;
-      const tasks = this.store.listTasks(turn.tenantId, turn.userId, status);
-      if (tasks.length > 0) {
-        const pillOf = (value: string): "ok" | "warn" | "neu" | "err" => (value === "done" ? "ok" : value === "open" ? "warn" : value === "declined" || value === "cancelled" ? "err" : "neu");
-        const labelOf = (value: string): string => ({ open: "открыто", accepted: "принято", in_progress: "в работе", done: "готово", declined: "отклонено", cancelled: "отменено" }[value] ?? value);
-        this.pendingUi.set(turn.id, {
-          type: "tool_table",
-          title: "Задачи",
-          columns: [{ key: "title", label: "Задача" }, { key: "status", label: "Статус" }, { key: "due", label: "Срок" }],
-          rows: tasks.slice(0, 20).map((task) => [
-            { text: String(task.title ?? "") },
-            { text: labelOf(String(task.status ?? "open")), pill: pillOf(String(task.status ?? "open")) },
-            { text: task.dueDate ? String(task.dueDate) : task.dueAt ? String(task.dueAt).slice(0, 10) : "—" },
-          ]),
-        });
-      }
-      return { ok: true, tasks };
-    }
-    if (name === "room_task_create") {
-      const title = typeof args.title === "string" ? args.title.trim() : "";
-      if (!title) return { ok: false, error: "title_required" };
-      const assigneeNeedle = typeof args.assignee === "string" ? args.assignee.trim() : "";
-      if (!assigneeNeedle) return { ok: false, error: "assignee_required" };
-      const roomId = turn.conversationId;
-      const resolved = resolveRoomAssignee(this.store, roomId, assigneeNeedle);
-      if (!resolved.ok) return { ok: false, error: resolved.error, ...(resolved.candidates.length ? { candidates: resolved.candidates } : {}) };
-      const tz = user?.timezone ?? "Europe/Moscow";
-      const nowIso = new Date().toISOString();
-      let dueDate: string | undefined;
-      const rawDate = typeof args.date === "string" ? args.date.trim().toLowerCase() : "";
-      if (rawDate === "today") dueDate = dateInTimeZone(nowIso, tz);
-      else if (rawDate === "tomorrow") dueDate = dateInTimeZone(new Date(Date.now() + 86_400_000).toISOString(), tz);
-      else if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) dueDate = rawDate;
-      const rawTime = typeof args.time === "string" ? args.time.trim() : "";
-      const dueAt = dueDate && /^\d{2}:\d{2}$/.test(rawTime) ? `${dueDate}T${rawTime}:00` : undefined;
-      const result = createRoomTask(
-        this.store,
-        { tenantId: turn.tenantId, userId: turn.userId, timezone: tz },
-        {
-          roomId,
-          assigneeId: resolved.userId,
-          title,
-          ...(typeof args.details === "string" ? { details: args.details } : {}),
-          ...(dueDate ? { dueDate } : {}),
-          ...(dueAt ? { dueAt } : {}),
-          ...(typeof args.sourceMessageId === "string" && args.sourceMessageId ? { sourceMessageId: args.sourceMessageId } : {}),
-        },
-      );
-      if (!result.ok) return { ok: false, error: result.error };
-      this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "tool.room_task_create", targetType: "task", targetId: result.task.id, meta: { deduplicated: result.deduplicated } });
-      return { ok: true, task: result.task, assignee: { id: resolved.userId }, deduplicated: result.deduplicated };
-    }
-    if (name === "task_update") {
-      const id = typeof args.id === "string" ? args.id.trim() : "";
-      if (!id) return { ok: false, error: "task_id_required" };
-      const task = this.store.getTask(id);
-      if (!task || task.tenantId !== turn.tenantId) return { ok: false, error: "task_not_found" };
-      const roomId = task.roomId ?? task.conversationId ?? null;
-      const roomRole = roomId ? this.store.getConversationRole(roomId, turn.userId) : null;
-      const ctx = { userId: turn.userId, roomRole };
-      const perms = taskPermissions(task, ctx);
-      const patch: { status?: TaskAction; dueDate?: string | null; title?: string } = {};
-      if (typeof args.status === "string") {
-        const statusMap: Record<string, TaskAction> = { accepted: "accept", declined: "decline", in_progress: "start", done: "complete", open: "reopen", cancelled: "cancel" };
-        const action = statusMap[args.status.trim()];
-        if (!action) return { ok: false, error: "invalid_status" };
-        const reason = typeof args.reason === "string" ? args.reason : undefined;
-        const applied = applyTaskAction(task, action, ctx, new Date().toISOString(), reason);
-        if (!applied.ok) {
-          if (applied.code === "reason_required") return { ok: false, error: "reason_required" };
-          if (applied.code === "invalid_transition") return { ok: false, error: "invalid_transition" };
-          return { ok: false, error: "forbidden" };
-        }
-        this.store.updateTaskFields(task.id, turn.tenantId, turn.userId, { ...applied.patch, status: applied.next });
-        this.store.addTaskEvent({ taskId: task.id, tenantId: turn.tenantId, actorId: turn.userId, type: "status_changed", payload: { action, status: applied.next } });
-        const notifyEvent = action === "accept" ? "accepted" : action === "decline" ? "declined" : action === "complete" ? "done" : null;
-        if (notifyEvent) notifyTaskEvent(this.store, { ...task, ...applied.patch, status: applied.next }, notifyEvent, { actorId: turn.userId });
-        patch.status = action;
-      }
-      if (typeof args.dueDate === "string") {
-        if (!perms.canEdit) return { ok: false, error: "forbidden" };
-        const nextDate = args.dueDate.trim();
-        if (nextDate && !/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) return { ok: false, error: "invalid_due_date" };
-        this.store.updateTaskFields(task.id, turn.tenantId, turn.userId, { dueDate: nextDate || undefined });
-        this.store.addTaskEvent({ taskId: task.id, tenantId: turn.tenantId, actorId: turn.userId, type: "edited", payload: { dueDate: nextDate } });
-      }
-      if (typeof args.title === "string" && args.title.trim()) {
-        if (!perms.canEdit) return { ok: false, error: "forbidden" };
-        this.store.updateTaskFields(task.id, turn.tenantId, turn.userId, { title: args.title.trim().slice(0, 300) });
-      }
-      this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "tool.task_update", targetType: "task", targetId: task.id });
-      return { ok: true, task: this.store.getTask(task.id) ?? task };
-    }
-    if (name === "event_create") {
-      const title = typeof args.title === "string" ? args.title.trim() : "";
-      if (!title) return { ok: false, error: "title_required" };
-      const startsAt = typeof args.startsAt === "string" ? args.startsAt : "";
-      const endsAt = typeof args.endsAt === "string" ? args.endsAt : "";
-      const startMs = Date.parse(startsAt);
-      const endMs = Date.parse(endsAt);
-      if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return { ok: false, error: "invalid_datetime" };
-      if (endMs <= startMs) return { ok: false, error: "invalid_range" };
-      if (endMs - startMs > 24 * 3_600_000) return { ok: false, error: "range_too_long" };
-      const roomId = typeof args.roomId === "string" && args.roomId ? args.roomId : turn.conversationId;
-      const conv = this.store.getConversation(roomId);
-      if (conv && conv.tenantId === turn.tenantId && this.store.getConversationRole(roomId, turn.userId) === null) return { ok: false, error: "forbidden" };
-      const attendeeIds = Array.isArray(args.attendeeIds) ? args.attendeeIds.filter((value): value is string => typeof value === "string").slice(0, 100) : [];
-      for (const attendeeId of attendeeIds) {
-        const attendee = this.store.getUser(attendeeId);
-        if (!attendee || attendee.tenantId !== turn.tenantId) return { ok: false, error: "attendee_not_found" };
-      }
-      const event = this.store.createCalendarEvent({
-        tenantId: turn.tenantId,
-        ownerId: turn.userId,
-        title: title.slice(0, 300),
-        startsAt,
-        endsAt,
-        timezone: user?.timezone ?? "Europe/Moscow",
-        roomId,
-        ...(attendeeIds.length ? { attendeeIds } : {}),
-        source: "grisha",
-      });
-      this.store.appendAudit({ tenantId: turn.tenantId, userId: turn.userId, action: "tool.event_create", targetType: "calendar_event", targetId: event.id });
-      return { ok: true, event };
-    }
-    if (name === "calendar_list") {
-      const from = typeof args.from === "string" ? args.from.trim() : "";
-      const to = typeof args.to === "string" ? args.to.trim() : "";
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return { ok: false, error: "invalid_date" };
-      const span = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000;
-      if (!Number.isFinite(span) || span < 0 || span > 31) return { ok: false, error: "range_too_large" };
-      const tz = typeof args.tz === "string" && args.tz ? args.tz : user?.timezone ?? "Europe/Moscow";
-      const fromIso = `${from}T00:00:00.000Z`;
-      const toIso = `${addDays(to, 1)}T00:00:00.000Z`;
-      const tasks = this.store.listTasksForRange(turn.tenantId, turn.userId, fromIso, toIso);
-      const events = this.store.listCalendarEventsForUser(turn.tenantId, turn.userId, fromIso, toIso);
-      const reminders = this.store.listReminders(turn.tenantId, turn.userId);
-      const range = buildCalendarRange({ from, to, tz, userId: turn.userId, tasks, events, reminders });
-      const rows = range.days.flatMap((day) => day.items.slice(0, 3).map((item) => [
-        { text: String(item.title ?? "") },
-        { text: item.kind === "meeting" ? "встреча" : item.kind === "reminder" ? "напоминание" : item.kind === "order" ? "поручение" : "задача", pill: item.kind === "meeting" ? "acc" : item.kind === "reminder" ? "ok" : "warn" },
-        { text: String(item.date ?? day.date) },
-      ])).slice(0, 20);
-      if (rows.length > 0) {
-        this.pendingUi.set(turn.id, {
-          type: "tool_table",
-          title: `Календарь · ${from} — ${to}`,
-          columns: [{ key: "title", label: "Событие" }, { key: "kind", label: "Тип" }, { key: "date", label: "Дата" }],
-          rows,
-        });
-      }
-      return { ok: true, from, to, tz, days: range.days.map((day) => ({ date: day.date, items: day.items.map((item) => ({ kind: item.kind, title: item.title, date: item.date, startsAt: item.startsAt, status: item.status })), counts: day.counts })) };
+      return { ok: true, tasks: this.store.listTasks(turn.tenantId, turn.userId, status) };
     }
     if (name === "automation_list") {
       if (!user || !hasCapability(user.role, "automation.manage")) return { ok: false, error: "capability_denied" };
