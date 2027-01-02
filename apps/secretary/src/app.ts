@@ -71,7 +71,6 @@ import { handleWorkspaceAction } from "./events/workspace.js";
 import { handleChangeElement, handleInputElement, handleKeydownEvent } from "./events/input.js";
 import { tracesScreenHtml } from "./screens/traces.js";
 import { skillsScreenHtml } from "./screens/skills.js";
-import { tasksScreenHtml } from "./screens/tasks.js";
 import { calendarScreenHtml, rangeForView, localDateString, addDays, formatCalDate } from "./screens/calendar.js";
 import { financeScreenHtml } from "./screens/finance.js";
 import { hostScreenHtml, workflowsScreenHtml } from "./screens/host.js";
@@ -232,6 +231,9 @@ function openCommandPalette(): void {
       } else if (chosen.id === "nav:rooms") {
         state.roomsTab = "rooms";
         void openScreen("rooms");
+      } else if (chosen.id === "nav:tasks") {
+        state.calendarView = "tasks";
+        void openScreen("calendar");
       } else if (chosen.screen) void openScreen(chosen.screen);
       return;
     }
@@ -246,6 +248,9 @@ function openCommandPalette(): void {
     } else if (first?.id === "nav:rooms") {
       state.roomsTab = "rooms";
       void openScreen("rooms");
+    } else if (first?.id === "nav:tasks") {
+      state.calendarView = "tasks";
+      void openScreen("calendar");
     } else if (first?.screen) void openScreen(first.screen);
     else void openScreen("chat").then(() => {
       state.composerText = query;
@@ -778,7 +783,7 @@ async function boot(): Promise<void> {
       history.replaceState(null, "", url.toString());
     } else {
       const shortcut = shortcutFromSearch(location.search);
-      if (shortcut === "tasks") state.screen = "tasks";
+      if (shortcut === "tasks") { state.screen = "calendar"; state.calendarView = "tasks"; }
       else if (shortcut === "approvals") state.screen = "approvals";
       else if (shortcut === "voice") state.screen = "chat";
       else if (shortcut === "chat") state.screen = "chat";
@@ -799,8 +804,16 @@ async function boot(): Promise<void> {
       state.conversationId = deepConversation;
       state.chatPinnedToBottom = true;
     } else {
-      const initialScreen = screenFromUrl(`${location.pathname}${location.search}`, location.origin);
-      if (initialScreen) state.screen = initialScreen;
+      const query = new URLSearchParams(location.search);
+      if (query.get("screen") === "tasks") {
+        state.screen = "calendar";
+        state.calendarView = "tasks";
+        history.replaceState(null, "", routeToUrl({ name: "calendar", params: { view: "tasks" } }));
+      } else {
+        const initialScreen = screenFromUrl(`${location.pathname}${location.search}`, location.origin);
+        if (initialScreen) state.screen = initialScreen;
+        if (initialScreen === "calendar" && query.get("view") === "tasks") state.calendarView = "tasks";
+      }
     }
     ensureAllowedScreen();
     await loadCurrent();
@@ -935,7 +948,6 @@ async function loadCurrent(): Promise<void> {
     if (state.screen === "chat") await loadChat();
     else if (state.screen === "rooms") await loadRooms();
     else if (state.screen === "calendar") await Promise.all([loadCalendar(), loadTasks(), loadPrograms()]);
-    else if (state.screen === "tasks") await Promise.all([loadTasks(), loadPrograms()]);
     else if (state.screen === "memory") await loadMemory();
     else if (state.screen === "providers") await loadProviders();
     else if (state.screen === "widgets") await loadWidgets();
@@ -3766,43 +3778,6 @@ function readValue(id: string): string {
   return el?.value?.trim() ?? "";
 }
 
-async function createTask(): Promise<void> {
-  const title = readValue("task-title");
-  if (!title) return;
-  const dueRaw = readValue("task-due");
-  try {
-    await apiFetch("/tasks", {
-      method: "POST",
-      body: JSON.stringify({ title, ...(dueRaw ? { dueAt: new Date(dueRaw).toISOString() } : {}) }),
-    });
-    await loadTasks();
-    render();
-    toast("Задача создана");
-  } catch (error) {
-    toast(errorText(error), "error");
-  }
-}
-
-async function createReminder(): Promise<void> {
-  const text = readValue("reminder-text");
-  const atRaw = readValue("reminder-at");
-  if (!text || !atRaw) {
-    toast("Укажите текст и время", "error");
-    return;
-  }
-  try {
-    await apiFetch("/reminders", {
-      method: "POST",
-      body: JSON.stringify({ text, schedule: { kind: "once", at: new Date(atRaw).toISOString() } }),
-    });
-    await loadTasks();
-    render();
-    toast("Напоминание создано");
-  } catch (error) {
-    toast(errorText(error), "error");
-  }
-}
-
 async function addMemory(): Promise<void> {
   const text = readValue("memory-text");
   if (!text) return;
@@ -3870,7 +3845,6 @@ const NAV: Array<{ screen: Screen; label: string; icon: string; capability?: str
   { screen: "chat", label: "Чат", icon: "chat", capability: ["chat", "personal_chat"] },
   { screen: "rooms", label: "Комнаты", icon: "chat", capability: "rooms" },
   { screen: "calendar", label: "Календарь", icon: "tasks", capability: "tasks" },
-  { screen: "tasks", label: "Задачи", icon: "tasks", capability: "tasks" },
   { screen: "memory", label: "Память", icon: "memory", capability: "memory.read" },
   { screen: "more", label: "Ещё", icon: "more" },
   { screen: "settings", label: "Настройки", icon: "settings" },
@@ -3943,8 +3917,7 @@ function screenSubtitle(): string {
   const map: Partial<Record<Screen, string>> = {
     chat: "AI workspace · чат, голос и агент",
     rooms: "Пространства, комнаты и ветки",
-    calendar: "Календарь: неделя, день и месяц",
-    tasks: "Задачи, напоминания и сроки",
+    calendar: "Календарь и задачи",
     memory: "То, что Гриша помнит о вас",
     providers: "Модели, API-ключи и лимиты",
     approvals: "Действия агента, которым нужно ваше решение",
@@ -3964,7 +3937,6 @@ function screenTitle(): string {
     chat: "Гриша-Секретарь",
     rooms: "Комнаты",
     calendar: "Календарь",
-    tasks: "Задачи и напоминания",
     memory: "Память",
     providers: "Провайдеры",
     widgets: "Виджеты",
@@ -5218,10 +5190,6 @@ function screenBodyHtml(): string {
         error: state.calendarError,
         selectedItem: state.calendarSelected,
         tasks: state.tasks,
-      });
-    case "tasks":
-      return tasksScreenHtml({
-        tasks: state.tasks,
         reminders: state.reminders,
         filter: state.tasksFilter,
         programs: { orders: state.programsOrders, loading: state.programsLoading },
@@ -5563,8 +5531,6 @@ function workspaceActionContext() {
     toggleLiveVoice,
     speak,
     loadTasks,
-    createTask,
-    createReminder,
     loadMemory,
     addMemory,
     createProvider,
@@ -5691,6 +5657,7 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         if (id.startsWith("nav:")) {
           const screen = el.dataset.screen as Screen | undefined;
           if (screen === "rooms") state.roomsTab = "rooms";
+          if (id === "nav:tasks") state.calendarView = "tasks";
           if (screen) await openScreen(screen);
           return;
         }
@@ -6038,7 +6005,7 @@ async function createCalendarItemFromForm(): Promise<void> {
   if (!title) { toast("Укажите название", "error"); return; }
   if (kind === "reminder" && reminderMode === "before") {
     if (!reminderTaskId) { toast("Выберите задачу со сроком", "error"); return; }
-  } else if (!startRaw) {
+  } else if (kind !== "task" && !startRaw) {
     toast("Укажите дату и время", "error");
     return;
   }
@@ -6054,7 +6021,7 @@ async function createCalendarItemFromForm(): Promise<void> {
         await apiFetch("/reminders", { method: "POST", body: JSON.stringify({ text: title, schedule: { kind: "once", at: startsAt } }) });
       }
     } else {
-      await apiFetch("/tasks", { method: "POST", body: JSON.stringify({ title, dueAt: startsAt, ...(roomId ? { roomId } : {}), ...(assignee ? { assigneeUserId: assignee } : {}) }) });
+      await apiFetch("/tasks", { method: "POST", body: JSON.stringify({ title, ...(startsAt ? { dueAt: startsAt } : {}), ...(roomId ? { roomId } : {}), ...(assignee ? { assigneeUserId: assignee } : {}) }) });
     }
     await Promise.all([loadCalendar(), loadTasks()]);
     render();

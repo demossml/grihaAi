@@ -15,7 +15,7 @@ test("screenFromUrl: служебные маршруты и мусор → null"
 });
 
 test("routeToUrl + screenFromUrl — round-trip для всех экранов из NAV-списка", () => {
-  const screens = ["chat", "rooms", "tasks", "memory", "more", "settings", "providers", "search"] as const;
+  const screens = ["chat", "rooms", "calendar", "memory", "more", "settings", "providers", "search"] as const;
   for (const screen of screens) {
     const url = routeToUrl({ name: screen, params: {} });
     assert.equal(screenFromUrl(url), screen);

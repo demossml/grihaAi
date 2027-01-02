@@ -69,7 +69,6 @@ const SHELL = [
   "./screens/cli-skills.js",
   "./screens/traces.js",
   "./screens/skills.js",
-  "./screens/tasks.js",
   "./screens/calendar.js",
   "./screens/finance.js",
   "./screens/host.js",

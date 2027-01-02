@@ -1347,7 +1347,7 @@ export class TurnWorker {
           userId: user.id,
           kind: "digest",
           channels,
-          payload: { title: "Сводка дня", body, url: "/?screen=tasks" },
+          payload: { title: "Сводка дня", body, url: "/?screen=calendar&view=tasks" },
           idempotencyKey: `digest:${user.id}:${localDate}`,
           ...(deferUntil ? { nextAttemptAt: deferUntil } : {}),
         });

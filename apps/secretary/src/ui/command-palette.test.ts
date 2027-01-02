@@ -17,7 +17,7 @@ test("F6: paletteRowsHtml размечает активную строку дл�
   const { paletteRowsHtml } = await import("./command-palette.js");
   const html = paletteRowsHtml([
     { id: "a", label: "Чат", group: "navigate", screen: "chat" },
-    { id: "b", label: "Задачи", group: "navigate", screen: "tasks" },
+    { id: "b", label: "Задачи", group: "navigate", screen: "calendar" },
   ], 1);
   assert.match(html, /id="palette-opt-1"[^>]*aria-selected="true"|aria-selected="true"[^>]*data-id="b"/);
   assert.match(html, /role="option"/);

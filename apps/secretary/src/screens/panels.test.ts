@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chatBulkModalHtml, intentsModalHtml, programsSectionHtml } from "./panels.js";
 import { devicesScreenHtml } from "./ops.js";
 import { searchScreenHtml } from "./search.js";
-import { tasksScreenHtml } from "./tasks.js";
+import { calendarScreenHtml } from "./calendar.js";
 
 describe("G5-33 intents UI", () => {
   it("renders create form and active intents with cancel", () => {
@@ -52,8 +52,17 @@ describe("G5-34 programs UI", () => {
     assert.match(html, /data-action="program-toggle" data-id="o1"/);
     assert.match(html, /data-action="program-delete" data-id="o1"/);
     assert.match(html, /approval gates/);
-    const tasks = tasksScreenHtml({ tasks: [], reminders: [], programs: { orders: [], loading: false } });
+    const tasks = calendarScreenHtml({
+      view: "tasks",
+      selectedDate: "2026-01-01",
+      today: "2026-01-01",
+      days: [],
+      tasks: [],
+      reminders: [],
+      programs: { orders: [], loading: false },
+    });
     assert.match(tasks, /Программы/);
+    assert.match(tasks, /data-action="calendar-view" data-view="tasks"/);
   });
 });
 

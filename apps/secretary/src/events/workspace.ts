@@ -28,8 +28,6 @@ export interface WorkspaceActionContext {
   speak: (text: string) => void;
   loadTasks: () => Promise<void>;
   loadCalendar: () => Promise<void>;
-  createTask: () => Promise<void>;
-  createReminder: () => Promise<void>;
   loadMemory: () => Promise<void>;
   addMemory: () => Promise<void>;
   createProvider: () => Promise<void>;
@@ -64,8 +62,6 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
     speak,
     loadTasks,
     loadCalendar,
-    createTask,
-    createReminder,
     loadMemory,
     addMemory,
     createProvider,
@@ -328,7 +324,7 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
     }
     case "calendar-view": {
       const next = el.dataset.view;
-      if (next === "week" || next === "day" || next === "month") {
+      if (next === "week" || next === "day" || next === "month" || next === "tasks") {
         state.calendarView = next;
         await loadCalendar();
         render();
@@ -424,14 +420,6 @@ export async function handleWorkspaceAction(action: string, el: HTMLElement, ctx
       await apiFetch(`/tasks/${encodeURIComponent(el.dataset.id ?? "")}`, { method: "DELETE" });
       await Promise.all([loadTasks(), ...(state.screen === "calendar" ? [loadCalendar()] : [])]);
       render();
-      return true;
-    }
-    case "create-task": {
-      await createTask();
-      return true;
-    }
-    case "create-reminder": {
-      await createReminder();
       return true;
     }
     case "reminder-snooze": {

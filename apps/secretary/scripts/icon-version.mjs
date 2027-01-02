@@ -73,15 +73,25 @@ export function rewriteServiceWorker(sw, version) {
 }
 
 /** Copy versioned icon filenames and rewrite dist HTML/manifest/SW so installed clients fetch new icons. */
+function isVersionedPng(name) {
+  return /\.v[0-9a-f]+\.png$/i.test(name);
+}
+
 export function applyIconVersionToDist({ distDir, version }) {
   const iconsDst = path.join(distDir, "icons");
   fs.mkdirSync(iconsDst, { recursive: true });
+  for (const name of fs.readdirSync(iconsDst).filter((entry) => isVersionedPng(entry))) {
+    fs.rmSync(path.join(iconsDst, name), { force: true });
+  }
   for (const name of fs.readdirSync(iconsDst).filter((entry) => entry.toLowerCase().endsWith(".png"))) {
     const source = path.join(iconsDst, name);
     if (fs.statSync(source).isFile()) fs.copyFileSync(source, path.join(iconsDst, versionedIconName(name, version)));
   }
   const screenshotsDst = path.join(distDir, "screenshots");
   if (fs.existsSync(screenshotsDst)) {
+    for (const name of fs.readdirSync(screenshotsDst).filter((entry) => isVersionedPng(entry))) {
+      fs.rmSync(path.join(screenshotsDst, name), { force: true });
+    }
     for (const name of fs.readdirSync(screenshotsDst).filter((entry) => entry.toLowerCase().endsWith(".png"))) {
       const source = path.join(screenshotsDst, name);
       if (fs.statSync(source).isFile()) fs.copyFileSync(source, path.join(screenshotsDst, versionedIconName(name, version)));

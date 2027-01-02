@@ -541,7 +541,8 @@ export async function handleAdminAction(action: string, el: HTMLElement, ctx: Ad
         state.conversationId = id;
         await openScreen("chat");
       } else if (kind === "task") {
-        await openScreen("tasks");
+        state.calendarView = "tasks";
+        await openScreen("calendar");
       } else if (kind === "memory") {
         await openScreen("memory");
       } else if (kind === "widget") {

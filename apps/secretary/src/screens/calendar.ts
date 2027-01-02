@@ -1,7 +1,9 @@
 /** Calendar screen (Calendar & Tasks v2). Old PWA styling, no design-2027. */
 import { esc, fmtDate } from "../lib/html.js";
+import { programsSectionHtml } from "./panels.js";
+import type { StandingOrderItem } from "../types.js";
 
-export type CalendarView = "week" | "day" | "month";
+export type CalendarView = "week" | "day" | "month" | "tasks";
 export type CalendarItemKind = "meeting" | "task" | "reminder";
 
 export interface CalendarItem {
@@ -26,6 +28,35 @@ export interface CalendarDayView {
   items: CalendarItem[];
 }
 
+export interface TaskItem {
+  id: string;
+  title: string;
+  details?: string;
+  status: string;
+  dueAt?: string;
+  priority?: string;
+  timezone: string;
+  roomId?: string | null;
+  assigneeUserId?: string | null;
+  assignedByUserId?: string | null;
+  acceptedAt?: string | null;
+  declineReason?: string | null;
+  version?: number;
+  overdue?: boolean;
+}
+
+export interface ReminderItem {
+  id: string;
+  text: string;
+  nextRunAt?: string;
+  status: string;
+  timezone: string;
+  channel: string;
+  schedule: { kind: string; at?: string; dtstart?: string; rrule?: string };
+  kind?: string;
+  taskId?: string;
+}
+
 export interface CalendarScreenModel {
   view: CalendarView;
   selectedDate: string;
@@ -34,7 +65,10 @@ export interface CalendarScreenModel {
   loading?: boolean;
   error?: string | null;
   selectedItem?: { kind: CalendarItemKind; id: string } | null;
-  tasks?: Array<{ id: string; title: string; dueAt?: string }>;
+  tasks?: TaskItem[];
+  reminders?: ReminderItem[];
+  filter?: string;
+  programs?: { orders: StandingOrderItem[]; loading: boolean };
 }
 
 const WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
@@ -70,6 +104,94 @@ export function rangeForView(view: CalendarView, date: string): { from: string; 
   if (view === "month") return monthRange(date);
   const from = startOfWeek(date);
   return { from, to: addDays(from, 6) };
+}
+
+const TASK_FILTERS: Array<{ id: string; label: string }> = [
+  { id: "all", label: "Все" },
+  { id: "mine", label: "Мои" },
+  { id: "rooms", label: "Комнаты" },
+  { id: "overdue", label: "Просрочено" },
+  { id: "done", label: "Готово" },
+  { id: "cancelled", label: "Отменённые" },
+];
+
+function isTaskOverdue(task: TaskItem, now = new Date().toISOString()): boolean {
+  return Boolean(task.overdue || (task.dueAt && task.dueAt < now && (task.status === "open" || task.status === "in_progress")));
+}
+
+function taskCardHtml(task: TaskItem, reminders: ReminderItem[] = []): string {
+  const overdue = isTaskOverdue(task);
+  const linkedReminders = reminders.filter((r) => r.taskId === task.id && r.status !== "done" && r.status !== "cancelled");
+  const isAssignment = Boolean(task.roomId && task.assigneeUserId);
+  const pendingAssignment = isAssignment && task.status === "open" && !task.acceptedAt;
+  return `<div class="provider-item task-card" data-task-id="${esc(task.id)}">
+    <div class="row between"><b>${esc(task.title)}</b><span class="chip ${task.status === "done" ? "ok" : overdue ? "err" : "warn"}">${esc(overdue ? "просрочено" : task.status)}</span></div>
+    ${task.dueAt ? `<div class="tiny">Срок: ${esc(fmtDate(task.dueAt))}${task.priority === "high" ? " · важная" : ""}</div>` : ""}
+    ${task.details ? `<div class="tiny">${esc(task.details)}</div>` : ""}
+    ${linkedReminders.length ? linkedReminders.map((r) => `<div class="tiny">Напоминание: ${esc(r.text)}${r.nextRunAt ? ` · ${esc(fmtDate(r.nextRunAt))}` : ""}${r.kind === "relative" ? " · за N до срока" : ""}</div>`).join("") : ""}
+    ${isAssignment ? `<div class="row task-assignment-meta"><span class="chip">поручение</span><span class="tiny">Поручил: ${esc(task.assignedByUserId ?? "—")}</span><span class="tiny">Делает: ${esc(task.assigneeUserId ?? "—")}</span>${task.declineReason ? `<span class="tiny">Причина: ${esc(task.declineReason)}</span>` : ""}</div>` : ""}
+    <div class="row-actions">
+      ${pendingAssignment ? `<button class="btn small" data-action="task-accept" data-id="${esc(task.id)}">Принять</button><button class="btn small danger" data-action="task-decline" data-id="${esc(task.id)}">Отклонить</button>` : ""}
+      ${task.status !== "done" && task.status !== "cancelled" ? `<button class="btn small sec" data-action="task-done" data-id="${esc(task.id)}">Готово</button>` : ""}
+      ${task.status !== "done" && task.status !== "cancelled" ? `<button class="btn small sec" data-action="calendar-reschedule" data-id="${esc(task.id)}">Перенести</button>` : ""}
+      ${task.status === "done" || task.status === "cancelled" ? `<button class="btn small sec" data-action="task-reopen" data-id="${esc(task.id)}">Вернуть</button>` : ""}
+      <button class="btn small sec" data-action="task-delete" data-id="${esc(task.id)}">Удалить</button>
+    </div>
+  </div>`;
+}
+
+function tasksViewHtml(input: CalendarScreenModel): string {
+  const tasks = input.tasks ?? [];
+  const remindersList = input.reminders ?? [];
+  const filter = input.filter && TASK_FILTERS.some((f) => f.id === input.filter) ? input.filter : "all";
+  const now = new Date().toISOString();
+  const active = tasks.filter((t) => t.status !== "cancelled");
+  const overdue = active.filter((t) => isTaskOverdue(t, now) && t.status !== "done");
+  const visible = tasks.filter((t) => {
+    if (filter === "all") return t.status !== "cancelled";
+    if (filter === "mine") return t.status !== "cancelled" && !t.roomId;
+    if (filter === "rooms") return t.status !== "cancelled" && Boolean(t.roomId);
+    if (filter === "overdue") return isTaskOverdue(t, now) && t.status !== "done" && t.status !== "cancelled";
+    if (filter === "done") return t.status === "done";
+    if (filter === "cancelled") return t.status === "cancelled";
+    return true;
+  });
+  const nonOverdue = filter === "overdue" ? [] : visible.filter((t) => !(isTaskOverdue(t, now) && t.status !== "done" && t.status !== "cancelled"));
+  const showUndated = filter === "all" || filter === "mine" || filter === "rooms";
+  const undated = showUndated ? nonOverdue.filter((t) => !t.dueAt) : [];
+  const nonOverdueDated = showUndated ? nonOverdue.filter((t) => Boolean(t.dueAt)) : nonOverdue;
+  const filtersHtml = `<div class="tasks-filters row" role="group" aria-label="Фильтры задач">${TASK_FILTERS.map((f) => `<button class="btn small ${filter === f.id ? "pri" : "sec"}" type="button" data-action="tasks-filter" data-filter="${f.id}" aria-pressed="${filter === f.id}">${esc(f.label)}${f.id === "overdue" && overdue.length ? ` (${overdue.length})` : ""}</button>`).join("")}</div>`;
+  const overdueBlock = filter !== "done" && filter !== "cancelled" && overdue.length
+    ? `<div class="task-overdue-block"><div class="section-title" style="color:var(--destructive)">Просрочено (${overdue.length})</div>${overdue.map((t) => taskCardHtml(t, remindersList)).join("")}</div>`
+    : "";
+  const undatedBlock = undated.length
+    ? `<div class="task-undated-block"><div class="section-title">Без срока (${undated.length})</div>${undated.map((t) => taskCardHtml(t, remindersList)).join("")}</div>`
+    : "";
+  const hasCards = overdueBlock.length > 0 || undatedBlock.length > 0 || (filter === "overdue" ? overdue.length > 0 : nonOverdueDated.length > 0);
+  const taskCards = filter === "overdue"
+    ? (overdue.length ? overdue.map((t) => taskCardHtml(t, remindersList)).join("") : `<div class="empty"><div class="tiny">Просроченных задач нет</div></div>`)
+    : `${overdueBlock}${undatedBlock}${nonOverdueDated.length ? nonOverdueDated.map((t) => taskCardHtml(t, remindersList)).join("") : ""}${!hasCards ? `<div class="empty"><div class="tiny">Задач пока нет</div></div>` : ""}`;
+  const reminders = remindersList.length
+    ? remindersList
+        .map(
+          (r) => `<div class="provider-item">
+            <div class="row between"><b>${esc(r.text)}</b><span class="chip ${r.status === "active" ? "ok" : ""}">${esc(r.status)}</span></div>
+            <div class="tiny">${r.nextRunAt ? esc(fmtDate(r.nextRunAt)) : ""} · ${esc(r.channel)}${r.kind === "relative" ? " · относительно срока" : ""}</div>
+            <div class="row-actions">
+              <button class="btn small sec" data-action="reminder-snooze" data-id="${esc(r.id)}">+15 мин</button>
+              <button class="btn small sec" data-action="reminder-done" data-id="${esc(r.id)}">Готово</button>
+              <button class="btn small sec" data-action="reminder-delete" data-id="${esc(r.id)}">Удалить</button>
+            </div>
+          </div>`,
+        )
+        .join("")
+    : `<div class="empty"><div class="tiny">Напоминаний пока нет</div></div>`;
+  return `${filtersHtml}
+    <div class="section-title">Задачи (${visible.length})</div>
+    <div class="card tasks-list">${taskCards}</div>
+    <div class="section-title">Напоминания (${remindersList.length})</div>
+    <div class="card">${reminders}</div>
+    ${input.programs ? programsSectionHtml(input.programs) : ""}`;
 }
 
 export function formatCalDate(date: string): string {
@@ -137,15 +259,16 @@ function itemCard(item: CalendarItem | null, selectedDate: string): string {
 }
 
 export function calendarScreenHtml(input: CalendarScreenModel): string {
-  const title = input.view === "week" ? "Неделя" : input.view === "day" ? "День" : "Месяц";
+  const title = input.view === "week" ? "Неделя" : input.view === "day" ? "День" : input.view === "month" ? "Месяц" : "Задачи";
+  const viewLabel = (v: CalendarView): string => v === "week" ? "Неделя" : v === "day" ? "День" : v === "month" ? "Месяц" : "Задачи";
   const toolbar = `<div class="cal-toolbar">
-    <div class="cal-nav">
+    ${input.view !== "tasks" ? `<div class="cal-nav">
       <button class="btn small sec" type="button" data-action="calendar-prev" aria-label="Предыдущий период" title="Предыдущий период">‹</button>
       <button class="btn small sec" type="button" data-action="calendar-today">Сегодня</button>
       <button class="btn small sec" type="button" data-action="calendar-next" aria-label="Следующий период" title="Следующий период">›</button>
-    </div>
+    </div>` : ""}
     <div class="cal-seg" role="tablist" aria-label="Вид календаря">
-      ${(["week", "day", "month"] as const).map((v) => `<button type="button" class="${input.view === v ? "on" : ""}" data-action="calendar-view" data-view="${v}" role="tab" aria-selected="${input.view === v}">${v === "week" ? "Неделя" : v === "day" ? "День" : "Месяц"}</button>`).join("")}
+      ${(["week", "day", "month", "tasks"] as const).map((v) => `<button type="button" class="${input.view === v ? "on" : ""}" data-action="calendar-view" data-view="${v}" role="tab" aria-selected="${input.view === v}">${viewLabel(v)}</button>`).join("")}
     </div>
     <div class="grow"></div>
     <button class="btn small" type="button" data-action="calendar-open-add">+ Добавить</button>
@@ -171,6 +294,13 @@ export function calendarScreenHtml(input: CalendarScreenModel): string {
   }
   if (input.error) {
     return `<div class="calendar-screen">${toolbar}<div class="card"><b>Не удалось загрузить календарь</b><div class="tiny">${esc(input.error)}</div><button class="btn small sec" type="button" data-action="calendar-reload">Повторить</button></div></div>`;
+  }
+  if (input.view === "tasks") {
+    return `<div class="calendar-screen">
+      ${toolbar}
+      ${tasksViewHtml(input)}
+      <div class="cal-period-note tiny muted">Задачи и напоминания · данные из /api/app/tasks</div>
+    </div>`;
   }
   const dayMap = new Map(input.days.map((d) => [d.date, d]));
   let grid = "";
@@ -228,6 +358,7 @@ export function calendarScreenHtml(input: CalendarScreenModel): string {
 }
 
 export function shiftCalendarDate(view: CalendarView, date: string, direction: -1 | 1): string {
+  if (view === "tasks") return date;
   if (view === "day") return addDays(date, direction);
   if (view === "week") return addDays(date, direction * 7);
   const d = new Date(`${date}T12:00:00Z`);

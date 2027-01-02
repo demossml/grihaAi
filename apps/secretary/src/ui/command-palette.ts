@@ -38,7 +38,7 @@ export function navigationPaletteCommands(canUse: (capability?: string) => boole
       hint: "Перейти",
       group: "navigate" as const,
       keywords,
-      ...(id === "control" ? { screen: "governance" as Screen } : id === "people" ? { screen: "rooms" as Screen } : { screen: id as Screen }),
+      ...(id === "control" ? { screen: "governance" as Screen } : id === "people" ? { screen: "rooms" as Screen } : id === "tasks" ? { screen: "calendar" as Screen } : { screen: id as Screen }),
     }));
 }
 

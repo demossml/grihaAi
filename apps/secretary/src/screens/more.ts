@@ -28,7 +28,6 @@ export function moreScreenHtml(input: { canUse: (capability?: string) => boolean
         <button class="mt-4 inline-flex min-h-11 items-center gap-2 rounded-xl border border-primary/30 bg-card px-3 text-sm font-semibold text-foreground shadow-sm transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-action="open-command-palette"><span class="text-primary">⌘</span> Поиск и команды <kbd class="ml-1 rounded-md border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">⌘K</kbd></button>
       </div>
       ${section("Инструменты", [
-        button("tasks", 'data-action="go-screen" data-screen="tasks"', "Задачи", "✓"),
         button("memory.read", 'data-action="go-screen" data-screen="memory"', "Память", "◈"),
         button("widgets.read", 'data-action="go-screen" data-screen="widgets"', "Мои страницы", "▣"),
         button("integrations", 'data-action="go-screen" data-screen="connectors"', "Календарь и почта", "⇄"),
